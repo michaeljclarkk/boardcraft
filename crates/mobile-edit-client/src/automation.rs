@@ -288,8 +288,8 @@ impl super::EditClient {
         board: uuid::Uuid,
     ) -> Result<AutomationCatalog, super::EditError> {
         let url = format!(
-            "http://127.0.0.1:{}/navigation/boards/{board}/automation/catalog",
-            self.port
+            "{}/navigation/boards/{board}/automation/catalog",
+            self.origin()
         );
         super::decode(self.authorize(self.http.get(url)).call())
     }
@@ -301,8 +301,8 @@ impl super::EditClient {
         offset: i64,
     ) -> Result<Vec<AutomationRule>, super::EditError> {
         let url = format!(
-            "http://127.0.0.1:{}/navigation/boards/{board}/automation/rules?archived={archived}&offset={offset}",
-            self.port
+            "{}/navigation/boards/{board}/automation/rules?archived={archived}&offset={offset}",
+            self.origin()
         );
         super::decode(self.authorize(self.http.get(url)).call())
     }
@@ -313,8 +313,8 @@ impl super::EditClient {
         input: &SaveAutomationRule,
     ) -> Result<AutomationRule, super::EditError> {
         let url = format!(
-            "http://127.0.0.1:{}/navigation/boards/{board}/automation/rules",
-            self.port
+            "{}/navigation/boards/{board}/automation/rules",
+            self.origin()
         );
         super::decode(self.authorize(self.http.post(url)).send_json(input))
     }
@@ -327,8 +327,8 @@ impl super::EditClient {
         enabled: bool,
     ) -> Result<AutomationRule, super::EditError> {
         let url = format!(
-            "http://127.0.0.1:{}/navigation/boards/{board}/automation/rules/{id}/enabled",
-            self.port
+            "{}/navigation/boards/{board}/automation/rules/{id}/enabled",
+            self.origin()
         );
         super::decode(self.authorize(self.http.post(url)).send_json(EnabledEdit {
             expected_revision,
@@ -344,8 +344,8 @@ impl super::EditClient {
         archived: bool,
     ) -> Result<AutomationRule, super::EditError> {
         let url = format!(
-            "http://127.0.0.1:{}/navigation/boards/{board}/automation/rules/{id}/archived",
-            self.port
+            "{}/navigation/boards/{board}/automation/rules/{id}/archived",
+            self.origin()
         );
         super::decode(self.authorize(self.http.post(url)).send_json(ArchivedEdit {
             expected_revision,
@@ -360,8 +360,8 @@ impl super::EditClient {
         offset: i64,
     ) -> Result<AutomationHistory, super::EditError> {
         let url = format!(
-            "http://127.0.0.1:{}/navigation/boards/{board}/automation/history",
-            self.port
+            "{}/navigation/boards/{board}/automation/history",
+            self.origin()
         );
         super::decode(self.authorize(self.http.post(url)).send_json(HistoryQuery {
             rule_id: rule_id.map(str::to_owned),

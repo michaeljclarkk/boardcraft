@@ -7,7 +7,7 @@ mod session;
 mod session_record;
 mod session_store;
 
-use boardcraft_mobile_edit_client::{EditClient, EditError, MainTableRead};
+use boardcraft_mobile_edit_client::{EditClient, EditError, MainTableRead, ServerAddress};
 use boardcraft_ui::{
     UiPresentation,
     session::{NativeSessionTransport, Session},
@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use gpui_mobile::android::{host, jni};
 use login::Login;
-use std::{path::PathBuf, rc::Rc};
+use std::{net::Ipv4Addr, path::PathBuf, rc::Rc};
 use uuid::Uuid;
 
 /// Android owns the OS session and activity lifetime. Workspace owns all product UI.
@@ -31,6 +31,7 @@ struct BoardView {
     workspace: Option<Entity<Workspace>>,
     workspace_events: Option<Subscription>,
     changes: Option<realtime::Changes>,
+    development_reconnect_available: bool,
     logging_out: bool,
     message: &'static str,
 }
@@ -44,6 +45,7 @@ impl BoardView {
             workspace: None,
             workspace_events: None,
             changes: None,
+            development_reconnect_available: true,
             logging_out: false,
             message: "",
         };
@@ -64,13 +66,14 @@ impl BoardView {
     fn install_workspace(
         &mut self,
         client: EditClient,
+        destination: Option<Uuid>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let port = client.port();
         let mut transport =
             NativeSessionTransport::new(client.clone(), cx.background_executor().clone());
-        if let Some(directory) = draft_directory(port) {
+        if let Some(directory) = draft_directory(client.address()) {
             transport = transport.draft_directory(directory);
         }
         let transport = Rc::new(transport);
@@ -79,7 +82,7 @@ impl BoardView {
                 Session::new(transport.clone()),
                 transport,
                 UiPresentation::Mobile,
-                self.connection.and_then(|connection| connection.board),
+                destination,
                 window,
                 cx,
             )
@@ -87,16 +90,21 @@ impl BoardView {
         let events = cx.subscribe_in(
             &workspace,
             window,
-            |view, _, event: &WorkspaceEvent, window, cx| match event {
-                WorkspaceEvent::LogOut => view.logout(window, cx),
-                WorkspaceEvent::SessionRejected => {
-                    if let Some(connection) = view.connection {
-                        let identifier = Login::sign_in(window, cx);
-                        view.forget_session(connection, identifier, cx);
-                    }
+            |view, source, event: &WorkspaceEvent, window, cx| {
+                if view.logging_out
+                    || !view
+                        .workspace
+                        .as_ref()
+                        .is_some_and(|current| current.entity_id() == source.entity_id())
+                {
+                    return;
                 }
-                WorkspaceEvent::BoardChanged(_) => {}
-                WorkspaceEvent::OpenWindow(_) => {}
+                match event {
+                    WorkspaceEvent::LogOut => view.logout(window, cx),
+                    WorkspaceEvent::SessionRejected => view.reject_session(window, cx),
+                    WorkspaceEvent::BoardChanged(_) => {}
+                    WorkspaceEvent::OpenWindow(_) => {}
+                }
             },
         );
         self.client = Some(client);
@@ -108,6 +116,13 @@ impl BoardView {
             self.start_changes(window, cx);
         }
         cx.notify();
+    }
+
+    fn clear_workspace(&mut self) {
+        self.client = None;
+        self.workspace = None;
+        self.workspace_events = None;
+        self.changes = None;
     }
 
     fn open_fixture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -123,7 +138,7 @@ impl BoardView {
         }
         let rows = serde_json::from_value(items.into()).expect("fixture rows");
         let read = MainTableRead::from_flat_response(rows, false).expect("fixture read");
-        self.install_workspace(EditClient::new(0), window, cx);
+        self.install_workspace(EditClient::new(0), None, window, cx);
         self.client = None;
         self.changes = None;
         if let Some(workspace) = &self.workspace {
@@ -156,7 +171,12 @@ impl BoardView {
         if let Some(workspace) = &self.workspace {
             workspace.update(cx, |workspace, cx| workspace.set_busy(true, cx));
         }
-        let identifier = Login::sign_in(window, cx);
+        let development = login::development_identity_enabled();
+        let identifier = if development {
+            Login::RetryLoad
+        } else {
+            Login::sign_in(window, cx)
+        };
         let work = cx
             .background_executor()
             .spawn(async move { client.logout() });
@@ -164,8 +184,16 @@ impl BoardView {
             let result = work.await;
             _ = view.update(cx, |view, cx| {
                 view.logging_out = false;
-                if result.is_ok() {
-                    view.forget_session(connection, identifier, cx);
+                if result.is_ok()
+                    || (development && matches!(result, Err(EditError::SessionRejected)))
+                {
+                    if development {
+                        view.clear_workspace();
+                        view.login = Some(identifier);
+                        view.message = "Development session ended.";
+                    } else {
+                        view.forget_session(connection, identifier, cx);
+                    }
                 } else if let Some(workspace) = &view.workspace {
                     workspace.update(cx, |workspace, cx| {
                         workspace.set_busy(false, cx);
@@ -193,7 +221,7 @@ impl Render for BoardView {
     }
 }
 
-fn draft_directory(port: u16) -> Option<PathBuf> {
+fn draft_directory(address: ServerAddress) -> Option<PathBuf> {
     use ::jni::{jni_sig, jni_str};
     use gpui_mobile::android::jni::{activity, get_string, with_env};
     with_env(|env| {
@@ -216,14 +244,25 @@ fn draft_directory(port: u16) -> Option<PathBuf> {
             )
             .and_then(|value| value.l())
             .map_err(|error| error.to_string())?;
-        Ok(PathBuf::from(get_string(env, &name)).join(format!("status-labels-{port}")))
+        let directory = PathBuf::from(get_string(env, &name));
+        let name = if address.host() == Ipv4Addr::LOCALHOST {
+            format!("status-labels-{}", address.port())
+        } else {
+            format!("status-labels-{}-{}", address.host(), address.port())
+        };
+        Ok(directory.join(name))
     })
     .ok()
 }
 
 #[unsafe(no_mangle)]
 fn android_main(app: android_activity::AndroidApp) {
-    host::set_gpu_backend(host::GpuBackend::Gl);
+    // Emulator verification uses GL; physical devices try Vulkan with GL fallback.
+    host::set_gpu_backend(if cfg!(target_arch = "aarch64") {
+        host::GpuBackend::Auto
+    } else {
+        host::GpuBackend::Gl
+    });
     jni::install_panic_hook();
     let _platform = jni::init_platform(&app);
     let platform = jni::shared_platform().expect("Android platform initialized");

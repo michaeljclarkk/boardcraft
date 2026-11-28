@@ -1,6 +1,6 @@
 //! Platform storage boundary. Only pass validated bearers across JNI, never credentials.
 use super::{Connection, session_store};
-use boardcraft_mobile_edit_client::{EditClient, EditError};
+use boardcraft_mobile_edit_client::{EditClient, EditError, ServerAddress};
 use gpui_mobile::android::jni::{activity, with_env};
 
 pub enum SessionError {
@@ -20,7 +20,8 @@ enum Operation<'a> {
     Forget,
 }
 
-fn storage(port: u16, op: Operation) -> Result<Option<String>, SessionError> {
+fn storage(address: ServerAddress, op: Operation) -> Result<Option<String>, SessionError> {
+    let origin = address.origin();
     let action = match op {
         Operation::Load => "load",
         Operation::Save(_) => "save",
@@ -29,11 +30,11 @@ fn storage(port: u16, op: Operation) -> Result<Option<String>, SessionError> {
     with_env(|env| {
         let app = activity(env)?;
         let result = match op {
-            Operation::Load => session_store::load(env, &app, port),
+            Operation::Load => session_store::load(env, &app, &origin),
             Operation::Save(encoded) => {
-                session_store::save(env, &app, port, encoded).map(|()| None)
+                session_store::save(env, &app, &origin, encoded).map(|()| None)
             }
-            Operation::Forget => session_store::forget(env, &app, port).map(|()| None),
+            Operation::Forget => session_store::forget(env, &app, &origin).map(|()| None),
         };
         result.map_err(|_| {
             env.exception_clear();
@@ -41,23 +42,23 @@ fn storage(port: u16, op: Operation) -> Result<Option<String>, SessionError> {
         })
     })
     .map_err(|_| {
-        eprintln!("Session store {action} failed for loopback port {port}");
+        eprintln!("Session store {action} failed for {origin}");
         SessionError::Local
     })
 }
 
-fn load(port: u16) -> Result<Option<EditClient>, SessionError> {
-    storage(port, Operation::Load)?
-        .map(|s| EditClient::with_bearer(port, &s).map_err(|_| SessionError::Local))
+fn load(address: ServerAddress) -> Result<Option<EditClient>, SessionError> {
+    storage(address, Operation::Load)?
+        .map(|s| EditClient::with_bearer_at(address, &s).map_err(|_| SessionError::Local))
         .transpose()
 }
 
-pub fn save(port: u16, encoded: &str) -> Result<(), SessionError> {
-    storage(port, Operation::Save(encoded)).map(drop)
+pub fn save(address: ServerAddress, encoded: &str) -> Result<(), SessionError> {
+    storage(address, Operation::Save(encoded)).map(drop)
 }
 
-pub fn forget(port: u16) -> Result<(), SessionError> {
-    storage(port, Operation::Forget).map(drop)
+pub fn forget(address: ServerAddress) -> Result<(), SessionError> {
+    storage(address, Operation::Forget).map(drop)
 }
 
 pub enum Open {
@@ -73,7 +74,7 @@ pub enum Open {
 pub fn open(conn: Connection, issued: Option<EditClient>) -> Open {
     let client = match issued {
         Some(c) => c,
-        None => match load(conn.port) {
+        None => match load(conn.address) {
             Ok(Some(c)) => c,
             Ok(None) => return Open::Missing,
             Err(_) => return Open::Unreadable,

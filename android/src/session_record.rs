@@ -2,6 +2,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
+    net::SocketAddrV4,
     path::{Path, PathBuf},
 };
 
@@ -18,18 +19,29 @@ pub(crate) fn valid_token(token: &[u8]) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-pub(crate) fn aad(port: u16) -> io::Result<Vec<u8>> {
-    if port == 0 {
+fn address(origin: &str) -> io::Result<SocketAddrV4> {
+    let address = origin
+        .strip_prefix("http://")
+        .and_then(|value| value.parse::<SocketAddrV4>().ok())
+        .filter(|address| address.port() != 0)
+        .ok_or_else(|| io::Error::other("invalid session origin"))?;
+    if origin != format!("http://{address}") {
         return Err(io::Error::other("invalid session origin"));
     }
-    Ok(format!("{VERSION} http://127.0.0.1:{port}").into_bytes())
+    Ok(address)
 }
 
-pub(crate) fn path(directory: &Path, port: u16) -> io::Result<PathBuf> {
-    if port == 0 || !directory.is_dir() {
+pub(crate) fn aad(origin: &str) -> io::Result<Vec<u8>> {
+    address(origin)?;
+    Ok(format!("{VERSION} {origin}").into_bytes())
+}
+
+pub(crate) fn path(directory: &Path, origin: &str) -> io::Result<PathBuf> {
+    let address = address(origin)?;
+    if !directory.is_dir() {
         return Err(io::Error::other("invalid session directory or origin"));
     }
-    Ok(directory.join(format!("http-127.0.0.1-{port}")))
+    Ok(directory.join(format!("http-{}-{}", address.ip(), address.port())))
 }
 
 fn pending(file: &Path) -> io::Result<PathBuf> {
@@ -109,17 +121,20 @@ mod tests {
     #[test]
     fn record_roundtrip_is_exact_origin_bounded_and_keeps_bad_data_for_retry() {
         let work = tempfile::tempdir().unwrap();
-        let a = path(work.path(), 9001).unwrap();
-        let b = path(work.path(), 9002).unwrap();
+        let a = path(work.path(), "http://127.0.0.1:9001").unwrap();
+        let b = path(work.path(), "http://127.0.0.1:9002").unwrap();
         assert!(load(&a).unwrap().is_none());
         let iv = vec![7; IV_BYTES];
         let sealed = vec![9; TOKEN_BYTES + TAG_BYTES];
         save(&a, &iv, &sealed).unwrap();
         assert_eq!(load(&a).unwrap(), Some((iv, sealed)));
         assert!(load(&b).unwrap().is_none());
-        assert_ne!(aad(9001).unwrap(), aad(9002).unwrap());
-        assert!(path(work.path(), 0).is_err());
-        assert!(aad(0).is_err());
+        assert_ne!(
+            aad("http://127.0.0.1:9001").unwrap(),
+            aad("http://127.0.0.1:9002").unwrap()
+        );
+        assert!(path(work.path(), "http://127.0.0.1:0").is_err());
+        assert!(aad("http://127.0.0.1:0").is_err());
         for bytes in [
             vec![],
             vec![VERSION; RECORD_BYTES - 1],
@@ -140,10 +155,13 @@ mod tests {
     #[test]
     fn compatible_record_replaces_atomically_and_forgets_only_selected_origin() {
         let work = tempfile::tempdir().unwrap();
-        let a = path(work.path(), 9001).unwrap();
-        let b = path(work.path(), 9002).unwrap();
+        let a = path(work.path(), "http://127.0.0.1:9001").unwrap();
+        let b = path(work.path(), "http://127.0.0.1:9002").unwrap();
         assert_eq!(a.file_name().unwrap(), "http-127.0.0.1-9001");
-        assert_eq!(aad(9001).unwrap(), b"1 http://127.0.0.1:9001");
+        assert_eq!(
+            aad("http://127.0.0.1:9001").unwrap(),
+            b"1 http://127.0.0.1:9001"
+        );
         let iv = [7; IV_BYTES];
         let sealed = [9; TOKEN_BYTES + TAG_BYTES];
         save(&a, &iv, &sealed).unwrap();
@@ -167,7 +185,7 @@ mod tests {
     #[test]
     fn invalid_cipher_output_never_replaces_accepted_record() {
         let work = tempfile::tempdir().unwrap();
-        let file = path(work.path(), 9001).unwrap();
+        let file = path(work.path(), "http://127.0.0.1:9001").unwrap();
         fs::write(&file, b"prior").unwrap();
         assert!(save(&file, &[0; 11], &[0; 59]).is_err());
         assert!(save(&file, &[0; IV_BYTES], &[0; 58]).is_err());

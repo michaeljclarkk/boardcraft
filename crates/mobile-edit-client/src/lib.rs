@@ -1,4 +1,5 @@
-//! Blocking loopback client. Call from a worker when loading or saving an editor.
+//! Blocking native client. Call from a worker when loading or saving an editor.
+use std::net::Ipv4Addr;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
 
@@ -99,6 +100,43 @@ pub enum EditError {
     Transport,
 }
 
+/// A numeric IPv4 HTTP origin, carried over loopback or a private tailnet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServerAddress {
+    host: Ipv4Addr,
+    port: u16,
+}
+
+impl ServerAddress {
+    /// Require a unicast server address and a nonzero listening port.
+    pub fn new(host: Ipv4Addr, port: u16) -> Result<Self, EditError> {
+        if port == 0 || host.is_unspecified() || host.is_multicast() || host.is_broadcast() {
+            return Err(EditError::InvalidDraft);
+        }
+        Ok(Self { host, port })
+    }
+
+    /// Preserve the existing loopback client's zero-port offline sentinel.
+    pub fn loopback(port: u16) -> Self {
+        Self {
+            host: Ipv4Addr::LOCALHOST,
+            port,
+        }
+    }
+
+    pub fn host(self) -> Ipv4Addr {
+        self.host
+    }
+
+    pub fn port(self) -> u16 {
+        self.port
+    }
+
+    pub fn origin(self) -> String {
+        format!("http://{}:{}", self.host, self.port)
+    }
+}
+
 /// Wire credentials have no Debug implementation, and are sent only in the POST body.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -110,7 +148,7 @@ pub struct Credentials {
 #[cfg(not(target_family = "wasm"))]
 #[derive(Clone)]
 pub struct EditClient {
-    port: u16,
+    address: ServerAddress,
     http: ureq::Agent,
     authorization: Option<ureq::http::HeaderValue>,
 }
@@ -119,8 +157,8 @@ pub struct EditClient {
 impl EditClient {
     pub fn submit_table(&self, board: Uuid, command: TableCommand) -> Result<(), EditError> {
         let url = format!(
-            "http://127.0.0.1:{}/navigation/boards/{board}{}",
-            self.port,
+            "{}/navigation/boards/{board}{}",
+            self.origin(),
             command.path()
         );
         let saved: serde_json::Value = if command.method() == "PUT" {
@@ -134,31 +172,48 @@ impl EditClient {
         command.acknowledge(board, &saved)
     }
     pub fn new(port: u16) -> Self {
+        Self::at(ServerAddress::loopback(port))
+    }
+
+    pub fn at(address: ServerAddress) -> Self {
         let config = ureq::Agent::config_builder()
             .proxy(None)
             .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(10)))
             .build();
         Self {
-            port,
+            address,
             http: config.into(),
             authorization: None,
         }
     }
 
     pub fn port(&self) -> u16 {
-        self.port
+        self.address.port()
+    }
+
+    pub fn address(&self) -> ServerAddress {
+        self.address
+    }
+
+    pub fn origin(&self) -> String {
+        self.address.origin()
     }
 
     /// Only a resolved server-side session grants access; the client supplies no role.
     pub fn with_bearer(port: u16, encoded: &str) -> Result<Self, EditError> {
+        Self::with_bearer_at(ServerAddress::loopback(port), encoded)
+    }
+
+    /// Bind the issued bearer to this numeric server origin.
+    pub fn with_bearer_at(address: ServerAddress, encoded: &str) -> Result<Self, EditError> {
         if encoded.len() != 43 || URL_SAFE_NO_PAD.decode_slice(encoded, &mut [0; 32]).is_err() {
             return Err(EditError::SessionRejected);
         }
         let mut header = ureq::http::HeaderValue::from_str(&format!("Bearer {encoded}"))
             .map_err(|_| EditError::SessionRejected)?;
         header.set_sensitive(true);
-        let mut client = Self::new(port);
+        let mut client = Self::at(address);
         client.authorization = Some(header);
         Ok(client)
     }
@@ -171,7 +226,7 @@ impl EditClient {
     }
 
     fn board_url(&self, board: Uuid) -> String {
-        format!("http://127.0.0.1:{}/boards/{board}", self.port)
+        format!("{}/boards/{board}", self.origin())
     }
 
     pub fn sign_in(port: u16, credentials: Credentials) -> Result<Self, EditError> {
@@ -185,10 +240,19 @@ impl EditClient {
         credentials: Credentials,
         store: impl FnOnce(&str) -> Result<(), E>,
     ) -> Result<Self, E> {
-        let client = Self::new(port);
-        let url = format!("http://127.0.0.1:{port}/session");
+        Self::sign_in_at_with_storage(ServerAddress::loopback(port), credentials, store)
+    }
+
+    /// Issue and persist a bearer for the configured server origin.
+    pub fn sign_in_at_with_storage<E: From<EditError>>(
+        address: ServerAddress,
+        credentials: Credentials,
+        store: impl FnOnce(&str) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let client = Self::at(address);
+        let url = format!("{}/session", client.origin());
         let bearer: String = decode(client.http.post(url).send_json(credentials))?;
-        let client = Self::with_bearer(port, &bearer)?;
+        let client = Self::with_bearer_at(address, &bearer)?;
         if let Err(error) = store(&bearer) {
             // The host already committed issuance. Don't leave an unreachable
             // session active if the host can still acknowledge revocation.
@@ -201,20 +265,20 @@ impl EditClient {
     /// Resolve the issued session before opening a connected view. The board
     /// routes still independently check the current session and board grant.
     pub fn resolve(&self) -> Result<(), EditError> {
-        let url = format!("http://127.0.0.1:{}/session", self.port);
+        let url = format!("{}/session", self.origin());
         decode(self.authorize(self.http.get(url)).call())
     }
 
     /// Revoke just this bearer. The view drops its client only after acknowledgment.
     pub fn logout(&self) -> Result<(), EditError> {
-        let url = format!("http://127.0.0.1:{}/session/logout", self.port);
+        let url = format!("{}/session/logout", self.origin());
         // Check current connectivity, not a pooled stream through an old bridge.
-        let http = Self::new(self.port).http;
+        let http = Self::at(self.address).http;
         decode(self.authorize(http.post(url)).send_empty())
     }
 
     pub fn list_boards(&self) -> Result<Vec<BoardSummary>, EditError> {
-        let url = format!("http://127.0.0.1:{}/navigation/boards", self.port);
+        let url = format!("{}/navigation/boards", self.origin());
         decode(self.authorize(self.http.get(url)).call())
     }
 
@@ -223,7 +287,7 @@ impl EditClient {
     }
 
     pub fn read_selected_board(&self, board: Uuid) -> Result<Vec<SavedItem>, EditError> {
-        let url = format!("http://127.0.0.1:{}/navigation/boards/{board}", self.port);
+        let url = format!("{}/navigation/boards/{board}", self.origin());
         decode(self.authorize(self.http.get(url)).call())
     }
 
@@ -281,6 +345,64 @@ fn request_error(error: ureq::Error) -> EditError {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_address_requires_nonzero_port_and_unicast_ipv4() {
+        for (host, port) in [
+            (Ipv4Addr::LOCALHOST, 0),
+            (Ipv4Addr::UNSPECIFIED, 3000),
+            (Ipv4Addr::BROADCAST, 3000),
+            (Ipv4Addr::new(224, 0, 0, 1), 3000),
+        ] {
+            assert_eq!(ServerAddress::new(host, port), Err(EditError::InvalidDraft));
+        }
+    }
+
+    #[test]
+    fn server_address_formats_canonical_numeric_origin() {
+        let host = Ipv4Addr::new(100, 101, 102, 103);
+        let address = ServerAddress::new(host, 3000).unwrap();
+        assert_eq!(address.host(), host);
+        assert_eq!(address.port(), 3000);
+        assert_eq!(address.origin(), "http://100.101.102.103:3000");
+    }
+
+    #[test]
+    fn native_clients_keep_configured_origin() {
+        let address = ServerAddress::new(Ipv4Addr::new(100, 101, 102, 103), 3000).unwrap();
+        let bearer = URL_SAFE_NO_PAD.encode([7; 32]);
+        let board = Uuid::from_u128(1);
+        for client in [
+            EditClient::at(address),
+            EditClient::at(address).clone(),
+            EditClient::with_bearer_at(address, &bearer).unwrap(),
+        ] {
+            assert_eq!(client.address(), address);
+            assert_eq!(client.port(), 3000);
+            assert_eq!(client.origin(), "http://100.101.102.103:3000");
+            assert_eq!(
+                client.board_url(board),
+                format!("http://100.101.102.103:3000/boards/{board}")
+            );
+        }
+    }
+
+    #[test]
+    fn loopback_constructors_preserve_ports_and_offline_sentinel() {
+        let bearer = URL_SAFE_NO_PAD.encode([7; 32]);
+        for port in [0, 3000, u16::MAX] {
+            let address = ServerAddress::loopback(port);
+            assert_eq!(address.host(), Ipv4Addr::LOCALHOST);
+            assert_eq!(address.port(), port);
+            for client in [
+                EditClient::new(port),
+                EditClient::with_bearer(port, &bearer).unwrap(),
+            ] {
+                assert_eq!(client.address(), address);
+                assert_eq!(client.origin(), format!("http://127.0.0.1:{port}"));
+            }
+        }
+    }
 
     #[test]
     fn editing_requires_one_recognized_hint() {

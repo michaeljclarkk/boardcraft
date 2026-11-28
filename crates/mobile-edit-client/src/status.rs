@@ -66,8 +66,8 @@ pub struct StatusEdit {
 impl EditClient {
     pub fn read_status_labels(&self, board: Uuid, column: Uuid) -> Result<StatusLabels, EditError> {
         let url = format!(
-            "http://127.0.0.1:{}/navigation/status/{board}/{column}/labels",
-            self.port
+            "{}/navigation/status/{board}/{column}/labels",
+            self.origin()
         );
         let labels: StatusLabels = decode(self.authorize(self.http.get(url)).call())?;
         if labels.column_id != column {
@@ -89,8 +89,8 @@ impl EditClient {
             return Err(EditError::InvalidDraft);
         }
         let url = format!(
-            "http://127.0.0.1:{}/navigation/status/{board}/{column}/labels/{key}",
-            self.port
+            "{}/navigation/status/{board}/{column}/labels/{key}",
+            self.origin()
         );
         let saved: StatusChoice = decode(self.authorize(self.http.put(url)).send_json(edit))?;
         if saved.key != key
@@ -103,7 +103,7 @@ impl EditClient {
     }
 
     pub fn read_status(&self, board: Uuid) -> Result<StatusTable, EditError> {
-        let url = format!("http://127.0.0.1:{}/navigation/status/{board}", self.port);
+        let url = format!("{}/navigation/status/{board}", self.origin());
         decode(self.authorize(self.http.get(url)).call())
     }
 
@@ -117,8 +117,8 @@ impl EditClient {
         value: Option<String>,
     ) -> Result<StatusCell, EditError> {
         let url = format!(
-            "http://127.0.0.1:{}/navigation/status/{board}/{column}/{item}",
-            self.port
+            "{}/navigation/status/{board}/{column}/{item}",
+            self.origin()
         );
         let edit = StatusEdit { revision, value };
         let saved: StatusCell = decode(self.authorize(self.http.put(url)).send_json(&edit))?;

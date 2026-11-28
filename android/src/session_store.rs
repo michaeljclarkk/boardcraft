@@ -54,7 +54,7 @@ impl std::error::Error for StorageError {
     }
 }
 
-fn record(env: &mut Env<'_>, context: &JObject<'_>, port: u16) -> Result<PathBuf, StorageError> {
+fn record(env: &mut Env<'_>, context: &JObject<'_>, origin: &str) -> Result<PathBuf, StorageError> {
     let directory = env
         .call_method(
             context,
@@ -72,7 +72,7 @@ fn record(env: &mut Env<'_>, context: &JObject<'_>, port: u16) -> Result<PathBuf
         )?
         .l()?;
     let name = env.cast_local::<JString>(name)?.to_string();
-    Ok(session_record::path(&PathBuf::from(name), port)?)
+    Ok(session_record::path(&PathBuf::from(name), origin)?)
 }
 
 fn key<'local>(env: &mut Env<'local>, create: bool) -> Result<JObject<'local>, StorageError> {
@@ -168,7 +168,7 @@ fn key<'local>(env: &mut Env<'local>, create: bool) -> Result<JObject<'local>, S
 
 fn cipher<'local>(
     env: &mut Env<'local>,
-    port: u16,
+    origin: &str,
     iv: Option<&[u8]>,
 ) -> Result<JObject<'local>, StorageError> {
     let transformation = env.new_string("AES/GCM/NoPadding")?;
@@ -206,7 +206,7 @@ fn cipher<'local>(
             &[JValue::Int(1), JValue::Object(&key)],
         )?;
     }
-    let aad = env.byte_array_from_slice(&session_record::aad(port)?)?;
+    let aad = env.byte_array_from_slice(&session_record::aad(origin)?)?;
     env.call_method(
         &cipher,
         jni_str!("updateAAD"),
@@ -242,13 +242,13 @@ fn crypt(env: &mut Env<'_>, cipher: &JObject<'_>, input: &[u8]) -> Result<Vec<u8
 pub(crate) fn load(
     env: &mut Env<'_>,
     context: &JObject<'_>,
-    port: u16,
+    origin: &str,
 ) -> Result<Option<String>, StorageError> {
     let _guard = ACCESS.lock().map_err(|_| StorageError::Lock)?;
-    let Some((iv, sealed)) = session_record::load(&record(env, context, port)?)? else {
+    let Some((iv, sealed)) = session_record::load(&record(env, context, origin)?)? else {
         return Ok(None);
     };
-    let cipher = cipher(env, port, Some(&iv))?;
+    let cipher = cipher(env, origin, Some(&iv))?;
     let mut plain = crypt(env, &cipher, &sealed)?;
     let token = if session_record::valid_token(&plain) {
         String::from_utf8(plain.clone())
@@ -265,15 +265,15 @@ pub(crate) fn load(
 pub(crate) fn save(
     env: &mut Env<'_>,
     context: &JObject<'_>,
-    port: u16,
+    origin: &str,
     token: &str,
 ) -> Result<(), StorageError> {
     let _guard = ACCESS.lock().map_err(|_| StorageError::Lock)?;
     if !session_record::valid_token(token.as_bytes()) {
         return Err(StorageError::Invalid);
     }
-    let file = record(env, context, port)?;
-    let cipher = cipher(env, port, None)?;
+    let file = record(env, context, origin)?;
+    let cipher = cipher(env, origin, None)?;
     let iv_object = env
         .call_method(&cipher, jni_str!("getIV"), jni_sig!("()[B"), &[])?
         .l()?;
@@ -287,9 +287,9 @@ pub(crate) fn save(
 pub(crate) fn forget(
     env: &mut Env<'_>,
     context: &JObject<'_>,
-    port: u16,
+    origin: &str,
 ) -> Result<(), StorageError> {
     let _guard = ACCESS.lock().map_err(|_| StorageError::Lock)?;
-    session_record::forget(&record(env, context, port)?)?;
+    session_record::forget(&record(env, context, origin)?)?;
     Ok(())
 }

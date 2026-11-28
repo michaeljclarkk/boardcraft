@@ -1,6 +1,24 @@
 use super::*;
+use boardcraft_mobile_edit_client::Credentials;
 use boardcraft_ui::{SignIn, SignInFailure, SignInSubmitted};
 use session::{Open, SessionError};
+
+fn development_password() -> Option<&'static str> {
+    #[cfg(debug_assertions)]
+    {
+        option_env!("BOARDCRAFT_ANDROID_DEVELOPMENT_PASSWORD")
+            .filter(|password| !password.is_empty())
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
+}
+
+/// Opt-in debug APKs keep the demo session in memory, never Android storage.
+pub(super) fn development_identity_enabled() -> bool {
+    development_password().is_some()
+}
 
 /// Android-only storage and restore states; credential phases belong to SignIn.
 pub(super) enum Login {
@@ -77,8 +95,8 @@ impl BoardView {
         };
         self.message = "";
         let work = cx.background_executor().spawn(async move {
-            EditClient::sign_in_with_storage(connection.port, credentials, |token| {
-                session::save(connection.port, token)
+            EditClient::sign_in_at_with_storage(connection.address, credentials, |token| {
+                session::save(connection.address, token)
             })
         });
         cx.spawn_in(window, async move |view, cx| {
@@ -119,7 +137,10 @@ impl BoardView {
         };
         self.message = "";
         match &self.login {
-            Some(Login::RetryLoad | Login::RetryStorage) => self.restore(connection, window, cx),
+            Some(Login::RetryLoad | Login::RetryStorage) => {
+                self.development_reconnect_available = true;
+                self.restore(connection, window, cx);
+            }
             Some(Login::RetryForget) => {
                 let sign_in = Login::sign_in(window, cx);
                 self.forget_session(connection, sign_in, cx);
@@ -136,8 +157,97 @@ impl BoardView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(password) = development_password() {
+            self.connect_development(conn, password, window, cx);
+            return;
+        }
         let identifier = Login::sign_in(window, cx);
         self.load_board(conn, None, identifier, window, cx);
+    }
+
+    fn connect_development(
+        &mut self,
+        conn: Connection,
+        password: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_workspace();
+        self.login = Some(Login::Loading);
+        self.message = "";
+        let work = cx.background_executor().spawn(async move {
+            let client = EditClient::sign_in_at_with_storage(
+                conn.address,
+                Credentials {
+                    identifier: "Review".to_owned(),
+                    password: password.to_owned(),
+                },
+                |_| Ok::<_, EditError>(()),
+            )?;
+            // This development-only bearer is deliberately not saved through JNI.
+            let destination = (|| {
+                client.resolve()?;
+                if let Some(board) = conn.board {
+                    return Ok(board);
+                }
+                client
+                    .list_boards()?
+                    .into_iter()
+                    .find(|board| board.name == "Review")
+                    .map(|board| board.id)
+                    .ok_or(EditError::Missing)
+            })();
+            match destination {
+                Ok(board) => Ok((client, board)),
+                Err(error) => {
+                    let _ = client.logout();
+                    Err(error)
+                }
+            }
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = work.await;
+            _ = view.update_in(cx, |view, window, cx| {
+                match result {
+                    Ok((client, board)) => {
+                        view.install_workspace(client, Some(board), window, cx);
+                    }
+                    Err(error) => {
+                        view.login = Some(Login::RetryLoad);
+                        view.message = match error {
+                            EditError::SessionRejected => "Development sign-in was rejected.",
+                            EditError::Missing => "The Review board is unavailable.",
+                            _ => "Could not connect to the development server.",
+                        };
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn reject_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection else {
+            return;
+        };
+        if development_identity_enabled() {
+            if self.development_reconnect_available {
+                // A freshly issued session can also be rejected. Reconnect once,
+                // then leave recovery to the explicit retry action, not a loop.
+                self.development_reconnect_available = false;
+                self.restore(connection, window, cx);
+            } else {
+                self.clear_workspace();
+                self.login = Some(Login::RetryLoad);
+                self.message = "Development session was rejected. Retry connection.";
+                cx.notify();
+            }
+        } else {
+            let identifier = Login::sign_in(window, cx);
+            self.forget_session(connection, identifier, cx);
+        }
     }
 
     fn load_board(
@@ -167,7 +277,7 @@ impl BoardView {
                         view.message = "Could not read stored session.";
                     }
                     Open::Ready(client) => {
-                        view.install_workspace(client, window, cx);
+                        view.install_workspace(client, conn.board, window, cx);
                     }
                     Open::Rejected => {
                         view.forget_session(conn, identifier, cx);
@@ -189,15 +299,12 @@ impl BoardView {
         identifier: Login,
         cx: &mut Context<Self>,
     ) {
-        self.client = None;
-        self.workspace = None;
-        self.workspace_events = None;
-        self.changes = None;
+        self.clear_workspace();
         self.message = "";
         self.login = Some(Login::Loading);
         let work = cx
             .background_executor()
-            .spawn(async move { session::forget(conn.port) });
+            .spawn(async move { session::forget(conn.address) });
         cx.spawn(async move |view, cx| {
             let result = work.await;
             _ = view.update(cx, |view, cx| {

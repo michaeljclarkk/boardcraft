@@ -74,10 +74,7 @@ struct NewView<'a> {
 #[cfg(not(target_family = "wasm"))]
 impl super::EditClient {
     pub fn list_views(&self, board: Uuid) -> Result<Vec<SavedView>, super::EditError> {
-        let url = format!(
-            "http://127.0.0.1:{}/navigation/boards/{board}/views",
-            self.port
-        );
+        let url = format!("{}/navigation/boards/{board}/views", self.origin());
         super::decode(self.authorize(self.http.get(url)).call())
     }
 
@@ -100,10 +97,7 @@ impl super::EditClient {
         filter: &str,
         filters: &ViewFilters,
     ) -> Result<SavedView, super::EditError> {
-        let url = format!(
-            "http://127.0.0.1:{}/navigation/boards/{board}/views",
-            self.port
-        );
+        let url = format!("{}/navigation/boards/{board}/views", self.origin());
         super::decode(self.authorize(self.http.post(url)).send_json(NewView {
             id,
             name,
