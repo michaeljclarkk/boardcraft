@@ -256,18 +256,21 @@ impl Picker {
                         };
                     handles.push(focus.clone());
                     grid_row = grid_row.child(
-                        button(id, marked, value)
-                            .track_focus(&focus)
-                            .flex_1()
-                            .min_w_0()
-                            .custom(tile_style(color, cx))
-                            .bg(color)
-                            .text_color(gpui_kit::white())
-                            .toggled(checked),
+                        div().flex_1().min_w_0().flex_basis(rems(0.)).child(
+                            button(id, marked, value)
+                                .track_focus(&focus)
+                                .w_full()
+                                .min_w_0()
+                                .custom(tile_style(color, cx))
+                                .bg(color)
+                                .text_color(gpui_kit::white())
+                                .toggled(checked),
+                        ),
                     );
                     if ix % 2 == 1 || ix + 1 == choices.len() {
                         if ix % 2 == 0 {
-                            grid_row = grid_row.child(div().flex_1());
+                            grid_row =
+                                grid_row.child(div().flex_1().flex_basis(rems(0.)).min_w_0());
                         }
                         panel = panel.child(grid_row);
                         grid_row = div().flex().gap_2();

@@ -12,6 +12,7 @@ pub(super) struct LabelManagement {
     saving: bool,
     can_edit: bool,
     blocked_save: bool,
+    retry_requested: bool,
     error: Option<String>,
     editor: Option<Entity<StatusLabelEditor>>,
     queued: Vec<(String, StatusLabelEdit)>,
@@ -42,6 +43,7 @@ impl LabelManagement {
             saving: false,
             can_edit: false,
             blocked_save: false,
+            retry_requested: false,
             error: None,
             editor: None,
             queued: Vec::new(),
@@ -168,17 +170,37 @@ impl Table {
             content=content.child(if self.status.labels.unreadable {
                 "The saved label draft could not be read. Its original bytes are kept; no labels were sent."
             } else { "Could not read saved labels. No changes were sent. Retry label recovery." })
-            .child(Button::new("status-label-recovery").label("Retry label recovery").on_click(cx.listener(|table,_,w,cx|table.read_status_labels(w,cx))))
+            .child(Button::new("status-label-recovery").label("Retry label recovery").on_click(cx.listener(|table,_,w,cx|table.read_status_labels(false,w,cx))))
             .children(self.status.labels.unreadable.then(||Button::new("status-label-discard-draft").label("Discard saved label draft").on_click(cx.listener(|table,_,w,cx|table.discard_status_label_draft(w,cx)))))
             .children(self.status.labels.error.clone());
         } else if let Some(editor) = &self.status.labels.editor {
             content = content.child(editor.clone());
+            if let Some(error) = &self.status.labels.error {
+                content = content.child(
+                    div()
+                        .id("status-label-review")
+                        .role(Role::Alert)
+                        .test_support()
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .child(error.clone())
+                        .child(
+                            Button::new("status-label-retry")
+                                .small()
+                                .label("Retry")
+                                .disabled(self.status.labels.saving)
+                                .on_click(cx.listener(|table, _, w, cx| {
+                                    table.read_status_labels(true, w, cx)
+                                })),
+                        ),
+                );
+            }
         } else if let Some(error) = &self.status.labels.error {
             content = content.child(error.clone()).child(
                 Button::new("status-label-read-retry")
                     .label("Retry")
                     .on_click(cx.listener(|table, _, w, cx| {
-                        table.read_status_labels(w, cx);
+                        table.read_status_labels(false, w, cx);
                     })),
             );
         }
@@ -232,7 +254,7 @@ impl Table {
         self.status.labels.item = Some(item);
         self.status.labels.column = column;
         self.status.labels.close_requested = false;
-        self.read_status_labels(w, cx);
+        self.read_status_labels(false, w, cx);
     }
 
     fn leave_status_labels(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -262,11 +284,12 @@ impl Table {
         cx.notify();
     }
 
-    fn read_status_labels(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn read_status_labels(&mut self, retry: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.status.labels.opening || self.status.labels.saving {
             return;
         }
         self.status.labels.opening = true;
+        self.status.labels.retry_requested = retry;
         self.status.labels.error = None;
         let generation = self.status.generation;
         let column = self.status.labels.column;
@@ -326,6 +349,7 @@ impl Table {
             return;
         }
         self.status.labels.opening = false;
+        let retry = std::mem::take(&mut self.status.labels.retry_requested);
         match result {
             Ok(read) if read.column_id == self.status.labels.column => {
                 self.status.labels.can_edit = read.can_edit;
@@ -358,18 +382,23 @@ impl Table {
                     }
                     editor.update(cx, |editor, cx| editor.focus_first(w, cx));
                     self.status.labels.editor = Some(editor.clone());
-                    if editor.read(cx).has_drafts() {
-                        cx.defer_in(w, move |_, _, cx| {
-                            editor.update(cx, |editor, cx| editor.retry_drafts(cx))
-                        });
-                    }
                 } else {
-                    self.status.labels.blocked_save = false;
+                    self.status.labels.recovered.clear();
+                }
+                if read.can_edit
+                    && let Some(editor) = &self.status.labels.editor
+                {
                     self.status.labels.queued.clear();
-                    if let Some(editor) = &self.status.labels.editor {
-                        for choice in &read.choices {
-                            editor.update(cx, |editor, cx| editor.accept_in(entry(choice), w, cx));
-                        }
+                    // A recovered patch may already have committed before its reply
+                    // was lost. Reconcile those fields without resubmitting them.
+                    for choice in &read.choices {
+                        editor.update(cx, |editor, cx| editor.accept_in(entry(choice), w, cx));
+                    }
+                    let dirty = editor.read(cx).has_drafts();
+                    self.status.labels.blocked_save = dirty && !retry;
+                    self.status.labels.error = self.status.labels.blocked_save.then(||
+                        "Retained label changes need review. Review your draft, then Retry to save.".into());
+                    if retry && dirty {
                         let editor = editor.clone();
                         cx.defer_in(w, move |_, _, cx| {
                             editor.update(cx, |editor, cx| editor.retry_drafts(cx));
@@ -383,8 +412,7 @@ impl Table {
             }
         }
         if let Some(editor) = &self.status.labels.editor {
-            let error = self.status.labels.error.clone();
-            editor.update(cx, |editor, cx| editor.set_error(error, cx));
+            editor.update(cx, |editor, cx| editor.set_error(None, cx));
         }
         self.close_status_labels_when_saved(w, cx);
         cx.notify();
@@ -420,7 +448,8 @@ impl Table {
                     self.save_next_status_label(w, cx);
                 }
             }
-            StatusLabelEvent::Retry | StatusLabelEvent::Recover => self.read_status_labels(w, cx),
+            StatusLabelEvent::Retry => self.read_status_labels(true, w, cx),
+            StatusLabelEvent::Recover => self.read_status_labels(false, w, cx),
             StatusLabelEvent::Discard => self.discard_status_label_draft(w, cx),
             StatusLabelEvent::New => {
                 if !self.status.labels.can_edit || self.status.labels.blocked_save {
@@ -544,10 +573,9 @@ impl Table {
         }
         if let Some(editor) = &self.status.labels.editor {
             let pending = self.status.labels.saving;
-            let error = self.status.labels.error.clone();
             editor.update(cx, |editor, cx| {
                 editor.set_pending(pending, cx);
-                editor.set_error(error, cx);
+                editor.set_error(None, cx);
             });
         }
         self.close_status_labels_when_saved(w, cx);
@@ -639,7 +667,7 @@ impl Table {
                     if result==Ok(true) {
                         table.status.labels.retained=None;
                         table.status.labels.unreadable=false;
-                        table.read_status_labels(w,cx);
+                        table.read_status_labels(false,w,cx);
                     } else {
                         table.status.labels.error=Some("The saved label draft changed or could not be discarded. Retry label recovery.".into());
                     }
@@ -760,6 +788,119 @@ mod tests {
             );
         });
         w.render_frame(cx);
+    }
+
+    #[gpui_kit::test]
+    fn recovered_label_journal_waits_for_retry_after_correction(cx: &mut TestAppContext) {
+        let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(handle, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.status.accept(palette(), cx);
+                table.status.labels.recovered = vec![
+                    (
+                        "working".into(),
+                        StatusLabelEdit {
+                            label: Some("Recovered review".into()),
+                            color: None,
+                        },
+                    ),
+                    (
+                        "done".into(),
+                        StatusLabelEdit {
+                            label: Some("Recovered done".into()),
+                            color: None,
+                        },
+                    ),
+                ];
+            });
+            w.render_frame(cx);
+            w.click(format!("status-{}", Uuid::from_u128(59)), cx);
+            w.click("status-edit-labels", cx);
+            finish_open(&table, w, cx);
+            assert_eq!(
+                w.find("label-name-working").value(),
+                Some("Recovered review")
+            );
+            assert_eq!(w.find("label-name-done").value(), Some("Recovered done"));
+            assert!(w.find("status-label-review").visible());
+            assert!(w.find("status-label-retry").visible());
+            assert!(table.read(cx).status.labels.blocked_save);
+            assert!(!table.read(cx).status.labels.saving);
+            assert!(table.read(cx).status.labels.request.is_none());
+            w.click("label-name-working", cx);
+            w.press("ctrl-a", cx);
+            w.input("Corrected review", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.update_window(handle, |_, w, cx| {
+            assert!(table.read(cx).status.labels.blocked_save);
+            assert!(!table.read(cx).status.labels.saving);
+            assert!(
+                table.read(cx).status.labels.request.is_none(),
+                "correcting a field must not drain recovered changes"
+            );
+            assert!(w.find("status-label-review").visible());
+            assert_eq!(w.find("label-name-done").value(), Some("Recovered done"));
+            w.click("status-label-retry", cx);
+            assert!(table.read(cx).status.labels.opening);
+            assert!(table.read(cx).status.labels.retry_requested);
+            finish_open(&table, w, cx);
+        })
+        .unwrap();
+        cx.update_window(handle, |_, w, cx| {
+            assert!(
+                table.read(cx).status.labels.saving,
+                "only the explicit Retry may submit the reviewed journal"
+            );
+            assert!(!table.read(cx).status.labels.blocked_save);
+            assert_eq!(
+                w.find("label-name-working").value(),
+                Some("Corrected review")
+            );
+            assert_eq!(w.find("label-name-done").value(), Some("Recovered done"));
+            table.update(cx, |table, _| table.status.labels.request = None);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn confirmed_recovered_label_journal_clears_without_retry_or_write(cx: &mut TestAppContext) {
+        let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.update_window(handle, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.status.accept(palette(), cx);
+                table.status.labels.recovered = vec![(
+                    "working".into(),
+                    StatusLabelEdit {
+                        label: Some("Working on it".into()),
+                        color: Some("#579bfc".into()),
+                    },
+                )];
+            });
+            w.render_frame(cx);
+            w.click(format!("status-{}", Uuid::from_u128(59)), cx);
+            w.click("status-edit-labels", cx);
+            finish_open(&table, w, cx);
+            assert!(!table.read(cx).status.labels.blocked_save);
+            assert!(!table.read(cx).status.labels.saving);
+            assert!(table.read(cx).status.labels.request.is_none());
+            assert!(
+                !table
+                    .read(cx)
+                    .status
+                    .labels
+                    .editor
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .has_drafts()
+            );
+            assert!(w.try_find("status-label-retry").is_none());
+            assert_ne!(w.find("status-back-to-labels").disabled(), Some(true));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
