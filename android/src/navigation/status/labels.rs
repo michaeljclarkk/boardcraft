@@ -202,17 +202,6 @@ impl BoardView {
         for choice in choices.iter() {
             remove_confirmed(&mut recovered_queue, choice);
         }
-        let recovered_dirty = editor.read(cx).has_drafts();
-        if recovered_dirty {
-            editor.update(cx, |editor, cx| {
-                editor.set_error(
-                    Some(
-                        "Saved label draft restored. Review your changes and choose Retry.".into(),
-                    ),
-                    cx,
-                );
-            });
-        }
         if !journal.unreadable {
             journal.retain(
                 editor
@@ -241,17 +230,16 @@ impl BoardView {
                         },
                     );
                     draft.dirty = true;
-                    if draft.blocked && !draft.review_required && status.label_controls.can_manage_labels {
+                    if draft.blocked && status.label_controls.can_manage_labels {
                         // A corrected field is a new deliberate edit, as in the source.
                         draft.blocked = false;
                     }
-                    if draft.review_required {
+                    if !status.label_controls.can_manage_labels {
                         editor.update(cx, |editor, cx| {
-                            editor.set_error(Some("Could not confirm the label change. Retry checks current labels before another save.".into()), cx);
-                        });
-                    } else if !status.label_controls.can_manage_labels {
-                        editor.update(cx, |editor, cx| {
-                            editor.set_error(Some("Only an Owner can edit labels. Your draft is kept.".into()), cx);
+                            editor.set_error(
+                                Some("Only an Owner can edit labels. Your draft is kept.".into()),
+                                cx,
+                            );
                         });
                     }
                     if !draft.blocked {
@@ -287,8 +275,12 @@ impl BoardView {
                     if draft.pending {
                         return;
                     }
-                    draft.queue = editor.read(cx).drafts().into_iter()
-                        .map(|(key,label,color)| (key,StatusLabelEdit{label,color})).collect();
+                    draft.queue = editor
+                        .read(cx)
+                        .drafts()
+                        .into_iter()
+                        .map(|(key, label, color)| (key, StatusLabelEdit { label, color }))
+                        .collect();
                     draft.blocked = false;
                     draft.review_required = true;
                     view.flush_status_labels(target, window, cx);
@@ -321,8 +313,8 @@ impl BoardView {
             queue: recovered_queue,
             pending: false,
             dirty: journal.unreadable || editor.read(cx).has_drafts(),
-            blocked: journal.unreadable || recovered_dirty,
-            review_required: recovered_dirty,
+            blocked: journal.unreadable,
+            review_required: false,
             close_requested: false,
             journal,
             recovery_message: None,
@@ -342,7 +334,6 @@ impl BoardView {
         let status = self.status_for_labels(target)?;
         let draft = status.label_controls.labels.as_ref()?;
         let editor = draft.editor.clone();
-        let blocked = draft.pending || draft.dirty;
         let width = (window.viewport_size().width / window.rem_size() - 3.).clamp(16., 21.);
         if draft.journal.unreadable {
             return Some(div().flex().flex_col().gap_2().w(rems(width))
@@ -368,7 +359,6 @@ impl BoardView {
                         .ghost()
                         .w_full()
                         .label("Back to labels")
-                        .disabled(blocked)
                         .on_click(cx.listener(move |view, _, window, cx| {
                             if let Some(status) = view.status_for_labels(target)
                                 && status
@@ -496,8 +486,8 @@ impl BoardView {
                                 status.choices.iter().find(|choice| choice.key == *key && matches(choice, patch)).cloned()
                             });
                             if error.is_none() && loaded.can_edit {
-                                // This read belongs to a deliberate Retry. Continue that
-                                // same action with only fields that still differ.
+                                // An authorized review succeeded; continue with only fields
+                                // that still differ.
                                 draft.blocked = false;
                                 keep_going = true;
                             } else if error.is_some() && known.is_some() {
@@ -598,19 +588,8 @@ impl BoardView {
                 remove_confirmed(&mut draft.queue, choice);
             }
             draft.dirty = draft.editor.read(cx).has_drafts();
-            draft.blocked = draft.dirty;
-            draft.review_required = draft.dirty;
-            if draft.dirty {
-                draft.editor.update(cx, |editor, cx| {
-                    editor.set_error(
-                        Some(
-                            "Saved label draft restored. Review your changes and choose Retry."
-                                .into(),
-                        ),
-                        cx,
-                    );
-                });
-            }
+            draft.blocked = false;
+            draft.review_required = false;
         } else {
             draft.recovery_message = Some("The saved label draft is still unreadable.".into());
         }
