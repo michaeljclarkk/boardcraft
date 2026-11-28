@@ -68,6 +68,9 @@ impl NativeSessionTransport {
     }
 
     fn legacy_draft_file(&self, key: &str) -> Option<PathBuf> {
+        if self.client.address().host() != std::net::Ipv4Addr::LOCALHOST {
+            return None;
+        }
         let suffix = key.strip_prefix("status-labels:")?.replace(':', "-");
         #[cfg(target_os = "android")]
         {
@@ -293,7 +296,7 @@ impl WorkspaceTransport for NativeSessionTransport {
         self.request(move |client| client.list_users(&query))
     }
     fn board_link(&self, board: Uuid) -> String {
-        format!("http://127.0.0.1:{}/boards/{board}", self.client.port())
+        format!("{}/boards/{board}", self.client.origin())
     }
     fn parse_board_link(&self, text: &str) -> Option<Uuid> {
         let id = Uuid::parse_str(text.rsplit_once('/')?.1).ok()?;

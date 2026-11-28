@@ -1,16 +1,18 @@
+use boardcraft_mobile_edit_client::ServerAddress;
 use gpui_mobile::android::jni::{activity, get_string, with_env};
 use jni::{jni_sig, jni_str, objects::JValue};
+use std::net::SocketAddrV4;
 use uuid::Uuid;
 
 #[derive(Clone, Copy)]
 pub struct Connection {
     /// None is the explicit browse action, never an inferred missing UUID.
     pub board: Option<Uuid>,
-    pub port: u16,
+    pub address: ServerAddress,
 }
 
-/// No arguments opens the offline fixture. Partial or malformed arguments
-/// must not masquerade as a successful offline load.
+/// No arguments browses the build-configured server, or opens the offline fixture
+/// when no server is configured. Malformed configuration or arguments fail closed.
 pub fn launch_connection() -> Result<Option<Connection>, String> {
     with_env(|env| {
         let activity = activity(env)?;
@@ -75,22 +77,37 @@ pub fn launch_connection() -> Result<Option<Connection>, String> {
             env.exception_clear();
             err.to_string()
         })?;
-        args.map(|(browse, has_board, id, number)| {
-            let board = match (browse, has_board) {
-                (true, false) => None,
-                (false, true) => Some(
-                    id.and_then(|s| Uuid::parse_str(&s).ok())
-                        .filter(|id| !id.is_nil())
-                        .ok_or("Invalid board")?,
-                ),
-                _ => return Err("Invalid destination".into()),
-            };
-            let port = u16::try_from(number)
-                .ok()
-                .filter(|n| *n != 0)
-                .ok_or("Invalid port")?;
-            Ok(Connection { board, port })
-        })
-        .transpose()
+        let Some((browse, has_board, id, number)) = args else {
+            return option_env!("BOARDCRAFT_ANDROID_SERVER")
+                .map(|configured| {
+                    let address = configured
+                        .parse::<SocketAddrV4>()
+                        .map_err(|_| "Invalid configured server".to_owned())?;
+                    let address = ServerAddress::new(*address.ip(), address.port())
+                        .map_err(|_| "Invalid configured server".to_owned())?;
+                    Ok(Connection {
+                        board: None,
+                        address,
+                    })
+                })
+                .transpose();
+        };
+        let board = match (browse, has_board) {
+            (true, false) => None,
+            (false, true) => Some(
+                id.and_then(|s| Uuid::parse_str(&s).ok())
+                    .filter(|id| !id.is_nil())
+                    .ok_or("Invalid board")?,
+            ),
+            _ => return Err("Invalid destination".into()),
+        };
+        let port = u16::try_from(number)
+            .ok()
+            .filter(|n| *n != 0)
+            .ok_or("Invalid port")?;
+        Ok(Some(Connection {
+            board,
+            address: ServerAddress::loopback(port),
+        }))
     })
 }

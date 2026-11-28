@@ -24,10 +24,7 @@ impl super::EditClient {
         board: Uuid,
         item: Uuid,
     ) -> Result<Vec<ActivityEntry>, super::EditError> {
-        let url = format!(
-            "http://127.0.0.1:{}/navigation/activity/{board}/{item}",
-            self.port
-        );
+        let url = format!("{}/navigation/activity/{board}/{item}", self.origin());
         let entries: Vec<ActivityEntry> = super::decode(self.authorize(self.http.get(url)).call())?;
         if entries
             .iter()

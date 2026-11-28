@@ -181,8 +181,8 @@ impl EditClient {
     ) -> Result<ArchiveRead, EditError> {
         let kind = if trash { "trash" } else { "archive" };
         let mut url = format!(
-            "http://127.0.0.1:{}/navigation/boards/{board}/main-table/{kind}",
-            self.port
+            "{}/navigation/boards/{board}/main-table/{kind}",
+            self.origin()
         );
         if let Some((revision, offset)) = cursor {
             url += &format!("/groups/{revision}/{offset}");

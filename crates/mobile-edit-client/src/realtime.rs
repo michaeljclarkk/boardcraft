@@ -80,7 +80,7 @@ mod feed {
                 .timeout_recv_response(Some(Duration::from_secs(10)))
                 .build();
             let http: ureq::Agent = config.into();
-            let url = format!("http://127.0.0.1:{}/navigation/events", self.port);
+            let url = format!("{}/navigation/events", self.origin());
             let response = self
                 .authorize(http.get(url))
                 .call()

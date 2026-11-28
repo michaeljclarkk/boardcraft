@@ -49,8 +49,8 @@ impl super::EditClient {
         unread_only: bool,
     ) -> Result<NotificationInbox, super::EditError> {
         let url = format!(
-            "http://127.0.0.1:{}/navigation/notifications{}",
-            self.port,
+            "{}/navigation/notifications{}",
+            self.origin(),
             if unread_only { "?unread=1" } else { "" }
         );
         super::decode(self.authorize(self.http.get(url)).call())
@@ -61,10 +61,7 @@ impl super::EditClient {
         id: Uuid,
         read: bool,
     ) -> Result<InboxNotification, super::EditError> {
-        let url = format!(
-            "http://127.0.0.1:{}/navigation/notifications/{id}/read",
-            self.port
-        );
+        let url = format!("{}/navigation/notifications/{id}/read", self.origin());
         super::decode(
             self.authorize(self.http.post(url))
                 .send_json(ReadDraft { read }),
@@ -72,10 +69,7 @@ impl super::EditClient {
     }
 
     pub fn mark_notifications_seen(&self, ids: &[Uuid]) -> Result<bool, super::EditError> {
-        let url = format!(
-            "http://127.0.0.1:{}/navigation/notifications/seen",
-            self.port
-        );
+        let url = format!("{}/navigation/notifications/seen", self.origin());
         super::decode(
             self.authorize(self.http.post(url))
                 .send_json(SeenDraft { ids }),
@@ -83,18 +77,12 @@ impl super::EditClient {
     }
 
     pub fn mark_all_notifications_read(&self) -> Result<bool, super::EditError> {
-        let url = format!(
-            "http://127.0.0.1:{}/navigation/notifications/read-all",
-            self.port
-        );
+        let url = format!("{}/navigation/notifications/read-all", self.origin());
         super::decode(self.authorize(self.http.post(url)).send_json(&()))
     }
 
     pub fn delete_notification(&self, id: Uuid) -> Result<bool, super::EditError> {
-        let url = format!(
-            "http://127.0.0.1:{}/navigation/notifications/{id}",
-            self.port
-        );
+        let url = format!("{}/navigation/notifications/{id}", self.origin());
         super::decode(self.authorize(self.http.delete(url)).call())
     }
 }

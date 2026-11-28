@@ -25,50 +25,90 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run() -> Result<(), &'static str> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
     if args == ["--help"] {
-        println!("web_board_view [--for-seconds N]: build wasm and serve a disposable board list.");
+        println!("web_board_view [--native] [--for-seconds N]: serve a disposable board list.");
+        println!(
+            "--native: authenticated native API; set BOARDCRAFT_DEMO_PASSWORD for the Review login."
+        );
         println!(
             "Default: open the browser and serve until Enter. Timed: print the address and serve for 1 to 900 seconds."
         );
         return Ok(());
     }
+    let native = args.first().is_some_and(|arg| arg == "--native");
+    if native {
+        args.remove(0);
+    }
+    let password = if native {
+        Some(
+            std::env::var("BOARDCRAFT_DEMO_PASSWORD")
+                .ok()
+                .filter(|password| !password.is_empty() && password.len() <= 1024)
+                .ok_or("Set BOARDCRAFT_DEMO_PASSWORD for the native Review login.")?,
+        )
+    } else {
+        None
+    };
     let duration = lifetime::duration(&args)?;
     let web = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../web");
-    println!("Building the locked wasm client…");
-    let status = Command::new("trunk")
-        .current_dir(&web)
-        .env_remove("RUSTUP_TOOLCHAIN")
-        .args(["build", "--locked"])
-        .status()
-        .map_err(|_| "Cannot start Trunk; install the pinned web toolchain first.")?;
-    if !status.success() {
-        return Err("Wasm build failed; no viewer was started.");
+    if !native {
+        println!("Building the locked wasm client…");
+        let status = Command::new("trunk")
+            .current_dir(&web)
+            .env_remove("RUSTUP_TOOLCHAIN")
+            .args(["build", "--locked"])
+            .status()
+            .map_err(|_| "Cannot start Trunk; install the pinned web toolchain first.")?;
+        if !status.success() {
+            return Err("Wasm build failed; no viewer was started.");
+        }
     }
     let schema = fixture::Schema::new();
     let board_id = BoardId::new(Uuid::new_v4()).ok_or("Cannot allocate board identity.")?;
-    let host = Host::start_disposable_viewer(&schema.config, board_id, &web.join("dist"))
-        .map_err(|_| "Cannot start the loopback viewer.")?;
+    let host = if native {
+        Host::start_with_navigation(&schema.config, board_id)
+    } else {
+        Host::start_disposable_viewer(&schema.config, board_id, &web.join("dist"))
+    }
+    .map_err(|_| "Cannot start the loopback viewer.")?;
     let mut db = schema
         .config
         .connect(NoTls)
         .map_err(|_| "Cannot seed viewer database.")?;
-    seed_review_board(&mut db, board_id, REVIEW_OWNER)?;
+    let owner = match password {
+        Some(password) => fixture::seed_account_on(
+            &mut db,
+            "Review",
+            &password,
+            boardcraft_account::Role::Owner,
+        ),
+        None => REVIEW_OWNER,
+    };
+    seed_review_board(&mut db, board_id, owner)?;
     let backlog = BoardId::new(Uuid::new_v4()).ok_or("Cannot allocate board identity.")?;
     store::create_board(&mut db, &Board::new(backlog)).map_err(|_| "Cannot seed Backlog.")?;
     let workspace = Uuid::new_v4();
     let mut tx = db.transaction().map_err(|_| "Cannot seed viewer access.")?;
     tx.execute(
         "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES ($1,$2,'Review',0,true,false)",
-        &[&workspace, &REVIEW_OWNER],
+        &[&workspace, &owner],
     ).map_err(|_| "Cannot seed viewer access.")?;
     tx.execute(
         "INSERT INTO board_policies(board_id,workspace_id,name,position,kind,creator_id,active) VALUES ($1,$2,'Review',0,'private',$3,true), ($4,$2,'Backlog',1,'private',$3,true)",
-        &[&board_id.as_uuid(), &workspace, &REVIEW_OWNER, &backlog.as_uuid()],
+        &[&board_id.as_uuid(), &workspace, &owner, &backlog.as_uuid()],
     ).map_err(|_| "Cannot seed viewer access.")?;
     tx.commit().map_err(|_| "Cannot commit viewer access.")?;
-    let url = format!("http://127.0.0.1:{}/web/", host.port);
-    println!("Open in your normal browser: {url}");
+    let url = format!(
+        "http://127.0.0.1:{}{}",
+        host.port,
+        if native { "" } else { "/web/" }
+    );
+    if native {
+        println!("Native API: {url}; sign in as Review using the configured demo password.");
+    } else {
+        println!("Open in your normal browser: {url}");
+    }
     println!("Choose Review for the rename journey, or Backlog for an empty board.");
     println!(
         "Review has two Work groups: the first has one Review, the second has Review and Sketch. Reserve starts empty."
@@ -77,7 +117,9 @@ fn run() -> Result<(), &'static str> {
         println!("Serving for {} seconds before cleanup.", duration.as_secs());
         std::thread::sleep(duration);
     } else {
-        browser::open_board_list(url);
+        if !native {
+            browser::open_board_list(url);
+        }
         println!("Press Enter here to stop this viewer and remove its synthetic data.");
         if io::stdin()
             .read_line(&mut String::new())

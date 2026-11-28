@@ -56,8 +56,8 @@ impl EditClient {
             item: SavedItem,
         }
         let url = format!(
-            "http://127.0.0.1:{}/navigation/boards/{board}/main-table/items/{item}/group",
-            self.port
+            "{}/navigation/boards/{board}/main-table/items/{item}/group",
+            self.origin()
         );
         let command = TableCommand::Move {
             id: item,

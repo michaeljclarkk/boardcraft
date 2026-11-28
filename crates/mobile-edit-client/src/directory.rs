@@ -18,13 +18,9 @@ impl super::EditClient {
     /// Blank lists the whole directory; the host applies the same substring rule.
     pub fn list_users(&self, query: &str) -> Result<Vec<DirectoryUser>, super::EditError> {
         let url = if query.is_empty() {
-            format!("http://127.0.0.1:{}/navigation/users", self.port)
+            format!("{}/navigation/users", self.origin())
         } else {
-            format!(
-                "http://127.0.0.1:{}/navigation/users?q={}",
-                self.port,
-                encode(query)
-            )
+            format!("{}/navigation/users?q={}", self.origin(), encode(query))
         };
         super::decode(self.authorize(self.http.get(url)).call())
     }
