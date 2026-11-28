@@ -157,6 +157,8 @@ fn board_request(
         crate::directory::route(db, req, path, Ok(actor)).expect("directory route")
     } else if path.starts_with("/navigation/status/") {
         crate::columns::route(db, req, path, Ok(actor))
+    } else if path.starts_with("/navigation/boards/") && path.contains("/automation/") {
+        crate::automation_routes::route(db, req, path, Ok(actor))
     } else if path.starts_with("/navigation/boards/") {
         crate::handle(
             db,

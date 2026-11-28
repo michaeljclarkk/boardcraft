@@ -41,6 +41,7 @@ pub(super) fn visit_titles(
                     Table::new(
                         "synthetic".into(),
                         Uuid::from_u128(201),
+                        "Review".into(),
                         read,
                         ScrollHandle::new(),
                         w,

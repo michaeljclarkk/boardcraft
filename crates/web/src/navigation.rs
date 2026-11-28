@@ -604,6 +604,17 @@ impl Render for Navigation {
     }
 }
 
+/// The workspace list names the opened board; fall back to its address.
+#[allow(dead_code)]
+pub(crate) fn board_name(boards: Option<&[BoardSummary]>, id: Uuid) -> SharedString {
+    boards
+        .and_then(|boards| boards.iter().find(|board| board.id == id))
+        .map_or_else(
+            || id.to_string().into(),
+            |board| board.name.clone().into(),
+        )
+}
+
 fn is_compact(w: &Window) -> bool {
     // This is the reference viewport breakpoint, independent of UI font zoom.
     w.viewport_size().width <= px(700.)

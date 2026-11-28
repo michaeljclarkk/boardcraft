@@ -5,6 +5,8 @@
 #[cfg(target_family = "wasm")]
 mod binding;
 #[cfg(any(target_family = "wasm", test))]
+mod automation;
+#[cfg(any(target_family = "wasm", test))]
 mod board_search;
 #[cfg(any(target_family = "wasm", test))]
 mod board_view;

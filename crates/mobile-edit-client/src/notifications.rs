@@ -28,12 +28,14 @@ pub struct NotificationInbox {
     pub notifications: Vec<InboxNotification>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Serialize)]
 #[serde(deny_unknown_fields)]
 struct ReadDraft {
     read: bool,
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Serialize)]
 #[serde(deny_unknown_fields)]
 struct SeenDraft<'a> {

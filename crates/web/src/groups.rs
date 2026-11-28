@@ -1,5 +1,6 @@
 //! A selected-board visit: drafts and gestures here, accepted records at the host.
 use crate::{
+    automation::{AutomationClosed, AutomationPanel},
     board_view::{NameRow, Rename},
     session,
 };
@@ -48,6 +49,9 @@ struct Entry {
 pub(super) struct Table {
     binding: String,
     board: Uuid,
+    board_name: String,
+    automation_panel: Option<Entity<AutomationPanel>>,
+    _automation_subscription: Option<Subscription>,
     read: MainTableRead,
     status: StatusColumn,
     view_filters: ViewFilters,
@@ -89,6 +93,7 @@ impl Table {
     pub(super) fn new(
         binding: String,
         board: Uuid,
+        board_name: String,
         read: MainTableRead,
         scroll: gpui_kit::ScrollHandle,
         w: &mut Window,
@@ -103,6 +108,9 @@ impl Table {
         let mut table = Self {
             binding,
             board,
+            board_name,
+            automation_panel: None,
+            _automation_subscription: None,
             read,
             status: StatusColumn::new(cx),
             view_filters: ViewFilters::default(),
@@ -259,6 +267,12 @@ impl Table {
                     .track_focus(&self.views_focus)
                     .disabled(busy)
                     .on_click(cx.listener(|table, _, w, cx| table.open_views(w, cx))),
+            )
+            .action(
+                Button::new("board-automate")
+                    .label("Automate")
+                    .disabled(busy)
+                    .on_click(cx.listener(|table, _, w, cx| table.open_automation(w, cx))),
             )
             .tools(
                 BoardToolbar::tools_trigger("board-tools-menu")
@@ -833,6 +847,30 @@ fn status(text: impl Into<SharedString>) -> impl IntoElement {
         .child(text)
 }
 
+impl Table {
+    fn open_automation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let panel = cx.new(|cx| {
+            AutomationPanel::new(
+                self.binding.clone(),
+                self.board,
+                self.board_name.clone(),
+                self.read.is_manageable(),
+                w,
+                cx,
+            )
+        });
+        let close = cx.subscribe_in(&panel, w, |table, _, _: &AutomationClosed, _, cx| {
+            table.automation_panel = None;
+            table._automation_subscription = None;
+            cx.notify();
+        });
+        self.automation_panel = Some(panel.clone());
+        self._automation_subscription = Some(close);
+        panel.update(cx, |panel, cx| panel.focus_first(w, cx));
+        cx.notify();
+    }
+}
+
 impl Render for Table {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = div()
@@ -1137,5 +1175,6 @@ impl Render for Table {
                     }
                 }),
             )
+            .children(self.automation_panel.clone())
     }
 }

@@ -16,7 +16,7 @@ use wasm_bindgen::{JsCast, closure::Closure};
 use crate::{
     binding,
     groups::{AccessLost, Table},
-    navigation::{Navigation, NavigationEvent},
+    navigation::{Navigation, NavigationEvent, board_name},
     session,
 };
 
@@ -378,8 +378,17 @@ impl Shell {
                     None if list_denied => Page::Denied,
                     None => Page::List,
                     Some((board, Ok(read))) => {
+                        let name = board_name(view.boards.as_deref(), board).to_string();
                         let table = cx.new(|cx| {
-                            Table::new(binding.clone(), board, read, view.scroll.clone(), w, cx)
+                            Table::new(
+                                binding.clone(),
+                                board,
+                                name,
+                                read,
+                                view.scroll.clone(),
+                                w,
+                                cx,
+                            )
                         });
                         view.events.push(cx.subscribe_in(
                             &table,

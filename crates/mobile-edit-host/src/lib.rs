@@ -1,7 +1,7 @@
 //! Single-board host for a disposable database. No database configuration crosses HTTP.
 mod access;
 mod activity;
-mod automation_routes;
+pub(crate) mod automation_routes;
 mod columns;
 mod directory;
 mod notifications;
