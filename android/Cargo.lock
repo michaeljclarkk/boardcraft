@@ -723,7 +723,12 @@ dependencies = [
 name = "boardcraft-ui"
 version = "0.1.0"
 dependencies = [
+ "boardcraft-mobile-edit-client",
+ "futures",
  "gpui-kit",
+ "serde",
+ "serde_json",
+ "uuid",
  "web-time",
 ]
 
@@ -2192,6 +2197,7 @@ checksum = "60c0655c4af9fe268693531ebfe6d322809e7771e8a5cd5faceca358d479dd90"
 dependencies = [
  "gpui-base",
  "gpui-component",
+ "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-macros",
  "gpui-pre-platform",

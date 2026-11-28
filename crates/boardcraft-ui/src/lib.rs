@@ -1,12 +1,34 @@
-//! Reusable native interaction behavior. No domain, storage or service dependencies.
+//! One Rust application UI for desktop, browser and mobile. Screens own their
+//! presentation state here; client shells supply transport and OS integration.
+mod activity;
+pub mod automation;
 mod board_chrome;
+mod board_search;
+mod board_view;
+mod developer_board;
+pub mod groups;
 mod heading_drag;
+mod inbox;
+mod item_name;
+mod login;
+mod navigation;
+mod presentation;
+pub mod session;
 mod status_labels;
-pub use status_labels::{LabelEntry, STATUS_LABEL_COLORS, StatusLabelEditor, StatusLabelEvent};
+mod status_palette;
+pub mod workspace;
+pub use activity::ActivityContent;
 pub use board_chrome::{
     BoardFindDock, BoardHeader, BoardRow, BoardSelectionBar, BoardTabs, BoardToolbar,
 };
+pub use developer_board::{DeveloperBoard, NameFailureNotice};
 pub use heading_drag::{HeadingDrag, SectionBounds};
+pub use inbox::{InboxContent, NotificationAction};
+pub use item_name::{ItemNameAction, ItemNameEditor};
+pub use login::{LoginForm, SignIn, SignInFailure, SignInSubmitted};
+pub use presentation::UiPresentation;
+pub use status_labels::{LabelEntry, STATUS_LABEL_COLORS, StatusLabelEditor, StatusLabelEvent};
+pub use status_palette::StatusPalette;
 
 /// The reference desktop's default Night palette (MobileTheme.Night).
 /// Clients call this once after Kit initialization; Android retains its native theme.

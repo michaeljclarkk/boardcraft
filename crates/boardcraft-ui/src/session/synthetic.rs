@@ -1,0 +1,103 @@
+//! Unavailable I/O for existing interaction tests that finish before a write.
+use super::*;
+struct Unavailable {
+    table: Option<MainTableRead>,
+}
+fn unavailable<T: 'static>() -> BoardFuture<T> {
+    Box::pin(async { Err(EditError::Transport) })
+}
+impl AutomationTransport for Unavailable {
+    fn catalog(&self, _: Uuid) -> AutomationFuture<AutomationCatalog> {
+        unavailable()
+    }
+    fn rules(&self, _: Uuid, _: bool, _: i64) -> AutomationFuture<Vec<AutomationRule>> {
+        unavailable()
+    }
+    fn history(&self, _: Uuid, _: Option<String>, _: i64) -> AutomationFuture<AutomationHistory> {
+        unavailable()
+    }
+    fn save(&self, _: Uuid, _: SaveAutomationRule) -> AutomationFuture<AutomationRule> {
+        unavailable()
+    }
+    fn set_enabled(&self, _: Uuid, _: String, _: i64, _: bool) -> AutomationFuture<AutomationRule> {
+        unavailable()
+    }
+    fn set_archived(
+        &self,
+        _: Uuid,
+        _: String,
+        _: i64,
+        _: bool,
+    ) -> AutomationFuture<AutomationRule> {
+        unavailable()
+    }
+}
+impl BoardTransport for Unavailable {
+    fn table(&self, _: Uuid) -> BoardFuture<MainTableRead> {
+        let table = self.table.clone();
+        Box::pin(async move { table.ok_or(EditError::Transport) })
+    }
+    fn command(&self, _: Uuid, _: TableCommand) -> BoardFuture<()> {
+        unavailable()
+    }
+    fn recovery(&self, _: Uuid, _: bool, _: Option<(i64, i64)>) -> BoardFuture<ArchiveRead> {
+        unavailable()
+    }
+    fn name_for_retry(&self, _: Uuid, _: Uuid) -> BoardFuture<SavedItem> {
+        unavailable()
+    }
+    fn rename(&self, _: Uuid, _: Uuid, _: NameEdit) -> BoardFuture<SavedItem> {
+        unavailable()
+    }
+    fn read_status(&self, _: Uuid) -> BoardFuture<StatusTable> {
+        unavailable()
+    }
+    fn set_status(&self, _: Uuid, _: Uuid, _: Uuid, _: StatusEdit) -> BoardFuture<StatusCell> {
+        unavailable()
+    }
+    fn read_status_labels(&self, _: Uuid, _: Uuid) -> BoardFuture<StatusLabels> {
+        unavailable()
+    }
+    fn save_status_label(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: String,
+        _: StatusLabelEdit,
+    ) -> BoardFuture<StatusChoice> {
+        unavailable()
+    }
+    fn list_views(&self, _: Uuid) -> BoardFuture<Vec<SavedView>> {
+        unavailable()
+    }
+    fn save_view(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: String,
+        _: String,
+        _: ViewFilters,
+    ) -> BoardFuture<SavedView> {
+        unavailable()
+    }
+    fn read_label_draft(&self, _: String) -> BoardFuture<Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn update_label_draft(
+        &self,
+        _: String,
+        _: Option<String>,
+        _: Option<String>,
+    ) -> BoardFuture<bool> {
+        Box::pin(async { Ok(true) })
+    }
+}
+impl Session {
+    pub(crate) fn unavailable() -> Self {
+        Self::new(Rc::new(Unavailable { table: None }))
+    }
+
+    pub(crate) fn with_snapshot_for_tests(table: MainTableRead) -> Self {
+        Self::new(Rc::new(Unavailable { table: Some(table) }))
+    }
+}

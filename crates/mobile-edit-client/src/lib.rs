@@ -40,7 +40,9 @@ pub use notifications::{InboxNotification, NotificationInbox};
 #[cfg(not(target_family = "wasm"))]
 pub use realtime::ChangeFeed;
 pub use realtime::{ChangeEvent, ChangeKind};
-pub use status::{StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable};
+pub use status::{
+    StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable,
+};
 pub use table_command::{RootAction, SelectionAction, TableCommand};
 pub use table_contract::MainTableGroup;
 pub use views::{SavedView, ViewFilters};
@@ -78,14 +80,14 @@ pub struct BoardRead {
     pub can_edit: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NameEdit {
     pub title: String,
     pub revision: i64,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EditError {
     SessionRejected,
     PermissionDenied,
@@ -115,7 +117,7 @@ pub struct EditClient {
 
 #[cfg(not(target_family = "wasm"))]
 impl EditClient {
-    fn submit_table(&self, board: Uuid, command: TableCommand) -> Result<(), EditError> {
+    pub fn submit_table(&self, board: Uuid, command: TableCommand) -> Result<(), EditError> {
         let url = format!(
             "http://127.0.0.1:{}/navigation/boards/{board}{}",
             self.port,
@@ -142,6 +144,10 @@ impl EditClient {
             http: config.into(),
             authorization: None,
         }
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
     }
 
     /// Only a resolved server-side session grants access; the client supplies no role.

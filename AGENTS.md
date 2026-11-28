@@ -2,6 +2,14 @@
 
 **The only job is to get boardcraft running 1:1 with the internal tool, in Rust only.** This is a large port: the internal tool's C# and React/TSX surface rebuilt in Rust. Its size is expected and is not permission to build process, harnesses or infrastructure instead of porting.
 
+**There is one shared application UI for Windows, browser and Android.** Sharing a rule model, HTTP client or a few controls is not enough. Screen composition, retained drafts, validation, commands, loading/error/retry states, labels and interaction behaviour have one Rust implementation in `crates/boardcraft-ui`. Every client uses it.
+
+Platform differences are conditions within that shared UI: mobile layout and touch density, the search/navigation dock, keyboard and Back handling, desktop chrome and capability-dependent actions. Use compile-time conditions for unavailable OS facilities and explicit presentation options for layout/visibility. A shared dock must remain usable by the browser or desktop even when their default presentation hides it. Do not equate a narrow browser window with Android or omit a feature from mobile because the reference used a WebView.
+
+Port the reference mobile bridge and custom JavaScript behaviour into those conditional Rust rules. They describe mobile behaviour, not permission for another view layer. After a shared replacement is connected, remove the old platform screen/state/handlers and their unused paths; do not preserve the deviation as a fallback.
+
+Client shells own only bootstrap, OS integration and transport adapters (window/activity lifecycle, Keystore, browser session binding, clipboard/files and native menus). They must not implement a second version of a product screen. The reference's C#/MAUI/React boundaries do not dictate boardcraft's UI boundaries. New UI lands shared first and is connected to every platform in the same change; do not leave mobile for a later port.
+
 That means exactly three things: **write Rust code, run it, and test the UI with Computer Use and GPUI Kit tests.** Nothing else is the job.
 
 Any deviation from that is the worst thing you can do here — an orchestrator, harness or refactor that does not port a screen is a failure, however large the port is.
@@ -14,7 +22,7 @@ Any deviation from that is the worst thing you can do here — an orchestrator, 
 4. Run the app. Look at it. Fix the differences.
 5. Record what you saw in the [progress log](ROADMAP.md#progress-log) and the [workflow register](docs/workflows.md), then stop. The entry names both subagent session IDs when parallel work was used.
 
-One screen per session. Then the owner decides what is next.
+One screen per session unless Michael explicitly requests a broader correction, such as consolidating existing UI across the app. Then the owner decides what is next.
 
 A handoff names **one area** from the [port map](README.md#port-map) — for example “port the automation engine”. That area includes its Rust rules, its UI and its desktop/browser/Android behaviour. Work one screen at a time inside it, and update the area's percentage only after verified work. Use [`areas/HANDOFF.md`](areas/HANDOFF.md) as the template.
 
@@ -24,10 +32,10 @@ The approved areas are exactly the files under `areas/`. Anything outside them �
 
 UI and cross-platform work should run **concurrently as subagents** wherever the area allows it.
 
-Once the area's Rust operation and client contract are stable, call the `subagent` tool twice with `background: true` and `agent: general`:
+Once the area's Rust operation and shared UI contract are stable, use the current harness's built-in subagents concurrently:
 
-1. **UI** — “Implement `<screen>` in `<area>`; stay inside the area's code homes; do not commit, add crates or write docs.”
-2. **Cross-platform** — “Port the same screen to Android and the shared client; stay inside the area's code homes; do not commit, add crates or write docs.”
+1. **UI** — “Implement the one shared `<screen>` in `boardcraft-ui`, including its mobile conditions; stay inside the area's code homes; do not commit, add crates or write docs.”
+2. **Cross-platform** — “Connect that same shared `<screen>` to Windows, browser and Android using transport/OS adapters; do not create another screen or duplicate its state/rendering; do not commit, add crates or write docs.”
 
 Work the contract and integration while they run. Review their changes, run the app and verify the result. If the contract changes, stop both and restart them from the new contract. Record both session IDs in the progress-log entry; if a call failed, say so there. Do not silently skip the parallel step.
 
@@ -37,7 +45,8 @@ Rules for subagents:
 - They do not commit, push, add crates, add dependencies or write docs.
 - They do not build harnesses, drivers or their own tooling.
 - At most two subagents per area: UI and cross-platform. No swarms, queues or dispatchers.
-- Use OpenCode's built-in subagents. Do not build a script or loop to run them.
+- Use the harness's built-in subagents (OpenCode or Codex). Do not build a script or loop to run them. If a named tool is unavailable, record that and use the available built-in equivalent.
+- Agree on one shared screen API and file ownership before editing. The cross-platform agent consumes that implementation; it does not recreate it.
 
 ## 1:1
 
@@ -45,6 +54,7 @@ Rules for subagents:
 - **UI parity:** same structure, controls, labels and order, density, emphasis, states, keyboard/focus, pointer/touch and visible result.
 - Compare side by side in the running app. A passing test does not close a screen.
 - **100% Rust.** Its C#/React/XAML/CSS is reference only. No JavaScript, TypeScript, HTML, CSS, Electron, Tauri, webview or second view layer. Keep the GPUI wasm shell.
+- **One UI source.** No desktop/browser/Android copies of the same screen, draft state or interaction handlers. A platform-specific filename or module must be an OS/transport adapter, not an independent renderer. Existing duplication must be consolidated when touching that screen.
 
 ## Never
 
@@ -80,9 +90,12 @@ If `main` moved, `git pull --rebase` and push again. Never force-push.
 ## Verification
 
 - Run the app. That is the primary check.
+- Keep Windows, Chrome and Android running at the same time during development. Exercise the same shared screen and fixture across all three; do not verify each platform as an isolated later port.
 - UI: Computer Use on native windows and Chrome; GPUI Kit tests for control behaviour.
+- Check shared screen ownership as well as visible parity: all three shells must call the same implementation; platform conditions must explain each intended difference. Record missing platform observations and do not call the screen complete without them.
 - Rust tests: only the focused checks for the rule you touched. Do not build test infrastructure.
 - If a visual check cannot run, say what you could not see. Do not invent an alternative.
+- Update the affected area port percentages only after verified user-visible work. Consolidating code alone does not earn parity credit; reassess overclaimed percentages when the audit finds missing or unverified UI.
 
 ## Commands
 
@@ -102,11 +115,11 @@ Crates live in `crates/`, lowest layer first:
 |---|---|
 | `account` | Sessions: sign in, resolve, revoke |
 | `board` | Board rules, the PostgreSQL store and its migrations |
-| `boardcraft-ui` | Controls shared by more than one client |
+| `boardcraft-ui` | The one shared application UI: screens, presentation state, interactions, controls and conditional platform presentation |
 | `mobile-edit-client` | The HTTP client native and browser clients share |
 | `mobile-edit-host` | The loopback host, access policy and browser client assets |
-| `web` | The Rust/WASM viewer |
-| `desktop` | GPUI Kit windows for Windows |
+| `web` | Rust/WASM bootstrap, browser session/transport and browser OS adapters for the shared UI |
+| `desktop` | Windows bootstrap, transport, native menus/files/window adapters for the shared UI |
 
 `android/` is a separate workspace. `docs/` holds the shared documents. `tools/` only prepares, builds and runs the app.
 

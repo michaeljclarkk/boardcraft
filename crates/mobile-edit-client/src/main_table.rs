@@ -9,6 +9,7 @@ pub struct MainTableRead {
     view_revision: i64,
     editable: bool,
     manageable: bool,
+    name_only: bool,
 }
 
 impl MainTableRead {
@@ -46,10 +47,44 @@ impl MainTableRead {
             view_revision,
             editable,
             manageable,
+            name_only: false,
         })
+    }
+
+    /// Adapt a scoped host's authorized name rows to the shared board surface.
+    pub fn from_flat_response(rows: Vec<SavedItem>, editable: bool) -> Result<Self, EditError> {
+        let groups = serde_json::from_value(serde_json::json!([{
+            "id": "main", "name": "Items", "colour": "#579bfc", "revision": 1,
+            "collapsed": false, "items": rows
+        }]))
+        .map_err(|_| EditError::Transport)?;
+        let mut read = Self::from_response(groups, 1, 1, editable, false)?;
+        read.name_only = true;
+        Ok(read)
+    }
+
+    pub fn is_name_only(&self) -> bool {
+        self.name_only
     }
     pub fn groups(&self) -> &[MainTableGroup] {
         &self.groups
+    }
+    /// Accept only a newer name for an existing row. A realtime name event must
+    /// not replace group/view state or reset unrelated drafts in the client.
+    pub fn accept_item_name(&mut self, saved: &SavedItem) -> bool {
+        let Some(current) = self
+            .groups
+            .iter_mut()
+            .flat_map(|group| &mut group.items)
+            .find(|item| item.id == saved.id)
+        else {
+            return false;
+        };
+        if saved.revision <= current.revision {
+            return false;
+        }
+        *current = saved.clone();
+        true
     }
     pub fn revision(&self) -> i64 {
         self.revision
@@ -214,6 +249,27 @@ impl EditClient {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_name_snapshot_keeps_duplicate_titles_order_and_revisions() {
+        let rows = vec![
+            SavedItem {
+                id: Uuid::from_u128(59),
+                title: "Review".into(),
+                revision: 3,
+            },
+            SavedItem {
+                id: Uuid::from_u128(61),
+                title: "Review".into(),
+                revision: 7,
+            },
+        ];
+        let read = MainTableRead::from_flat_response(rows.clone(), true).unwrap();
+        assert_eq!(read.groups()[0].items(), rows.as_slice());
+        assert!(read.is_editable());
+        assert!(read.is_name_only());
+        assert!(!read.is_manageable());
+    }
 
     #[test]
     fn revision_requires_one_positive_header() {

@@ -3,17 +3,13 @@ use boardcraft_board::{
     store::{self, StoredItem},
 };
 use boardcraft_desktop::{Failure, InlineEdit, Phase, Save, database};
-use gpui_kit::base::Disableable;
-use gpui_kit::component::{Sizable, button::ButtonVariants};
 use gpui_kit::component::{
     button::Button,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
 };
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use postgres::{Config, NoTls};
 use uuid::Uuid;
-mod automation;
 mod connected;
 mod recovery;
 use recovery::{Draft, Record, Recovery};
@@ -224,62 +220,30 @@ impl Row {
         format!("editor-{}", self.edit.identity().1.as_uuid()).into()
     }
 
-    fn controls(&self, message: String, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(div().flex().gap_2().items_center().when_else(
-                self.baseline.is_some(),
-                |line| {
-                    line.capture_action(cx.listener(
-                        |this, _: &component::input::Escape, window, cx| {
-                            this.discard(window, cx);
-                            cx.stop_propagation();
-                        },
-                    ))
-                    .child(
-                        div().flex_1().child(
-                            Input::new(&self.input)
-                                .small()
-                                .id(self.input_id())
-                                .disabled(!self.editable),
-                        ),
-                    )
-                },
-                |line| {
-                    line.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "f2" && this.display_focus.is_focused(window) {
-                            this.open(window, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .child(
-                        Button::new(self.title_id())
-                            .ghost()
-                            .small()
-                            .w_full()
-                            .disabled(!self.editable)
-                            .accessibility_label(self.edit.display().to_owned())
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_left()
-                                    .truncate()
-                                    .child(self.edit.display().to_owned()),
-                            )
-                            .track_focus(&self.display_focus)
-                            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                                this.display_focus.focus(window, cx);
-                                if event.click_count() == 2 {
-                                    this.open(window, cx);
-                                }
-                            })),
-                    )
-                },
-            ))
-            .children((!message.is_empty()).then(|| component::label::Label::new(message)))
-            .when_some(self.draft_warning, |el, warning| el.child(warning))
+    fn controls(&self, message: String, cx: &mut Context<Self>) -> impl IntoElement {
+        let owner = cx.weak_entity();
+        boardcraft_ui::ItemNameEditor::new(
+            self.title_id(),
+            self.input_id(),
+            self.edit.display().to_owned(),
+            &self.input,
+            &self.display_focus,
+        )
+        .editing(self.baseline.is_some())
+        .disabled(
+            !self.editable
+                || self.dismissing
+                || (self.baseline.is_none() && self.edit.phase() == &Phase::Pending),
+        )
+        .message(message)
+        .warning(self.draft_warning.map(Into::into))
+        .on_action(move |action, w, cx| {
+            let _ = owner.update(cx, |row, cx| match action {
+                boardcraft_ui::ItemNameAction::Open => row.open(w, cx),
+                boardcraft_ui::ItemNameAction::Cancel => row.discard(w, cx),
+                boardcraft_ui::ItemNameAction::Complete => row.complete(true, w, cx),
+            });
+        })
     }
 }
 
@@ -460,85 +424,68 @@ impl Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("board")
-            .size_full()
-            .overflow_y_scroll()
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child("boardcraft · Board items")
-            .child(component::label::Label::new(self.message))
-            .when(self.failed, |el| {
-                el.child(
-                    Button::new("reload")
-                        .label("Retry loading")
-                        .on_click(cx.listener(|view, _, window, cx| view.load(window, cx))),
+        let mut board = boardcraft_ui::DeveloperBoard::new(self.message);
+        if self.failed {
+            board = board.retry(
+                Button::new("reload")
+                    .label("Retry loading")
+                    .on_click(cx.listener(|view, _, window, cx| view.load(window, cx))),
+            );
+        }
+        let failures = self.rows.iter().filter_map(|row| {
+            let r = row.read(cx);
+            let Phase::Failed(reason) = r.edit.phase() else {
+                return None;
+            };
+            let message = match reason {
+                Failure::Rejected(RenameError::BlankTitle) => {
+                    "Not saved: enter a title.".to_owned()
+                }
+                Failure::Rejected(RenameError::TitleTooLong) => {
+                    "Not saved: limit is 255 UTF-16 units.".into()
+                }
+                Failure::Rejected(RenameError::MissingItem(_)) => {
+                    "Not saved: item no longer exists on this board.".into()
+                }
+                Failure::Database => "Save failed. Check the connection and retry.".into(),
+                Failure::Conflict(current) => {
+                    format!("Changed elsewhere: {current}. Retry to replace this name.")
+                }
+            };
+            let id = r.edit.identity().1.as_uuid();
+            let retry = row.clone();
+            let dismiss = row.clone();
+            Some(
+                boardcraft_ui::NameFailureNotice::new(
+                    SharedString::from(format!("name-failure-{id}")),
+                    message,
                 )
-            })
-            .children(self.rows.iter().filter_map(|row| {
-                let r = row.read(cx);
-                let Phase::Failed(reason) = r.edit.phase() else {
-                    return None;
-                };
-                let message = match reason {
-                    Failure::Rejected(RenameError::BlankTitle) => {
-                        "Not saved: enter a title.".to_owned()
-                    }
-                    Failure::Rejected(RenameError::TitleTooLong) => {
-                        "Not saved: limit is 255 UTF-16 units.".into()
-                    }
-                    Failure::Rejected(RenameError::MissingItem(_)) => {
-                        "Not saved: item no longer exists on this board.".into()
-                    }
-                    Failure::Database => "Save failed. Check the connection and retry.".into(),
-                    Failure::Conflict(current) => {
-                        format!("Changed elsewhere: {current}. Retry to replace this name.")
-                    }
-                };
-                let id = r.edit.identity().1.as_uuid();
-                let retry = row.clone();
-                let dismiss = row.clone();
-                Some(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(component::label::Label::new(format!(
-                            "Name change: {}",
-                            r.edit.accepted()
-                        )))
-                        .child(component::label::Label::new(message))
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(
-                                    Button::new(SharedString::from(format!("retry-{id}")))
-                                        .label("Retry change")
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            retry.update(cx, |r, cx| {
-                                                if !r.dismissing
-                                                    && r.baseline.is_none()
-                                                    && let Some(save) = r.edit.retry()
-                                                {
-                                                    cx.emit(save);
-                                                    cx.notify();
-                                                }
-                                            });
-                                        })),
-                                )
-                                .child(
-                                    Button::new(SharedString::from(format!("dismiss-{id}")))
-                                        .label("Dismiss")
-                                        .on_click(cx.listener(move |board, _, window, cx| {
-                                            board.dismiss(dismiss.clone(), window, cx);
-                                        })),
-                                ),
-                        ),
+                .title(format!("Name change: {}", r.edit.accepted()))
+                .action(
+                    Button::new(SharedString::from(format!("retry-{id}")))
+                        .label("Retry change")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            retry.update(cx, |r, cx| {
+                                if !r.dismissing
+                                    && r.baseline.is_none()
+                                    && let Some(save) = r.edit.retry()
+                                {
+                                    cx.emit(save);
+                                    cx.notify();
+                                }
+                            })
+                        })),
                 )
-            }))
-            .children(self.rows.iter().cloned())
+                .action(
+                    Button::new(SharedString::from(format!("dismiss-{id}")))
+                        .label("Dismiss")
+                        .on_click(cx.listener(move |board, _, window, cx| {
+                            board.dismiss(dismiss.clone(), window, cx)
+                        })),
+                ),
+            )
+        });
+        board.failures(failures).rows(self.rows.iter().cloned())
     }
 }
 

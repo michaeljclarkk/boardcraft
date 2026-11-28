@@ -4,8 +4,8 @@ The browser client is the Rust/WASM application in [`crates/web`](../crates/web)
 
 ## Owners
 
-- **View:** one GPUI Kit window and canvas, embedded fonts and assets, ordinary text input, masked passwords and keyboard navigation. Trunk supplies the bootstrap page and generated wasm-bindgen glue; neither owns product logic.
-- **Controls:** desktop, Android and web target Kit `=0.11.0`. Put missing shared interactions in [`boardcraft-ui`](../crates/boardcraft-ui), with a GPUI Kit test and a synthetic example. The shared crate must build natively and for `wasm32-unknown-unknown` without domain, database or native-window dependencies. Do not mirror controls in the DOM.
+- **View:** the same `boardcraft-ui::workspace::Workspace` used by Windows and Android, in one GPUI Kit canvas with embedded fonts/assets and shared ordinary/masked text inputs. Trunk supplies the bootstrap page and generated wasm-bindgen glue; neither owns product logic.
+- **Controls:** desktop, Android and web target Kit `=0.11.0`. Put missing shared interactions in [`boardcraft-ui`](../crates/boardcraft-ui), with a GPUI Kit test and a synthetic example. The shared crate must build natively and for `wasm32-unknown-unknown` without database or native-window dependencies; shared application screens consume domain records through the shared transport contracts. Do not mirror controls in the DOM.
 - **Host:** the loopback host serves the bundle with COOP/COEP isolation. The HttpOnly cookie and exact-origin binding select a host-owned bearer. The host checks current access; the store commits the change. Only the view owns drafts and pending edits.
 
 ## Verification

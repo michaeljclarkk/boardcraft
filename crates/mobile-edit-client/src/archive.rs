@@ -173,7 +173,7 @@ impl EditClient {
     pub fn read_main_table_trash(&self, board: Uuid) -> Result<ArchiveRead, EditError> {
         self.read_recovery(board, None, true)
     }
-    fn read_recovery(
+    pub fn read_recovery(
         &self,
         board: Uuid,
         cursor: Option<(i64, i64)>,

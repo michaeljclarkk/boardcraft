@@ -1,19 +1,6 @@
 //! Fixed journeys in a normally presented Kit window. Only production controls handle input.
 use super::*;
 use gpui_kit::test::{ElementSnapshot, TestEventExt, TestWindowExt};
-pub(super) mod archive;
-pub(super) mod board_link;
-pub(super) mod group_fields;
-pub(super) mod group_order;
-pub(super) mod grouped_entry;
-pub(super) mod item_placement;
-pub(super) mod login;
-pub(super) mod logout;
-pub(super) mod main_table;
-pub(super) mod name;
-pub(super) mod navigation;
-pub(super) mod selected_archive;
-pub(super) mod selection_move;
 
 #[derive(Debug, Copy, Clone)]
 enum Journey {

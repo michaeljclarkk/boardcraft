@@ -1,14 +1,16 @@
 # Roadmap and next task
 
-Updated 2026-11-28. This file holds the one task to work on next. The delivery order lives in [ROADMAP.md](../ROADMAP.md#delivery-order-owner-direction-2026-11-28); the dated history lives in its [progress log](../ROADMAP.md#progress-log).
+Updated 2026-11-29. This file holds the one task to work on next. The delivery order lives in [ROADMAP.md](../ROADMAP.md#delivery-order-owner-direction-2026-11-28); the dated history lives in its [progress log](../ROADMAP.md#progress-log).
 
 **Only job:** a 1:1 Rust port of the whole product's C# and React/TSX surface. Write code, run it, test the UI with Computer Use and GPUI Kit tests. No harnesses, orchestrators, packets or new infrastructure.
 
 ## Next task
 
-**Columns — finish the remaining Status Edit labels parity gaps.** Signed-in Tuesday Android 0.1.5 now runs against localhost:5078 using the existing local admin session. Its native comparison proved that valid retained label drafts automatically save when Edit labels reopens; the previous strict recovered-draft Retry gate was a porting mistake and has been corrected and verified across Rust clients. Keep this label-metadata rule distinct from deliberate retry for failed bulk cell writes. The source also confirmed New label focus, Custom colour selection and Enter hiding the keyboard. Rust keyboard dismissal, native Back routing, virtual-default ordering, the Kit Custom chooser/palette dismissal difference and exact native dimensions remain open. Continue this same screen before selecting another. Preserve the separate automation-engine work; these runtime builds do not establish its combined integration.
+**Owner correction completed, 2026-11-29: one shared application UI.** Existing screens and state now live in `boardcraft-ui`; Windows, browser and Android use them with explicit mobile presentation and OS/transport adapters. Old platform render trees were removed. All three ran concurrently on the same Review fixture: shared sign-in/table/automation and cross-client rule revisions were observed, including mobile wizard/composer/update. See [current evidence](workflows.md) and [remaining parity gaps](gaps.md). Future screens must land shared on every platform in the same change.
 
-Current estimates: Columns 17%, UI 43%; scoped native Main table Windows 45%, Android 38%. The generated overall estimate is 20% including separately delivered automation work. Native label evidence and debug-stack workarounds are recorded in the workflow register.
+**Columns — finish the remaining Status Edit labels parity gaps.** Signed-in Tuesday Android 0.1.5 now runs against localhost:5078 using the existing local admin session. Its native comparison proved that valid retained label drafts automatically save when Edit labels reopens; the previous strict recovered-draft Retry gate was a porting mistake and has been corrected and verified across Rust clients. Keep this label-metadata rule distinct from deliberate retry for failed bulk cell writes. The source also confirmed New label focus, Custom colour selection and Enter hiding the keyboard. Rust keyboard dismissal, native Back routing, virtual-default ordering, the Kit Custom chooser/palette dismissal difference and exact native dimensions remain open. Continue this same screen before selecting another. Continue through the shared implementation; the consolidated builds now include automation, and all platforms must remain running together.
+
+Current area estimates: Columns 17%, UI 47%, Android 25%, Automation 58%; generated overall 21%. Older scoped Main table estimates (Windows 45%, Android 38%) describe earlier observations and were not reassessed as whole-client figures. Native label evidence and debug-stack workarounds are recorded in the workflow register.
 
 Acceptance:
 

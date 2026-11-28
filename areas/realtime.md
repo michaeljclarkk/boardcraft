@@ -3,7 +3,7 @@ id: realtime
 name: Realtime
 order: 10
 percent: 10
-code: crates/mobile-edit-host/src/realtime.rs, crates/mobile-edit-client/src/realtime.rs, crates/desktop/src/connected/navigation.rs, android/src/lib.rs, android/src/realtime.rs
+code: crates/mobile-edit-host/src/realtime.rs, crates/mobile-edit-client/src/realtime.rs, crates/boardcraft-ui/src/groups.rs, crates/desktop/src/connected.rs, android/src/realtime.rs
 ---
 # Realtime
 

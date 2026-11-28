@@ -130,6 +130,20 @@ async fn request<T: DeserializeOwned>(
     }
 }
 
+/// Same-origin navigation I/O for shared screens beyond the board table.
+#[cfg(target_family = "wasm")]
+pub(super) async fn navigation_request<T: DeserializeOwned>(
+    binding: &str,
+    method: &str,
+    path: &str,
+    body: Option<String>,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<T, EditError> {
+    request(binding, method, path, body, executor)
+        .await
+        .map(|(value, _)| value)
+}
+
 fn body(value: &impl Serialize) -> Result<Option<String>, EditError> {
     serde_json::to_string(value)
         .map(Some)

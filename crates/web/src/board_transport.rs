@@ -1,0 +1,317 @@
+//! Same-origin browser I/O for the shared Rust screens.
+use crate::{binding, session};
+use boardcraft_mobile_edit_client::*;
+use boardcraft_ui::{
+    automation::{AutomationFuture, AutomationTransport},
+    session::{BoardFuture, BoardTransport},
+};
+use gpui_kit::BackgroundExecutor;
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub(super) struct BrowserSessionTransport {
+    pub(super) binding: String,
+    pub(super) executor: BackgroundExecutor,
+}
+impl BrowserSessionTransport {
+    pub(super) fn new(binding: String, executor: BackgroundExecutor) -> Self {
+        Self { binding, executor }
+    }
+}
+impl AutomationTransport for BrowserSessionTransport {
+    fn catalog(&self, board: Uuid) -> AutomationFuture<AutomationCatalog> {
+        let s = self.clone();
+        Box::pin(async move { session::automation_catalog(&s.binding, board, &s.executor).await })
+    }
+    fn rules(
+        &self,
+        board: Uuid,
+        archived: bool,
+        offset: i64,
+    ) -> AutomationFuture<Vec<AutomationRule>> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::automation_rules(&s.binding, board, archived, offset, &s.executor).await
+        })
+    }
+    fn history(
+        &self,
+        board: Uuid,
+        rule: Option<String>,
+        offset: i64,
+    ) -> AutomationFuture<AutomationHistory> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::automation_history(&s.binding, board, rule.as_deref(), offset, &s.executor)
+                .await
+        })
+    }
+    fn save(&self, board: Uuid, input: SaveAutomationRule) -> AutomationFuture<AutomationRule> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::save_automation_rule(&s.binding, board, &input, &s.executor).await
+        })
+    }
+    fn set_enabled(
+        &self,
+        board: Uuid,
+        id: String,
+        revision: i64,
+        enabled: bool,
+    ) -> AutomationFuture<AutomationRule> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::set_automation_enabled(&s.binding, board, &id, revision, enabled, &s.executor)
+                .await
+        })
+    }
+    fn set_archived(
+        &self,
+        board: Uuid,
+        id: String,
+        revision: i64,
+        archived: bool,
+    ) -> AutomationFuture<AutomationRule> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::set_automation_archived(
+                &s.binding,
+                board,
+                &id,
+                revision,
+                archived,
+                &s.executor,
+            )
+            .await
+        })
+    }
+}
+impl BoardTransport for BrowserSessionTransport {
+    fn table(&self, board: Uuid) -> BoardFuture<MainTableRead> {
+        let s = self.clone();
+        Box::pin(async move { session::table(&s.binding, board, &s.executor).await })
+    }
+    fn command(&self, board: Uuid, command: TableCommand) -> BoardFuture<()> {
+        let s = self.clone();
+        Box::pin(async move { session::command(&s.binding, board, &command, &s.executor).await })
+    }
+    fn recovery(
+        &self,
+        board: Uuid,
+        trash: bool,
+        cursor: Option<(i64, i64)>,
+    ) -> BoardFuture<ArchiveRead> {
+        let s = self.clone();
+        Box::pin(
+            async move { session::recovery(&s.binding, board, trash, cursor, &s.executor).await },
+        )
+    }
+    fn name_for_retry(&self, board: Uuid, item: Uuid) -> BoardFuture<SavedItem> {
+        let s = self.clone();
+        Box::pin(async move { session::name_for_retry(&s.binding, board, item, &s.executor).await })
+    }
+    fn rename(&self, board: Uuid, item: Uuid, edit: NameEdit) -> BoardFuture<SavedItem> {
+        let s = self.clone();
+        Box::pin(async move { session::rename(&s.binding, board, item, &edit, &s.executor).await })
+    }
+    fn read_status(&self, board: Uuid) -> BoardFuture<StatusTable> {
+        let s = self.clone();
+        Box::pin(async move { session::read_status(&s.binding, board, &s.executor).await })
+    }
+    fn set_status(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        edit: StatusEdit,
+    ) -> BoardFuture<StatusCell> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::set_status(&s.binding, board, column, item, &edit, &s.executor).await
+        })
+    }
+    fn read_status_labels(&self, board: Uuid, column: Uuid) -> BoardFuture<StatusLabels> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::read_status_labels(&s.binding, board, column, &s.executor).await
+        })
+    }
+    fn save_status_label(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        key: String,
+        edit: StatusLabelEdit,
+    ) -> BoardFuture<StatusChoice> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::save_status_label(&s.binding, board, column, &key, &edit, &s.executor).await
+        })
+    }
+    fn list_views(&self, board: Uuid) -> BoardFuture<Vec<SavedView>> {
+        let s = self.clone();
+        Box::pin(async move { session::list_views(&s.binding, board, &s.executor).await })
+    }
+    fn save_view(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        name: String,
+        filter: String,
+        filters: ViewFilters,
+    ) -> BoardFuture<SavedView> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::save_view(&s.binding, board, id, &name, &filter, &filters, &s.executor).await
+        })
+    }
+    fn read_label_draft(&self, key: String) -> BoardFuture<Option<String>> {
+        Box::pin(async move {
+            binding::read_label_draft(&key)
+                .await
+                .map_err(|_| EditError::Transport)
+        })
+    }
+    fn update_label_draft(
+        &self,
+        key: String,
+        expected: Option<String>,
+        wanted: Option<String>,
+    ) -> BoardFuture<bool> {
+        Box::pin(async move {
+            binding::update_label_draft(&key, expected, wanted)
+                .await
+                .map_err(|_| EditError::Transport)
+        })
+    }
+}
+
+impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
+    fn list_boards(&self) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<BoardSummary>> {
+        let s = self.clone();
+        Box::pin(async move { session::list(&s.binding, &s.executor).await })
+    }
+    fn notifications(&self) -> boardcraft_ui::workspace::WorkspaceFuture<NotificationInbox> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(
+                &s.binding,
+                "GET",
+                "/navigation/notifications",
+                None,
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn notification_action(
+        &self,
+        action: boardcraft_ui::NotificationAction,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
+        let s = self.clone();
+        Box::pin(async move {
+            use boardcraft_ui::NotificationAction;
+            match action {
+                NotificationAction::Read { id, read } => {
+                    session::navigation_request::<serde_json::Value>(
+                        &s.binding,
+                        "POST",
+                        &format!("/navigation/notifications/{id}/read"),
+                        Some(serde_json::json!({"read":read}).to_string()),
+                        &s.executor,
+                    )
+                    .await
+                    .map(drop)
+                }
+                NotificationAction::Delete(id) => session::navigation_request::<serde_json::Value>(
+                    &s.binding,
+                    "DELETE",
+                    &format!("/navigation/notifications/{id}"),
+                    None,
+                    &s.executor,
+                )
+                .await
+                .map(drop),
+                NotificationAction::ReadAll => session::navigation_request::<serde_json::Value>(
+                    &s.binding,
+                    "POST",
+                    "/navigation/notifications/read-all",
+                    Some("null".into()),
+                    &s.executor,
+                )
+                .await
+                .map(drop),
+                NotificationAction::Open { .. } => Ok(()),
+            }
+        })
+    }
+    fn mark_seen(&self, ids: Vec<Uuid>) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request::<bool>(
+                &s.binding,
+                "POST",
+                "/navigation/notifications/seen",
+                Some(serde_json::json!({"ids":ids}).to_string()),
+                &s.executor,
+            )
+            .await
+            .map(drop)
+        })
+    }
+    fn activity(
+        &self,
+        board: Uuid,
+        item: Uuid,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<ActivityEntry>> {
+        let s = self.clone();
+        Box::pin(async move {
+            let entries: Vec<ActivityEntry> = session::navigation_request(
+                &s.binding,
+                "GET",
+                &format!("/navigation/activity/{board}/{item}"),
+                None,
+                &s.executor,
+            )
+            .await?;
+            if entries
+                .iter()
+                .any(|entry| entry.board_id != board || entry.item_id != item)
+            {
+                return Err(EditError::HostFault);
+            }
+            Ok(entries)
+        })
+    }
+    fn people(
+        &self,
+        query: String,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<DirectoryUser>> {
+        let s = self.clone();
+        Box::pin(async move {
+            let query = query
+                .bytes()
+                .map(|byte| match byte {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                        (byte as char).to_string()
+                    }
+                    _ => format!("%{byte:02X}"),
+                })
+                .collect::<String>();
+            session::navigation_request(
+                &s.binding,
+                "GET",
+                &format!("/navigation/users?q={query}"),
+                None,
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn board_link(&self, board: Uuid) -> String {
+        let origin = web_sys::window()
+            .and_then(|w| w.location().origin().ok())
+            .unwrap_or_default();
+        format!("{origin}/boards/{board}")
+    }
+}

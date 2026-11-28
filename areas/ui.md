@@ -2,12 +2,12 @@
 id: ui
 name: UI components
 order: 12
-percent: 43
+percent: 47
 code: crates/boardcraft-ui, crates/desktop/src, crates/web/src, android/src
 ---
 # UI components
 
-GPUI Kit controls, layout, theme, dialogs, keyboard and focus. Shared controls live in `boardcraft-ui`; screens own their composition and drafts.
+GPUI Kit controls, layout, theme, dialogs, keyboard and focus. The entire shared application UI lives in `boardcraft-ui`: screens, composition, retained drafts, controls and platform presentation conditions. Windows, browser and Android mount the same workspace.
 
 ## Workflows
 
@@ -19,6 +19,8 @@ GPUI Kit controls, layout, theme, dialogs, keyboard and focus. Shared controls l
 - [ ] Empty, loading and error states everywhere
 
 ## Notes
+
+2026-11-29: existing application screens, retained state and interaction handlers now live once in `boardcraft-ui`; Windows, browser and Android mount that implementation. Old client render trees were deleted. Mobile density, frozen-name geometry, dock visibility and glyph fallbacks are shared presentation conditions; any host may enable the dock. Computer Use ran all three clients concurrently on the same disposable Review board, observed the common table and automation panel, and confirmed Windows disable / Android enable and update / browser and Windows rereads of the same rule revisions. Android also opened history, recipe details, the edit wizard and notification composer. Shared control tests cover focus, recovery, cancellation, targeted realtime updates and presentation conditions. UI 43→47% credits these visible shared journeys, not code movement. Full source theme/density, system Back/IME and every auxiliary route remain unverified; historical observations below describe earlier builds.
 
 2026-11-28 continuation: Windows and browser now initialize the reference Night palette with blue commands and charcoal table surfaces. Browser selection overlays the table without resizing it. Windows Share is in the title row, board utilities/link entry are compact, and group names retain their colour for Members. Computer Use observed these surfaces on matched visible board content; Windows and browser shared the same disposable board identity. Windows automatic <=700px drawer and same-board draft retention passed GPUI interaction tests, but an exact-size Windows live comparison could not be completed. Android horizontal/frozen-name geometry is implemented and built; its updated connected table remains unverified after the prior host expired. Estimate 43% credits observed desktop/browser work only; native Main table Windows 45%, Android remains 38%. Earlier estimates below describe the prior slice.
 

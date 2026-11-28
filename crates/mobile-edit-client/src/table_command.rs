@@ -3,6 +3,7 @@ use super::{EditError, ItemReorder, Uuid};
 use serde_json::{Value, json};
 
 /// One explicit command. The caller owns baselines and never retries an uncertain result.
+#[derive(Clone)]
 pub enum TableCommand {
     GroupFields {
         id: String,
@@ -54,12 +55,14 @@ pub enum TableCommand {
     },
 }
 /// Batch commands deliberately distinguish append from lifecycle changes.
+#[derive(Clone)]
 pub enum SelectionAction {
     Move(String),
     Archive,
     Delete,
 }
 /// A restore identifies the inventory it came from.
+#[derive(Clone)]
 pub enum RootAction {
     Archive,
     Restore,

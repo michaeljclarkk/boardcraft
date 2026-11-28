@@ -5,6 +5,20 @@ use postgres::Client;
 use tiny_http::{Method, Request};
 
 pub(super) fn read(db: &mut Client, req: &Request, path: &str) -> ApiResult {
+    read_as(
+        db,
+        req,
+        path,
+        access::bearer(req).map(access::Actor::Session),
+    )
+}
+
+pub(super) fn read_as(
+    db: &mut Client,
+    req: &Request,
+    path: &str,
+    actor: Result<access::Actor, u16>,
+) -> ApiResult {
     let (board, item) = path
         .strip_prefix("/navigation/activity/")
         .and_then(|s| s.split_once('/'))
@@ -14,7 +28,7 @@ pub(super) fn read(db: &mut Client, req: &Request, path: &str) -> ApiResult {
     }
     let board = board.parse().ok().and_then(BoardId::new).ok_or(404u16)?;
     let item = item.parse().ok().and_then(ItemId::new).ok_or(404u16)?;
-    let actor = access::Actor::Session(access::bearer(req)?);
+    let actor = actor?;
     let mut tx = db.transaction().map_err(|_| 503u16)?;
     let account = actor.resolve(&mut tx)?;
     access::authorize(&mut tx, &account, board, access::Operation::SelectedRead)?;
