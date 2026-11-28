@@ -3,7 +3,7 @@ id: search
 name: Search
 order: 15
 percent: 10
-code: crates/board/src/search, crates/web/src/board_search.rs
+code: crates/board/src/search, crates/boardcraft-ui/src/board_search.rs, crates/boardcraft-ui/src/navigation.rs
 ---
 # Search
 

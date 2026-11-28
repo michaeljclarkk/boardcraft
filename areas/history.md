@@ -3,7 +3,7 @@ id: history
 name: History and activity
 order: 9
 percent: 10
-code: crates/board/src/history, crates/mobile-edit-host/src/activity.rs, crates/mobile-edit-client/src/activity.rs, crates/desktop/src/connected/main_table/activity.rs, android/src/navigation/activity.rs
+code: crates/board/src/history, crates/mobile-edit-host/src/activity.rs, crates/mobile-edit-client/src/activity.rs, crates/boardcraft-ui/src/activity.rs, crates/boardcraft-ui/src/workspace.rs
 ---
 # History and activity
 

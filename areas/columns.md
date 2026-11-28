@@ -3,7 +3,7 @@ id: columns
 name: Columns and cells
 order: 5
 percent: 17
-code: crates/board/src/columns, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/boardcraft-ui/src, crates/desktop/src/connected/main_table/status.rs, crates/web/src/groups, crates/web/src/session.rs, android/src/navigation/status.rs
+code: crates/board/src/columns, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column
 ---
 # Columns and cells
 

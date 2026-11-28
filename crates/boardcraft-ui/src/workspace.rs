@@ -1,0 +1,847 @@
+//! The signed-in application. Every host mounts this same retained view.
+use crate::{
+    ActivityContent, BoardHeader, BoardTabs, InboxContent, NotificationAction, UiPresentation,
+    groups::{AccessLost, OpenActivity, Table, TableHome},
+    navigation::{Navigation, NavigationEvent},
+    session::{self, Session},
+};
+use boardcraft_mobile_edit_client::{
+    ActivityEntry, BoardSummary, ChangeEvent, DirectoryUser, EditError, NotificationInbox,
+};
+use gpui_kit::{
+    App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window,
+    base::Disableable,
+    component::{
+        ActiveTheme, Sizable,
+        button::{Button, ButtonVariants},
+        input::{Input, InputEvent, InputState},
+        label::Label,
+    },
+    div,
+};
+use std::{future::Future, pin::Pin, rc::Rc};
+use uuid::Uuid;
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests;
+
+pub type WorkspaceFuture<T> = Pin<Box<dyn Future<Output = Result<T, EditError>>>>;
+
+/// Host I/O only. Navigation, drafts, state transitions and rendering stay here.
+pub trait WorkspaceTransport {
+    fn has_secondary_windows(&self) -> bool {
+        true
+    }
+    fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>>;
+    fn notifications(&self) -> WorkspaceFuture<NotificationInbox>;
+    fn notification_action(&self, action: NotificationAction) -> WorkspaceFuture<()>;
+    fn mark_seen(&self, ids: Vec<Uuid>) -> WorkspaceFuture<()>;
+    fn activity(&self, board: Uuid, item: Uuid) -> WorkspaceFuture<Vec<ActivityEntry>>;
+    fn people(&self, query: String) -> WorkspaceFuture<Vec<DirectoryUser>>;
+    fn board_link(&self, board: Uuid) -> String;
+    fn parse_board_link(&self, text: &str) -> Option<Uuid> {
+        let id = Uuid::parse_str(text.rsplit_once('/')?.1).ok()?;
+        (!id.is_nil() && text == self.board_link(id)).then_some(id)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum WorkspaceEvent {
+    BoardChanged(Option<Uuid>),
+    LogOut,
+    SessionRejected,
+    OpenWindow(String),
+}
+
+enum Page {
+    Loading,
+    List,
+    Board,
+    Inbox,
+    People,
+    Activity,
+    Failed,
+}
+
+pub struct Workspace {
+    session: Session,
+    services: Rc<dyn WorkspaceTransport>,
+    presentation: UiPresentation,
+    navigation: Entity<Navigation>,
+    boards: Vec<BoardSummary>,
+    destination: Option<Uuid>,
+    table: Option<Entity<Table>>,
+    page: Page,
+    message: String,
+    pending: bool,
+    write_pending: bool,
+    pending_item: Option<Uuid>,
+    generation: u64,
+    focus: FocusHandle,
+    link: Entity<InputState>,
+    share: bool,
+    inbox: Option<NotificationInbox>,
+    people_query: Entity<InputState>,
+    people: Vec<DirectoryUser>,
+    activity_query: Entity<InputState>,
+    activity: Vec<ActivityEntry>,
+    activity_target: Option<(Uuid, Uuid, String)>,
+    activity_offset: usize,
+    auxiliary_scroll: gpui_kit::ScrollHandle,
+    requests: Vec<Task<()>>,
+    events: Vec<Subscription>,
+}
+impl EventEmitter<WorkspaceEvent> for Workspace {}
+
+impl Workspace {
+    pub fn new(
+        session: Session,
+        services: Rc<dyn WorkspaceTransport>,
+        presentation: UiPresentation,
+        destination: Option<Uuid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let navigation = cx.new(|cx| Navigation::new(window, cx));
+        let events = cx.subscribe_in(&navigation, window, |view, _, event, w, cx| match event {
+            NavigationEvent::Open(board) => view.navigate(*board, w, cx),
+            NavigationEvent::Refresh => view.refresh(w, cx),
+            NavigationEvent::LogOut => cx.emit(WorkspaceEvent::LogOut),
+        });
+        let link = cx.new(|cx| InputState::new(window, cx).placeholder("Paste board address"));
+        let people_query = cx.new(|cx| InputState::new(window, cx).placeholder("Search people"));
+        let activity_query =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Person, change or value"));
+        let search = cx.subscribe(&activity_query, |view, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                view.activity_offset = 0;
+                cx.notify();
+            }
+        });
+        let mut view = Self {
+            session,
+            services,
+            presentation,
+            navigation,
+            boards: Vec::new(),
+            destination,
+            table: None,
+            page: Page::Loading,
+            message: String::new(),
+            pending: false,
+            write_pending: false,
+            pending_item: None,
+            generation: 0,
+            focus: cx.focus_handle(),
+            link,
+            share: false,
+            inbox: None,
+            people_query,
+            people: Vec::new(),
+            activity_query,
+            activity: Vec::new(),
+            activity_target: None,
+            activity_offset: 0,
+            auxiliary_scroll: gpui_kit::ScrollHandle::new(),
+            requests: Vec::new(),
+            events: vec![events, search],
+        };
+        // Replacing SignIn must release its retained password field's focus.
+        view.focus.focus(window, cx);
+        view.navigate(destination, window, cx);
+        view
+    }
+
+    pub fn destination(&self) -> Option<Uuid> {
+        self.destination
+    }
+    pub fn displayed_board(&self) -> Option<Uuid> {
+        if matches!(self.page, Page::Board) {
+            self.destination
+        } else {
+            None
+        }
+    }
+    pub fn is_busy(&self, cx: &App) -> bool {
+        self.pending
+            || (matches!(self.page, Page::Board)
+                && self
+                    .table
+                    .as_ref()
+                    .is_some_and(|table| table.read(cx).is_busy(cx)))
+    }
+    pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        self.pending = busy;
+        self.navigation.update(cx, |nav, cx| nav.set_busy(busy, cx));
+        if let Some(table) = &self.table {
+            table.update(cx, |table, cx| table.set_host_busy(busy, cx));
+        }
+        cx.notify();
+    }
+    pub fn set_message(&mut self, message: String, cx: &mut Context<Self>) {
+        self.message = message;
+        cx.notify();
+    }
+    pub fn receive_change(&mut self, event: ChangeEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.changed(&event, w, cx);
+    }
+
+    pub fn show_snapshot(
+        &mut self,
+        board: Uuid,
+        title: String,
+        read: boardcraft_mobile_edit_client::MainTableRead,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.generation += 1;
+        self.requests.clear();
+        self.pending = false;
+        self.destination = Some(board);
+        let session = self.session.clone();
+        let presentation = self.presentation;
+        let table = cx.new(|cx| {
+            let mut table = Table::new(
+                session,
+                board,
+                title,
+                read,
+                gpui_kit::ScrollHandle::new(),
+                w,
+                cx,
+            );
+            table.set_presentation(presentation, cx);
+            table
+        });
+        self.attach_table(&table, w, cx);
+        self.table = Some(table);
+        self.page = Page::Board;
+        cx.notify();
+    }
+
+    fn attach_table(&mut self, table: &Entity<Table>, w: &mut Window, cx: &mut Context<Self>) {
+        self.events.truncate(2);
+        self.events.push(cx.observe(table, |_, _, cx| cx.notify()));
+        self.events.push(
+            cx.subscribe_in(table, w, |view, _, event: &AccessLost, _, cx| {
+                view.fail(event.0.clone(), cx)
+            }),
+        );
+        self.events
+            .push(cx.subscribe_in(table, w, |view, _, _: &TableHome, w, cx| {
+                view.navigate(None, w, cx)
+            }));
+        self.events.push(
+            cx.subscribe_in(table, w, |view, _, event: &OpenActivity, w, cx| {
+                view.open_activity(event.board, event.item, event.title.clone(), w, cx)
+            }),
+        );
+    }
+
+    pub fn navigate(&mut self, board: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_busy(cx) {
+            return;
+        }
+        self.generation += 1;
+        let generation = self.generation;
+        self.destination = board;
+        self.pending_item = None;
+        self.page = Page::Loading;
+        self.pending = true;
+        self.share = false;
+        self.message.clear();
+        self.navigation.update(cx, |nav, cx| nav.loading(true, cx));
+        let services = self.services.clone();
+        let session = self.session.clone();
+        let executor = cx.background_executor().clone();
+        self.requests.clear();
+        self.requests
+            .push(cx.spawn_in(window, async move |view, cx| {
+                let boards = services.list_boards().await;
+                let table = if let Some(board) = board {
+                    Some(session::table(&session, board, &executor).await)
+                } else {
+                    None
+                };
+                _ = view.update_in(cx, |view, w, cx| {
+                    if generation != view.generation {
+                        return;
+                    }
+                    view.pending = false;
+                    match boards {
+                        Ok(boards) => view.boards = boards,
+                        Err(_) if board.is_some() && matches!(&table, Some(Ok(_))) => {
+                            // A scoped host exposes its explicitly authorized board,
+                            // without exposing the navigation catalogue.
+                            view.boards.clear();
+                        }
+                        Err(error) => {
+                            view.fail(error, cx);
+                            return;
+                        }
+                    }
+                    view.navigation.update(cx, |nav, cx| {
+                        nav.loaded(Some(&view.boards), board, false, w, cx)
+                    });
+                    match table {
+                        Some(Ok(read)) => {
+                            let board = board.expect("selected board");
+                            let name = view
+                                .boards
+                                .iter()
+                                .find(|b| b.id == board)
+                                .map_or("Board", |b| b.name.as_str())
+                                .to_owned();
+                            let session = view.session.clone();
+                            let presentation = view.presentation;
+                            let table = cx.new(|cx| {
+                                let mut table = Table::new(
+                                    session,
+                                    board,
+                                    name,
+                                    read,
+                                    gpui_kit::ScrollHandle::new(),
+                                    w,
+                                    cx,
+                                );
+                                table.set_presentation(presentation, cx);
+                                table
+                            });
+                            view.attach_table(&table, w, cx);
+                            if let Some(item) = view.pending_item.take() {
+                                table.update(cx, |table, cx| table.focus_item(item, w, cx));
+                            }
+                            view.table = Some(table);
+                            view.page = Page::Board;
+                        }
+                        Some(Err(error)) => view.fail(error, cx),
+                        None => {
+                            view.table = None;
+                            view.page = Page::List;
+                        }
+                    }
+                    cx.emit(WorkspaceEvent::BoardChanged(board));
+                    cx.notify();
+                });
+            }));
+        cx.notify();
+    }
+
+    pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.page, Page::Board) {
+            if let Some(table) = &self.table {
+                table.update(cx, |table, cx| table.reload(window, cx));
+            }
+        } else {
+            self.navigate(self.destination, window, cx);
+        }
+    }
+
+    pub fn changed(&mut self, event: &ChangeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.destination == Some(event.board_id) {
+            if let Some(table) = &self.table {
+                table.update(cx, |table, cx| {
+                    table.external_change(event.clone(), window, cx)
+                });
+            }
+        }
+    }
+
+    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.write_pending {
+            return false;
+        }
+        if let Some(table) = &self.table {
+            if matches!(self.page, Page::Board)
+                && table.update(cx, |table, cx| table.dismiss_top(window, cx))
+            {
+                return true;
+            }
+        }
+        if self.share {
+            self.share = false;
+            cx.notify();
+            return true;
+        }
+        if matches!(self.page, Page::Inbox | Page::People | Page::Activity) {
+            self.generation += 1;
+            self.requests.clear();
+            self.pending = false;
+            self.navigation
+                .update(cx, |nav, cx| nav.set_busy(false, cx));
+            self.page = if self.table.is_some() {
+                Page::Board
+            } else {
+                Page::List
+            };
+            self.message.clear();
+            cx.notify();
+            return true;
+        }
+        if self.destination.is_some() {
+            self.navigate(None, window, cx);
+            return true;
+        }
+        false
+    }
+
+    fn fail(&mut self, error: EditError, cx: &mut Context<Self>) {
+        self.pending = false;
+        if matches!(error, EditError::SessionRejected) {
+            cx.emit(WorkspaceEvent::SessionRejected);
+        }
+        self.message = match error {
+            EditError::PermissionDenied | EditError::Missing => "Destination unavailable",
+            _ => "Could not load. Try again.",
+        }
+        .into();
+        self.page = Page::Failed;
+        cx.notify();
+    }
+
+    fn begin_auxiliary(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) -> u64 {
+        self.generation += 1;
+        self.requests.clear();
+        self.page = page;
+        self.pending = true;
+        self.message.clear();
+        self.auxiliary_scroll.set_offset(Default::default());
+        self.focus.focus(window, cx);
+        self.navigation.update(cx, |nav, cx| nav.set_busy(true, cx));
+        self.generation
+    }
+
+    fn finish_auxiliary(&mut self, cx: &mut Context<Self>) {
+        self.pending = false;
+        self.navigation
+            .update(cx, |nav, cx| nav.set_busy(false, cx));
+    }
+
+    fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_busy(cx) {
+            return;
+        }
+        let generation = self.begin_auxiliary(Page::Inbox, window, cx);
+        let services = self.services.clone();
+        self.requests
+            .push(cx.spawn_in(window, async move |view, cx| {
+                let mut result = services.notifications().await;
+                if let Ok(inbox) = &result {
+                    let ids = inbox
+                        .notifications
+                        .iter()
+                        .filter(|row| row.read_at.is_none() && row.seen_at.is_none())
+                        .map(|row| row.id)
+                        .collect::<Vec<_>>();
+                    for batch in ids.chunks(100) {
+                        if let Err(EditError::SessionRejected) =
+                            services.mark_seen(batch.to_vec()).await
+                        {
+                            result = Err(EditError::SessionRejected);
+                            break;
+                        }
+                    }
+                }
+                _ = view.update(cx, |view, cx| {
+                    if view.generation != generation || !matches!(view.page, Page::Inbox) {
+                        return;
+                    }
+                    view.finish_auxiliary(cx);
+                    match result {
+                        Ok(inbox) => view.inbox = Some(inbox),
+                        Err(error) => view.fail(error, cx),
+                    }
+                    cx.notify();
+                });
+            }));
+        cx.notify();
+    }
+
+    fn notification_action(
+        &mut self,
+        action: NotificationAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending || !matches!(self.page, Page::Inbox) {
+            return;
+        }
+        let generation = self.generation;
+        let services = self.services.clone();
+        self.pending = true;
+        self.write_pending = true;
+        self.requests
+            .push(cx.spawn_in(window, async move |view, cx| {
+                let result = services.notification_action(action).await;
+                _ = view.update_in(cx, |view, w, cx| {
+                    if view.generation != generation || !matches!(view.page, Page::Inbox) {
+                        return;
+                    }
+                    view.write_pending = false;
+                    view.finish_auxiliary(cx);
+                    match result {
+                        Ok(()) => {
+                            if let NotificationAction::Open { board, item, .. } = action {
+                                view.navigate(Some(board), w, cx);
+                                view.pending_item = Some(item);
+                            } else {
+                                view.open_inbox(w, cx);
+                            }
+                        }
+                        Err(error) => {
+                            if matches!(error, EditError::SessionRejected) {
+                                cx.emit(WorkspaceEvent::SessionRejected);
+                            }
+                            view.message = "Could not update notifications. Try again.".into();
+                        }
+                    }
+                    cx.notify();
+                });
+            }));
+        cx.notify();
+    }
+
+    fn open_people(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_busy(cx) {
+            return;
+        }
+        let generation = self.begin_auxiliary(Page::People, window, cx);
+        let work = self
+            .services
+            .people(self.people_query.read(cx).value().to_string());
+        self.requests
+            .push(cx.spawn_in(window, async move |view, cx| {
+                let result = work.await;
+                _ = view.update(cx, |view, cx| {
+                    if view.generation != generation || !matches!(view.page, Page::People) {
+                        return;
+                    }
+                    view.finish_auxiliary(cx);
+                    match result {
+                        Ok(people) => view.people = people,
+                        Err(error) => view.fail(error, cx),
+                    }
+                    cx.notify();
+                });
+            }));
+        cx.notify();
+    }
+
+    pub(crate) fn open_activity(
+        &mut self,
+        board: Uuid,
+        item: Uuid,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_busy(cx) {
+            return;
+        }
+        if !self
+            .activity_target
+            .as_ref()
+            .is_some_and(|(previous_board, previous_item, _)| {
+                *previous_board == board && *previous_item == item
+            })
+        {
+            self.activity_query
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        let generation = self.begin_auxiliary(Page::Activity, window, cx);
+        self.activity.clear();
+        self.activity_offset = 0;
+        self.activity_target = Some((board, item, title));
+        let work = self.services.activity(board, item);
+        self.requests
+            .push(cx.spawn_in(window, async move |view, cx| {
+                let result = work.await;
+                _ = view.update(cx, |view, cx| {
+                    if view.generation != generation || !matches!(view.page, Page::Activity) {
+                        return;
+                    }
+                    view.finish_auxiliary(cx);
+                    match result {
+                        Ok(entries) => view.activity = entries,
+                        Err(error) => {
+                            if matches!(error, EditError::SessionRejected) {
+                                cx.emit(WorkspaceEvent::SessionRejected);
+                            }
+                            view.message = "Could not load activity. Try again.".into();
+                        }
+                    }
+                    cx.notify();
+                });
+            }));
+        cx.notify();
+    }
+
+    fn button(&self, id: &'static str, label: &'static str, cx: &App) -> Button {
+        let button = Button::new(id).label(label).disabled(self.is_busy(cx));
+        if self.presentation.is_touch() {
+            button.large()
+        } else {
+            button.small().ghost()
+        }
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let touch = self.presentation.is_touch();
+        let name_only = self
+            .table
+            .as_ref()
+            .is_some_and(|table| table.read(cx).is_name_only());
+        let mut content = div()
+            .id("workspace-content")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full();
+        let mut tools = div().flex().flex_wrap().items_center().gap_2();
+        if !name_only {
+            tools = tools
+                .child(
+                    self.button("workspace-boards", "Boards", cx)
+                        .on_click(cx.listener(|v, _, w, cx| v.navigate(None, w, cx))),
+                )
+                .child(
+                    self.button("notifications", "Notifications", cx)
+                        .on_click(cx.listener(|v, _, w, cx| v.open_inbox(w, cx))),
+                )
+                .child(
+                    self.button("people", "People", cx)
+                        .on_click(cx.listener(|v, _, w, cx| v.open_people(w, cx))),
+                );
+        }
+        if touch || name_only {
+            tools = tools.child(
+                self.button("logout", "Log out", cx)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::LogOut))),
+            );
+        }
+        let mut body = div().flex().flex_col().gap_3().min_w_0();
+        match self.page {
+            Page::Board => {
+                let title = self
+                    .destination
+                    .and_then(|id| self.boards.iter().find(|b| b.id == id))
+                    .map_or("Board", |b| b.name.as_str());
+                let mut header = BoardHeader::new(title.to_owned());
+                if !name_only {
+                    header = header.actions(self.button("share", "Share", cx).on_click(
+                        cx.listener(|v, _, _, cx| {
+                            v.share = !v.share;
+                            cx.notify();
+                        }),
+                    ));
+                }
+                content = content
+                    .child(header)
+                    .children((!name_only).then(BoardTabs::new))
+                    .children(self.table.clone());
+            }
+            Page::List => {
+                body = body.child(BoardHeader::new("Boards"));
+                for board in &self.boards {
+                    let id = board.id;
+                    body = body.child(
+                        Button::new(SharedString::from(format!("board-{id}")))
+                            .label(board.name.clone())
+                            .on_click(cx.listener(move |v, _, w, cx| v.navigate(Some(id), w, cx))),
+                    );
+                }
+                if self.boards.is_empty() {
+                    body = body.child(Label::new("No boards"));
+                }
+                body = body.child(
+                    self.button("refresh", "Refresh", cx)
+                        .on_click(cx.listener(|v, _, w, cx| v.refresh(w, cx))),
+                );
+            }
+            Page::Inbox => {
+                let inbox = self.inbox.clone().unwrap_or(NotificationInbox {
+                    unread: 0,
+                    notifications: Vec::new(),
+                });
+                let weak = cx.weak_entity();
+                body = body.child(
+                    InboxContent::new(inbox.notifications, inbox.unread)
+                        .loaded(self.inbox.is_some())
+                        .loading(self.pending)
+                        .disabled(self.pending)
+                        .touch(touch)
+                        .message(self.message.clone())
+                        .on_action(move |action, w, cx| {
+                            _ = weak.update(cx, |v, cx| v.notification_action(*action, w, cx));
+                        }),
+                );
+            }
+            Page::People => {
+                body = body.child(Label::new("People")).child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(Input::new(&self.people_query).id("people-search"))
+                        .child(
+                            self.button("people-search-go", "Search", cx)
+                                .on_click(cx.listener(|v, _, w, cx| v.open_people(w, cx))),
+                        ),
+                );
+                if self.pending {
+                    body = body.child(Label::new("Loading people…"));
+                }
+                for user in &self.people {
+                    body = body.child(Label::new(format!(
+                        "{} · {} · {}{}{}",
+                        user.username,
+                        user.email,
+                        user.role,
+                        if user.active { "" } else { " · Inactive" },
+                        if user.teams.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · {}", user.teams.join(", "))
+                        }
+                    )));
+                }
+            }
+            Page::Activity => {
+                let mut activity = ActivityContent::new(&self.activity_query)
+                    .touch(touch)
+                    .disabled(self.pending)
+                    .offset(self.activity_offset);
+                if let Some((_, _, title)) = &self.activity_target {
+                    activity = activity.title(title.clone());
+                }
+                if !self.pending {
+                    activity = activity.entries(self.activity.clone());
+                }
+                let weak = cx.weak_entity();
+                activity = activity.on_page(move |offset, _, cx| {
+                    _ = weak.update(cx, |v, cx| {
+                        v.activity_offset = *offset;
+                        v.auxiliary_scroll.set_offset(Default::default());
+                        cx.notify();
+                    });
+                });
+                if !self.message.is_empty() {
+                    activity = activity.error(
+                        self.message.clone(),
+                        self.button("activity-retry", "Retry", cx)
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                if let Some((b, i, t)) = v.activity_target.clone() {
+                                    v.open_activity(b, i, t, w, cx);
+                                }
+                            })),
+                    );
+                }
+                body = body.child(activity);
+            }
+            Page::Loading => body = body.child(Label::new("Loading…")),
+            Page::Failed => {
+                body = body.child(Label::new(self.message.clone())).child(
+                    self.button("workspace-retry", "Retry", cx)
+                        .on_click(cx.listener(|v, _, w, cx| v.refresh(w, cx))),
+                )
+            }
+        }
+        if !matches!(self.page, Page::Board) {
+            content = content.child(
+                div()
+                    .id("workspace-scroll")
+                    .track_scroll(&self.auxiliary_scroll)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_4()
+                    .child(body),
+            );
+        }
+        if self.share {
+            if let Some(board) = self.destination {
+                let address = self.services.board_link(board);
+                content = content.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(Label::new(address.clone()))
+                        .child(Label::new("Recipients need existing access to this board."))
+                        .child(self.button("copy-link", "Copy link", cx).on_click(
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(address.clone()))
+                            },
+                        ))
+                        .children(self.services.has_secondary_windows().then(|| {
+                            self.button("new-window", "Open in new window", cx)
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    cx.emit(WorkspaceEvent::OpenWindow(
+                                        v.services.board_link(board),
+                                    ))
+                                }))
+                        })),
+                );
+            }
+        }
+        if !self.message.is_empty()
+            && !matches!(self.page, Page::Inbox | Page::Activity | Page::Failed)
+        {
+            content = content.child(Label::new(self.message.clone()));
+        }
+        if !matches!(self.page, Page::Board) {
+            content = content.child(self.button("back-to-board", "Back", cx).on_click(
+                cx.listener(|v, _, w, cx| {
+                    v.back(w, cx);
+                }),
+            ));
+        }
+        content = content.child(tools);
+        if !name_only {
+            content = content.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Input::new(&self.link)
+                            .id("board-link-input")
+                            .small()
+                            .flex_1(),
+                    )
+                    .child(
+                        self.button("open-board-link", "Open board link", cx)
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                let text = v.link.read(cx).value().to_string();
+                                if let Some(id) = v.services.parse_board_link(&text) {
+                                    v.navigate(Some(id), w, cx);
+                                } else {
+                                    v.message = "Use a board address from this host.".into();
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
+        }
+        div()
+            .id("boardcraft-workspace")
+            .role(Role::Application)
+            .aria_label("boardcraft")
+            .track_focus(&self.focus)
+            .flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .on_key_down(cx.listener(|v, event: &gpui_kit::KeyDownEvent, w, cx| {
+                if event.keystroke.key == "escape" && v.back(w, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .children((!touch && !name_only).then(|| self.navigation.clone()))
+            .child(content)
+    }
+}

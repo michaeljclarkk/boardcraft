@@ -182,6 +182,39 @@ pub(super) fn groups() {
     let row = |n, title| json!({"id":Uuid::from_u128(n),"title":title,"revision":1});
     let get_name = |item: Uuid| call("GET", &format!("{path}/items/{item}/name"), &pair, "");
     let second_ink = Uuid::from_u128(59);
+    // The shared workspace uses the same recipient/activity routes on wasm.
+    let activity = format!("/web/api/navigation/activity/{SELECTED}/{second_ink}");
+    let inbox_path = "/web/api/navigation/notifications";
+    for auxiliary in [activity.as_str(), inbox_path] {
+        assert_eq!(call("GET", auxiliary, &pair, "").status, 200);
+        assert!(matches!(
+            call("GET", auxiliary, &pair[..1], "").status,
+            401 | 403
+        ));
+    }
+    let inbox: boardcraft_mobile_edit_client::NotificationInbox =
+        serde_json::from_str(&call("GET", inbox_path, &pair, "").body).unwrap();
+    assert_eq!(inbox.unread, 0);
+    assert_eq!(
+        call(
+            "POST",
+            "/web/api/navigation/notifications/read-all",
+            &pair,
+            "null"
+        )
+        .status,
+        403
+    );
+    assert_eq!(
+        call(
+            "POST",
+            "/web/api/navigation/notifications/read-all",
+            &[pair[0], pair[1], ("Origin", &origin)],
+            "null"
+        )
+        .status,
+        200
+    );
     let expected = json!([
         {"id":"g-90","name":"Work","colour":"#579bfc","revision":1,"collapsed":false,"items":[row(73,"Sketch"),row(61,"Ink")]},
         {"id":"g-10","name":"Reserve","colour":"#579bfc","revision":1,"collapsed":false,"items":[]},
@@ -234,6 +267,7 @@ pub(super) fn groups() {
     catalog.membership(&f, false);
     assert_eq!(call("GET", &path, &pair, "").status, 403);
     assert_eq!(get_name(second_ink).status, 403);
+    assert_eq!(call("GET", &activity, &pair, "").status, 403);
     catalog.membership(&f, true);
     assert!(StoredSession::only(&f, member) == session);
     let native = boardcraft_account::sign_in(&f.schema.config, "reader", &password).unwrap();

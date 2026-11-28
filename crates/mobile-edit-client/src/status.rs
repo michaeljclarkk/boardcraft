@@ -54,7 +54,7 @@ pub struct StatusCell {
 }
 
 /// A clear is explicitly `null`; an absent value is a malformed request.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatusEdit {
     pub revision: i64,

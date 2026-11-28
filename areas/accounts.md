@@ -3,7 +3,7 @@ id: accounts
 name: Accounts and access
 order: 2
 percent: 35
-code: crates/account/src, crates/mobile-edit-host/src/access.rs
+code: crates/account/src, crates/mobile-edit-host/src/access.rs, crates/boardcraft-ui/src/login.rs, crates/desktop/src/connected.rs, crates/web/src/shell.rs, android/src/login.rs
 ---
 # Accounts and access
 

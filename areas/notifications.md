@@ -3,7 +3,7 @@ id: notifications
 name: Notifications
 order: 8
 percent: 10
-code: crates/board/src/notifications.rs, crates/mobile-edit-host/src/notifications.rs, crates/mobile-edit-client/src/notifications.rs, crates/desktop/src/connected/navigation.rs, android/src/navigation.rs
+code: crates/board/src/notifications.rs, crates/mobile-edit-host/src/notifications.rs, crates/mobile-edit-client/src/notifications.rs, crates/boardcraft-ui/src/inbox.rs, crates/boardcraft-ui/src/workspace.rs
 ---
 # Notifications
 

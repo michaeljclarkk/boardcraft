@@ -1,5 +1,6 @@
 //! The same board title, view tabs, tools and cell lanes on every Rust client.
 //! Callers retain data and commands; these components own the visible structure.
+use crate::UiPresentation;
 use gpui_kit::{
     AnyElement, App, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
@@ -90,9 +91,9 @@ impl RenderOnce for BoardFindDock {
             .min_w_0()
             .aria_label("Quick find")
             .disabled(self.disabled);
-        // This Android host does not register the SVG icon assets. Keep the dock's
-        // actions visible with text and leave no empty search-icon lane.
         if self.busy {
+            // The Android host currently leaves SVG elements blank in a live
+            // frame, including the spinner; keep progress visible as text.
             input = if cfg!(target_os = "android") {
                 input.prefix(
                     div()
@@ -407,8 +408,9 @@ pub struct BoardToolbar {
     new_item_options: Option<AnyElement>,
     search: Option<(Entity<InputState>, ElementId)>,
     tools: Option<AnyElement>,
-    trailing: Vec<AnyElement>,
+    trailing: Vec<Button>,
     busy: bool,
+    presentation: UiPresentation,
 }
 
 impl BoardToolbar {
@@ -432,8 +434,11 @@ impl BoardToolbar {
         self
     }
     pub fn action(mut self, button: Button) -> Self {
-        self.trailing
-            .push(button.ghost().small().into_any_element());
+        self.trailing.push(button.ghost());
+        self
+    }
+    pub fn presentation(mut self, presentation: UiPresentation) -> Self {
+        self.presentation = presentation;
         self
     }
     pub fn search_disabled(mut self, disabled: bool) -> Self {
@@ -441,17 +446,20 @@ impl BoardToolbar {
         self
     }
     pub fn new_item_options_trigger(id: impl Into<ElementId>) -> Button {
-        Button::new(id)
+        let button = Button::new(id)
             .primary()
             .small()
-            .icon(IconName::ChevronDown)
-            .accessibility_label("New item options")
+            .accessibility_label("New item options");
+        if cfg!(target_os = "android") {
+            button.large().label("v").min_h(rems(2.75))
+        } else {
+            button.icon(IconName::ChevronDown)
+        }
     }
     pub fn tools_trigger(id: impl Into<ElementId>) -> Button {
         let button = Button::new(id).ghost().accessibility_label("Board tools");
         if cfg!(target_os = "android") {
-            // The mobile host has no SVG assets. Keep reload and recovery discoverable.
-            button.large().label("…")
+            button.large().label("…").min_h(rems(2.75))
         } else {
             button.small().icon(IconName::Ellipsis)
         }
@@ -474,10 +482,14 @@ impl RenderOnce for BoardToolbar {
                 div()
                     .flex()
                     .items_center()
-                    .children(
-                        self.new_item
-                            .map(|button| button.primary().small().label("New item")),
-                    )
+                    .children(self.new_item.map(|button| {
+                        let button = button.primary().label("New item");
+                        if self.presentation.is_touch() {
+                            button.large().min_h(rems(2.75))
+                        } else {
+                            button.small()
+                        }
+                    }))
                     .children(self.new_item_options),
             );
         }
@@ -493,7 +505,15 @@ impl RenderOnce for BoardToolbar {
                     .disabled(self.busy),
             );
         }
-        tools.children(self.trailing).children(self.tools)
+        tools
+            .children(self.trailing.into_iter().map(|button| {
+                if self.presentation.is_touch() {
+                    button.large().min_h(rems(2.75))
+                } else {
+                    button.small()
+                }
+            }))
+            .children(self.tools)
     }
 }
 
@@ -506,6 +526,8 @@ pub struct BoardRow {
     cells: Vec<AnyElement>,
     header: bool,
     touch: bool,
+    presentation: UiPresentation,
+    horizontal_offset: f32,
 }
 
 impl BoardRow {
@@ -516,6 +538,8 @@ impl BoardRow {
             cells: Vec::new(),
             header: false,
             touch: false,
+            presentation: UiPresentation::default(),
+            horizontal_offset: 0.,
         }
     }
     pub fn leading(mut self, leading: impl IntoElement) -> Self {
@@ -534,10 +558,76 @@ impl BoardRow {
         self.touch = true;
         self
     }
+    pub fn presentation(mut self, presentation: UiPresentation) -> Self {
+        self.presentation = presentation;
+        self.touch = presentation.is_touch();
+        self
+    }
+    /// The board scroll owner supplies one offset to headers and all item rows.
+    pub fn horizontal_offset(mut self, offset: f32) -> Self {
+        self.horizontal_offset = offset;
+        self
+    }
 }
 
 impl RenderOnce for BoardRow {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.presentation.is_touch() {
+            // Mobile bridge geometry belongs to this shared row. The name lane
+            // remains frozen while the same table scroll owner reveals columns.
+            let viewport = (window.viewport_size().width / window.rem_size() - 1.5).max(0.);
+            let name_track = (viewport - 4.).clamp(10., 38.75);
+            let rail = 2.375;
+            let cell_width = 8.75;
+            let width = rail + name_track + cell_width * self.cells.len() as f32;
+            let offset = self.horizontal_offset.clamp(0., (width - viewport).max(0.));
+            let frozen = (name_track - offset).clamp(10., name_track);
+            let mut row = div()
+                .relative()
+                .flex()
+                .items_center()
+                .w_full()
+                .min_w(rems(width))
+                .min_h_11()
+                .border_b_1()
+                .border_color(cx.theme().border);
+            for (ix, cell) in self.cells.into_iter().enumerate() {
+                row = row.child(
+                    div()
+                        .absolute()
+                        .left(rems(rail + name_track + ix as f32 * cell_width))
+                        .w(rems(cell_width))
+                        .h_full()
+                        .flex()
+                        .items_stretch()
+                        .child(cell),
+                );
+            }
+            let mut name = div()
+                .relative()
+                .left(rems(offset))
+                .flex()
+                .items_center()
+                .min_h_11()
+                .w(rems(rail + frozen))
+                .bg(cx.theme().background)
+                .border_r_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .w(rems(rail))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .children(self.leading),
+                )
+                .child(div().flex_1().min_w_0().child(self.name));
+            if self.header {
+                name = name.text_sm().text_color(cx.theme().muted_foreground);
+            }
+            return row.child(name);
+        }
         let name = div()
             .min_w_0()
             .px_2()

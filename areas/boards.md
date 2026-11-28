@@ -3,7 +3,7 @@ id: boards
 name: Boards, groups and items
 order: 4
 percent: 50
-code: crates/board/src, crates/desktop/src/connected, crates/web/src/groups
+code: crates/board/src, crates/boardcraft-ui/src/workspace.rs, crates/boardcraft-ui/src/navigation.rs, crates/boardcraft-ui/src/groups.rs, crates/boardcraft-ui/src/groups, crates/boardcraft-ui/src/board_view.rs
 ---
 # Boards, groups and items
 

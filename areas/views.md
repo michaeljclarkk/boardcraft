@@ -3,7 +3,7 @@ id: views
 name: Views and charts
 order: 6
 percent: 13
-code: crates/board/src/views.rs, crates/desktop/src/connected/main_table/views, crates/web/src/groups/views.rs, android/src/navigation/filters.rs
+code: crates/board/src/views.rs, crates/boardcraft-ui/src/groups/views.rs, crates/boardcraft-ui/src/session.rs
 ---
 # Views and charts
 

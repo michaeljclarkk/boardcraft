@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use std::time::Duration;
 
-// Bundled Lucide shapes also render in clients whose host has no asset paths.
+// SVG-capable hosts use bundled shapes; Android uses the inline text below.
 const PENCIL_ICON:&[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>"#;
 const PLUS_ICON:&[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>"#;
 const CHECK_ICON:&[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m20 6-11 11-5-5"/></svg>"#;
@@ -355,7 +355,12 @@ impl Render for StatusLabelEditor {
                                 Button::new(SharedString::from(format!("label-color-{key}")))
                                     .track_focus(&field.color_focus)
                                     .small()
-                                    .icon(Icon::default().data(PENCIL_ICON))
+                                    .when(cfg!(target_os = "android"), |button| {
+                                        button.label("…").px_0()
+                                    })
+                                    .when(!cfg!(target_os = "android"), |button| {
+                                        button.icon(Icon::default().data(PENCIL_ICON))
+                                    })
                                     .size_6()
                                     .custom(
                                         ButtonCustomVariant::new(cx)
@@ -422,8 +427,14 @@ impl Render for StatusLabelEditor {
                     .h(rems(2.125))
                     .w_full()
                     .min_w_0()
-                    .icon(Icon::default().data(PLUS_ICON))
-                    .label("New label")
+                    .when(!cfg!(target_os = "android"), |button| {
+                        button.icon(Icon::default().data(PLUS_ICON))
+                    })
+                    .label(if cfg!(target_os = "android") {
+                        "+ New label"
+                    } else {
+                        "New label"
+                    })
                     .disabled(self.fields.len() >= 250)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusLabelEvent::New))),
             ),
@@ -477,7 +488,11 @@ impl Render for StatusLabelEditor {
                         .accessibility_label(format!("Use color {color}"))
                         .toggled(selected.eq_ignore_ascii_case(color))
                         .when(selected.eq_ignore_ascii_case(color), |b| {
-                            b.icon(Icon::default().data(CHECK_ICON))
+                            if cfg!(target_os = "android") {
+                                b.label("✓").px_0()
+                            } else {
+                                b.icon(Icon::default().data(CHECK_ICON))
+                            }
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.change_color(&key, color.into(), cx)

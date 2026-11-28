@@ -1,14 +1,10 @@
 use super::*;
-use boardcraft_mobile_edit_client::Credentials;
+use boardcraft_ui::{SignIn, SignInFailure, SignInSubmitted};
 use session::{Open, SessionError};
 
+/// Android-only storage and restore states; credential phases belong to SignIn.
 pub(super) enum Login {
-    Identifier(Entity<InputState>),
-    Password {
-        identifier: String,
-        input: Entity<InputState>,
-        pending: bool,
-    },
+    SignIn(Entity<SignIn>),
     Loading,
     RetryLoad,
     RetryStorage,
@@ -17,111 +13,116 @@ pub(super) enum Login {
 }
 
 impl Login {
-    pub(super) fn identifier(window: &mut Window, cx: &mut Context<BoardView>) -> Self {
-        Self::Identifier(cx.new(|cx| InputState::new(window, cx).placeholder("Username or email")))
+    pub(super) fn sign_in(window: &mut Window, cx: &mut Context<BoardView>) -> Self {
+        let form = cx.new(|cx| SignIn::new(UiPresentation::Mobile, window, cx));
+        cx.subscribe_in(
+            &form,
+            window,
+            |view, form, event: &SignInSubmitted, window, cx| {
+                view.submit_sign_in(form.clone(), event, window, cx);
+            },
+        )
+        .detach();
+        Self::SignIn(form)
     }
 
     pub(super) fn form(
         &self,
-        mut column: Div,
+        column: Div,
         message: &'static str,
         cx: &mut Context<BoardView>,
     ) -> Div {
-        let (button, pending) = match self {
-            Self::Identifier(input) => {
-                column = column.child(Input::new(input).large());
-                ("Next", false)
-            }
-            Self::Password { input, pending, .. } => {
-                column = column.child(Input::new(input).large().disabled(*pending));
-                ("Sign in", *pending)
-            }
-            Self::Loading => return column.child(Label::new("Loading…")),
-            Self::RetryLoad => ("Retry connection", false),
-            Self::RetryStorage => ("Retry storage", false),
-            Self::RetryForget => ("Retry cleanup", false),
-            Self::Denied => ("Log out", false),
-        };
-        column = column.child(
-            Button::new("continue")
-                .large()
-                .label(button)
-                .disabled(pending)
-                .on_click(cx.listener(|view, _, window, cx| view.advance_login(window, cx))),
-        );
-        if !message.is_empty() {
-            column = column.child(Label::new(message));
+        if let Self::SignIn(form) = self {
+            return div().size_full().child(form.clone());
         }
-        column
+        if matches!(self, Self::Loading) {
+            return column
+                .child(boardcraft_ui::LoginForm::new(Button::new("continue")).loading(true));
+        }
+        let button = match self {
+            Self::RetryLoad => "Retry connection",
+            Self::RetryStorage => "Retry storage",
+            Self::RetryForget => "Retry cleanup",
+            Self::Denied => "Log out",
+            _ => unreachable!("credential and loading views returned above"),
+        };
+        column.child(
+            boardcraft_ui::LoginForm::new(
+                Button::new("continue")
+                    .label(button)
+                    .on_click(cx.listener(|view, _, window, cx| view.advance_login(window, cx))),
+            )
+            .touch(true)
+            .message(message),
+        )
     }
 }
 
 impl BoardView {
-    fn advance_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(conn) = self.connection else { return };
+    fn submit_sign_in(
+        &mut self,
+        form: Entity<SignIn>,
+        event: &SignInSubmitted,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(&self.login,Some(Login::SignIn(current)) if current==&form) {
+            return;
+        }
+        let Some(connection) = self.connection else {
+            return;
+        };
+        let Some(credentials) = event.take_credentials() else {
+            return;
+        };
         self.message = "";
-        match &mut self.login {
-            Some(Login::Identifier(input)) => {
-                let identifier = input.read(cx).value().to_string();
-                if identifier.is_empty() {
-                    self.message = "Enter a username or email";
-                } else {
-                    self.login = Some(Login::Password {
-                        identifier,
-                        input: cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder("Password")
-                                .masked(true)
-                        }),
-                        pending: false,
-                    });
+        let work = cx.background_executor().spawn(async move {
+            EditClient::sign_in_with_storage(connection.port, credentials, |token| {
+                session::save(connection.port, token)
+            })
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = work.await;
+            _ = view.update_in(cx, |view, window, cx| {
+                if !matches!(&view.login,Some(Login::SignIn(current)) if current==&form) {
+                    return;
                 }
-            }
-            Some(Login::Password {
-                identifier,
-                input,
-                pending,
-            }) if !*pending => {
-                *pending = true;
-                let credentials = Credentials {
-                    identifier: identifier.clone(),
-                    password: input.read(cx).value().to_string(),
-                };
-                let signed_out = Login::identifier(window, cx);
-                let work = cx.background_executor().spawn(async move {
-                    EditClient::sign_in_with_storage(conn.port, credentials, |s| {
-                        session::save(conn.port, s)
-                    })
-                });
-                cx.spawn(async move |view, cx| {
-                    let result = work.await;
-                    _ = view.update(cx, |view, cx| {
-                        match result {
-                            Ok(client) => {
-                                view.load_board(conn, Some(client), signed_out, cx);
-                            }
-                            Err(error) => {
-                                if let Some(Login::Password { pending, .. }) = &mut view.login {
-                                    *pending = false;
+                match result {
+                    Ok(client) => {
+                        form.update(cx, |form, cx| form.clear_password(window, cx));
+                        let signed_out = Login::sign_in(window, cx);
+                        view.load_board(connection, Some(client), signed_out, window, cx);
+                    }
+                    Err(error) => form.update(cx, |form, cx| {
+                        form.fail(
+                            match error {
+                                SessionError::Remote(EditError::SessionRejected) => {
+                                    SignInFailure::Rejected
                                 }
-                                view.message = match error {
-                                    SessionError::Remote(EditError::SessionRejected) => {
-                                        "Incorrect username or password"
-                                    }
-                                    SessionError::Remote(_) => "Sign-in unavailable. Try again.",
-                                    SessionError::Local => "Could not store session. Try again.",
-                                };
-                            }
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
-            }
-            Some(Login::RetryLoad | Login::RetryStorage) => self.restore(conn, window, cx),
+                                SessionError::Remote(_) => SignInFailure::Unavailable,
+                                SessionError::Local => SignInFailure::Storage,
+                            },
+                            window,
+                            cx,
+                        )
+                    }),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn advance_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection else {
+            return;
+        };
+        self.message = "";
+        match &self.login {
+            Some(Login::RetryLoad | Login::RetryStorage) => self.restore(connection, window, cx),
             Some(Login::RetryForget) => {
-                let identifier = Login::identifier(window, cx);
-                self.forget_session(conn, identifier, cx);
+                let sign_in = Login::sign_in(window, cx);
+                self.forget_session(connection, sign_in, cx);
             }
             Some(Login::Denied) => self.logout(window, cx),
             _ => return,
@@ -135,8 +136,8 @@ impl BoardView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let identifier = Login::identifier(window, cx);
-        self.load_board(conn, None, identifier, cx);
+        let identifier = Login::sign_in(window, cx);
+        self.load_board(conn, None, identifier, window, cx);
     }
 
     fn load_board(
@@ -144,40 +145,32 @@ impl BoardView {
         conn: Connection,
         issued: Option<EditClient>,
         identifier: Login,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.login = Some(Login::Loading);
         let work = cx
             .background_executor()
             .spawn(async move { session::open(conn, issued) });
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             let result = work.await;
-            _ = view.update(cx, |view, cx| {
+            _ = view.update_in(cx, |view, window, cx| {
                 match result {
-                    Open::Missing => view.login = Some(identifier),
+                    Open::Missing => {
+                        if let Login::SignIn(sign_in) = &identifier {
+                            sign_in.update(cx, |sign_in, cx| sign_in.focus_first(window, cx));
+                        }
+                        view.login = Some(identifier);
+                    }
                     Open::Unreadable => {
                         view.login = Some(Login::RetryStorage);
                         view.message = "Could not read stored session.";
                     }
-                    Open::Board(client, rows) => {
-                        view.client = Some(client);
-                        view.board.items = rows.into_iter().map(Item::from).collect();
-                        view.login = None;
-                        view.message = "";
-                    }
-                    Open::Browse(client, list) => {
-                        view.client = Some(client);
-                        view.navigation = Some(navigation::Page::List(list));
-                        view.login = None;
-                        view.message = "";
+                    Open::Ready(client) => {
+                        view.install_workspace(client, window, cx);
                     }
                     Open::Rejected => {
                         view.forget_session(conn, identifier, cx);
-                    }
-                    Open::Denied(client) => {
-                        view.client = Some(client);
-                        view.login = Some(Login::Denied);
-                        view.message = "No access to this board.";
                     }
                     Open::Unavailable => {
                         view.login = Some(Login::RetryLoad);
@@ -197,9 +190,9 @@ impl BoardView {
         cx: &mut Context<Self>,
     ) {
         self.client = None;
-        self.navigation = None;
-        self.editor = None;
-        self.board.items.clear();
+        self.workspace = None;
+        self.workspace_events = None;
+        self.changes = None;
         self.message = "";
         self.login = Some(Login::Loading);
         let work = cx
