@@ -177,6 +177,9 @@ pub fn apply(
     let catalog = super::store::catalog(db, board.as_uuid())
         .map_err(|_| Error::Rejected("The automation catalog could not be read.".to_owned()))?;
     let mut state = load_item(db, board, item)?;
+    let original_statuses = state.statuses.clone();
+    let trigger_column = event.column_id.clone();
+    let actor = event.actor;
     let mut queue = VecDeque::from([event]);
     let mut evaluated = HashSet::new();
     let mut runs = 0;
@@ -294,6 +297,42 @@ pub fn apply(
         }
         enqueue_changes(&mut queue, &before, &item_values(&state), &event);
     }
+    let mut changed_columns: Vec<_> = original_statuses
+        .keys()
+        .chain(state.statuses.keys())
+        .collect();
+    changed_columns.sort();
+    changed_columns.dedup();
+    let actor_name = catalog
+        .people
+        .iter()
+        .find(|person| person.id == actor.to_string())
+        .map_or("", |person| person.name.as_str());
+    for column in changed_columns {
+        // The caller records the triggering field using its pre-write value and final value.
+        if trigger_column.as_ref() == Some(column) {
+            continue;
+        }
+        let before = original_statuses.get(column).map(String::as_str);
+        let after = state.statuses.get(column).map(String::as_str);
+        let column = Uuid::parse_str(column)
+            .map_err(|_| Error::Rejected("Invalid status column identity".into()))?;
+        crate::history::record_status_change(
+            db,
+            board,
+            column,
+            item,
+            state.revision,
+            before,
+            after,
+            actor,
+            actor_name,
+        )
+        .map_err(|error| match error {
+            crate::columns::Error::Store(error) => Error::Database(error),
+            _ => Error::Rejected("The status activity could not be recorded.".into()),
+        })?;
+    }
     Ok(runs)
 }
 
@@ -378,21 +417,25 @@ fn execute(
                 ))
             })?;
             let value = action.value.as_deref().unwrap_or("");
-            let known = db.query_opt("SELECT 1 FROM status_choices WHERE key=$1", &[&value])?;
-            if known.is_none() {
-                return Err(Error::Rejected(format!(
-                    "Automation '{}' cannot set an unavailable status. Update the recipe, then retry.",
-                    rule.name
-                )));
+            let value = (!value.is_empty() && value != "empty").then(|| value.to_owned());
+            let changed =
+                crate::columns::set_status_automatic(db, board, id, item, state.revision, value);
+            let (saved, _) = match changed {
+                Ok(saved) => saved,
+                Err(crate::columns::Error::Store(error)) => return Err(Error::Database(error)),
+                Err(_) => {
+                    return Err(Error::Rejected(format!(
+                        "Automation '{}' cannot set an unavailable status. Update the recipe, then retry.",
+                        rule.name
+                    )));
+                }
+            };
+            state.revision = saved.revision;
+            if let Some(value) = saved.value {
+                state.statuses.insert(id.to_string(), value);
+            } else {
+                state.statuses.remove(&id.to_string());
             }
-            db.execute(
-                "INSERT INTO status_cells(board_id,column_id,item_id,value,revision)
-                 VALUES($1,$2,$3,$4,1)
-                 ON CONFLICT(column_id,item_id) DO UPDATE
-                 SET value=excluded.value,revision=status_cells.revision+1",
-                &[&board.as_uuid(), &id, &item.as_uuid(), &value],
-            )?;
-            state.statuses.insert(id.to_string(), value.to_owned());
         }
         ActionKind::MoveToGroup => {
             let group = action.value.as_deref().unwrap_or("");
@@ -407,12 +450,11 @@ fn execute(
                 ))
             })?;
             db.execute(
-                "UPDATE board_items SET group_id=$3,revision=revision+1,group_revision=revision+1
-                 WHERE board_id=$1 AND id=$2",
+                "UPDATE board_items SET group_id=$3,group_revision=revision
+                 WHERE board_id=$1 AND id=$2 AND group_id<>$3",
                 &[&board.as_uuid(), &item.as_uuid(), &group],
             )?;
             state.group = group.to_owned();
-            state.revision += 1;
         }
         ActionKind::Notify => {
             let recipients = match action.recipient() {
@@ -494,18 +536,43 @@ fn enqueue_changes(
     after: &HashMap<String, Vec<String>>,
     source: &Event,
 ) {
-    for (column, value) in after {
+    let mut columns: Vec<_> = before.keys().chain(after.keys()).collect();
+    columns.sort();
+    columns.dedup();
+    for column in columns {
+        let value = after.get(column).cloned().unwrap_or_default();
         let previous = before.get(column).cloned().unwrap_or_default();
-        if &previous != value {
+        if previous != value {
             queue.push_back(Event {
                 kind: TriggerKind::ColumnChanged,
                 column_id: Some(column.clone()),
                 before: previous,
-                after: value.clone(),
+                after: value,
                 recipients: Vec::new(),
                 actor: source.actor,
                 source: source.source.clone(),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_clear_emits_an_empty_transition_for_following_rules() {
+        let actor = Uuid::from_u128(1);
+        let source =
+            Event::column_changed(actor, "Name", Some("Ink".into()), Some("Wash".into()), None);
+        let before = HashMap::from([("status".to_owned(), vec!["done".to_owned()])]);
+        let mut queue = VecDeque::new();
+        enqueue_changes(&mut queue, &before, &HashMap::new(), &source);
+        let event = queue.pop_front().unwrap();
+        assert_eq!(event.column_id.as_deref(), Some("status"));
+        assert_eq!(event.before, vec!["done"]);
+        assert!(event.after.is_empty());
+        assert_eq!(event.actor, actor);
+        assert!(queue.is_empty());
     }
 }

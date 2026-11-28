@@ -343,7 +343,10 @@ fn browser_status_set_replace_clear_reload_and_access() {
         call("PUT", &cell_path, &pair, r#"{"revision":0,"value":"done"}"#).status,
         403
     );
-    for (revision, value) in [(0, Some("done")), (1, Some("stuck")), (2, None)] {
+    assert!(table.cells.iter().all(|cell| cell.revision == 1));
+    assert_eq!(write(0, Some("done")).status, 409);
+    assert_eq!(write(2, Some("done")).status, 409);
+    for (revision, value) in [(1, Some("done")), (2, Some("stuck")), (3, None)] {
         let reply = write(revision, value);
         assert_eq!(reply.status, 200);
         let saved: StatusCell = serde_json::from_str(&reply.body).unwrap();
@@ -355,17 +358,22 @@ fn browser_status_set_replace_clear_reload_and_access() {
             read().cells.iter().find(|c| c.item_id == item),
             Some(&saved)
         );
-        assert_eq!(write(revision, value).status, 409);
+        let repeated = write(revision, value);
+        assert_eq!(repeated.status, 200);
+        assert_eq!(
+            serde_json::from_str::<StatusCell>(&repeated.body).unwrap(),
+            saved
+        );
     }
-    assert_eq!(write(3, Some("unknown")).status, 422);
-    assert_eq!(write(3, None).status, 200);
+    assert_eq!(write(4, Some("unknown")).status, 422);
+    assert_eq!(write(1, None).status, 200);
     let unchanged = read()
         .cells
         .into_iter()
         .find(|c| c.item_id == item)
         .unwrap();
-    assert_eq!((unchanged.revision, unchanged.value), (3, None));
-    // Names and sibling cells are independent of this cell's revision.
+    assert_eq!((unchanged.revision, unchanged.value), (4, None));
+    // A Status edit advances the same revision read by the name/lifecycle UI.
     let row = f
         .connect()
         .query_one(
@@ -375,10 +383,10 @@ fn browser_status_set_replace_clear_reload_and_access() {
         .unwrap();
     assert_eq!(
         (row.get::<_, i64>(0), row.get::<_, String>(1)),
-        (1, "Ink".into())
+        (4, "Ink".into())
     );
-    // The selection toolbar submits independent cell edits. A stale selected
-    // item must not undo another selected item's successful change.
+    // Each selected item accepts the scalar value against its own known
+    // baseline; a stale positive revision also replaces the previous value.
     let captured = read();
     let sibling = Uuid::from_u128(73);
     let sibling_cell = captured
@@ -387,8 +395,8 @@ fn browser_status_set_replace_clear_reload_and_access() {
         .find(|c| c.item_id == sibling)
         .unwrap();
     let sibling_path = format!("{path}/{}/{sibling}", table.column_id);
-    assert_eq!(write(3, Some("done")).status, 200); // Another editor wins first.
-    assert_eq!(write(3, Some("stuck")).status, 409);
+    assert_eq!(write(1, Some("done")).status, 200);
+    assert_eq!(write(1, Some("stuck")).status, 200);
     let saved = call(
         "PUT",
         &sibling_path,
@@ -397,18 +405,17 @@ fn browser_status_set_replace_clear_reload_and_access() {
     );
     assert_eq!(saved.status, 200);
     let after = read();
-    let failed = after.cells.iter().find(|c| c.item_id == item).unwrap();
+    let replaced = after.cells.iter().find(|c| c.item_id == item).unwrap();
     let successful = after.cells.iter().find(|c| c.item_id == sibling).unwrap();
     assert_eq!(
-        (failed.revision, failed.value.as_deref()),
-        (4, Some("done"))
+        (replaced.revision, replaced.value.as_deref()),
+        (6, Some("stuck"))
     );
     assert_eq!(
         (successful.revision, successful.value.as_deref()),
-        (1, Some("stuck"))
+        (2, Some("stuck"))
     );
-    // An explicit retry uses the reread revision. It never resubmits the success.
-    assert_eq!(write(failed.revision, Some("stuck")).status, 200);
+    assert_eq!(write(replaced.revision, Some("stuck")).status, 200);
     let reopened = read();
     assert!(
         reopened
@@ -424,7 +431,22 @@ fn browser_status_set_replace_clear_reload_and_access() {
             .find(|c| c.item_id == sibling)
             .unwrap()
             .revision,
-        1
+        2
+    );
+    let activity = format!("/web/api/navigation/activity/{SELECTED}/{item}");
+    let reply = call("GET", &activity, &pair, "");
+    assert_eq!(reply.status, 200);
+    let history: Vec<boardcraft_mobile_edit_client::ActivityEntry> =
+        serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(history.len(), 5);
+    assert_eq!(
+        (
+            &*history[0].field,
+            &*history[0].before,
+            &*history[0].after,
+            history[0].revision
+        ),
+        ("Status", "Done", "Stuck", 6)
     );
     f.connect()
         .execute("UPDATE accounts SET role='viewer' WHERE id=$1", &[&member])

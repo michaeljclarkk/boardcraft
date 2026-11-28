@@ -1,6 +1,6 @@
 use super::{Choice, Error};
 use crate::BoardId;
-use postgres::Transaction;
+use postgres::{GenericClient, Transaction};
 use uuid::Uuid;
 
 pub fn read_status_labels(
@@ -16,7 +16,7 @@ pub fn read_status_labels(
     choices(tx, column)
 }
 
-pub(super) fn choices(tx: &mut Transaction<'_>, column: Uuid) -> Result<Vec<Choice>, Error> {
+pub(super) fn choices(tx: &mut impl GenericClient, column: Uuid) -> Result<Vec<Choice>, Error> {
     Ok(tx
         .query(
             "SELECT key,label,color FROM status_labels WHERE column_id=$1 ORDER BY position",

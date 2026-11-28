@@ -238,6 +238,16 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         tx.batch_execute(include_str!("../migrations/0021_status_labels.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (21)", &[])?;
     }
+    if tx
+        .query_opt(
+            "SELECT version FROM rustday_migrations WHERE version=22",
+            &[],
+        )?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0022_shared_cell_revision.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (22)", &[])?;
+    }
     tx.commit()
 }
 
@@ -643,6 +653,7 @@ fn save_title_with_previous(
         SaveError::Database(error)
     };
     let mut tx = client.transaction().map_err(fault)?;
+    lock_structure_writer(&mut tx, board).map_err(fault)?;
     let row = tx
         .query_opt(
             "SELECT i.title,i.revision FROM board_items i JOIN board_groups g
@@ -675,6 +686,9 @@ fn save_title_with_previous(
         ).map_err(fault)?;
         saved.title = updated.try_get(0).map_err(fault)?;
         saved.revision = updated.try_get(1).map_err(fault)?;
+        tx.execute("INSERT INTO item_field_revisions(board_id,item_id,field,revision) VALUES ($1,$2,'name',$3)
+            ON CONFLICT(item_id,field) DO UPDATE SET revision=excluded.revision",
+            &[&board.0,&item.0,&saved.revision]).map_err(fault)?;
     }
     tx.commit().map_err(fault)?;
     Ok((current, saved))

@@ -65,7 +65,7 @@ impl EditClient {
             revision: expected_revision,
         };
         let saved: Saved = decode(self.authorize(self.http.put(url)).send_json(command.body()))?;
-        if saved.group_id != group
+        if saved.group_id.is_empty()
             || saved.item.id != item
             || saved.item.revision < expected_revision
             || saved.item.revision < 1

@@ -1,8 +1,8 @@
 use crate::{
-    BoardId, ItemId,
+    BoardId, ItemId, columns,
     store::{self, SaveError, StoredItem},
 };
-use postgres::Transaction;
+use postgres::{GenericClient, Transaction};
 use uuid::Uuid;
 
 pub struct Entry {
@@ -13,6 +13,87 @@ pub struct Entry {
     pub before: String,
     pub after: String,
     pub revision: i64,
+}
+
+/// Save the scalar value and its human-readable activity in the caller's transaction.
+/// Label names are captured now so later label renames cannot rewrite history.
+#[allow(clippy::too_many_arguments)]
+pub fn set_status(
+    tx: &mut impl GenericClient,
+    board: BoardId,
+    column: Uuid,
+    item: ItemId,
+    revision: i64,
+    value: Option<String>,
+    actor: Uuid,
+    actor_name: &str,
+) -> Result<(columns::Cell, Option<String>), columns::Error> {
+    // Match the schema writer's board-before-column lock order, including first edits.
+    tx.query_opt(
+        "SELECT id FROM boards WHERE id=$1 FOR SHARE",
+        &[&board.as_uuid()],
+    )?
+    .ok_or(columns::Error::Missing)?;
+    let (saved, previous) =
+        columns::set_status_with_previous(tx, board, column, item, revision, value)?;
+    record_status_change(
+        tx,
+        board,
+        column,
+        item,
+        saved.revision,
+        previous.as_deref(),
+        saved.value.as_deref(),
+        actor,
+        actor_name,
+    )?;
+    Ok((saved, previous))
+}
+
+/// Record the original-to-final field change once, after automatic effects settle.
+#[allow(clippy::too_many_arguments)]
+pub fn record_status_change(
+    tx: &mut impl GenericClient,
+    board: BoardId,
+    column: Uuid,
+    item: ItemId,
+    revision: i64,
+    previous: Option<&str>,
+    value: Option<&str>,
+    actor: Uuid,
+    actor_name: &str,
+) -> Result<(), columns::Error> {
+    if previous != value {
+        let field: String = tx
+            .query_opt(
+                "SELECT title FROM status_columns WHERE board_id=$1 AND id=$2 FOR SHARE",
+                &[&board.as_uuid(), &column],
+            )?
+            .ok_or(columns::Error::Missing)?
+            .get(0);
+        let before = status_label(tx, column, previous)?;
+        let after = status_label(tx, column, value)?;
+        tx.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+            &[&board.as_uuid(),&item.as_uuid(),&revision,&actor,&actor_name,&field,&before,&after])?;
+    }
+    Ok(())
+}
+
+fn status_label(
+    tx: &mut impl GenericClient,
+    column: Uuid,
+    value: Option<&str>,
+) -> Result<String, postgres::Error> {
+    match value {
+        Some(key) => Ok(tx
+            .query_one(
+                "SELECT label FROM status_labels WHERE column_id=$1 AND key=$2",
+                &[&column, &key],
+            )?
+            .get(0)),
+        None => Ok(String::new()),
+    }
 }
 
 /// `before` is the title under the rename's row lock, not a preliminary read.
@@ -40,5 +121,5 @@ pub fn entries(
     item: ItemId,
 ) -> Result<Vec<Entry>, postgres::Error> {
     tx.query("SELECT actor_id,actor_name,to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),field,before_value,after_value,revision
-        FROM item_activity WHERE board_id=$1 AND item_id=$2 ORDER BY revision DESC", &[&board.as_uuid(),&item.as_uuid()])?.into_iter().map(|r| Ok(Entry{actor_id:r.try_get(0)?,actor_name:r.try_get(1)?,occurred_at:r.try_get(2)?,field:r.try_get(3)?,before:r.try_get(4)?,after:r.try_get(5)?,revision:r.try_get(6)?})).collect()
+        FROM item_activity WHERE board_id=$1 AND item_id=$2 ORDER BY revision DESC,field COLLATE \"C\"", &[&board.as_uuid(),&item.as_uuid()])?.into_iter().map(|r| Ok(Entry{actor_id:r.try_get(0)?,actor_name:r.try_get(1)?,occurred_at:r.try_get(2)?,field:r.try_get(3)?,before:r.try_get(4)?,after:r.try_get(5)?,revision:r.try_get(6)?})).collect()
 }

@@ -18,4 +18,4 @@ Activity log, updates, revisions and undo. History is append-only and survives r
 
 ## Notes
 
-Windows item activity was observed on Review. Device UI, board-wide activity, other fields and undo remain open.
+Windows item activity was observed on Review. On 2026-11-29 the foundation slice added final Status activity in the same transaction as shared item revisions/effects. Windows displayed Empty→Done revision 2; Android displayed Status revisions 4/3/2 from the same cross-client fixture. Board-wide activity, other fields, undo and source-exact colored tiles/relative times remain open; the area estimate stays 10%.

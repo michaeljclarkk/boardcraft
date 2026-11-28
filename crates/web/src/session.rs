@@ -155,15 +155,18 @@ pub(super) async fn read_status(
     board: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<StatusTable, EditError> {
-    request(
+    let (table, _) = request::<StatusTable>(
         binding,
         "GET",
         &format!("/navigation/status/{board}"),
         None,
         executor,
     )
-    .await
-    .map(|(table, _)| table)
+    .await?;
+    if table.cells.iter().any(|cell| cell.revision < 1) {
+        return Err(EditError::Transport);
+    }
+    Ok(table)
 }
 
 pub(super) async fn read_status_labels(
@@ -269,7 +272,7 @@ pub(super) async fn set_status(
         executor,
     )
     .await?;
-    if saved.item_id != item || saved.revision < edit.revision || saved.value != edit.value {
+    if saved.item_id != item || saved.revision < 1 || saved.revision < edit.revision {
         return Err(EditError::Transport);
     }
     Ok(saved)

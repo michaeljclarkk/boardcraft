@@ -44,7 +44,7 @@ pub struct StatusLabelEdit {
     pub color: Option<String>,
 }
 
-/// A cell has its own revision, independent of the item's name revision.
+/// The Status value and the item's current shared revision, including an empty cell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusCell {
     pub item_id: Uuid,
@@ -54,6 +54,7 @@ pub struct StatusCell {
 }
 
 /// A clear is explicitly `null`; an absent value is a malformed request.
+/// Any known positive item revision may submit this scalar value.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatusEdit {
@@ -104,10 +105,15 @@ impl EditClient {
 
     pub fn read_status(&self, board: Uuid) -> Result<StatusTable, EditError> {
         let url = format!("{}/navigation/status/{board}", self.origin());
-        decode(self.authorize(self.http.get(url)).call())
+        let table: StatusTable = decode(self.authorize(self.http.get(url)).call())?;
+        if table.cells.iter().any(|cell| cell.revision < 1) {
+            return Err(EditError::Transport);
+        }
+        Ok(table)
     }
 
     /// Submit once. An uncertain response needs an authorized read, never a replay.
+    /// The returned value includes automatic effects accepted in the same transaction.
     pub fn set_status(
         &self,
         board: Uuid,
@@ -122,7 +128,7 @@ impl EditClient {
         );
         let edit = StatusEdit { revision, value };
         let saved: StatusCell = decode(self.authorize(self.http.put(url)).send_json(&edit))?;
-        if saved.item_id != item || saved.revision < revision || saved.value != edit.value {
+        if saved.item_id != item || saved.revision < 1 || saved.revision < revision {
             return Err(EditError::Transport);
         }
         Ok(saved)

@@ -70,8 +70,8 @@ fn item_activity_only_commits_with_a_changed_rename() {
 }
 
 #[test]
-fn status_cell_conflict_clear_and_recovery() {
-    use boardcraft_mobile_edit_client::{EditClient, EditError};
+fn status_cell_known_revision_clear_history_and_recovery() {
+    use boardcraft_mobile_edit_client::{EditClient, EditError, NameEdit};
     use selection::{SELECTED, SIBLING, Selection};
 
     let f = fixture::Fixture::start();
@@ -86,10 +86,14 @@ fn status_cell_conflict_clear_and_recovery() {
     assert!(
         t.cells
             .iter()
-            .all(|cell| cell.value.is_none() && cell.revision == 0)
+            .all(|cell| cell.value.is_none() && cell.revision == 1)
     );
-    assert_eq!(set(0, Some("working")).unwrap().revision, 1);
+    assert_eq!(set(1, None).unwrap().revision, 1);
     assert_eq!(set(0, None), Err(EditError::Conflict));
+    assert_eq!(set(-1, Some("working")), Err(EditError::Conflict));
+    assert_eq!(set(2, Some("working")), Err(EditError::Conflict));
+    assert_eq!(set(1, Some("working")).unwrap().revision, 2);
+    assert_eq!(set(1, Some("working")).unwrap().revision, 2);
     assert_eq!(set(1, Some("unknown")), Err(EditError::InvalidDraft));
     assert_eq!(
         c.set_status(SIBLING, col, ink, 1, None),
@@ -107,12 +111,65 @@ fn status_cell_conflict_clear_and_recovery() {
         .find(|cell| cell.item_id == ink)
         .unwrap();
     assert_eq!(current.value.as_deref(), Some("working"));
-    assert_eq!(set(current.revision, Some("done")).unwrap().revision, 2);
-    assert_eq!(set(2, None).unwrap().revision, 3);
+    let renamed = c
+        .rename_main_table_item(
+            SELECTED,
+            ink,
+            &NameEdit {
+                title: "Ink with wash".into(),
+                revision: 1,
+            },
+        )
+        .unwrap();
+    assert_eq!(renamed.revision, 3);
+    assert_eq!(
+        client()
+            .read_status(SELECTED)
+            .unwrap()
+            .cells
+            .iter()
+            .find(|cell| cell.item_id == ink)
+            .unwrap()
+            .revision,
+        3
+    );
+    // Scalar values use any observed positive item baseline, including one
+    // captured before a name or another Status edit.
+    assert_eq!(set(1, Some("done")).unwrap().revision, 4);
+    assert_eq!(set(1, None).unwrap().revision, 5);
     assert_eq!(set(0, Some("stuck")), Err(EditError::Conflict));
     let rows = client().read_status(SELECTED).unwrap().cells;
     assert!(rows.iter().all(|r| r.value.is_none()));
-    assert_eq!(rows.iter().find(|r| r.item_id == ink).unwrap().revision, 3);
+    assert_eq!(rows.iter().find(|r| r.item_id == ink).unwrap().revision, 5);
+    let entries = c.item_activity(SELECTED, ink).unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|e| (&*e.field, &*e.before, &*e.after, e.revision))
+            .collect::<Vec<_>>(),
+        [
+            ("Status", "Done", "", 5),
+            ("Status", "Working on it", "Done", 4),
+            ("name", "Ink", "Ink with wash", 3),
+            ("Status", "", "Working on it", 2),
+        ]
+    );
+    assert!(entries.iter().all(|e| e.actor_name == "reader"));
+    // A failed history insert rolls back the value and the shared revision.
+    f.connect()
+        .batch_execute("ALTER TABLE item_activity ADD CHECK (after_value <> 'Stuck')")
+        .unwrap();
+    assert!(set(5, Some("stuck")).is_err());
+    assert_eq!(client().read_status(SELECTED).unwrap().cells, rows);
+    assert_eq!(c.item_activity(SELECTED, ink).unwrap(), entries);
+    let reopened = boardcraft_mobile_edit_host::Host::start_with_navigation(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let fresh = EditClient::with_bearer(reopened.port, s.token.encoded()).unwrap();
+    assert_eq!(fresh.read_status(SELECTED).unwrap().cells, rows);
+    assert_eq!(fresh.item_activity(SELECTED, ink).unwrap(), entries);
 }
 #[path = "fixture/caller.rs"]
 mod caller;
@@ -1160,6 +1217,258 @@ fn automation_routes_save_list_toggle_archive_and_record_runs() {
     let inbox = c.list_notifications(false).unwrap();
     assert_eq!(inbox.unread, 1);
     assert!(inbox.notifications[0].message.contains("Review renamed"));
+
+    let status = c.read_status(f.board).unwrap();
+    let column = status.column_id;
+    let mut status_rule = input.clone();
+    status_rule.id = format!("custom-{}", uuid::Uuid::new_v4().simple());
+    status_rule.name = "Finish working items".into();
+    status_rule.definition.trigger.column_id = Some(column.to_string());
+    status_rule.definition.trigger.value = Some("working".into());
+    status_rule.definition.actions.insert(
+        0,
+        AutomationAction {
+            kind: AutomationActionKind::ChangeStatus,
+            column_id: Some(column.to_string()),
+            value: Some("done".into()),
+            person_ids: Vec::new(),
+            days: 0,
+            recipient: None,
+            title: None,
+            message: None,
+            date_basis: None,
+        },
+    );
+    c.save_automation_rule(f.board, &status_rule).unwrap();
+    let finished = c
+        .set_status(f.board, column, fixture::FIRST, 2, Some("working".into()))
+        .unwrap();
+    assert_eq!(
+        (finished.value.as_deref(), finished.revision),
+        (Some("done"), 3)
+    );
+    assert_eq!(
+        c.read_main_table_item(f.board, fixture::FIRST)
+            .unwrap()
+            .revision,
+        3
+    );
+    let entries = c.item_activity(f.board, fixture::FIRST).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries
+            .iter()
+            .take(2)
+            .map(|e| (&*e.field, &*e.before, &*e.after, e.revision))
+            .collect::<Vec<_>>(),
+        [
+            ("Status", "", "Done", 3),
+            ("name", "Review", "Review renamed", 2),
+        ]
+    );
+    let runs = c.automation_history(f.board, None, 0).unwrap();
+    let notifications = c.list_notifications(false).unwrap();
+    assert_eq!(runs.runs.len(), 2);
+    assert_eq!(notifications.unread, 2);
+    // An automatic-effect failure rejects the whole Status write, including
+    // its history, shared item revision, run and notification.
+    f.connect()
+        .batch_execute("ALTER TABLE automation_runs ADD CONSTRAINT status_automation_failure CHECK (item_revision <= 3)")
+        .unwrap();
+    assert!(
+        c.set_status(f.board, column, fixture::FIRST, 1, Some("working".into()))
+            .is_err()
+    );
+    assert_eq!(
+        c.read_status(f.board)
+            .unwrap()
+            .cells
+            .iter()
+            .find(|cell| cell.item_id == fixture::FIRST),
+        Some(&finished)
+    );
+    assert_eq!(c.item_activity(f.board, fixture::FIRST).unwrap(), entries);
+    assert_eq!(c.automation_history(f.board, None, 0).unwrap(), runs);
+    assert_eq!(c.list_notifications(false).unwrap(), notifications);
+    // A deferred COMMIT failure also leaves no accepted value or history.
+    f.connect()
+        .batch_execute(
+            "ALTER TABLE status_cells ADD CONSTRAINT status_commit_failure UNIQUE (column_id,value) DEFERRABLE INITIALLY DEFERRED",
+        )
+        .unwrap();
+    assert!(
+        c.set_status(f.board, column, fixture::SECOND, 1, Some("done".into()))
+            .is_err()
+    );
+    let untouched = c
+        .read_status(f.board)
+        .unwrap()
+        .cells
+        .into_iter()
+        .find(|cell| cell.item_id == fixture::SECOND)
+        .unwrap();
+    assert_eq!((untouched.value, untouched.revision), (None, 1));
+    assert!(
+        c.item_activity(f.board, fixture::SECOND)
+            .unwrap()
+            .is_empty()
+    );
+
+    f.connect()
+        .batch_execute("ALTER TABLE status_cells DROP CONSTRAINT status_commit_failure; ALTER TABLE automation_runs DROP CONSTRAINT status_automation_failure")
+        .unwrap();
+    let net_unchanged = c
+        .set_status(f.board, column, fixture::FIRST, 1, Some("working".into()))
+        .unwrap();
+    assert_eq!(
+        (net_unchanged.value.as_deref(), net_unchanged.revision),
+        (Some("done"), 4)
+    );
+    assert_eq!(c.item_activity(f.board, fixture::FIRST).unwrap(), entries);
+    // Create, move and rename acknowledgements carry the final shared item
+    // revision after their automatic Status effects have completed.
+    let mut created_rule = status_rule.clone();
+    created_rule.id = format!("custom-{}", uuid::Uuid::new_v4().simple());
+    created_rule.name = "New items start done".into();
+    created_rule.definition.trigger.kind = AutomationTriggerKind::ItemCreated;
+    created_rule.definition.trigger.column_id = None;
+    created_rule.definition.trigger.value = None;
+    created_rule.definition.actions.truncate(1);
+    let mut automated_move = created_rule.definition.actions[0].clone();
+    automated_move.kind = AutomationActionKind::MoveToGroup;
+    automated_move.column_id = Some("Group".into());
+    automated_move.value = Some("reserve".into());
+    created_rule.definition.actions.push(automated_move);
+    f.connect().execute("INSERT INTO board_groups(board_id,id,name,position,active) VALUES($1,'reserve','Reserve',1,true)", &[&f.board]).unwrap();
+    c.save_automation_rule(f.board, &created_rule).unwrap();
+    let created_id = uuid::Uuid::new_v4();
+    let created = c
+        .create_main_table_item(f.board, "main", created_id, "New work")
+        .unwrap();
+    assert_eq!(created.revision, 1);
+    let created_entries = c.item_activity(f.board, created_id).unwrap();
+    assert_eq!(created_entries.len(), 1);
+    assert_eq!(
+        (
+            &*created_entries[0].before,
+            &*created_entries[0].after,
+            created_entries[0].revision
+        ),
+        ("", "Done", 1)
+    );
+    assert_eq!(
+        c.read_main_table_item(f.board, created_id).unwrap(),
+        created
+    );
+    assert!(
+        c.read_main_table(f.board)
+            .unwrap()
+            .groups()
+            .iter()
+            .any(|group| group.id() == "reserve"
+                && group.items().iter().any(|item| item.id == created_id))
+    );
+
+    // The browser's command acknowledgement accepts the authoritative group
+    // returned by this same route after an automatic placement.
+    let browser_created_id = uuid::Uuid::new_v4();
+    let browser_create = boardcraft_mobile_edit_client::TableCommand::Create {
+        id: browser_created_id,
+        group: "main".into(),
+        title: "Browser work".into(),
+    };
+    let authority = format!("127.0.0.1:{}", host.port);
+    let authorization = format!("Bearer {}", token.encoded());
+    let response = browser_transport::send(
+        host.port,
+        "POST",
+        &format!("/navigation/boards/{}{}", f.board, browser_create.path()),
+        &authority,
+        &[("Authorization", &authorization)],
+        &browser_create.body().to_string(),
+    );
+    assert_eq!(response.status, 200);
+    let acknowledged: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(acknowledged["group_id"], "reserve");
+    assert_eq!(acknowledged["revision"], 1);
+    browser_create.acknowledge(f.board, &acknowledged).unwrap();
+
+    let mut moved_rule = created_rule.clone();
+    moved_rule.id = format!("custom-{}", uuid::Uuid::new_v4().simple());
+    moved_rule.name = "Moved work resumes".into();
+    moved_rule.definition.trigger.kind = AutomationTriggerKind::ColumnChanged;
+    moved_rule.definition.trigger.column_id = Some("Group".into());
+    moved_rule.definition.actions[0].value = Some("working".into());
+    c.save_automation_rule(f.board, &moved_rule).unwrap();
+    let moved = c
+        .move_main_table_item(f.board, created_id, "main", created.revision)
+        .unwrap();
+    assert_eq!(moved.revision, 2);
+    assert_eq!(c.read_main_table_item(f.board, created_id).unwrap(), moved);
+    assert_eq!(
+        c.item_activity(f.board, created_id).unwrap(),
+        created_entries
+    );
+    assert!(
+        c.read_main_table(f.board)
+            .unwrap()
+            .groups()
+            .iter()
+            .any(|group| group.id() == "reserve"
+                && group.items().iter().any(|item| item.id == created_id))
+    );
+    let browser_move = boardcraft_mobile_edit_client::TableCommand::Move {
+        id: browser_created_id,
+        group: "main".into(),
+        revision: 1,
+    };
+    let response = browser_transport::send(
+        host.port,
+        "PUT",
+        &format!("/navigation/boards/{}{}", f.board, browser_move.path()),
+        &authority,
+        &[("Authorization", &authorization)],
+        &browser_move.body().to_string(),
+    );
+    assert_eq!(response.status, 200);
+    let acknowledged: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(acknowledged["group_id"], "reserve");
+    assert_eq!(acknowledged["revision"], 2);
+    browser_move.acknowledge(f.board, &acknowledged).unwrap();
+
+    let mut renamed_rule = moved_rule.clone();
+    renamed_rule.id = format!("custom-{}", uuid::Uuid::new_v4().simple());
+    renamed_rule.name = "Renamed work is stuck".into();
+    renamed_rule.definition.trigger.column_id = Some("Name".into());
+    renamed_rule.definition.actions.truncate(1);
+    renamed_rule.definition.actions[0].value = Some("stuck".into());
+    c.save_automation_rule(f.board, &renamed_rule).unwrap();
+    let renamed = c
+        .rename_main_table_item(
+            f.board,
+            fixture::SECOND,
+            &NameEdit {
+                title: "Review renamed after effects".into(),
+                revision: 1,
+            },
+        )
+        .unwrap();
+    assert_eq!(renamed.revision, 2);
+    assert_eq!(
+        c.read_main_table_item(f.board, fixture::SECOND).unwrap(),
+        renamed
+    );
+    let renamed_entries = c.item_activity(f.board, fixture::SECOND).unwrap();
+    assert_eq!(renamed_entries.len(), 2);
+    assert!(renamed_entries.iter().all(|entry| entry.revision == 2));
+    assert_eq!(
+        (
+            &*renamed_entries[0].field,
+            &*renamed_entries[0].before,
+            &*renamed_entries[0].after
+        ),
+        ("Status", "", "Stuck")
+    );
 
     let disabled = c
         .set_automation_rule_enabled(f.board, &saved.id, saved.revision, false)

@@ -1,5 +1,5 @@
 use crate::{BoardId, ItemId};
-use postgres::Transaction;
+use postgres::GenericClient;
 use uuid::Uuid;
 
 pub struct Table {
@@ -34,7 +34,7 @@ impl From<postgres::Error> for Error {
     }
 }
 
-pub fn read_status(tx: &mut Transaction<'_>, board: BoardId) -> Result<Table, Error> {
+pub fn read_status(tx: &mut impl GenericClient, board: BoardId) -> Result<Table, Error> {
     let board = board.as_uuid();
     let column = tx
         .query_opt(
@@ -46,7 +46,7 @@ pub fn read_status(tx: &mut Transaction<'_>, board: BoardId) -> Result<Table, Er
     let choices = super::labels::choices(tx, id)?;
     let cells = tx
         .query(
-            "SELECT i.id,coalesce(c.revision,0),c.value FROM board_items i
+            "SELECT i.id,i.revision,c.value FROM board_items i
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN status_cells c ON c.column_id=$2 AND c.item_id=i.id
         WHERE i.board_id=$1 AND g.active AND i.state=0
@@ -69,9 +69,10 @@ pub fn read_status(tx: &mut Transaction<'_>, board: BoardId) -> Result<Table, Er
 }
 
 /// Lock the owning item even for a first edit (where no cell row yet exists).
-/// Keep the revision on clear to reject stale edits across set/clear cycles.
+/// A scalar edit uses the latest locked item and a known positive item baseline.
+/// A stale baseline cannot manufacture a future revision or an absent item.
 pub fn set_status(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl GenericClient,
     board: BoardId,
     column: Uuid,
     item: ItemId,
@@ -84,18 +85,43 @@ pub fn set_status(
 /// The accepted revision and the value it replaced, for an observer that must
 /// evaluate the same transition the caller committed.
 pub fn set_status_with_previous(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl GenericClient,
     board: BoardId,
     column: Uuid,
     item: ItemId,
     expected: i64,
     value: Option<String>,
 ) -> Result<(Cell, Option<String>), Error> {
+    save_status(tx, board, column, item, expected, value, true)
+}
+
+pub(crate) fn set_status_automatic(
+    tx: &mut impl GenericClient,
+    board: BoardId,
+    column: Uuid,
+    item: ItemId,
+    revision: i64,
+    value: Option<String>,
+) -> Result<(Cell, Option<String>), Error> {
+    save_status(tx, board, column, item, revision, value, false)
+}
+
+fn save_status(
+    tx: &mut impl GenericClient,
+    board: BoardId,
+    column: Uuid,
+    item: ItemId,
+    expected: i64,
+    value: Option<String>,
+    advance: bool,
+) -> Result<(Cell, Option<String>), Error> {
     let board = board.as_uuid();
     let item = item.as_uuid();
-    tx.query_opt("SELECT 1 FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
+    tx.query_opt("SELECT id FROM boards WHERE id=$1 FOR SHARE", &[&board])?
+        .ok_or(Error::Missing)?;
+    let revision: i64 = tx.query_opt("SELECT i.revision FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         JOIN status_columns s ON s.board_id=i.board_id WHERE i.board_id=$1 AND s.id=$2 AND i.id=$3 AND g.active AND i.state=0
-        FOR UPDATE OF i FOR SHARE OF g,s", &[&board,&column,&item])?.ok_or(Error::Missing)?;
+        FOR UPDATE OF i FOR SHARE OF g,s", &[&board,&column,&item])?.ok_or(Error::Missing)?.get(0);
     if let Some(key) = &value
         && (key == "empty"
             || tx
@@ -107,13 +133,13 @@ pub fn set_status_with_previous(
     {
         return Err(Error::Invalid);
     }
-    let (previous, revision) = tx
+    let previous = tx
         .query_opt(
-            "SELECT value,revision FROM status_cells WHERE column_id=$1 AND item_id=$2",
+            "SELECT value FROM status_cells WHERE column_id=$1 AND item_id=$2",
             &[&column, &item],
         )?
-        .map_or((None, 0i64), |r| (r.get::<_, Option<String>>(0), r.get(1)));
-    if revision != expected {
+        .and_then(|r| r.get::<_, Option<String>>(0));
+    if !(1..=revision).contains(&expected) {
         return Err(Error::Conflict);
     }
     if previous == value {
@@ -126,8 +152,21 @@ pub fn set_status_with_previous(
             previous,
         ));
     }
-    let revision = tx.query_one("INSERT INTO status_cells(board_id,column_id,item_id,value,revision) VALUES ($1,$2,$3,$4,1)
-        ON CONFLICT(column_id,item_id) DO UPDATE SET value=excluded.value,revision=status_cells.revision+1 RETURNING revision", &[&board,&column,&item,&value])?.get(0);
+    let revision: i64 = if advance {
+        tx.query_one(
+        "UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2 RETURNING revision",
+        &[&board,&item],
+    )?.get(0)
+    } else {
+        revision
+    };
+    tx.execute("INSERT INTO status_cells(board_id,column_id,item_id,value,revision) VALUES ($1,$2,$3,$4,$5)
+        ON CONFLICT(column_id,item_id) DO UPDATE SET value=excluded.value,revision=excluded.revision", &[&board,&column,&item,&value,&revision])?;
+    tx.execute(
+        "INSERT INTO item_field_revisions(board_id,item_id,field,revision) VALUES ($1,$2,$3,$4)
+        ON CONFLICT(item_id,field) DO UPDATE SET revision=excluded.revision",
+        &[&board, &item, &format!("cell:{column}"), &revision],
+    )?;
     Ok((
         Cell {
             item,

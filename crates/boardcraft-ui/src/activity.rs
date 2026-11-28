@@ -286,10 +286,13 @@ fn activity_entry(entry: &ActivityEntry, cx: &App) -> impl IntoElement {
                                 .text_color(cx.theme().muted_foreground),
                         ),
                 )
-                .child(Label::new(format!(
-                    "Changed {} · Revision {}",
-                    entry.field, entry.revision
-                )))
+                .child(
+                    Label::new(format!(
+                        "Changed {} · Revision {}",
+                        entry.field, entry.revision
+                    ))
+                    .id("activity-change"),
+                )
                 .child(
                     div()
                         .flex()
@@ -344,7 +347,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn shared_activity_filters_values_and_pages_with_touch_controls(cx: &mut TestAppContext) {
+    fn shared_activity_shows_status_changes_and_filters_pages_with_touch_controls(
+        cx: &mut TestAppContext,
+    ) {
         cx.update(gpui_kit::init);
         let (window, log) = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
@@ -364,9 +369,14 @@ mod tests {
                             actor_id: Uuid::from_u128(9),
                             actor_name: if revision == 51 { "Casey" } else { "Jess" }.into(),
                             occurred_at: "2026-11-28T11:00:00Z".into(),
-                            field: "name".into(),
-                            before: "Review".into(),
-                            after: "Ready".into(),
+                            field: if revision == 51 { "Status" } else { "name" }.into(),
+                            before: if revision == 51 {
+                                "Working on it"
+                            } else {
+                                "Review"
+                            }
+                            .into(),
+                            after: if revision == 51 { "" } else { "Ready" }.into(),
                             revision,
                         })
                         .collect();
@@ -385,10 +395,24 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(
                 window
-                    .within("activity-51-name")
+                    .within("activity-51-Status")
                     .find("previous-value")
                     .value(),
-                Some("Review")
+                Some("Working on it")
+            );
+            assert_eq!(
+                window
+                    .within("activity-51-Status")
+                    .find("activity-change")
+                    .value(),
+                Some("Changed Status · Revision 51")
+            );
+            assert_eq!(
+                window
+                    .within("activity-51-Status")
+                    .find("new-value")
+                    .value(),
+                Some("Empty")
             );
             window.dispatch_event(
                 ScrollEvent {
@@ -431,7 +455,7 @@ mod tests {
             assert_eq!(log.read(cx).offset, 0);
             assert!(
                 window
-                    .within("activity-51-name")
+                    .within("activity-51-Status")
                     .try_find("previous-value")
                     .is_some()
             );

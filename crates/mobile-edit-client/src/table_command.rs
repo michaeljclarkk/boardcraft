@@ -182,10 +182,21 @@ impl TableCommand {
     /// Validate command-bound identity before the caller reads accepted display state.
     pub fn acknowledge(&self, board: Uuid, saved: &Value) -> Result<(), EditError> {
         let valid = match self {
-            Self::Create { id, group, .. } | Self::Move { id, group, .. } => {
+            Self::Create { id, .. } => {
                 saved["id"] == json!(id)
-                    && saved["group_id"] == *group
+                    && saved["group_id"]
+                        .as_str()
+                        .is_some_and(|group| !group.is_empty())
                     && saved["revision"].as_i64().is_some_and(|r| r > 0)
+            }
+            Self::Move { id, revision, .. } => {
+                saved["id"] == json!(id)
+                    && saved["group_id"]
+                        .as_str()
+                        .is_some_and(|group| !group.is_empty())
+                    && saved["revision"]
+                        .as_i64()
+                        .is_some_and(|r| r > 0 && r >= *revision)
             }
             _ if saved["board_id"] != json!(board) => false,
             Self::GroupFields { id, .. } => saved["group_id"] == *id,
