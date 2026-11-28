@@ -20,7 +20,6 @@ pub(super) struct Labels {
     draft_path: Option<std::path::PathBuf>,
     retained: Option<Vec<u8>>,
     storage_blocked: bool,
-    review_required: bool,
     close_requested: bool,
     popup: WeakEntity<PopoverState>,
     item: Uuid,
@@ -58,14 +57,21 @@ impl Labels {
                 if !this.persist(cx) {
                     return;
                 }
-                if this.review_required {
-                    return;
-                }
                 let patch = StatusLabelEdit {
                     label: label.clone(),
                     color: color.clone(),
                 };
-                if let Some((_, queued)) = this.queue.iter_mut().find(|(id, _)| id == key) {
+                if this.failed {
+                    // A new field edit resumes the source editor's pending map.
+                    this.failed = false;
+                    this.queue = this
+                        .editor
+                        .read(cx)
+                        .drafts()
+                        .into_iter()
+                        .map(|(key, label, color)| (key, StatusLabelEdit { label, color }))
+                        .collect();
+                } else if let Some((_, queued)) = this.queue.iter_mut().find(|(id, _)| id == key) {
                     if patch.label.is_some() {
                         queued.label = patch.label;
                     }
@@ -75,9 +81,7 @@ impl Labels {
                 } else {
                     this.queue.push_back((key.clone(), patch));
                 }
-                if !this.failed {
-                    this.save_next(w, cx);
-                }
+                this.save_next(w, cx);
             }
             StatusLabelEvent::New => {
                 let count = this.editor.read(cx).entries().len();
@@ -89,7 +93,7 @@ impl Labels {
                 this.editor.update(cx, |e, cx| e.insert(label, w, cx));
             }
             StatusLabelEvent::Retry => this.check_access(true, w, cx),
-            StatusLabelEvent::Recover => this.check_access(false, w, cx),
+            StatusLabelEvent::Recover => this.check_access(true, w, cx),
             StatusLabelEvent::Discard => this.discard_draft(w, cx),
         });
         let draft_events = cx.observe(&editor, |this, _, cx| {
@@ -112,7 +116,6 @@ impl Labels {
             draft_path: None,
             retained: None,
             storage_blocked: false,
-            review_required: false,
             close_requested: false,
             popup,
             item,
@@ -184,13 +187,10 @@ impl Labels {
         self.update_choices(labels.choices, cx);
         let drafts = self.editor.read(cx).drafts();
         self.queue.clear();
-        if !retry && !drafts.is_empty() && (self.review_required || self.failed) {
-            self.review_required = true;
-            self.failed = true;
-            self.editor.update(cx, |e, cx| e.set_error(None, cx));
+        if !retry && self.failed && !drafts.is_empty() {
+            // An unchanged read does not retry an in-session failed save.
             return false;
         }
-        self.review_required = false;
         self.failed = false;
         self.editor.update(cx, |e, cx| e.set_error(None, cx));
         self.queue = drafts
@@ -205,7 +205,7 @@ impl Labels {
             .update(cx, |e, cx| e.set_error(Some(message.into()), cx));
     }
     fn save_next(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.pending || self.failed || self.review_required || !self.persist(cx) {
+        if self.pending || self.failed || !self.persist(cx) {
             return;
         }
         let Some((key, patch)) = self.queue.pop_front() else {
@@ -379,7 +379,6 @@ impl Labels {
                 self.fail("The saved label draft is still unreadable.", cx);
                 return false;
             }
-            self.review_required |= !patches.is_empty();
             self.editor.update(cx, |e, cx| {
                 for (key, label, color) in patches {
                     e.restore_patch(key, label, color, w, cx);
@@ -483,7 +482,6 @@ impl Labels {
         self.retained = None;
         self.storage_blocked = false;
         self.failed = false;
-        self.review_required = false;
         self.editor.update(cx, |e, cx| {
             e.set_recovery_blocked(false, cx);
             e.set_error(None, cx);
@@ -512,29 +510,12 @@ impl Labels {
 
 impl Render for Labels {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let blocked = self.blocked(cx);
-        let mut panel = div()
+        let panel = div()
             .flex()
             .flex_col()
             .gap_3()
             .w_full()
             .child(self.editor.clone());
-        if self.review_required {
-            panel = panel.child(
-                div()
-                    .id("status-label-review")
-                    .test_support()
-                    .role(Role::Alert)
-                    .child("Saved label changes need review. Retry to apply them to the current labels.")
-                    .child(
-                        Button::new("status-label-review-retry")
-                            .small()
-                            .label("Retry")
-                            .disabled(self.pending)
-                            .on_click(cx.listener(|this, _, w, cx| this.check_access(true, w, cx))),
-                    ),
-            );
-        }
         panel.child(
             div()
                 .border_t_1()
@@ -545,8 +526,10 @@ impl Render for Labels {
                         .ghost()
                         .w_full()
                         .label("Back to labels")
-                        .disabled(blocked)
                         .on_click(cx.listener(|this, _, w, cx| {
+                            if this.blocked(cx) {
+                                return;
+                            }
                             this.active = false;
                             cx.notify();
                             _ = this.popup.update(cx, |_, cx| cx.notify());
@@ -634,9 +617,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
 
     #[gpui_kit::test]
-    fn recovered_label_drafts_wait_for_retry_even_after_correcting_another_field(
-        cx: &mut TestAppContext,
-    ) {
+    fn recovered_label_drafts_resume_after_read_and_skip_confirmed_fields(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let board = Uuid::new_v4();
         let column = Uuid::new_v4();
@@ -647,7 +628,11 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
-            serde_json::to_vec(&vec![("working", Some("Recovered"), None::<String>)]).unwrap(),
+            serde_json::to_vec(&vec![
+                ("working", Some("Recovered"), None::<String>),
+                ("done", Some("Done"), None::<String>),
+            ])
+            .unwrap(),
         )
         .unwrap();
         let metadata = StatusLabels {
@@ -702,13 +687,26 @@ mod tests {
         });
         cx.update_window(window, |_, w, cx| {
             labels.update(cx, |labels, cx| {
-                assert!(!labels.prepare_labels(false, metadata.clone(), w, cx));
-                assert!(labels.review_required);
-                assert!(labels.queue.is_empty());
+                assert!(labels.prepare_labels(false, metadata.clone(), w, cx));
+                assert_eq!(labels.queue.len(), 1);
+                assert_eq!(labels.queue[0].0, "working");
+                assert_eq!(labels.queue[0].1.label.as_deref(), Some("Recovered"));
                 assert!(!labels.pending);
+                labels.fail("Label not saved. Your changes are kept. Retry.", cx);
+                assert!(!labels.prepare_labels(false, metadata.clone(), w, cx));
+                assert!(labels.failed);
+                assert!(labels.prepare_labels(true, metadata.clone(), w, cx));
+                assert!(!labels.failed);
+                assert_eq!(labels.queue.len(), 1);
+                labels.fail("Label not saved. Your changes are kept. Retry.", cx);
+                // Hold the dispatcher while the real field-edit callback runs.
+                labels.pending = true;
             });
             w.render_frame(cx);
-            assert!(w.try_find("status-label-review-retry").is_some());
+            assert!(w.try_find("status-label-review").is_none());
+            assert_ne!(w.find("status-back-to-labels").disabled(), Some(true));
+            w.click("status-back-to-labels", cx);
+            assert!(labels.read(cx).active);
             w.click("label-name-done", cx);
             w.press("ctrl-a", cx);
             w.input("Fresh correction", cx);
@@ -718,12 +716,7 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window, |_, w, cx| {
             labels.update(cx, |labels, cx| {
-                assert!(labels.review_required);
-                assert!(!labels.pending);
-                assert!(labels.queue.is_empty());
-                assert!(!labels.prepare_labels(false, metadata.clone(), w, cx));
-                assert!(labels.prepare_labels(true, metadata.clone(), w, cx));
-                assert!(!labels.review_required);
+                assert!(!labels.failed);
                 assert_eq!(labels.queue.len(), 2);
                 assert!(
                     labels.queue.iter().any(|(key, patch)| key == "working"
@@ -731,10 +724,17 @@ mod tests {
                 );
                 assert!(labels.queue.iter().any(|(key, patch)| key == "done"
                     && patch.label.as_deref() == Some("Fresh correction")));
+                labels.pending = false;
+                let mut confirmed = metadata.clone();
+                confirmed.choices[0].label = "Recovered".into();
+                confirmed.choices[1].label = "Fresh correction".into();
+                assert!(labels.prepare_labels(false, confirmed, w, cx));
+                assert!(labels.queue.is_empty());
+                assert!(!labels.editor.read(cx).has_drafts());
             });
         })
         .unwrap();
         cx.run_until_parked();
-        std::fs::remove_file(path).unwrap();
+        _ = std::fs::remove_file(path);
     }
 }
