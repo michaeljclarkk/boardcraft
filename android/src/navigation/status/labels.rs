@@ -202,6 +202,17 @@ impl BoardView {
         for choice in choices.iter() {
             remove_confirmed(&mut recovered_queue, choice);
         }
+        let recovered_dirty = editor.read(cx).has_drafts();
+        if recovered_dirty {
+            editor.update(cx, |editor, cx| {
+                editor.set_error(
+                    Some(
+                        "Saved label draft restored. Review your changes and choose Retry.".into(),
+                    ),
+                    cx,
+                );
+            });
+        }
         if !journal.unreadable {
             journal.retain(
                 editor
@@ -310,8 +321,8 @@ impl BoardView {
             queue: recovered_queue,
             pending: false,
             dirty: journal.unreadable || editor.read(cx).has_drafts(),
-            blocked: journal.unreadable,
-            review_required: false,
+            blocked: journal.unreadable || recovered_dirty,
+            review_required: recovered_dirty,
             close_requested: false,
             journal,
             recovery_message: None,
@@ -587,8 +598,19 @@ impl BoardView {
                 remove_confirmed(&mut draft.queue, choice);
             }
             draft.dirty = draft.editor.read(cx).has_drafts();
-            draft.blocked = false;
-            draft.review_required = false;
+            draft.blocked = draft.dirty;
+            draft.review_required = draft.dirty;
+            if draft.dirty {
+                draft.editor.update(cx, |editor, cx| {
+                    editor.set_error(
+                        Some(
+                            "Saved label draft restored. Review your changes and choose Retry."
+                                .into(),
+                        ),
+                        cx,
+                    );
+                });
+            }
         } else {
             draft.recovery_message = Some("The saved label draft is still unreadable.".into());
         }

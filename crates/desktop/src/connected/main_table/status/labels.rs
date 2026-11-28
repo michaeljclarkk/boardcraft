@@ -20,6 +20,7 @@ pub(super) struct Labels {
     draft_path: Option<std::path::PathBuf>,
     retained: Option<Vec<u8>>,
     storage_blocked: bool,
+    review_required: bool,
     close_requested: bool,
     popup: WeakEntity<PopoverState>,
     item: Uuid,
@@ -57,6 +58,9 @@ impl Labels {
                 if !this.persist(cx) {
                     return;
                 }
+                if this.review_required {
+                    return;
+                }
                 let patch = StatusLabelEdit {
                     label: label.clone(),
                     color: color.clone(),
@@ -85,7 +89,7 @@ impl Labels {
                 this.editor.update(cx, |e, cx| e.insert(label, w, cx));
             }
             StatusLabelEvent::Retry => this.check_access(true, w, cx),
-            StatusLabelEvent::Recover => this.check_access(true, w, cx),
+            StatusLabelEvent::Recover => this.check_access(false, w, cx),
             StatusLabelEvent::Discard => this.discard_draft(w, cx),
         });
         let draft_events = cx.observe(&editor, |this, _, cx| {
@@ -108,6 +112,7 @@ impl Labels {
             draft_path: None,
             retained: None,
             storage_blocked: false,
+            review_required: false,
             close_requested: false,
             popup,
             item,
@@ -131,7 +136,7 @@ impl Labels {
             }
         });
     }
-    fn check_access(&mut self, _retry: bool, w: &mut Window, cx: &mut Context<Self>) {
+    fn check_access(&mut self, retry: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.pending {
             return;
         }
@@ -150,29 +155,9 @@ impl Labels {
                 this.editor.update(cx, |e, cx| e.set_pending(false, cx));
                 match result {
                     Ok(labels) if labels.can_edit => {
-                        if !this.restore(labels.actor_id, w, cx) {
-                            cx.notify();
-                            return;
+                        if this.prepare_labels(retry, labels, w, cx) {
+                            this.save_next(w, cx);
                         }
-                        this.failed = false;
-                        for choice in &labels.choices {
-                            this.editor
-                                .update(cx, |e, cx| e.accept_in(entry(choice), w, cx));
-                        }
-                        this.update_choices(labels.choices, cx);
-                        this.editor.update(cx, |e, cx| e.set_error(None, cx));
-                        // Restored source drafts resume after an authorized read;
-                        // Retry performs this same deliberate read-and-resend once.
-                        // Build from the latest retained fields, including edits
-                        // made while an earlier patch was in flight.
-                        this.queue = this
-                            .editor
-                            .read(cx)
-                            .drafts()
-                            .into_iter()
-                            .map(|(key, label, color)| (key, StatusLabelEdit { label, color }))
-                            .collect();
-                        this.save_next(w, cx);
                     }
                     Ok(_) => this.fail("Only an Owner can edit Status labels.", cx),
                     Err(_) => this.fail("Could not load labels. Your changes are kept. Retry.", cx),
@@ -182,13 +167,45 @@ impl Labels {
         })
         .detach();
     }
+    fn prepare_labels(
+        &mut self,
+        retry: bool,
+        labels: StatusLabels,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.restore(labels.actor_id, w, cx) {
+            return false;
+        }
+        for choice in &labels.choices {
+            self.editor
+                .update(cx, |e, cx| e.accept_in(entry(choice), w, cx));
+        }
+        self.update_choices(labels.choices, cx);
+        let drafts = self.editor.read(cx).drafts();
+        self.queue.clear();
+        if !retry && !drafts.is_empty() && (self.review_required || self.failed) {
+            self.review_required = true;
+            self.failed = true;
+            self.editor.update(cx, |e, cx| e.set_error(None, cx));
+            return false;
+        }
+        self.review_required = false;
+        self.failed = false;
+        self.editor.update(cx, |e, cx| e.set_error(None, cx));
+        self.queue = drafts
+            .into_iter()
+            .map(|(key, label, color)| (key, StatusLabelEdit { label, color }))
+            .collect();
+        true
+    }
     fn fail(&mut self, message: &str, cx: &mut Context<Self>) {
         self.failed = true;
         self.editor
             .update(cx, |e, cx| e.set_error(Some(message.into()), cx));
     }
     fn save_next(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.pending || self.failed || !self.persist(cx) {
+        if self.pending || self.failed || self.review_required || !self.persist(cx) {
             return;
         }
         let Some((key, patch)) = self.queue.pop_front() else {
@@ -362,6 +379,7 @@ impl Labels {
                 self.fail("The saved label draft is still unreadable.", cx);
                 return false;
             }
+            self.review_required |= !patches.is_empty();
             self.editor.update(cx, |e, cx| {
                 for (key, label, color) in patches {
                     e.restore_patch(key, label, color, w, cx);
@@ -465,6 +483,7 @@ impl Labels {
         self.retained = None;
         self.storage_blocked = false;
         self.failed = false;
+        self.review_required = false;
         self.editor.update(cx, |e, cx| {
             e.set_recovery_blocked(false, cx);
             e.set_error(None, cx);
@@ -494,40 +513,56 @@ impl Labels {
 impl Render for Labels {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let blocked = self.blocked(cx);
-        div()
+        let mut panel = div()
             .flex()
             .flex_col()
             .gap_3()
             .w_full()
-            .child(self.editor.clone())
-            .child(
+            .child(self.editor.clone());
+        if self.review_required {
+            panel = panel.child(
                 div()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .pt_2()
+                    .id("status-label-review")
+                    .test_support()
+                    .role(Role::Alert)
+                    .child("Saved label changes need review. Retry to apply them to the current labels.")
                     .child(
-                        Button::new("status-back-to-labels")
-                            .ghost()
-                            .w_full()
-                            .label("Back to labels")
-                            .disabled(blocked)
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.active = false;
-                                cx.notify();
-                                _ = this.popup.update(cx, |_, cx| cx.notify());
-                                _ = this.owner.update(cx, |owner, cx| {
-                                    if let Screen::Navigation(nav) = &owner.screen
-                                        && let Page::Items(_, t) = &nav.page
-                                        && let ColumnRead::Ready { cells, .. } = &t.status.read
-                                        && let Some(cell) = cells.get(&this.item)
-                                    {
-                                        cell.selected.focus(w, cx);
-                                    }
-                                    cx.notify();
-                                });
-                            })),
+                        Button::new("status-label-review-retry")
+                            .small()
+                            .label("Retry")
+                            .disabled(self.pending)
+                            .on_click(cx.listener(|this, _, w, cx| this.check_access(true, w, cx))),
                     ),
-            )
+            );
+        }
+        panel.child(
+            div()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .pt_2()
+                .child(
+                    Button::new("status-back-to-labels")
+                        .ghost()
+                        .w_full()
+                        .label("Back to labels")
+                        .disabled(blocked)
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.active = false;
+                            cx.notify();
+                            _ = this.popup.update(cx, |_, cx| cx.notify());
+                            _ = this.owner.update(cx, |owner, cx| {
+                                if let Screen::Navigation(nav) = &owner.screen
+                                    && let Page::Items(_, t) = &nav.page
+                                    && let ColumnRead::Ready { cells, .. } = &t.status.read
+                                    && let Some(cell) = cells.get(&this.item)
+                                {
+                                    cell.selected.focus(w, cx);
+                                }
+                                cx.notify();
+                            });
+                        })),
+                ),
+        )
     }
 }
 
@@ -589,5 +624,117 @@ impl Connected {
         }
         cx.notify();
         _ = notify_popup.update(cx, |_, cx| cx.notify());
+    }
+}
+
+#[cfg(all(test, feature = "native-smoke"))]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use gpui_kit::test::TestWindowExt;
+
+    #[gpui_kit::test]
+    fn recovered_label_drafts_wait_for_retry_even_after_correcting_another_field(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let board = Uuid::new_v4();
+        let column = Uuid::new_v4();
+        let actor = Uuid::new_v4();
+        let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
+            .join("boardcraft/status-label-drafts")
+            .join(format!("0-{actor}-{board}-{column}.json"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&vec![("working", Some("Recovered"), None::<String>)]).unwrap(),
+        )
+        .unwrap();
+        let metadata = StatusLabels {
+            actor_id: actor,
+            column_id: column,
+            can_edit: true,
+            choices: vec![
+                StatusChoice {
+                    key: "working".into(),
+                    label: "Working".into(),
+                    color: "#579bfc".into(),
+                },
+                StatusChoice {
+                    key: "done".into(),
+                    label: "Done".into(),
+                    color: "#00c875".into(),
+                },
+            ],
+        };
+        let (window, labels, _owner, _popup) = cx.update(|cx| {
+            let owner = cx.new(|_| Connected::new(0, None));
+            let popup = cx.new(|cx| PopoverState::new(false, cx));
+            let (window, labels) = open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(360.), px(700.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |w, cx| {
+                    cx.new(|cx| {
+                        Labels::new(
+                            owner.downgrade(),
+                            Uuid::new_v4(),
+                            board,
+                            column,
+                            EditClient::new(0),
+                            0,
+                            popup.downgrade(),
+                            Uuid::new_v4(),
+                            metadata.choices.clone(),
+                            w,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .unwrap();
+            (window, labels, owner, popup)
+        });
+        cx.update_window(window, |_, w, cx| {
+            labels.update(cx, |labels, cx| {
+                assert!(!labels.prepare_labels(false, metadata.clone(), w, cx));
+                assert!(labels.review_required);
+                assert!(labels.queue.is_empty());
+                assert!(!labels.pending);
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("status-label-review-retry").is_some());
+            w.click("label-name-done", cx);
+            w.press("ctrl-a", cx);
+            w.input("Fresh correction", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            labels.update(cx, |labels, cx| {
+                assert!(labels.review_required);
+                assert!(!labels.pending);
+                assert!(labels.queue.is_empty());
+                assert!(!labels.prepare_labels(false, metadata.clone(), w, cx));
+                assert!(labels.prepare_labels(true, metadata.clone(), w, cx));
+                assert!(!labels.review_required);
+                assert_eq!(labels.queue.len(), 2);
+                assert!(
+                    labels.queue.iter().any(|(key, patch)| key == "working"
+                        && patch.label.as_deref() == Some("Recovered"))
+                );
+                assert!(labels.queue.iter().any(|(key, patch)| key == "done"
+                    && patch.label.as_deref() == Some("Fresh correction")));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        std::fs::remove_file(path).unwrap();
     }
 }

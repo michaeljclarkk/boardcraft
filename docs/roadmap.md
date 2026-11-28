@@ -6,9 +6,9 @@ Updated 2026-11-28. This file holds the one task to work on next. The delivery o
 
 ## Next task
 
-**Columns — finish native verification of the existing Status Edit labels screen.** The screen's Rust rules, per-column palette persistence, transports and Windows/WASM/Android controls are implemented. Browser autosave, configured default name/color, New label and rejected-save reload/single Retry were observed. Windows awaits manual local Review sign-in; Android emulator-5580 is currently unavailable. Continue this same screen's native save/reopen, failure/recovery, keyboard/focus, touch/Back/resume and reference comparison before selecting another screen. Final browser Custom hex save, odd choice widths and Escape focus were observed; its Kit Custom chooser and palette dismissal still differ from source. Preserve the separate automation-engine edits.
+**Columns — finish the remaining Status Edit labels parity gaps.** Windows save/restart/failed-draft Retry/focus and Android touch name/color/Home-resume are now observed, with browser cross-client reads. A discovered recovered-journal replay was fixed in all three clients; final live checks showed no save after reopen until deliberate Retry. Android's odd palette row was corrected and observed. Continue this same screen's Android Back/soft-keyboard Enter, New label/Custom and signed-in native reference comparison before selecting another screen. The original Tuesday Android app is open at the live service's login screen after normal Change server recovery. Windows exact-size comparison and the Kit Custom chooser/palette dismissal difference remain open. Preserve the separate automation-engine work; this slice did not rerun its combined integration.
 
-Current estimates: Columns15%, UI43%; scoped native Main table Windows45%, Android38%, unchanged because native label interactions remain unobserved.
+Current estimates: Columns17%, UI43%; scoped native Main table Windows45%, Android38%. The generated overall estimate is20% including separately delivered automation work. Native label evidence and debug-stack workarounds are recorded in the workflow register.
 
 Acceptance:
 
