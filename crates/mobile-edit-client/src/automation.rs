@@ -259,18 +259,21 @@ pub struct SaveAutomationRule {
     pub definition: AutomationDefinition,
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Serialize)]
 #[serde(deny_unknown_fields)]
 struct EnabledEdit {
     expected_revision: i64,
     enabled: bool,
 }
+#[cfg(not(target_family = "wasm"))]
 #[derive(Serialize)]
 #[serde(deny_unknown_fields)]
 struct ArchivedEdit {
     expected_revision: i64,
     archived: bool,
 }
+#[cfg(not(target_family = "wasm"))]
 #[derive(Serialize)]
 #[serde(deny_unknown_fields)]
 struct HistoryQuery {

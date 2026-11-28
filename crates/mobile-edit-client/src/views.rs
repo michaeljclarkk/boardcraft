@@ -61,6 +61,7 @@ pub struct SavedView {
     pub filters: ViewFilters,
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Serialize)]
 #[serde(deny_unknown_fields)]
 struct NewView<'a> {
