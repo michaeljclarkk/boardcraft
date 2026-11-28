@@ -36,7 +36,7 @@ fn status_labels_scoped_patch_reopen_identity_and_permissions() {
         .unwrap();
     assert!(c.read_status_labels(SELECTED, col).unwrap().can_edit);
     let saved = c
-        .set_status(SELECTED, col, Uuid::from_u128(61), 0, Some("done".into()))
+        .set_status(SELECTED, col, Uuid::from_u128(61), 1, Some("done".into()))
         .unwrap();
     assert_eq!(
         c.save_status_label(SELECTED, col, "done", &patch)
@@ -128,7 +128,7 @@ fn status_labels_scoped_patch_reopen_identity_and_permissions() {
         )
         .unwrap()
         .revision,
-        2
+        3
     );
     for invalid in [
         StatusLabelEdit::default(),
@@ -251,7 +251,7 @@ fn status_labels_browser_binding_and_native_share_configuration() {
         table
             .cells
             .iter()
-            .all(|c| c.value.is_none() && c.revision == 0)
+            .all(|c| c.value.is_none() && c.revision == 1)
     );
     tx.commit().unwrap();
     store::migrate(&mut db).unwrap();
@@ -297,7 +297,15 @@ fn status_labels_migration_preserves_cell_values_and_revisions() {
         .iter()
         .find(|c| c.item == super::fixture::FIRST)
         .unwrap();
-    assert_eq!((cell.value.as_deref(), cell.revision), (Some("done"), 7));
+    assert_eq!((cell.value.as_deref(), cell.revision), (Some("done"), 1));
+    let stored_cell_revision: i64 = tx
+        .query_one(
+            "SELECT revision FROM status_cells WHERE column_id=$1 AND item_id=$2",
+            &[&col, &super::fixture::FIRST],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(stored_cell_revision, 7);
     let before: i64 = tx
         .query_one("SELECT revision FROM boards WHERE id=$1", &[&f.board])
         .unwrap()

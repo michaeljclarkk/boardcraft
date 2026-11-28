@@ -41,7 +41,11 @@ pub(super) fn route(
     };
     access::authorize(&mut tx, &account, board, op)?;
     let body = if let Some((col, item, draft)) = write {
-        let (row, previous) = columns::set_status_with_previous(
+        let actor_name: String = tx
+            .query_one("SELECT username FROM accounts WHERE id=$1", &[&account.id])
+            .map_err(|_| 503u16)?
+            .get(0);
+        let (mut row, previous) = columns::set_status_with_previous(
             &mut tx,
             board,
             col,
@@ -58,7 +62,7 @@ pub(super) fn route(
                 boardcraft_board::automation::Event::column_changed(
                     account.id,
                     &col.to_string(),
-                    previous,
+                    previous.clone(),
                     row.value.clone(),
                     Some(format!("status:{}", row.revision)),
                 ),
@@ -73,7 +77,25 @@ pub(super) fn route(
                     500u16
                 }
             })?;
+            row = columns::read_status(&mut tx, board)
+                .map_err(status)?
+                .cells
+                .into_iter()
+                .find(|cell| cell.item == item.as_uuid())
+                .ok_or(404u16)?;
         }
+        boardcraft_board::history::record_status_change(
+            &mut tx,
+            board,
+            col,
+            item,
+            row.revision,
+            previous.as_deref(),
+            row.value.as_deref(),
+            account.id,
+            &actor_name,
+        )
+        .map_err(status)?;
         serde_json::to_vec(&cell(row))
     } else {
         let t = columns::read_status(&mut tx, board).map_err(status)?;

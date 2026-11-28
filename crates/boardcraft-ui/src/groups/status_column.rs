@@ -1,4 +1,4 @@
-//! The board visit owns accepted Status cells and their independent revisions.
+//! Status snapshots carry the owning item's shared revision.
 //! An uncertain write is followed by a read; choosing again is always deliberate.
 use super::*;
 use boardcraft_mobile_edit_client::{StatusCell, StatusChoice, StatusEdit, StatusTable};
@@ -62,7 +62,20 @@ impl StatusColumn {
         }
     }
 
-    pub(super) fn accept(&mut self, read: StatusTable, cx: &mut App) {
+    pub(super) fn accept(&mut self, mut read: StatusTable, cx: &mut App) {
+        if let Some(accepted) = &self.accepted
+            && accepted.column_id == read.column_id
+        {
+            for cell in &mut read.cells {
+                if let Some(newer) = accepted
+                    .cells
+                    .iter()
+                    .find(|old| old.item_id == cell.item_id && old.revision > cell.revision)
+                {
+                    *cell = newer.clone();
+                }
+            }
+        }
         self.cells
             .retain(|id, _| read.cells.iter().any(|cell| cell.item_id == *id));
         for cell in &read.cells {
@@ -329,9 +342,12 @@ impl Table {
         self.status.loading = false;
         match result {
             Ok(read) => {
+                let notice = (!self.status.failed)
+                    .then(|| self.status.notice.clone())
+                    .flatten();
                 self.status.bulk.review(&read);
                 self.status.accept(read, cx);
-                self.status.notice = self.status.bulk.notice();
+                self.status.notice = self.status.bulk.notice().or(notice);
             }
             Err(error) => {
                 self.status.failed = true;
@@ -412,8 +428,10 @@ impl Table {
             } else {
                 None
             };
-            let _ = table.update(cx, |table, cx| {
-                table.finish_status_write(target, label, result, reread, cx)
+            let _ = table.update_in(cx, |table, w, cx| {
+                if table.finish_status_write(target, label, result, reread, cx) {
+                    table.refresh_after_status(w, cx);
+                }
             });
         }));
         cx.notify();
@@ -426,10 +444,17 @@ impl Table {
         result: Result<StatusCell, EditError>,
         reread: Option<Result<StatusTable, EditError>>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.status.generation != target.generation {
-            return;
+            return false;
         }
+        let access_lost = matches!(
+            &result,
+            Err(EditError::SessionRejected | EditError::PermissionDenied)
+        ) || matches!(
+            &reread,
+            Some(Err(EditError::SessionRejected | EditError::PermissionDenied))
+        );
         self.pending = false;
         self.status.pending = None;
         match result {
@@ -484,6 +509,16 @@ impl Table {
             }
         }
         cx.notify();
+        !access_lost
+    }
+
+    fn refresh_after_status(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // A Status save and its automatic effects can change item revisions,
+        // names and groups. Read their accepted snapshot before exact lifecycle
+        // commands; promoting a cached title to the new revision would hide edits.
+        self.reconcile = true;
+        self.message = "Reload the board to refresh current items.";
+        self.reload(w, cx);
     }
 }
 
@@ -491,7 +526,10 @@ impl Table {
 mod tests {
     use super::*;
     use crate::groups::tests::visit_titles;
-    use gpui_kit::{TestAppContext, test::TestWindowExt};
+    use gpui_kit::{
+        TestAppContext,
+        test::{TestEventExt, TestQueryExt, TestWindowExt},
+    };
 
     fn accepted(value: Option<&str>, revision: i64) -> StatusTable {
         StatusTable {
@@ -582,7 +620,7 @@ mod tests {
         let item = Uuid::from_u128(59);
         let other = Uuid::from_u128(61);
         cx.update_window(handle, |_, w, cx| {
-            table.update(cx, |table, cx| table.status.accept(accepted(None, 0), cx));
+            table.update(cx, |table, cx| table.status.accept(accepted(None, 1), cx));
             w.render_frame(cx);
             let before = w.find(format!("row-{item}")).bounds();
             let other_before = w.find(format!("row-{other}")).bounds();
@@ -608,14 +646,14 @@ mod tests {
                     generation: table.status.generation,
                     column: Uuid::from_u128(500),
                     item,
-                    revision: 0,
+                    revision: 1,
                 };
                 table.finish_status_write(
                     target,
                     "Done".into(),
                     Ok(StatusCell {
                         item_id: item,
-                        revision: 1,
+                        revision: 2,
                         value: Some("done".into()),
                     }),
                     None,
@@ -630,6 +668,251 @@ mod tests {
             );
             assert!(!table.read(cx).pending);
             assert!(!table.read(cx).status.is_saving());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn stale_positive_picker_baseline_accepts_final_item_snapshot(cx: &mut TestAppContext) {
+        let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+        let item = Uuid::from_u128(59);
+        let trigger = format!("status-{item}");
+        cx.update_window(handle, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.status.accept(accepted(Some("working"), 3), cx)
+            });
+            w.render_frame(cx);
+            w.click(trigger.clone(), cx);
+            let target = table.read(cx).status.cells[&item].baseline.get().unwrap();
+            assert_eq!(target.revision, 3);
+            table.update(cx, |table, cx| {
+                table.status.accept(accepted(Some("working"), 7), cx);
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.click("status-choice-done", cx);
+            assert!(table.read(cx).status.is_saving());
+            table.update(cx, |table, cx| {
+                table.status.request = None;
+                // The item accepted another edit after the picker opened. Its
+                // final automatic effects can also differ from the chosen label.
+                table.finish_status_write(
+                    target,
+                    "Done".into(),
+                    Ok(StatusCell {
+                        item_id: item,
+                        revision: 9,
+                        value: Some("stuck".into()),
+                    }),
+                    None,
+                    cx,
+                );
+                table.status.accept(accepted(Some("working"), 7), cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(trigger.clone()).label(),
+                Some("Status for Ink: Stuck")
+            );
+            assert_eq!(
+                table.read(cx).status.accepted.as_ref().unwrap().cells[0].revision,
+                9
+            );
+            assert!(table.read(cx).status.notice.is_none());
+            assert!(!table.read(cx).pending);
+            w.click(trigger.clone(), cx);
+            assert_eq!(w.find("status-choice-stuck").focused(), Some(true));
+            w.press("enter", cx);
+            assert!(!table.read(cx).pending);
+            assert!(table.read(cx).status.request.is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn status_refresh_reads_current_lifecycle_baselines_without_replacing_drafts(
+        cx: &mut TestAppContext,
+    ) {
+        let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+        let item = Uuid::from_u128(59);
+        let other = Uuid::from_u128(61);
+        let groups = serde_json::from_value(serde_json::json!([
+            {"id":"g-a","name":"Work","colour":"#443322","revision":1,"collapsed":false,
+             "items":[{"id":item,"revision":8,"title":"Ink revised"}]},
+            {"id":"g-b","name":"Work","colour":"#443322","revision":1,"collapsed":false,
+             "items":[{"id":other,"revision":4,"title":"Sketch"}]}
+        ]))
+        .unwrap();
+        let read = MainTableRead::from_response(groups, 7, 1, true, true).unwrap();
+        let original_rows = cx
+            .update_window(handle, |_, w, cx| {
+                table.update(cx, |table, cx| {
+                    table.status.accept(accepted(Some("done"), 8), cx);
+                    table.binding = session::Session::with_snapshot_for_tests(read);
+                });
+                w.render_frame(cx);
+                w.click(format!("check-{item}"), cx);
+                w.click("add-input-g-a", cx);
+                w.input("Entry draft", cx);
+                w.double_click(format!("item-{other}"), cx);
+                w.press("secondary-a", cx);
+                w.input("Name draft", cx);
+                let rows = table
+                    .read(cx)
+                    .rows
+                    .iter()
+                    .map(|(id, row)| (*id, row.entity_id()))
+                    .collect::<HashMap<_, _>>();
+                table.update(cx, |table, cx| table.refresh_after_status(w, cx));
+                assert!(table.read(cx).reconcile);
+                assert!(table.read(cx).pending);
+                rows
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let current = table
+                .read(cx)
+                .read
+                .groups()
+                .iter()
+                .flat_map(|group| group.items())
+                .find(|row| row.id == item)
+                .unwrap();
+            assert_eq!(current.revision, 8);
+            assert_eq!(current.title, "Ink revised");
+            assert_eq!(w.find("add-input-g-a").value(), Some("Entry draft"));
+            assert_eq!(
+                w.find(format!("edit-name-{other}")).value(),
+                Some("Name draft")
+            );
+            assert_eq!(w.find(format!("check-{item}")).checked(), Some(true));
+            assert!(
+                table
+                    .read(cx)
+                    .rows
+                    .iter()
+                    .all(|(id, row)| original_rows[id] == row.entity_id())
+            );
+            assert!(!table.read(cx).reconcile);
+            assert!(!table.read(cx).pending);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn failed_status_reread_and_board_reload_keep_review_until_explicit_recovery(
+        cx: &mut TestAppContext,
+    ) {
+        let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+        let item = Uuid::from_u128(59);
+        cx.update_window(handle, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.status.accept(accepted(Some("working"), 1), cx)
+            });
+            w.render_frame(cx);
+            w.click(format!("check-{item}"), cx);
+            w.click("add-input-g-a", cx);
+            w.input("Retained entry", cx);
+            w.click(format!("status-{item}"), cx);
+            w.click("status-choice-done", cx);
+            assert!(table.read(cx).status.is_saving());
+        })
+        .unwrap();
+        // The existing unavailable transport fails the write, Status reread and
+        // subsequent full board read through their ordinary asynchronous paths.
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(table.read(cx).reconcile);
+            assert!(table.read(cx).status.failed);
+            assert!(!table.read(cx).pending);
+            assert!(!table.read(cx).status.is_saving());
+            assert_eq!(w.find("add-input-g-a").value(), Some("Retained entry"));
+            assert_eq!(w.find(format!("check-{item}")).checked(), Some(true));
+            assert_eq!(w.find("archive-selected").disabled(), Some(true));
+            assert_eq!(w.find(format!("status-{item}")).disabled(), Some(true));
+            assert!(w.find("status-notice").visible());
+            assert!(
+                table
+                    .read(cx)
+                    .status
+                    .notice
+                    .as_ref()
+                    .unwrap()
+                    .contains("before choosing Done again")
+            );
+            let groups = serde_json::from_value(serde_json::json!([
+                {"id":"g-a","name":"Work","colour":"#443322","revision":1,"collapsed":false,
+                 "items":[{"id":item,"revision":2,"title":"Ink"}]},
+                {"id":"g-b","name":"Work","colour":"#443322","revision":1,"collapsed":false,
+                 "items":[{"id":Uuid::from_u128(61),"revision":1,"title":"Sketch"}]}
+            ]))
+            .unwrap();
+            let read = MainTableRead::from_response(groups, 7, 1, true, true).unwrap();
+            table.update(cx, |table, _| {
+                table.binding = session::Session::with_snapshot_for_tests(read)
+            });
+            w.click("board-tools-menu", cx);
+            let reload = w.find_by_label("Reload board").bounds().center();
+            w.pointer_down(reload, MouseButton::Left, cx);
+            w.pointer_up(reload, MouseButton::Left, cx);
+            assert!(table.read(cx).pending);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(!table.read(cx).reconcile);
+            assert!(!table.read(cx).pending);
+            assert_eq!(table.read(cx).read.groups()[0].items()[0].revision, 2);
+            assert_eq!(w.find("add-input-g-a").value(), Some("Retained entry"));
+            assert_eq!(w.find(format!("check-{item}")).checked(), Some(true));
+            // Production mount also requests this Status snapshot. Deliver that
+            // reply here; headless fixtures suppress mount's network request.
+            table.update(cx, |table, cx| {
+                table.finish_status_read(table.status.generation, Ok(accepted(Some("done"), 2)), cx)
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(format!("status-{item}")).label(),
+                Some("Status for Ink: Done")
+            );
+            assert!(!table.read(cx).status.is_saving());
+            assert!(!table.read(cx).status.failed);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn status_access_rejection_in_write_or_reread_does_not_refresh(cx: &mut TestAppContext) {
+        let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.update_window(handle, |_, _, cx| {
+            table.update(cx, |table, cx| {
+                for rejected_read in [false, true] {
+                    table.status.accept(accepted(None, 1), cx);
+                    let refresh = table.finish_status_write(
+                        Target {
+                            generation: table.status.generation,
+                            column: Uuid::from_u128(500),
+                            item: Uuid::from_u128(59),
+                            revision: 1,
+                        },
+                        "Done".into(),
+                        Err(if rejected_read {
+                            EditError::Transport
+                        } else {
+                            EditError::PermissionDenied
+                        }),
+                        rejected_read.then_some(Err(EditError::PermissionDenied)),
+                        cx,
+                    );
+                    assert!(!refresh);
+                    assert!(table.status.failed);
+                    assert!(table.request.is_none());
+                }
+            });
         })
         .unwrap();
     }
@@ -669,7 +952,7 @@ mod tests {
         let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
         let item = Uuid::from_u128(59);
         cx.update_window(handle, |_, w, cx| {
-            table.update(cx, |table, cx| table.status.accept(accepted(None, 0), cx));
+            table.update(cx, |table, cx| table.status.accept(accepted(None, 1), cx));
             w.render_frame(cx);
             w.click(format!("check-{item}"), cx);
             w.click("add-input-g-a", cx);
@@ -677,7 +960,7 @@ mod tests {
             table.update(cx, |table, cx| {
                 let stale = table.status.generation;
                 table.status.generation = Uuid::new_v4();
-                table.finish_status_read(stale, Ok(accepted(Some("working"), 1)), cx);
+                table.finish_status_read(stale, Ok(accepted(Some("working"), 2)), cx);
                 assert!(
                     table.status.accepted.as_ref().unwrap().cells[0]
                         .value
@@ -687,14 +970,19 @@ mod tests {
                     generation: table.status.generation,
                     column: Uuid::from_u128(500),
                     item,
-                    revision: 0,
+                    revision: 1,
                 };
                 table.pending = true;
                 table.finish_status_write(
                     target,
                     "Done".into(),
                     Err(EditError::Conflict),
-                    Some(Ok(accepted(Some("stuck"), 1))),
+                    Some(Ok(accepted(Some("stuck"), 2))),
+                    cx,
+                );
+                table.finish_status_read(
+                    table.status.generation,
+                    Ok(accepted(Some("stuck"), 2)),
                     cx,
                 );
             });

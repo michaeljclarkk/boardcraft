@@ -165,7 +165,7 @@ impl EditClient {
             self.authorize(self.http.post(url))
                 .send_json(command.body()),
         )?;
-        if saved.group_id != group || saved.item.id != id || saved.item.revision < 1 {
+        if saved.group_id.is_empty() || saved.item.id != id || saved.item.revision < 1 {
             return Err(EditError::Transport);
         }
         Ok(saved.item)

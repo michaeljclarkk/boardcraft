@@ -966,7 +966,7 @@ fn handle(
         Action::Create(draft) => {
             let draft = draft?;
             let item = ItemId::new(draft.id).ok_or(422u16)?;
-            let saved = store::create_group_item(
+            let mut saved = store::create_group_item(
                 &mut tx,
                 board,
                 &draft.group_id,
@@ -994,12 +994,20 @@ fn handle(
                     automation::Event::item_created(account.id),
                 )
                 .map_err(engine_error)?;
+                saved.item = store::current_item(&mut tx, board, item).map_err(name_status)?;
+                saved.group_id = tx
+                    .query_one(
+                        "SELECT group_id FROM board_items WHERE board_id=$1 AND id=$2",
+                        &[&requested, &item.as_uuid()],
+                    )
+                    .map_err(|_| 500u16)?
+                    .get(0);
             }
             group_item_body(saved)
         }
         Action::Move(item, draft) => {
             let draft = draft?;
-            let (saved, previous) = store::move_group_item_with_previous(
+            let (mut saved, previous) = store::move_group_item_with_previous(
                 &mut tx,
                 board,
                 item,
@@ -1033,6 +1041,14 @@ fn handle(
                     ),
                 )
                 .map_err(engine_error)?;
+                saved.item = store::current_item(&mut tx, board, item).map_err(name_status)?;
+                saved.group_id = tx
+                    .query_one(
+                        "SELECT group_id FROM board_items WHERE board_id=$1 AND id=$2",
+                        &[&requested, &item.as_uuid()],
+                    )
+                    .map_err(|_| 500u16)?
+                    .get(0);
             }
             group_item_body(saved)
         }
@@ -1065,7 +1081,7 @@ fn handle(
                 .query_one("SELECT username FROM accounts WHERE id=$1", &[&account.id])
                 .map_err(|_| 503u16)?
                 .get(0);
-            let (saved, changed, before) = boardcraft_board::history::rename_item(
+            let (mut saved, changed, before) = boardcraft_board::history::rename_item(
                 &mut tx,
                 board,
                 item,
@@ -1084,6 +1100,7 @@ fn handle(
                     automation::Event::renamed(account.id, &before, &saved.title),
                 )
                 .map_err(engine_error)?;
+                saved = store::current_item(&mut tx, board, item).map_err(name_status)?;
             }
             serde_json::to_vec(&wire(saved)).expect("serializable item")
         }

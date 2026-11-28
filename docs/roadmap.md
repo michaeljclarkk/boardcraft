@@ -8,9 +8,13 @@ Updated 2026-11-29. This file holds the one task to work on next. The delivery o
 
 **Owner correction completed, 2026-11-29: one shared application UI.** Existing screens and state now live in `boardcraft-ui`; Windows, browser and Android use them with explicit mobile presentation and OS/transport adapters. Old platform render trees were removed. All three ran concurrently on the same Review fixture: shared sign-in/table/automation and cross-client rule revisions were observed, including mobile wizard/composer/update. See [current evidence](workflows.md) and [remaining parity gaps](gaps.md). Future screens must land shared on every platform in the same change.
 
-**Columns — finish the remaining Status Edit labels parity gaps.** Signed-in Tuesday Android 0.1.5 now runs against localhost:5078 using the existing local admin session. Its native comparison proved that valid retained label drafts automatically save when Edit labels reopens; the previous strict recovered-draft Retry gate was a porting mistake and has been corrected and verified across Rust clients. Keep this label-metadata rule distinct from deliberate retry for failed bulk cell writes. The source also confirmed New label focus, Custom colour selection and Enter hiding the keyboard. Rust keyboard dismissal, native Back routing, virtual-default ordering, the Kit Custom chooser/palette dismissal difference and exact native dimensions remain open. Continue this same screen before selecting another. Continue through the shared implementation; the consolidated builds now include automation, and all platforms must remain running together.
+**Foundation — database and store to verified 100%, at Michael's direction on 2026-11-29.** The owner explicitly expanded this session to the foundation area, replacing the previous next-screen priority. The Status store correction is verified across the shared Windows/browser/Android UI: shared item revisions, known positive scalar baselines, no-op preservation, one revision for user writes plus automatic effects, final-value activity, authoritative item/group replies and atomic rollback. Foundation is now 45%; this is a partial milestone, not completion.
 
-Current area estimates: Columns 17%, UI 47%, Android 25%, Automation 58%; generated overall 21%. Older scoped Main table estimates (Windows 45%, Android 38%) describe earlier observations and were not reassessed as whole-client figures. Native label evidence and debug-stack workarounds are recorded in the workflow register.
+**Next action: add a native Text column, edit/clear its cell, and reopen it durably.** Port Tuesday's `BoardColumn`/`ItemCell` storage and `CellOperations` rules, then expose the journey in the one `boardcraft-ui` implementation and connect all three transports concurrently. Click-to-edit, Enter/blur save, Escape cancel, retained drafts, validation, inactive-schema recovery, failures and deliberate retry must follow the reference. Preserve existing Status IDs/labels/values through schema changes; do not add another platform renderer or a second column store for the same definition. Continue with the remaining typed cells, atomic multi-column saves, imports/provenance/checkpoints, broader history and derived/relationship storage until foundation is actually verified complete.
+
+Status Edit labels retains its documented IME/Back, default ordering, Custom chooser and dimensions gaps; those were not closed by the foundation revision correction. Full activity presentation, mobile frozen-column geometry, realtime Status delivery and exact reference dimensions are also open. Keep Windows, Chrome, Android and the reference running together.
+
+Current area estimates: Foundation 45%, Columns 17%, UI 47%, Android 25%, Automation 58%; generated overall remains 21%. Older scoped Main table estimates (Windows 45%, Android 38%) describe earlier observations and were not reassessed as whole-client figures. Native evidence and debug-stack workarounds are recorded in the workflow register.
 
 Acceptance:
 
@@ -23,7 +27,7 @@ Acceptance:
 - Any remaining difference is written in [workflows.md](workflows.md), not left in chat.
 - No harness, driver, orchestrator, packet runner, new crate, dependency, abstraction or infrastructure is added. The change is the screen only.
 
-Finish this shared board journey and record the observed result. The owner has authorized the same UI on Android in parallel; unrelated group management, auth and infrastructure remain outside this slice.
+Finish each shared foundation journey and record the observed result before the next. The owner requested the whole foundation area to completion, with GPT-6.1 Sol xhigh UI and cross-platform subagents working concurrently. Unrelated auth and infrastructure remain outside the task.
 
 ## Recently delivered
 

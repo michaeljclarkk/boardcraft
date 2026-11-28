@@ -1,4 +1,4 @@
-//! Selection Status uses each captured cell revision and keeps independent failures.
+//! Selection Status keeps each captured item baseline and independent failures.
 use super::*;
 use futures::StreamExt;
 
@@ -176,7 +176,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn hidden_selection_uses_captured_revisions_and_partial_success_retains_failure(
+    fn hidden_selection_uses_known_item_baselines_and_partial_success_retains_failure(
         cx: &mut TestAppContext,
     ) {
         let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
@@ -226,7 +226,7 @@ mod tests {
                     batch,
                     changed[1],
                     Some("done".into()),
-                    Err(EditError::Conflict),
+                    Err(EditError::Transport),
                     cx,
                 );
                 table.finish_selection_status(
@@ -655,8 +655,11 @@ impl Table {
             } else {
                 None
             };
-            let _ = table.update(cx, |table, cx| {
-                table.finish_selection_status(batch, target.generation, reread, cx)
+            let _ = table.update_in(cx, |table, w, cx| {
+                table.finish_selection_status(batch, target.generation, reread, cx);
+                if !denied && table.status.generation == target.generation {
+                    table.refresh_after_status(w, cx);
+                }
             });
         }));
     }
@@ -743,19 +746,7 @@ impl Table {
         self.status.bulk.active = false;
         self.status.bulk.pending.clear();
         match reread {
-            Some(Ok(mut read)) => {
-                // A stale recovery snapshot must not undo an acknowledged cell write.
-                if let Some(accepted) = &self.status.accepted {
-                    for cell in &mut read.cells {
-                        if let Some(newer) = accepted
-                            .cells
-                            .iter()
-                            .find(|old| old.item_id == cell.item_id && old.revision > cell.revision)
-                        {
-                            *cell = newer.clone();
-                        }
-                    }
-                }
+            Some(Ok(read)) => {
                 self.status.bulk.review(&read);
                 self.status.accept(read, cx);
             }

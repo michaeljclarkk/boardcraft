@@ -23,6 +23,222 @@ fn reconnect(config: &Config, schema: &str) -> Client {
 }
 
 #[test]
+fn shared_cell_revision_upgrade_preserves_populated_cells_and_history() {
+    let config = test_config();
+    let schema = format!("cell_upgrade_{}", Uuid::new_v4().simple());
+    let mut db = config.connect(NoTls).unwrap();
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    db.batch_execute("CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")
+        .unwrap();
+    let migrations = [
+        include_str!("../migrations/0001_boards.sql"),
+        include_str!("../migrations/0002_item_revision.sql"),
+        include_str!("../migrations/0003_board_groups.sql"),
+        include_str!("../migrations/0004_item_creation.sql"),
+        include_str!("../migrations/0005_item_group_move.sql"),
+        include_str!("../migrations/0006_group_reorder.sql"),
+        include_str!("../migrations/0007_selection_move.sql"),
+        include_str!("../migrations/0008_root_lifecycle.sql"),
+        include_str!("../migrations/0009_group_lifecycle.sql"),
+        include_str!("../migrations/0010_group_colour.sql"),
+        include_str!("../migrations/0011_main_table.sql"),
+        include_str!("../migrations/0012_selected_root_archive.sql"),
+        include_str!("../migrations/0013_root_trash.sql"),
+        include_str!("../migrations/0014_saved_views.sql"),
+        include_str!("../migrations/0015_automations.sql"),
+        include_str!("../migrations/0016_inbox_notifications.sql"),
+        include_str!("../migrations/0017_status_cells.sql"),
+        include_str!("../migrations/0018_item_activity.sql"),
+        include_str!("../migrations/0019_automation_engine.sql"),
+        include_str!("../migrations/0020_saved_view_filters.sql"),
+        include_str!("../migrations/0021_status_labels.sql"),
+    ];
+    for (index, migration) in migrations.into_iter().enumerate() {
+        db.batch_execute(migration).unwrap();
+        db.execute(
+            "INSERT INTO rustday_migrations VALUES($1)",
+            &[&(index as i32 + 1)],
+        )
+        .unwrap();
+    }
+    let board = BoardId::new(Uuid::from_u128(50)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(51)).unwrap();
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    db.execute(
+        "UPDATE board_items SET revision=2 WHERE id=$1",
+        &[&item.as_uuid()],
+    )
+    .unwrap();
+    let column: Uuid = db
+        .query_one(
+            "SELECT id FROM status_columns WHERE board_id=$1",
+            &[&board.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    db.execute(
+        "INSERT INTO status_cells VALUES($1,$2,$3,'done',9)",
+        &[&board.as_uuid(), &column, &item.as_uuid()],
+    )
+    .unwrap();
+    db.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value)
+        VALUES($1,$2,2,$2,'Owner','name','Sketch','Ink')", &[&board.as_uuid(),&item.as_uuid()]).unwrap();
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    let read = boardcraft_board::columns::read_status(&mut db, board).unwrap();
+    assert_eq!(read.id, column);
+    assert_eq!(
+        (read.cells[0].revision, read.cells[0].value.as_deref()),
+        (10, Some("done"))
+    );
+    let mut tx = db.transaction().unwrap();
+    let entries = boardcraft_board::history::entries(&mut tx, board, item).unwrap();
+    assert_eq!(
+        (entries.len(), &*entries[0].after, entries[0].revision),
+        (1, "Ink", 2)
+    );
+    tx.commit().unwrap();
+    let stamp: i64 = db
+        .query_one(
+            "SELECT revision FROM item_field_revisions WHERE item_id=$1 AND field=$2",
+            &[&item.as_uuid(), &format!("cell:{column}")],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(stamp, 10);
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn status_shares_item_revision_and_commits_captured_history_atomically() {
+    use boardcraft_board::{columns, history};
+    let config = test_config();
+    let schema = format!("cell_revision_{}", Uuid::new_v4().simple());
+    let mut db = config.connect(NoTls).unwrap();
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(40)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(41)).unwrap();
+    let actor = Uuid::from_u128(42);
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let mut tx = db.transaction().unwrap();
+    let read = columns::read_status(&mut tx, board).unwrap();
+    let column = read.id;
+    assert_eq!(read.cells[0].revision, 1);
+    let (saved, before) = history::set_status(
+        &mut tx,
+        board,
+        column,
+        item,
+        1,
+        Some("working".into()),
+        actor,
+        "Owner",
+    )
+    .unwrap();
+    assert_eq!((saved.revision, before), (2, None));
+    tx.commit().unwrap();
+
+    // A different scalar field advances the same clock. Known older baselines remain valid.
+    assert_eq!(
+        store::rename_item_at_revision(&mut db, board, item, 1, "Ink wash")
+            .unwrap()
+            .revision,
+        3
+    );
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        columns::read_status(&mut tx, board).unwrap().cells[0].revision,
+        3
+    );
+    let (noop, _) = history::set_status(
+        &mut tx,
+        board,
+        column,
+        item,
+        1,
+        Some("working".into()),
+        actor,
+        "Owner",
+    )
+    .unwrap();
+    assert_eq!(noop.revision, 3);
+    for invalid in [0, -1, 4] {
+        assert!(matches!(
+            history::set_status(&mut tx, board, column, item, invalid, None, actor, "Owner"),
+            Err(columns::Error::Conflict)
+        ));
+    }
+    let (cleared, _) =
+        history::set_status(&mut tx, board, column, item, 1, None, actor, "Owner").unwrap();
+    assert_eq!(cleared.revision, 4);
+    tx.commit().unwrap();
+    drop(db);
+
+    let mut db = reconnect(&config, &schema);
+    store::migrate(&mut db).unwrap();
+    let mut tx = db.transaction().unwrap();
+    let history = history::entries(&mut tx, board, item).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(
+        (&*history[0].field, &*history[0].before, &*history[0].after),
+        ("Status", "Working on it", "")
+    );
+    assert_eq!(
+        (&*history[1].before, &*history[1].after),
+        ("", "Working on it")
+    );
+    tx.commit().unwrap();
+
+    // A failure writing history rolls back the accepted cell, item clock and field stamp.
+    db.batch_execute("ALTER TABLE item_activity ADD CHECK (after_value <> 'Done')")
+        .unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(
+        history::set_status(
+            &mut tx,
+            board,
+            column,
+            item,
+            4,
+            Some("done".into()),
+            actor,
+            "Owner"
+        )
+        .is_err()
+    );
+    drop(tx);
+    drop(db);
+    let mut db = reconnect(&config, &schema);
+    let read = columns::read_status(&mut db, board).unwrap();
+    assert_eq!(
+        (read.cells[0].revision, read.cells[0].value.as_deref()),
+        (4, None)
+    );
+    let stamp: i64 = db
+        .query_one(
+            "SELECT revision FROM item_field_revisions WHERE item_id=$1 AND field=$2",
+            &[&item.as_uuid(), &format!("cell:{column}")],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(stamp, 4);
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn reconnect_after_save_rejection_and_failed_commit() {
     let config = test_config();
     let schema = format!("board_test_{}", Uuid::new_v4().simple());
