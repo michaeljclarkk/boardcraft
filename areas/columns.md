@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 26
+percent: 27
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-29: Text/Numbers/Checkbox now retain an actual save-failure reason in the existing shared journal, independently of fresh draft validation and transient Retry-read errors. Windows cold-reopened the exact rounding warning, showed a separate grouped-number error without replacing that warning, then cancelled/Dismissed correctly. Chrome cold-reloaded its precise Transport reason and Dismissed without saving. Android cold-reopened the same Transport reason, then explicit Retry unchecked at revision 5 with one activity entry and no keyboard. All clients used viewer 54242 and reread the final accepted state; SQL confirmed no writes before Retry and preserved other cells/total 10.25. Legacy/unknown journals, reason roundtrips, independent failures and existing pending rules pass 17 focused GPUI checks. Columns 26→27%; source placement for separate Retry-read feedback remains next, and other typed columns/settings/lifecycle are still missing.
 
 2026-11-29: the shared Checkbox/160 picker and centered control now save strict Boolean/null payloads through the existing cell store, item revision and transaction. Windows checked (5), Chrome unchecked (6), Android checked (7), Chrome Retry unchecked (8) and final Android Retry checked (9) on common viewer 63449. All clients showed rejected choices without a write; Chrome retained the failed intent across reload and Dismiss removed it. Android displayed its corrected tick, no keyboard, and seven activity entries including first-created Empty→True and two Empty→[]. Windows/Chrome reread the final check. Focused tests cover strict wire typing, rapid pending choices, older ACK/failure suppression, Space/pointer focus, read-only touch and orphan Retry/Dismiss. Columns 24→26%; full column parity remains open. Cold failure recovery replaces the specific reason with generic copy; preserve it next. Date/people and remaining types/settings/lifecycle are still missing.
 
