@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+**2026-11-29 — Foundation Rating persistence and retained star choices (partial milestone).** Distinct Rating definitions/cells share exact numeric/null validation, item revisions, atomic history/effects and scale-aware acknowledgements. The same five Kit Buttons and retained failure/FIFO lane serve Windows, browser and Android; selecting the current star clears without an editor/IME. Existing StarFill adapters correct the live browser glyph failure. Final15.5px icons/17.5px stride retain19px button frames; focused bounds also cover enlarged rem.
+
+| Check | Observed result |
+|---|---|
+| Latest reference v0.1.5 | Rating/160, searched More columns, native3→1→selected1 clear with no IME; Chrome Tab/Space selection/clear. Source Sketch was set4 for final comparison. Scale-only Rating behavior is code inference; current authored Is/IsNot numeric recipes remain rejected. |
+| Actual creation53386 | Windows created Rating and saved3 at Sketch6, adding three first-created entries over Long text history7. Browser boxes were caught before any browser write; the shared bundled icon replaced the font-dependent child. |
+| Shared journey62592 | Chrome lower1→7, Android5→8/selected5 clear→9. Windows2/Chrome4/Android5 rejection wrote nothing: null/9/history13. Chrome reload and Android cold restart restored the precise failure. Removing the owned constraint sent no write; explicit Android/Windows/Chrome Retry saved5→2→4 at10/11/12. |
+| Final calibrated57195 | Copied accepted state/history, then all clients ran together: Windows/Chrome673×845 and Android360 read4. All five Android stars fit at an intermediate pan; Activity showed12 Sketch changes including12 2→4 and11 5→2. No new writes; SQL has Sketch12/Ink4/history16, unchanged other cells/clocks, Long text history7 and total10.25. |
+| Focused checks | Rating core2, existing Number1/Long text2, client15, typed HTTP2, final Rating GPUI6, unchanged Checkbox4/picker1; formatting/diff and all three builds pass. Board Clippy clean; shared UI32 existing/new0. |
+
+Artifact hashes/fingerprint and actual-versus-copied fixture IDs are in ROADMAP. Parallel sessions `/root/foundation_ui` and `/root/foundation_platform`, GPT-6.1 Sol xhigh, implemented/connected the same control and were held/restarted for the visual corrections. No dependency, font, compatibility tooling or duplicate UI. Foundation63→64%, Columns33→34%; UI48%/Android26% unchanged. Remaining: exact glyph contour/source focus-frame comparison, full picker/table/activity presentation, maximum-pan clipping, frozen-name paint, realtime, native key/Back/rotation and the recorded Date/Long text/Windows-entry gaps. Continue Color and the remaining Foundation-to100% scope.
+
 **2026-11-29 — Foundation Long text persistence and retained editing (partial milestone).** Migration28 extends the populated typed cells without replacing identities, revisions or history. Distinct `long_text` values retain spaces/tabs/LF/CRLF and validate100,000 UTF-16 units. A first explicit empty string remains stored; existing null/empty compare as the same scalar. Full before/after values are compared before1,000-unit history capture; a split surrogate rejects the entire transaction. The same TextCell/textarea/draft journal/FIFO lane serves all clients, with explicit Apply/Clear value/Cancel, Enter→LF, non-text opening focus and a transient corner resize.
 
 | Check | Observed result |

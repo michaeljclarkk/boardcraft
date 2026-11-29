@@ -1007,6 +1007,233 @@ fn typed_number_scale_only_ack_differs_from_durable_read_and_drives_effects_once
 }
 
 #[test]
+fn typed_rating_columns_keep_stars_scale_history_and_reopened_values() {
+    use boardcraft_mobile_edit_client::{
+        AutomationConditionOperator, CellEdit, CellValue, ColumnKind, CreateColumn, EditClient,
+        EditError, SaveAutomationRule,
+    };
+    use selection::{SELECTED, SIBLING, Selection};
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let initial = c.read_columns(SELECTED).unwrap();
+    let column = uuid::Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: initial.board_revision,
+        column_revision: 0,
+        title: "Rating".into(),
+        kind: ColumnKind::Rating,
+        position: 1,
+        width: 160,
+    };
+    assert_eq!(
+        c.create_column(SELECTED, &input),
+        Err(EditError::PermissionDenied)
+    );
+    f.connect()
+        .execute(
+            "UPDATE accounts SET role='owner' WHERE username='reader'",
+            &[],
+        )
+        .unwrap();
+    let created = c.create_column(SELECTED, &input).unwrap();
+    assert!(
+        created
+            .columns
+            .iter()
+            .any(|definition| definition.id == column
+                && definition.kind == ColumnKind::Rating
+                && definition.width == 160)
+    );
+    let item = uuid::Uuid::from_u128(61);
+    assert!(created.cells.iter().any(|cell| cell.column_id == column
+        && cell.item_id == item
+        && cell.value == CellValue::Rating(None)));
+    let save = |revision, value: Option<&str>| {
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision,
+                value: CellValue::Rating(value.map(str::to_owned)),
+            },
+        )
+    };
+    let first_clear = save(1, None).unwrap();
+    assert_eq!(
+        (first_clear.revision, first_clear.value.clone()),
+        (2, CellValue::Rating(None))
+    );
+    assert_eq!(save(1, None).unwrap(), first_clear);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap().len(), 2);
+    let selected = save(1, Some("+003.0")).unwrap();
+    assert_eq!(
+        (selected.revision, selected.value.clone()),
+        (3, CellValue::Rating(Some("3.0".into())))
+    );
+    assert_eq!(selected.value.rating_stars(), Some(3));
+    assert_eq!(save(1, Some("3.0")).unwrap(), selected);
+    let history = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(history.len(), 3);
+    assert!(
+        history
+            .iter()
+            .any(|entry| entry.field == "Rating" && entry.after == "3.0")
+    );
+    let status = initial.columns[0].id;
+    let accepted_before_rule = c.read_columns(SELECTED).unwrap();
+    let rules_before = c.list_automation_rules(SELECTED, false, 0).unwrap();
+    let mut recipe = SaveAutomationRule {
+        id: format!("custom-{}", uuid::Uuid::new_v4().simple()),
+        expected_revision: 0,
+        name: "Accepted rating scale completes item".into(),
+        enabled: true,
+        definition: serde_json::from_value(serde_json::json!({
+            "trigger":{"kind":"column_changed","column_id":column},
+            "conditions":[{"column_id":column,"operator":"is","value":"3.00"}],
+            "actions":[{"kind":"change_status","column_id":status,"value":"done"}]
+        }))
+        .unwrap(),
+    };
+    // The source exposes no Rating choices for value-sensitive conditions.
+    assert_eq!(
+        c.save_automation_rule(SELECTED, &recipe),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(
+        c.list_automation_rules(SELECTED, false, 0).unwrap(),
+        rules_before
+    );
+    assert_eq!(c.read_columns(SELECTED).unwrap(), accepted_before_rule);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
+    recipe.definition.conditions[0].operator = AutomationConditionOperator::IsNotEmpty;
+    recipe.definition.conditions[0].value = None;
+    c.save_automation_rule(SELECTED, &recipe).unwrap();
+    let scaled = save(1, Some("3.00")).unwrap();
+    assert_eq!(
+        (scaled.revision, scaled.value.clone()),
+        (4, CellValue::Rating(Some("3.00".into())))
+    );
+    let read = c.read_columns(SELECTED).unwrap();
+    let durable = read
+        .cells
+        .iter()
+        .find(|cell| cell.column_id == column && cell.item_id == item)
+        .unwrap();
+    assert_eq!(
+        (durable.revision, durable.value.clone()),
+        (4, CellValue::Rating(Some("3.0".into())))
+    );
+    assert!(
+        c.read_status(SELECTED)
+            .unwrap()
+            .cells
+            .iter()
+            .any(|cell| cell.item_id == item
+                && cell.revision == scaled.revision
+                && cell.value.as_deref() == Some("done"))
+    );
+    let runs = c.automation_history(SELECTED, None, 0).unwrap();
+    let run = runs
+        .runs
+        .iter()
+        .find(|run| run.rule_id == recipe.id)
+        .unwrap();
+    assert_eq!(run.item_revision, scaled.revision);
+    let snapshot: serde_json::Value = serde_json::from_str(&run.trigger_snapshot).unwrap();
+    assert_eq!(snapshot["trigger"]["before"], serde_json::json!(["3.0"]));
+    assert_eq!(snapshot["trigger"]["after"], serde_json::json!(["3.00"]));
+    let after_effect = c.item_activity(SELECTED, item).unwrap();
+    let added: Vec<_> = after_effect
+        .iter()
+        .filter(|entry| !history.iter().any(|before| before.id == entry.id))
+        .collect();
+    assert_eq!(added.len(), 1);
+    assert_eq!(
+        (
+            &*added[0].field,
+            &*added[0].before,
+            &*added[0].after,
+            added[0].revision
+        ),
+        ("Status", "", "Done", scaled.revision)
+    );
+    let history = after_effect;
+    assert_eq!(save(1, Some("3.00")).unwrap().revision, 5);
+    assert_eq!(save(1, Some("3.0")).unwrap().revision, 5);
+    assert_eq!(c.read_main_table_item(SELECTED, item).unwrap().revision, 5);
+    for value in ["0", "6", "-1", "2.5"] {
+        assert_eq!(
+            save(1, Some(value)),
+            Err(EditError::InvalidDraft),
+            "{value}"
+        );
+    }
+    assert_eq!(save(1, Some("1e0")), Err(EditError::NumberFormat));
+    assert_eq!(
+        save(1, Some("1.00000000000000000000000000001")),
+        Err(EditError::NumberInexact)
+    );
+    assert_eq!(save(6, None), Err(EditError::Conflict));
+    assert_eq!(
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Number(Some("3".into()))
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(
+        c.save_cell(
+            SIBLING,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Rating(None)
+            }
+        ),
+        Err(EditError::Missing)
+    );
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
+    let cleared = save(1, None).unwrap();
+    assert_eq!(
+        (cleared.revision, cleared.value.clone()),
+        (6, CellValue::Rating(None))
+    );
+    assert_eq!(save(1, None).unwrap(), cleared);
+    let reopened = boardcraft_mobile_edit_host::Host::start_with_navigation(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let fresh = EditClient::with_bearer(reopened.port, s.token.encoded()).unwrap();
+    assert_eq!(
+        fresh.read_columns(SELECTED).unwrap(),
+        c.read_columns(SELECTED).unwrap()
+    );
+    assert!(
+        fresh
+            .read_columns(SELECTED)
+            .unwrap()
+            .cells
+            .contains(&cleared)
+    );
+    s.membership(&f, false);
+    assert_eq!(
+        fresh.read_columns(SELECTED),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(save(1, Some("1")), Err(EditError::PermissionDenied));
+}
+
+#[test]
 fn typed_checkbox_columns_keep_false_null_history_and_atomic_effects_after_reopen() {
     use boardcraft_mobile_edit_client::{
         AutomationAction, AutomationActionKind, AutomationCondition, AutomationConditionOperator,

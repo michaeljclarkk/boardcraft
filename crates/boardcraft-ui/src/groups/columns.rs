@@ -18,6 +18,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::LongText => "Long text",
         ColumnKind::Number => "Numbers",
         ColumnKind::Checkbox => "Checkbox",
+        ColumnKind::Rating => "Rating",
         ColumnKind::Date => "Date",
         ColumnKind::Status => "Status",
     }
@@ -124,6 +125,7 @@ impl Table {
                     | CellValue::LongText(_)
                     | CellValue::Number(_)
                     | CellValue::Checkbox(_)
+                    | CellValue::Rating(_)
                     | CellValue::Date(_)
             )
         });
@@ -145,6 +147,7 @@ impl Table {
                             | ColumnKind::LongText
                             | ColumnKind::Number
                             | ColumnKind::Checkbox
+                            | ColumnKind::Rating
                             | ColumnKind::Date
                     )
             }) else {
@@ -333,6 +336,7 @@ impl Table {
                 | ColumnKind::LongText
                 | ColumnKind::Number
                 | ColumnKind::Checkbox
+                | ColumnKind::Rating
                 | ColumnKind::Date => self.columns.text.get(&(column.id, item)).map_or_else(
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
@@ -618,6 +622,8 @@ impl Table {
         let number_popup = popup.clone();
         let checkbox_owner = owner.clone();
         let checkbox_popup = popup.clone();
+        let rating_owner = owner.clone();
+        let rating_popup = popup.clone();
         let date_owner = owner.clone();
         let date_popup = popup.clone();
         let long_text_owner = owner.clone();
@@ -720,11 +726,40 @@ impl Table {
                         }),
                 )
             })
+            .when(!query.is_empty() && "rating".contains(&query), |picker| {
+                picker
+                    .child(
+                        div()
+                            .id("rating-column-section")
+                            .role(Role::Heading)
+                            .aria_label("More columns")
+                            .test_support()
+                            .text_sm()
+                            .child("More columns"),
+                    )
+                    .child(
+                        Button::new("choose-rating-column")
+                            .label("Rating")
+                            .w_full()
+                            .on_click(move |_, w, cx| {
+                                let _ = rating_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                                let _ = rating_owner.update(cx, |table, cx| {
+                                    table.open_column_form(w, cx);
+                                    if let Some(editor) = &table.columns.editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.choose_kind(ColumnKind::Rating, w, cx)
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+            })
             .when(
                 !"text".contains(&query)
                     && !"numbers".contains(&query)
                     && !"date".contains(&query)
                     && !"checkbox".contains(&query)
+                    && !"rating".contains(&query)
                     && !"long text".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
@@ -909,14 +944,8 @@ impl ColumnEditor {
         }
     }
     fn choose_kind(&mut self, kind: ColumnKind, w: &mut Window, cx: &mut Context<Self>) {
-        let name = self.name.read(cx).value();
-        if matches!(
-            name.as_str(),
-            "Text" | "Long text" | "Numbers" | "Checkbox" | "Date"
-        ) {
-            self.name
-                .update(cx, |input, cx| input.set_value(kind_name(kind), w, cx));
-        }
+        self.name
+            .update(cx, |input, cx| input.set_value(kind_name(kind), w, cx));
         self.kind = kind;
         self.choosing = false;
         self.name.update(cx, |input, cx| input.focus(w, cx));
@@ -1105,11 +1134,30 @@ impl Render for ColumnEditor {
                             })),
                     )
                 })
+                .when(!query.is_empty() && "rating".contains(&query), |picker| {
+                    picker
+                        .child(
+                            div()
+                                .id("rating-column-section")
+                                .role(Role::Heading)
+                                .aria_label("More columns")
+                                .test_support()
+                                .child("More columns"),
+                        )
+                        .child(
+                            Button::new("choose-rating-column")
+                                .label("Rating")
+                                .on_click(cx.listener(|editor, _, w, cx| {
+                                    editor.choose_kind(ColumnKind::Rating, w, cx)
+                                })),
+                        )
+                })
                 .when(
                     !"text".contains(&query)
                         && !"numbers".contains(&query)
                         && !"date".contains(&query)
                         && !"checkbox".contains(&query)
+                        && !"rating".contains(&query)
                         && !"long text".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
@@ -1266,6 +1314,74 @@ pub(super) mod tests {
             cell.value = CellValue::Number(None);
         }
         read
+    }
+    #[gpui_kit::test]
+    fn rating_column_picker_defaults_change_type_and_keep_summary_blank(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            assert!(w.try_find("choose-rating-column").is_none());
+            w.input("rating", cx);
+            assert_eq!(
+                w.find("rating-column-section").label(),
+                Some("More columns")
+            );
+            assert!(w.try_find("choose-number-column").is_none());
+            w.click("choose-rating-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Rating"));
+            assert_eq!(w.find("column-width").value(), Some("160"));
+            assert_eq!(
+                w.find("column-change-type").label(),
+                Some("Rating · Change type")
+            );
+            w.click("column-name", cx);
+            w.press("secondary-a", cx);
+            w.input("Custom title", cx);
+            w.click("column-change-type", cx);
+            w.click("column-search", cx);
+            w.press("secondary-a", cx);
+            w.input("rating", cx);
+            assert_eq!(
+                w.find("rating-column-section").label(),
+                Some("More columns")
+            );
+            w.click("choose-rating-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Rating"));
+            w.click("column-name", cx);
+            w.press("secondary-a", cx);
+            w.press("backspace", cx);
+            assert_eq!(w.find("column-name").value(), Some(""));
+            w.click("column-change-type", cx);
+            w.click("column-search", cx);
+            w.press("secondary-a", cx);
+            w.input("rating", cx);
+            w.click("choose-rating-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Rating"));
+            w.click("column-change-type", cx);
+            w.click("column-search", cx);
+            w.press("secondary-a", cx);
+            w.input("text", cx);
+            w.click("choose-text-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Text"));
+            w.click("column-cancel", cx);
+            table.update(cx, |table, cx| {
+                let mut read = snapshot(160);
+                read.columns[1].kind = ColumnKind::Rating;
+                read.columns[1].title = "Rating".into();
+                for cell in &mut read.cells {
+                    cell.value = CellValue::Rating(Some("3.000".into()));
+                }
+                table.accept_columns(read, w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("number-total-g-a-00000000-0000-0000-0000-0000000001f5").is_none());
+            assert_eq!(w.find("cell-rating-00000000-0000-0000-0000-00000000003b-00000000-0000-0000-0000-0000000001f5-3").label(), Some("Clear rating"));
+        }).unwrap();
     }
     #[gpui_kit::test]
     fn long_text_column_picker_defaults_change_type_and_render_without_summary(

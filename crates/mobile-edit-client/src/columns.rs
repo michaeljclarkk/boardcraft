@@ -11,6 +11,7 @@ pub enum ColumnKind {
     LongText,
     Status,
     Number,
+    Rating,
     Checkbox,
     Date,
 }
@@ -83,6 +84,7 @@ pub enum CellValue {
     LongText(Option<String>),
     Status(Option<String>),
     Number(Option<String>),
+    Rating(Option<String>),
     Checkbox(Option<bool>),
     Date(Option<DateValue>),
 }
@@ -109,12 +111,14 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::LongText, Payload::Text(value)) => Ok(Self::LongText(Some(value))),
             (ColumnKind::Status, Payload::Text(value)) => Ok(Self::Status(Some(value))),
             (ColumnKind::Number, Payload::Text(value)) => Ok(Self::Number(Some(value))),
+            (ColumnKind::Rating, Payload::Text(value)) => Ok(Self::Rating(Some(value))),
             (ColumnKind::Checkbox, Payload::Checkbox(value)) => Ok(Self::Checkbox(Some(value))),
             (ColumnKind::Date, Payload::Date(value)) => Ok(Self::Date(Some(value))),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
             (ColumnKind::LongText, Payload::Null(())) => Ok(Self::LongText(None)),
             (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
             (ColumnKind::Number, Payload::Null(())) => Ok(Self::Number(None)),
+            (ColumnKind::Rating, Payload::Null(())) => Ok(Self::Rating(None)),
             (ColumnKind::Checkbox, Payload::Null(())) => Ok(Self::Checkbox(None)),
             (ColumnKind::Date, Payload::Null(())) => Ok(Self::Date(None)),
             _ => Err(serde::de::Error::custom("value does not match column kind")),
@@ -129,6 +133,7 @@ impl CellValue {
             Self::LongText(_) => ColumnKind::LongText,
             Self::Status(_) => ColumnKind::Status,
             Self::Number(_) => ColumnKind::Number,
+            Self::Rating(_) => ColumnKind::Rating,
             Self::Checkbox(_) => ColumnKind::Checkbox,
             Self::Date(_) => ColumnKind::Date,
         }
@@ -138,9 +143,18 @@ impl CellValue {
             Self::Text(value)
             | Self::LongText(value)
             | Self::Status(value)
-            | Self::Number(value) => value.as_deref(),
+            | Self::Number(value)
+            | Self::Rating(value) => value.as_deref(),
             Self::Checkbox(value) => value.map(|checked| if checked { "true" } else { "false" }),
             Self::Date(value) => value.as_ref().map(|value| value.date.as_str()),
+        }
+    }
+
+    /// Read canonical accepted stars without changing the stored decimal scale.
+    pub fn rating_stars(&self) -> Option<u8> {
+        match self {
+            Self::Rating(Some(value)) => valid_rating_stars(value),
+            _ => None,
         }
     }
 }
@@ -250,6 +264,7 @@ impl TypedCell {
             && self.revision > 0
             && match &self.value {
                 CellValue::Number(Some(value)) => valid_number_text(value),
+                CellValue::Rating(Some(value)) => valid_rating_stars(value).is_some(),
                 CellValue::Date(Some(value)) => valid_date_value(value),
                 _ => true,
             }
@@ -325,6 +340,15 @@ fn valid_number_text(value: &str) -> bool {
         .is_some_and(|coefficient| {
             coefficient <= 79_228_162_514_264_337_593_543_950_335 && (!negative || coefficient != 0)
         })
+}
+
+fn valid_rating_stars(value: &str) -> Option<u8> {
+    if !valid_number_text(value) {
+        return None;
+    }
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let stars = whole.parse::<u8>().ok()?;
+    ((1..=5).contains(&stars) && fraction.bytes().all(|digit| digit == b'0')).then_some(stars)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -534,7 +558,15 @@ mod tests {
     }
     #[test]
     fn typed_clear_requires_an_explicit_value_and_keeps_exact_text() {
-        for kind in ["text", "long_text", "status", "number", "checkbox", "date"] {
+        for kind in [
+            "text",
+            "long_text",
+            "status",
+            "number",
+            "rating",
+            "checkbox",
+            "date",
+        ] {
             let clear = json!({"revision":1,"value":{"kind":kind,"value":null}});
             let edit: CellEdit = from_value(clear.clone()).unwrap();
             assert_eq!(to_value(edit).unwrap(), clear);
@@ -612,6 +644,121 @@ mod tests {
     }
 
     #[test]
+    fn rating_payload_keeps_decimal_scale_and_requires_a_string_or_explicit_null() {
+        assert_eq!(to_value(ColumnKind::Rating).unwrap(), json!("rating"));
+        for value in [None, Some("1"), Some("5"), Some("3.000")] {
+            let wire = json!({"kind":"rating","value":value});
+            let cell: CellValue = from_value(wire.clone()).unwrap();
+            assert_eq!(cell, CellValue::Rating(value.map(str::to_owned)));
+            assert_eq!(cell.kind(), ColumnKind::Rating);
+            assert_eq!(cell.content(), value);
+            assert_eq!(
+                cell.rating_stars(),
+                value.map(|value| value.as_bytes()[0] - b'0')
+            );
+            assert_eq!(to_value(cell).unwrap(), wire);
+        }
+        for value in [
+            json!(3),
+            json!(3.0),
+            json!(false),
+            json!([]),
+            json!({"number":"3"}),
+        ] {
+            assert!(from_value::<CellValue>(json!({"kind":"rating","value":value})).is_err());
+        }
+        for wire in [
+            json!({"kind":"rating"}),
+            json!({"kind":"rating","value":"3","number":"3"}),
+            json!({"kind":"Rating","value":"3"}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
+        }
+        assert!(
+            serde_json::from_str::<CellValue>(r#"{"kind":"rating","value":"3","value":null}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn rating_stars_and_snapshots_share_exact_canonical_range_validation() {
+        let cell = TypedCell {
+            column_id: Uuid::from_u128(1),
+            item_id: Uuid::from_u128(2),
+            revision: 1,
+            value: CellValue::Rating(None),
+        };
+        let table = |cell: TypedCell| ColumnTable {
+            actor_id: Uuid::from_u128(3),
+            user_presentation: UserPresentation::default(),
+            board_revision: 1,
+            can_manage: false,
+            columns: vec![BoardColumn {
+                id: cell.column_id,
+                title: "Rating".into(),
+                kind: ColumnKind::Rating,
+                position: 1,
+                width: 160,
+                revision: 1,
+            }],
+            cells: vec![cell],
+        };
+        assert!(table(cell.clone()).checked().is_ok());
+        for value in ["1", "2", "3.000", "4", "5.0000000000000000000000000000"] {
+            let accepted = TypedCell {
+                value: CellValue::Rating(Some(value.into())),
+                ..cell.clone()
+            };
+            assert_eq!(
+                accepted.value.rating_stars(),
+                Some(value.as_bytes()[0] - b'0')
+            );
+            assert!(accepted.clone().checked().is_ok());
+            assert!(table(accepted).checked().is_ok());
+        }
+        for value in [
+            "",
+            "0",
+            "6",
+            "-1",
+            "1.5",
+            "+3",
+            "03",
+            "3.",
+            ".3",
+            "3e0",
+            "NaN",
+            " 3",
+            "3 ",
+            "3.00000000000000000000000000001",
+            "3.00000000000000000000000000000",
+            "3.0.0",
+        ] {
+            let malformed = TypedCell {
+                value: CellValue::Rating(Some(value.into())),
+                ..cell.clone()
+            };
+            assert_eq!(malformed.value.rating_stars(), None, "{value}");
+            assert_eq!(
+                malformed.clone().checked().unwrap_err(),
+                EditError::Transport,
+                "{value}"
+            );
+            assert_eq!(
+                table(malformed).checked().unwrap_err(),
+                EditError::Transport,
+                "{value}"
+            );
+        }
+        let other = TypedCell {
+            value: CellValue::Number(Some("3".into())),
+            ..cell
+        };
+        assert_eq!(other.value.rating_stars(), None);
+        assert_eq!(table(other).checked().unwrap_err(), EditError::Transport);
+    }
+
+    #[test]
     fn checkbox_payload_preserves_false_and_null_and_rejects_coercion_or_mixed_fields() {
         for value in [Some(true), Some(false), None] {
             let wire = json!({"kind":"checkbox","value":value});
@@ -641,7 +788,7 @@ mod tests {
         ] {
             assert!(from_value::<CellValue>(wire).is_err());
         }
-        for kind in ["text", "long_text", "status", "number"] {
+        for kind in ["text", "long_text", "status", "number", "rating"] {
             assert!(from_value::<CellValue>(json!({"kind":kind,"value":false})).is_err());
         }
         assert!(

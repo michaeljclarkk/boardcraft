@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 33
+percent: 34
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-29: Rating/160 creation and the one shared five-button star control now use distinct exact numeric/null storage. Selecting a different star saves its value; selecting the current star clears, with no editor or IME. The existing journal/FIFO lane retains actual failed choices and reasons. Source quick search exposes Rating under More columns; choosing a type resets a new column's title to its preset, including custom/empty titles. Live Chrome caught missing font glyphs; existing StarFill assets now render on every client, with15.5px icons,17.5px stride and retained19px button frames. On62592, actual lower/select/clear, all-client rejection, Chrome reload, Android cold recovery and explicit Retry settled at4/Sketch12/history16. Final57195 runs all clients together on copied accepted state; all five Android stars are visible at an intermediate pan, and Activity shows the recovery changes. Rating6, Checkbox4, picker1 and all builds pass. Columns33→34%, Foundation63→64%; exact source contour/focus-frame geometry, complete picker/table/activity composition, realtime and broader column/lifecycle coverage remain open.
 
 2026-11-29: Long text/160 now uses the existing typed store and one shared six-row Textarea, explicit Apply/Clear value/Cancel, retained raw drafts/failures and ASCII-whitespace table captions. Enter inserts LF; outside/Escape retain and Cancel discards. The corner grip shares one transient height/visit owner across Kit mouse resizing and a public raw-touch claim. Actual Android testing caught the mouse-only assumption; the corrected build now grows108→168, shrinks14 and resets108 without IME or writes. Android's multiline draft survives app restart before explicit Apply3; Chrome rereads/clears4, Windows rereads the final values and Android Activity shows four Ink changes. Final51239 SQL has Sketch5/Ink4, seven total entries and preserved other cells/clocks/total10.25. Long text GPUI8, Date27 and all three builds pass. Columns31→33%, Foundation61→63%; full parity remains open for the6px-per-side inner-padding difference, grip hit geometry, dialog/table/activity composition, realtime and native keyboard/Back/rotation coverage.
 

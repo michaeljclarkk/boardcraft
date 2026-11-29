@@ -30,6 +30,7 @@ gpui_kit::assets::icon_assets!(
     [
         Check,
         Minus,
+        StarFill,
         Calendar,
         ChevronLeft,
         ChevronRight,

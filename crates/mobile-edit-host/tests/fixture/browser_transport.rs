@@ -1026,6 +1026,185 @@ fn browser_typed_number_columns_preserve_digits_and_require_bound_typed_writes()
 }
 
 #[test]
+fn browser_typed_rating_requires_explicit_typed_values_and_keeps_accepted_scale() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, EditError, TypedCell,
+    };
+    use selection::SELECTED;
+    use serde_json::json;
+    use uuid::Uuid;
+    let f = Fixture::start();
+    let password = Uuid::new_v4().to_string();
+    let owner = f.seed_account("rating-owner", &password, Role::Owner);
+    let catalog = selection::Catalog::new(&f, owner);
+    let host = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let authority = format!("127.0.0.1:{}", host.port);
+    let origin = format!("http://{authority}");
+    let login = send(
+        host.port,
+        "POST",
+        "/web/api/session",
+        &authority,
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"rating-owner","password":password}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let pair = [("Cookie", cookie), ("Boardcraft-Web", binding.as_str())];
+    let path = format!("/web/api/navigation/columns/{SELECTED}");
+    let read = || {
+        let response = send(host.port, "GET", &path, &authority, &pair, "");
+        assert_eq!(response.status, 200);
+        serde_json::from_str::<ColumnTable>(&response.body)
+            .unwrap()
+            .checked()
+            .unwrap()
+    };
+    let column = Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: read().board_revision,
+        column_revision: 0,
+        title: "Rating".into(),
+        kind: ColumnKind::Rating,
+        position: 1,
+        width: 160,
+    };
+    assert_eq!(
+        send(
+            host.port,
+            "POST",
+            &path,
+            &authority,
+            &[pair[0], pair[1], ("Origin", &origin)],
+            &serde_json::to_string(&input).unwrap()
+        )
+        .status,
+        200
+    );
+    let item = Uuid::from_u128(61);
+    let cell_path = format!("{path}/{column}/{item}");
+    let raw_write = |body: &str| {
+        send(
+            host.port,
+            "PUT",
+            &cell_path,
+            &authority,
+            &[pair[0], pair[1], ("Origin", &origin)],
+            body,
+        )
+    };
+    for value in [
+        json!({"kind":"rating"}),
+        json!({"kind":"rating","value":3}),
+        json!({"kind":"rating","value":false}),
+        json!({"kind":"rating","value":{}}),
+        json!({"kind":"rating","value":"3","number":"3"}),
+    ] {
+        assert_eq!(
+            raw_write(&json!({"revision":1,"value":value}).to_string()).status,
+            400
+        );
+    }
+    assert_eq!(
+        raw_write(r#"{"revision":1,"value":{"kind":"rating","value":"3","value":null}}"#).status,
+        400
+    );
+    let write = |value: Option<&str>, revision| {
+        raw_write(
+            &serde_json::to_string(&CellEdit {
+                revision,
+                value: CellValue::Rating(value.map(str::to_owned)),
+            })
+            .unwrap(),
+        )
+    };
+    let first_clear = write(None, 1);
+    assert_eq!(first_clear.status, 200);
+    let first_clear: TypedCell = serde_json::from_str(&first_clear.body).unwrap();
+    assert_eq!(
+        (first_clear.revision, first_clear.value),
+        (2, CellValue::Rating(None))
+    );
+    let selected = write(Some("3"), 1);
+    assert_eq!(selected.status, 200);
+    let selected = serde_json::from_str::<TypedCell>(&selected.body)
+        .unwrap()
+        .checked()
+        .unwrap();
+    assert_eq!(selected.value.rating_stars(), Some(3));
+    let scaled = write(Some("3.00"), 1);
+    assert_eq!(scaled.status, 200);
+    let scaled = serde_json::from_str::<TypedCell>(&scaled.body)
+        .unwrap()
+        .checked()
+        .unwrap();
+    assert_eq!(
+        (scaled.revision, scaled.value),
+        (4, CellValue::Rating(Some("3.00".into())))
+    );
+    assert!(read().cells.iter().any(|cell| cell.column_id == column
+        && cell.item_id == item
+        && cell.revision == 4
+        && cell.value == CellValue::Rating(Some("3".into()))));
+    for value in ["0", "6", "2.5"] {
+        let rejected = write(Some(value), 1);
+        assert_eq!(rejected.status, 422);
+        assert_eq!(
+            EditError::from_validation_body(&rejected.body),
+            EditError::InvalidDraft
+        );
+    }
+    let malformed = write(Some("1e0"), 1);
+    assert_eq!(malformed.status, 422);
+    assert_eq!(
+        EditError::from_validation_body(&malformed.body),
+        EditError::NumberFormat
+    );
+    let inexact = write(Some("1.00000000000000000000000000001"), 1);
+    assert_eq!(inexact.status, 422);
+    assert_eq!(
+        EditError::from_validation_body(&inexact.body),
+        EditError::NumberInexact
+    );
+    assert_eq!(
+        raw_write(&json!({"revision":1,"value":{"kind":"number","value":"3"}}).to_string()).status,
+        422
+    );
+    assert_eq!(write(None, 5).status, 409);
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair[..1], "").status,
+        401
+    );
+    assert_eq!(
+        send(
+            host.port,
+            "PUT",
+            &cell_path,
+            &authority,
+            &pair,
+            &json!({"revision":1,"value":{"kind":"rating","value":null}}).to_string()
+        )
+        .status,
+        403
+    );
+    let cleared = write(None, 1);
+    assert_eq!(cleared.status, 200);
+    let cleared: TypedCell = serde_json::from_str(&cleared.body).unwrap();
+    assert_eq!(cleared.value, CellValue::Rating(None));
+    let token = boardcraft_account::sign_in(&f.schema.config, "rating-owner", &password).unwrap();
+    let native = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    assert_eq!(read(), native.read_columns(SELECTED).unwrap());
+    catalog.membership(&f, false);
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair, "").status,
+        403
+    );
+    assert_eq!(write(Some("1"), 1).status, 403);
+}
+
+#[test]
 fn browser_typed_checkbox_columns_reject_coercion_and_share_nullable_boolean_values() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, NameEdit, TypedCell,

@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 63
+percent: 64
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -23,10 +23,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Persist Date/optional Brisbane Time pairs, paired clears and retained failure recovery
 - [x] Read accepted personal Date order and clock format without rewriting cells or drafts
 - [x] Persist Long text whitespace, typed clears and captured history with shared retained editing
+- [x] Persist nullable one-to-five-star Ratings and recover rejected shared choices
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-29: migration29 adds distinct Rating definitions and exact numeric/null cells, preserving populated six-kind data. Whole values1–5, scale-preserving acknowledgements, durable numeric equality, shared revisions, first-created activity and statement/commit rollback use the existing transaction. Windows actually created Rating/160 and saved3 on53386. After the browser exposed a missing star glyph, the shared five-button control switched to the bundled solid-star asset in the existing browser/Android adapters. On62592, Chrome lowered1, Android saved5/cleared, all three retained rejected choices without writes, Chrome reload/Android app restart retained the reason, and explicit Retry alone saved5→2→4. Final calibrated57195 copied those accepted identities/history; Windows/Chrome/Android read4, Android Activity showed revisions12/11/10 and SQL preserved Sketch12/Ink4/history16, other cells/clocks and total10.25. Rating6, client15, typed HTTP2, core2 and existing Number1/Long text2 pass; all three builds pass. Foundation63→64%, Columns33→34% credit this narrow milestone. Exact glyph contour/focus-frame comparison, full picker/table/activity composition, realtime, the recorded Date/Long text gaps and Windows local-entry ownership remain open. Continue Color and the remaining Foundation scope to verified100%.
 
 2026-11-29: migration28 adds distinct Long text definitions/values to the existing transaction and text payload. It preserves multiline whitespace, validates100,000 UTF-16 units, retains first explicit empty strings and treats existing null/empty as no-ops. Activity compares complete values before clipping1,000 UTF-16 units; a split-surrogate capture rejects the whole write, matching latest Tuesday v0.1.5. Windows created/saved on54181 and cold-recovered that precise failure independently of a fresh draft. Final touch-corrected Windows/Chrome/Android ran together on51239 with copied accepted Sketch5/history3. Android resized108→168→14/reset108 without writes or IME, entered a multiline draft, retained it through restart at Ink2, then Apply saved3. Chrome read and cleared4; fresh Windows/Android and SQL agree on original Sketch text, empty Ink, seven history entries, unchanged other cells/clocks and total10.25. Core2, existing Text1/Date1, client13, typed HTTP2, Long text GPUI8 and Date27 pass, as do all three builds. Foundation61→63%, Columns31→33% credit this narrow storage/editor milestone. Textarea horizontal inset, full dialog/table/activity composition, native-reference keyboard/Back/rotation, realtime and the Windows bare-UUID duplicate entry remain open. Continue Rating and the remaining Foundation scope to verified100%.
 

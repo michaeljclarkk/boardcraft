@@ -182,7 +182,8 @@ fn values(value: &store::CellValue) -> Vec<String> {
     match value {
         store::CellValue::Text(value)
         | store::CellValue::Status(value)
-        | store::CellValue::Number(value) => value.iter().cloned().collect(),
+        | store::CellValue::Number(value)
+        | store::CellValue::Rating(value) => value.iter().cloned().collect(),
         store::CellValue::LongText(value) => value
             .iter()
             .filter(|value| !value.is_empty())
@@ -201,6 +202,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::LongText => store::ColumnKind::LongText,
         ColumnKind::Status => store::ColumnKind::Status,
         ColumnKind::Number => store::ColumnKind::Number,
+        ColumnKind::Rating => store::ColumnKind::Rating,
         ColumnKind::Checkbox => store::ColumnKind::Checkbox,
         ColumnKind::Date => store::ColumnKind::Date,
     }
@@ -211,6 +213,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::LongText => ColumnKind::LongText,
         store::ColumnKind::Status => ColumnKind::Status,
         store::ColumnKind::Number => ColumnKind::Number,
+        store::ColumnKind::Rating => ColumnKind::Rating,
         store::ColumnKind::Checkbox => ColumnKind::Checkbox,
         store::ColumnKind::Date => ColumnKind::Date,
     }
@@ -221,6 +224,7 @@ fn to_value(value: CellValue) -> store::CellValue {
         CellValue::LongText(value) => store::CellValue::LongText(value),
         CellValue::Status(value) => store::CellValue::Status(value),
         CellValue::Number(value) => store::CellValue::Number(value),
+        CellValue::Rating(value) => store::CellValue::Rating(value),
         CellValue::Checkbox(value) => store::CellValue::Checkbox(value),
         CellValue::Date(value) => {
             store::CellValue::Date(value.map(|value| store::DateValue::new(value.date, value.time)))
@@ -233,6 +237,7 @@ fn from_value(value: store::CellValue) -> CellValue {
         store::CellValue::LongText(value) => CellValue::LongText(value),
         store::CellValue::Status(value) => CellValue::Status(value),
         store::CellValue::Number(value) => CellValue::Number(value),
+        store::CellValue::Rating(value) => CellValue::Rating(value),
         store::CellValue::Checkbox(value) => CellValue::Checkbox(value),
         store::CellValue::Date(value) => {
             CellValue::Date(value.map(|value| DateValue::new(value.date, value.time)))
@@ -247,6 +252,7 @@ fn error(error: store::ColumnError) -> ApiError {
         store::ColumnError::NumberInexact => ApiError::NumberInexact,
         store::ColumnError::DateClock => ApiError::DateClock,
         store::ColumnError::DateRange => ApiError::DateRange,
+        store::ColumnError::RatingRange => ApiError::Status(422),
         store::ColumnError::HistoryEncoding => ApiError::Status(500),
         store::ColumnError::Conflict => ApiError::Status(409),
         store::ColumnError::Database(error) => {

@@ -138,9 +138,9 @@ fn load_item(
         .collect();
     let texts = db
         .query(
-            "SELECT c.column_id,CASE s.kind WHEN 'number' THEN c.number_value::text WHEN 'checkbox' THEN c.checked_value::text ELSE c.text_value END FROM item_cells c
+            "SELECT c.column_id,CASE WHEN s.kind IN ('number','rating') THEN c.number_value::text WHEN s.kind='checkbox' THEN c.checked_value::text ELSE c.text_value END FROM item_cells c
         JOIN board_columns s ON s.id=c.column_id WHERE c.board_id=$1 AND c.item_id=$2
-        AND s.kind IN ('text','long_text','number','checkbox') AND s.state=0
+        AND s.kind IN ('text','long_text','number','rating','checkbox') AND s.state=0
         AND (c.checked_value IS NOT NULL OR c.number_value IS NOT NULL OR (c.text_value IS NOT NULL AND c.text_value<>''))",
             &[&board.as_uuid(), &item.as_uuid()],
         )?
@@ -233,7 +233,7 @@ pub fn apply(
         && let Some(column) = event.column_id.as_ref()
         && catalog
             .column(column)
-            .is_some_and(|column| column.kind == "number")
+            .is_some_and(|column| matches!(column.kind.as_str(), "number" | "rating"))
     {
         if let Some(value) = event.after.first() {
             state.texts.insert(column.clone(), value.clone());
