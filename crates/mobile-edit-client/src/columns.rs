@@ -10,6 +10,7 @@ pub enum ColumnKind {
     Text,
     Status,
     Number,
+    Checkbox,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +30,7 @@ pub enum CellValue {
     Text(Option<String>),
     Status(Option<String>),
     Number(Option<String>),
+    Checkbox(Option<bool>),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -38,14 +40,16 @@ impl<'de> Deserialize<'de> for CellValue {
         struct Wire {
             kind: ColumnKind,
             #[serde(deserialize_with = "Deserialize::deserialize")]
-            value: Option<String>,
+            value: serde_json::Value,
         }
         let value = Wire::deserialize(deserializer)?;
-        Ok(match value.kind {
-            ColumnKind::Text => Self::Text(value.value),
-            ColumnKind::Status => Self::Status(value.value),
-            ColumnKind::Number => Self::Number(value.value),
-        })
+        match value.kind {
+            ColumnKind::Text => serde_json::from_value(value.value).map(Self::Text),
+            ColumnKind::Status => serde_json::from_value(value.value).map(Self::Status),
+            ColumnKind::Number => serde_json::from_value(value.value).map(Self::Number),
+            ColumnKind::Checkbox => serde_json::from_value(value.value).map(Self::Checkbox),
+        }
+        .map_err(serde::de::Error::custom)
     }
 }
 
@@ -55,11 +59,13 @@ impl CellValue {
             Self::Text(_) => ColumnKind::Text,
             Self::Status(_) => ColumnKind::Status,
             Self::Number(_) => ColumnKind::Number,
+            Self::Checkbox(_) => ColumnKind::Checkbox,
         }
     }
     pub fn content(&self) -> Option<&str> {
         match self {
             Self::Text(value) | Self::Status(value) | Self::Number(value) => value.as_deref(),
+            Self::Checkbox(value) => value.map(|checked| if checked { "true" } else { "false" }),
         }
     }
 }
@@ -392,7 +398,7 @@ mod tests {
     }
     #[test]
     fn typed_clear_requires_an_explicit_value_and_keeps_exact_text() {
-        for kind in ["text", "status", "number"] {
+        for kind in ["text", "status", "number", "checkbox"] {
             let clear = json!({"revision":1,"value":{"kind":kind,"value":null}});
             let edit: CellEdit = from_value(clear.clone()).unwrap();
             assert_eq!(to_value(edit).unwrap(), clear);
@@ -404,6 +410,47 @@ mod tests {
             text
         );
         assert!(from_value::<CellValue>(json!({"kind":"text","value":null,"extra":true})).is_err());
+    }
+
+    #[test]
+    fn checkbox_payload_preserves_false_and_null_and_rejects_coercion_or_mixed_fields() {
+        for value in [Some(true), Some(false), None] {
+            let wire = json!({"kind":"checkbox","value":value});
+            let cell: CellValue = from_value(wire.clone()).unwrap();
+            assert_eq!(cell, CellValue::Checkbox(value));
+            assert_eq!(cell.kind(), ColumnKind::Checkbox);
+            assert_eq!(
+                cell.content(),
+                value.map(|value| if value { "true" } else { "false" })
+            );
+            assert_eq!(to_value(cell).unwrap(), wire);
+        }
+        for value in [
+            json!("false"),
+            json!(0),
+            json!(1),
+            json!([]),
+            json!({"checked":false}),
+        ] {
+            assert!(from_value::<CellValue>(json!({"kind":"checkbox","value":value})).is_err());
+        }
+        for wire in [
+            json!({"kind":"checkbox"}),
+            json!({"kind":"checkbox","value":false,"text":"mixed"}),
+            json!({"kind":"checkbox","value":false,"checked":true}),
+            json!({"kind":"unknown","value":false}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
+        }
+        for kind in ["text", "status", "number"] {
+            assert!(from_value::<CellValue>(json!({"kind":kind,"value":false})).is_err());
+        }
+        assert!(
+            from_value::<CellEdit>(
+                json!({"revision":1,"value":{"kind":"checkbox","value":false},"checked":true})
+            )
+            .is_err()
+        );
     }
 
     #[test]

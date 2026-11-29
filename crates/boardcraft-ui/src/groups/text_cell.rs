@@ -62,6 +62,9 @@ pub(super) struct TextCell {
     storage_failed: bool,
     pending: Option<CellEdit>,
     request: Option<Task<()>>,
+    checkbox_requests: Vec<(u64, Task<()>)>,
+    checkbox_generation: u64,
+    checkbox_preview: Option<bool>,
     storage: Option<Task<()>>,
     _input: Subscription,
     _blur: Subscription,
@@ -69,10 +72,7 @@ pub(super) struct TextCell {
 impl EventEmitter<TextEvent> for TextCell {}
 
 fn text(cell: &TypedCell) -> &str {
-    match &cell.value {
-        CellValue::Text(value) | CellValue::Number(value) => value.as_deref().unwrap_or(""),
-        _ => "",
-    }
+    cell.value.content().unwrap_or("")
 }
 const NUMBER_ERROR: &str =
     "Enter a plain number using a decimal point, without grouping separators.";
@@ -167,6 +167,9 @@ impl TextCell {
             storage_failed: false,
             pending: None,
             request: None,
+            checkbox_requests: Vec::new(),
+            checkbox_generation: 0,
+            checkbox_preview: None,
             storage: None,
             _input: events,
             _blur: blur,
@@ -194,6 +197,13 @@ impl TextCell {
     pub(super) fn stored_failure(raw: &str) -> Result<bool, ()> {
         let draft: Draft = serde_json::from_str(raw).map_err(|_| ())?;
         if draft.revision < 1 {
+            return Err(());
+        }
+        if draft.kind == Some(ColumnKind::Checkbox)
+            && (!draft.failed
+                || draft.previous_failure.is_some()
+                || !matches!(draft.value.as_str(), "true" | "false"))
+        {
             return Err(());
         }
         Ok(draft.failed || draft.previous_failure.is_some())
@@ -255,7 +265,7 @@ impl TextCell {
         cx.notify();
     }
     pub(super) fn pending(&self) -> bool {
-        self.saving || self.reading
+        self.saving || self.reading || !self.checkbox_requests.is_empty()
     }
     pub(super) fn has_work(&self) -> bool {
         self.editing || self.pending() || self.storing
@@ -293,8 +303,12 @@ impl TextCell {
                         if draft.revision > 0
                             && matches!(
                                 draft.kind.unwrap_or(ColumnKind::Text),
-                                ColumnKind::Text | ColumnKind::Number
+                                ColumnKind::Text | ColumnKind::Number | ColumnKind::Checkbox
                             )
+                            && (draft.kind != Some(ColumnKind::Checkbox)
+                                || (draft.failed
+                                    && draft.previous_failure.is_none()
+                                    && matches!(draft.value.as_str(), "true" | "false")))
                             && self.accepted.as_ref().is_none_or(|cell| {
                                 cell.value.kind() == draft.kind.unwrap_or(ColumnKind::Text)
                             }) =>
@@ -312,11 +326,14 @@ impl TextCell {
                             draft.previous_failure
                         };
                         self.failed = self.failed_value.is_some();
-                        self.unsubmitted = (!draft.failed).then(|| RetainedValue {
-                            value: draft.value.clone(),
-                            revision: draft.revision,
-                        });
-                        self.editing = !draft.failed && self.accepted.is_some();
+                        self.unsubmitted = (!draft.failed && self.kind != ColumnKind::Checkbox)
+                            .then(|| RetainedValue {
+                                value: draft.value.clone(),
+                                revision: draft.revision,
+                            });
+                        self.editing = !draft.failed
+                            && self.accepted.is_some()
+                            && self.kind != ColumnKind::Checkbox;
                         if self.name.is_empty() || self.accepted.is_none() {
                             self.name = draft.item_name;
                         }
@@ -345,7 +362,8 @@ impl TextCell {
     }
 
     fn open(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.editable
+        if self.kind == ColumnKind::Checkbox
+            || !self.editable
             || self.blocked
             || self.pending()
             || !self.loaded
@@ -392,13 +410,13 @@ impl TextCell {
     fn retain(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.unreadable = false;
         self.storage_failed = false;
-        if self.editing {
+        if self.editing && self.kind != ColumnKind::Checkbox {
             self.unsubmitted = Some(RetainedValue {
                 value: self.input.read(cx).value().to_string(),
                 revision: self.baseline,
             });
         }
-        let pending = self.saving.then(|| RetainedValue {
+        let pending = (self.saving && self.kind != ColumnKind::Checkbox).then(|| RetainedValue {
             value: self.input.read(cx).value().to_string(),
             revision: self.baseline,
         });
@@ -514,6 +532,113 @@ impl TextCell {
         self.send_pending(w, cx);
     }
 
+    fn choose_checkbox(&mut self, checked: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Checkbox
+            || !self.editable
+            || self.blocked
+            || !self.loaded
+            || self.accepted.is_none()
+        {
+            return;
+        }
+        self.checkbox_generation += 1;
+        let generation = self.checkbox_generation;
+        let revision = self.accepted_revision();
+        self.checkbox_preview = Some(checked);
+        self.failed = false;
+        self.failed_value = None;
+        self.error = None;
+        self.retain(w, cx);
+        let (binding, board, column, item, executor) = (
+            self.binding.clone(),
+            self.board,
+            self.column,
+            self.item,
+            cx.background_executor().clone(),
+        );
+        let task = cx.spawn_in(w, async move |cell, cx| {
+            let result = session::save_cell(
+                &binding,
+                board,
+                column,
+                item,
+                &CellEdit {
+                    revision,
+                    value: CellValue::Checkbox(Some(checked)),
+                },
+                &executor,
+            )
+            .await;
+            let reread = if result.as_ref().is_err_and(|error| !access_error(error)) {
+                Some(session::read_columns(&binding, board, &executor).await)
+            } else {
+                None
+            };
+            let _ = cell.update_in(cx, |cell, w, cx| {
+                cell.finish_checkbox(generation, checked, revision, result, reread, w, cx)
+            });
+        });
+        // Session owns ordering; retain every admitted intent until it finishes.
+        self.checkbox_requests.push((generation, task));
+        cx.notify();
+    }
+
+    fn finish_checkbox(
+        &mut self,
+        generation: u64,
+        checked: bool,
+        revision: i64,
+        result: Result<TypedCell, EditError>,
+        reread: Option<Result<boardcraft_mobile_edit_client::ColumnTable, EditError>>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.checkbox_requests
+            .retain(|(pending, _)| *pending != generation);
+        if generation == self.checkbox_generation {
+            self.checkbox_preview = None;
+            self.baseline = revision;
+            self.input
+                .update(cx, |input, cx| input.set_value(checked.to_string(), w, cx));
+            self.finish_save(result, reread, w, cx);
+            return;
+        }
+        // A newer choice owns the preview and failure, while an older reply
+        // can still advance the accepted server snapshot.
+        let accepted = result.as_ref().ok().or_else(|| {
+            reread
+                .as_ref()
+                .and_then(|read| read.as_ref().ok())
+                .and_then(|read| {
+                    read.cells
+                        .iter()
+                        .find(|cell| cell.column_id == self.column && cell.item_id == self.item)
+                })
+        });
+        if let Some(accepted) = accepted
+            && accepted.revision >= self.accepted_revision()
+        {
+            self.accepted = Some(accepted.clone());
+        }
+        let denied = result
+            .as_ref()
+            .err()
+            .filter(|error| access_error(error))
+            .or_else(|| {
+                reread
+                    .as_ref()
+                    .and_then(|read| read.as_ref().err())
+                    .filter(|error| access_error(error))
+            });
+        if let Some(error) = denied {
+            self.editable = false;
+            cx.emit(TextEvent::AccessLost(*error));
+        } else {
+            cx.emit(TextEvent::Changed);
+        }
+        cx.notify();
+    }
+
     fn send_pending(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = self.pending.take() else {
             return;
@@ -565,9 +690,11 @@ impl TextCell {
                     EditError::NumberFormat => NUMBER_FORMAT_ERROR,
                     EditError::NumberInexact => NUMBER_INEXACT_ERROR,
                     EditError::InvalidDraft if self.kind == ColumnKind::Number => "This number could not be saved. Your draft is retained.",
+                    EditError::InvalidDraft if self.kind == ColumnKind::Checkbox => "This change could not be saved. Your choice is retained.",
                     EditError::InvalidDraft => "Text cells support up to 100,000 characters. Your draft is retained.",
                     EditError::Conflict => "This item changed. Review the current value before retrying your retained draft.",
                     EditError::Missing => "This column or item is unavailable. Your draft is retained.",
+                    EditError::Transport => "The server could not be reached. Retry when the connection is restored.",
                     _ => "This change could not be confirmed. Your draft is retained.",
                 }.into());
                 if access_error(&error) {
@@ -611,6 +738,7 @@ impl TextCell {
             value: self.input.read(cx).value().to_string(),
             revision: self.baseline,
         });
+        let generation = self.checkbox_generation;
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
@@ -620,6 +748,16 @@ impl TextCell {
             let result = session::read_columns(&binding, board, &executor).await;
             let _ = cell.update_in(cx, |cell, w, cx| {
                 cell.reading = false;
+                if cell.kind == ColumnKind::Checkbox && cell.checkbox_generation != generation {
+                    if let Err(error) = &result
+                        && access_error(error)
+                    {
+                        cell.editable = false;
+                        cx.emit(TextEvent::AccessLost(*error));
+                    }
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(read) => {
                         if let Some(saved) = read.cells.into_iter().find(|saved| {
@@ -635,9 +773,16 @@ impl TextCell {
                                 cx.emit(TextEvent::Changed);
                             } else {
                                 cell.error = None;
-                                cell.input
-                                    .update(cx, |input, cx| input.set_value(value.clone(), w, cx));
-                                cell.begin_save(value, cell.accepted_revision(), w, cx);
+                                if cell.kind == ColumnKind::Checkbox {
+                                    if let Ok(checked) = value.parse::<bool>() {
+                                        cell.choose_checkbox(checked, w, cx);
+                                    }
+                                } else {
+                                    cell.input.update(cx, |input, cx| {
+                                        input.set_value(value.clone(), w, cx)
+                                    });
+                                    cell.begin_save(value, cell.accepted_revision(), w, cx);
+                                }
                             }
                         } else {
                             cell.error = Some(
@@ -673,12 +818,17 @@ impl TextCell {
             return None;
         }
         let dismiss = entity.downgrade();
+        let storage_notice = if self.kind == ColumnKind::Checkbox {
+            "A failed change could not be retained. Retry it before leaving this board."
+        } else {
+            "This cell draft could not be retained. Keep the editor open until it is saved."
+        };
         let message = if self.failed {
             self.error.as_deref().unwrap_or("Your draft is retained.")
         } else if self.unreadable {
             "A saved cell draft could not be read. Its saved contents have been kept."
         } else if self.storage_failed {
-            "This cell draft could not be retained. Keep the editor open until it is saved."
+            storage_notice
         } else {
             self.error
                 .as_deref()
@@ -726,7 +876,9 @@ impl TextCell {
                 .bg(cx.theme().danger.opacity(0.08))
                 .text_size(rems(0.8125))
                 .child(div().min_w_0().child(message))
-            .when(self.failed&&self.storage_failed,|notice|notice.child("This cell draft could not be retained. Keep the editor open until it is saved."))
+                .when(self.failed && self.storage_failed, |notice| {
+                    notice.child(storage_notice)
+                })
                 .when(self.failed, |notice| {
                     let retry = entity.downgrade();
                     notice
@@ -739,7 +891,9 @@ impl TextCell {
                                 .py_1()
                                 .text_size(rems(0.8125))
                                 .text_color(cx.theme().foreground)
-                                .when(self.presentation.is_touch(), |button| button.min_h(rems(2.75)))
+                                .when(self.presentation.is_touch(), |button| {
+                                    button.min_h(rems(2.75))
+                                })
                                 .disabled(self.pending() || !self.editable || self.blocked)
                                 .on_click(move |_, w, cx| {
                                     let _ = retry.update(cx, |cell, cx| cell.retry(w, cx));
@@ -754,7 +908,9 @@ impl TextCell {
                                 .py_1()
                                 .text_size(rems(0.8125))
                                 .text_color(cx.theme().foreground)
-                                .when(self.presentation.is_touch(), |button| button.min_h(rems(2.75)))
+                                .when(self.presentation.is_touch(), |button| {
+                                    button.min_h(rems(2.75))
+                                })
                                 .disabled(self.pending())
                                 .on_click(move |_, w, cx| {
                                     let _ = dismiss.update(cx, |cell, cx| {
@@ -764,7 +920,7 @@ impl TextCell {
                                         cell.failed = false;
                                         cell.failed_value = None;
                                         cell.error = None;
-                                        cell.retain(w,cx);
+                                        cell.retain(w, cx);
                                         cx.notify();
                                     });
                                 }),
@@ -787,6 +943,41 @@ impl Render for TextCell {
             .relative();
         if self.accepted.is_none() {
             return lane.child("Unavailable");
+        }
+        if self.kind == ColumnKind::Checkbox {
+            let checked = self.checkbox_preview.unwrap_or_else(|| {
+                matches!(
+                    self.accepted.as_ref().map(|cell| &cell.value),
+                    Some(CellValue::Checkbox(Some(true)))
+                )
+            });
+            return lane
+                .justify_center()
+                .capture_key_down(|event, _, cx| {
+                    if matches!(
+                        event.keystroke.key.as_str(),
+                        "enter" | "delete" | "backspace"
+                    ) {
+                        cx.stop_propagation();
+                    }
+                })
+                .child(
+                    Checkbox::new(key(format!("cell-checkbox-{}-{}", self.item, self.column)))
+                        .checked(checked)
+                        .accessibility_label(format!("{} for {}", self.title, self.name))
+                        .disabled(!self.editable || self.blocked || !self.loaded)
+                        .when(self.presentation.is_touch(), |checkbox| {
+                            checkbox
+                                .min_w(rems(2.75))
+                                .min_h(rems(2.75))
+                                .items_center()
+                                .justify_center()
+                        })
+                        .on_mouse_down(gpui_kit::MouseButton::Left, |_, w, cx| w.blur(cx))
+                        .on_change(cx.listener(|cell, checked, w, cx| {
+                            cell.choose_checkbox(*checked, w, cx)
+                        })),
+                );
         }
         if self.editing {
             lane = lane
@@ -898,6 +1089,15 @@ mod tests {
     fn input(item: Uuid) -> String {
         format!("text-input-{}-{item}", ids().0)
     }
+    fn checkbox_snapshot() -> boardcraft_mobile_edit_client::ColumnTable {
+        let mut read = crate::groups::columns::tests::snapshot(160);
+        read.columns[1].kind = ColumnKind::Checkbox;
+        read.columns[1].title = "Checkbox".into();
+        for cell in &mut read.cells {
+            cell.value = CellValue::Checkbox(None);
+        }
+        read
+    }
     fn deliver(
         cell: &Entity<TextCell>,
         value: Option<&str>,
@@ -924,6 +1124,362 @@ mod tests {
                 cx,
             );
         });
+    }
+    #[gpui_kit::test]
+    fn checkbox_rapid_choices_keep_latest_preview_and_only_latest_actual_failure(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(checkbox_snapshot(), w, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let (column, item) = ids();
+        let checkbox = format!("cell-checkbox-{item}-{column}");
+        let cell = cx.update(|cx| table.read(cx).columns.text[&(column, item)].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find(checkbox.clone()).checked(), Some(false));
+            w.click(checkbox.clone(), cx);
+            assert_eq!(w.find(checkbox.clone()).checked(), Some(true));
+            assert!(cell.read(cx).wanted.is_none());
+            assert!(!cell.read(cx).editing);
+            assert_ne!(w.find(checkbox.clone()).disabled(), Some(true));
+            w.click(checkbox.clone(), cx);
+            assert_eq!(w.find(checkbox.clone()).checked(), Some(false));
+            assert_eq!(cell.read(cx).checkbox_requests.len(), 2);
+            assert!(cell.read(cx).pending());
+            assert!(!table.read(cx).pending);
+            let first = cell.read(cx).checkbox_generation - 1;
+            cell.update(cx, |cell, cx| {
+                cell.finish_checkbox(first, true, 1, Err(EditError::Transport), None, w, cx)
+            });
+            w.render_frame(cx);
+            assert!(!cell.read(cx).failed);
+            assert!(cell.read(cx).wanted.is_none());
+            assert_eq!(w.find(checkbox.clone()).checked(), Some(false));
+            w.click(checkbox.clone(), cx);
+            cell.update(cx, |cell, cx| {
+                cell.finish_checkbox(
+                    first + 1,
+                    false,
+                    1,
+                    Ok(TypedCell {
+                        column_id: column,
+                        item_id: item,
+                        revision: 2,
+                        value: CellValue::Checkbox(Some(false)),
+                    }),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            table.update(cx, |table, cx| {
+                let mut read = checkbox_snapshot();
+                read.cells[0].revision = 2;
+                read.cells[0].value = CellValue::Checkbox(Some(false));
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(cell.read(cx).checkbox_requests.len(), 1);
+            assert_eq!(w.find(checkbox.clone()).checked(), Some(true));
+            assert_ne!(w.find(checkbox.clone()).disabled(), Some(true));
+            assert!(!cell.read(cx).blocked);
+            assert!(table.read(cx).is_busy(cx));
+            assert!(table.update(cx, |table, cx| table.dismiss_top(w, cx)));
+            assert_eq!(cell.read(cx).checkbox_requests.len(), 1);
+            w.click(checkbox.clone(), cx);
+            assert_eq!(cell.read(cx).checkbox_requests.len(), 2);
+            let latest = cell.read(cx).checkbox_generation;
+            cell.update(cx, |cell, cx| {
+                cell.finish_checkbox(latest - 1, true, 1, Err(EditError::Transport), None, w, cx);
+                cell.finish_checkbox(latest, false, 2, Err(EditError::Transport), None, w, cx);
+            });
+            w.render_frame(cx);
+            assert!(cell.read(cx).failed);
+            assert!(!cell.read(cx).pending());
+            assert_eq!(
+                cell.read(cx).error.as_deref(),
+                Some("The server could not be reached. Retry when the connection is restored.")
+            );
+            assert_eq!(
+                cell.read(cx).accepted.as_ref().unwrap().value,
+                CellValue::Checkbox(Some(false))
+            );
+            let draft: Draft =
+                serde_json::from_str(cell.read(cx).wanted.as_deref().unwrap()).unwrap();
+            assert_eq!(draft.kind, Some(ColumnKind::Checkbox));
+            assert_eq!(draft.value, "false");
+            assert!(draft.failed);
+            assert!(draft.previous_failure.is_none());
+            w.click(checkbox.clone(), cx);
+            assert!(!cell.read(cx).failed);
+            assert!(cell.read(cx).wanted.is_none());
+            let generation = cell.read(cx).checkbox_generation;
+            cell.update(cx, |cell, cx| {
+                cell.finish_checkbox(
+                    generation,
+                    true,
+                    2,
+                    Err(EditError::InvalidDraft),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            w.render_frame(cx);
+            assert!(cell.read(cx).failed);
+            assert_eq!(
+                cell.read(cx).error.as_deref(),
+                Some("This change could not be saved. Your choice is retained.")
+            );
+            assert_eq!(cell.read(cx).failed_value.as_ref().unwrap().value, "true");
+            assert!(w.try_find(input(item)).is_none());
+            w.click(checkbox.clone(), cx);
+            assert!(!cell.read(cx).failed);
+            let generation = cell.read(cx).checkbox_generation;
+            cell.update(cx, |cell, cx| {
+                cell.finish_checkbox(
+                    generation,
+                    true,
+                    2,
+                    Ok(TypedCell {
+                        column_id: column,
+                        item_id: item,
+                        revision: 3,
+                        value: CellValue::Checkbox(Some(false)),
+                    }),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(checkbox.clone()).checked(), Some(false));
+            assert_eq!(
+                cell.read(cx).accepted.as_ref().unwrap().value,
+                CellValue::Checkbox(Some(false))
+            );
+            assert!(!cell.read(cx).failed);
+            assert!(cell.read(cx).wanted.is_none());
+            assert!(w.try_find(input(item)).is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn checkbox_pointer_blurs_other_editor_and_keyboard_space_toggles_without_enter_or_clear(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let (column, item) = ids();
+        let checkbox_column = Uuid::from_u128(502);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let mut read = crate::groups::columns::tests::snapshot(160);
+                let mut checkbox = read.columns[1].clone();
+                checkbox.id = checkbox_column;
+                checkbox.kind = ColumnKind::Checkbox;
+                checkbox.title = "Checkbox".into();
+                checkbox.position = 2;
+                read.columns.push(checkbox);
+                for id in [59, 61] {
+                    read.cells.push(TypedCell {
+                        column_id: checkbox_column,
+                        item_id: Uuid::from_u128(id),
+                        revision: 1,
+                        value: CellValue::Checkbox(None),
+                    });
+                }
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&(checkbox_column, item)].clone());
+        let text_cell = cx.update(|cx| table.read(cx).columns.text[&(column, item)].clone());
+        let checkbox = format!("cell-checkbox-{item}-{checkbox_column}");
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(item), cx);
+            w.input("Retain this text", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.click(checkbox.clone(), cx);
+            assert!(cell.read(cx).pending());
+            assert_eq!(w.find(checkbox.clone()).checked(), Some(true));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(!text_cell.read(cx).editing);
+            assert!(text_cell.read(cx).failed);
+            assert_eq!(
+                text_cell.read(cx).failed_value.as_ref().unwrap().value,
+                "Retain this text"
+            );
+            // Pointer activation leaves no keyboard focus. Tab reaches this
+            // same semantic Checkbox and Space is its activation key.
+            for _ in 0..50 {
+                if w.find(checkbox.clone()).focused() == Some(true) {
+                    break;
+                }
+                w.press("tab", cx);
+            }
+            assert_eq!(w.find(checkbox.clone()).focused(), Some(true));
+            let generation = cell.read(cx).checkbox_generation;
+            for key in ["enter", "delete", "backspace"] {
+                w.press(key, cx);
+            }
+            assert_eq!(cell.read(cx).checkbox_generation, generation);
+            w.press("space", cx);
+            assert_eq!(cell.read(cx).checkbox_generation, generation + 1);
+            assert_eq!(w.find(checkbox.clone()).checked(), Some(true));
+            cell.update(cx, |cell, cx| {
+                cell.configure(UiPresentation::Mobile, false, false, cx)
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(checkbox.clone()).disabled(), Some(true));
+            assert!(w.find(checkbox.clone()).bounds().size.height >= gpui_kit::px(44.));
+            w.click(checkbox.clone(), cx);
+            assert_eq!(cell.read(cx).checkbox_generation, generation + 1);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn checkbox_cold_orphan_failure_retries_only_after_read_and_never_opens_text_editor(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let (_, item) = ids();
+        let column = Uuid::from_u128(902);
+        let writes = Rc::new(Cell::new(0));
+        let raw = serde_json::to_string(&Draft {
+            kind: Some(ColumnKind::Checkbox),
+            value: "false".into(),
+            revision: 1,
+            failed: true,
+            item_name: "Ink".into(),
+            column_title: "Checkbox".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let mut schema = checkbox_snapshot();
+                schema.columns.retain(|entry| entry.id != column);
+                schema.cells.clear();
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    schema.clone(),
+                    writes.clone(),
+                );
+                table.accept_columns(schema, w, cx);
+                table.recover_stored_cells(
+                    vec![session::StoredCellDraft {
+                        item,
+                        column,
+                        value: raw,
+                    }],
+                    w,
+                    cx,
+                );
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&(column, item)].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(cell.read(cx).failed);
+            assert!(!cell.read(cx).editing);
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert!(w.try_find(input(item)).is_none());
+            assert_eq!(writes.get(), 0);
+            w.click(format!("text-retry-{column}-{item}"), cx);
+            assert!(cell.read(cx).reading);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(writes.get(), 0);
+            assert!(cell.read(cx).failed);
+            assert!(!cell.read(cx).pending());
+            w.click(format!("text-dismiss-{column}-{item}"), cx);
+            assert!(!cell.read(cx).failed);
+            assert!(cell.read(cx).wanted.is_none());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn checkbox_retry_reads_before_saving_false_over_null_and_keeps_only_actual_failure(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let (column, item) = ids();
+        let writes = Rc::new(Cell::new(0));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    checkbox_snapshot(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(checkbox_snapshot(), w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&(column, item)].clone());
+        cx.update_window(window, |_, w, cx| {
+            let raw = serde_json::to_string(&Draft {
+                kind: Some(ColumnKind::Checkbox),
+                value: "false".into(),
+                revision: 1,
+                failed: true,
+                ..Default::default()
+            })
+            .unwrap();
+            cell.update(cx, |cell, cx| cell.finish_recovery(Ok(Some(raw)), w, cx));
+            w.render_frame(cx);
+            assert_eq!(writes.get(), 0);
+            assert!(!cell.read(cx).editing);
+            w.click(format!("text-retry-{column}-{item}"), cx);
+            assert!(cell.read(cx).reading);
+            assert_eq!(writes.get(), 0);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(writes.get(), 1);
+            assert_eq!(
+                cell.read(cx).accepted.as_ref().unwrap().value,
+                CellValue::Checkbox(None)
+            );
+            assert!(cell.read(cx).failed);
+            assert!(!cell.read(cx).pending());
+            assert_eq!(cell.read(cx).failed_value.as_ref().unwrap().value, "false");
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert!(w.try_find(input(item)).is_none());
+            w.click(format!("text-dismiss-{column}-{item}"), cx);
+            assert!(!cell.read(cx).failed);
+            assert!(cell.read(cx).wanted.is_none());
+            assert_eq!(writes.get(), 1);
+        })
+        .unwrap();
     }
     #[gpui_kit::test]
     fn number_cell_validates_raw_draft_trims_saves_canonical_ack_and_clears(

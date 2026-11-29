@@ -113,6 +113,7 @@ pub(super) fn route(
                 column,
                 item,
                 durable.revision,
+                accepted.was_created(),
                 &previous,
                 &durable.value,
                 account.id,
@@ -167,6 +168,7 @@ fn content(value: &store::CellValue) -> Option<String> {
         store::CellValue::Text(value)
         | store::CellValue::Status(value)
         | store::CellValue::Number(value) => value.clone(),
+        store::CellValue::Checkbox(value) => value.map(|checked| checked.to_string()),
     }
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
@@ -174,6 +176,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::Text => store::ColumnKind::Text,
         ColumnKind::Status => store::ColumnKind::Status,
         ColumnKind::Number => store::ColumnKind::Number,
+        ColumnKind::Checkbox => store::ColumnKind::Checkbox,
     }
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
@@ -181,6 +184,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::Text => ColumnKind::Text,
         store::ColumnKind::Status => ColumnKind::Status,
         store::ColumnKind::Number => ColumnKind::Number,
+        store::ColumnKind::Checkbox => ColumnKind::Checkbox,
     }
 }
 fn to_value(value: CellValue) -> store::CellValue {
@@ -188,6 +192,7 @@ fn to_value(value: CellValue) -> store::CellValue {
         CellValue::Text(value) => store::CellValue::Text(value),
         CellValue::Status(value) => store::CellValue::Status(value),
         CellValue::Number(value) => store::CellValue::Number(value),
+        CellValue::Checkbox(value) => store::CellValue::Checkbox(value),
     }
 }
 fn from_value(value: store::CellValue) -> CellValue {
@@ -195,6 +200,7 @@ fn from_value(value: store::CellValue) -> CellValue {
         store::CellValue::Text(value) => CellValue::Text(value),
         store::CellValue::Status(value) => CellValue::Status(value),
         store::CellValue::Number(value) => CellValue::Number(value),
+        store::CellValue::Checkbox(value) => CellValue::Checkbox(value),
     }
 }
 fn error(error: store::ColumnError) -> ApiError {

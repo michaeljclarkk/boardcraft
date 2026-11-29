@@ -244,7 +244,13 @@ fn typed_text_column_create_edit_clear_reopen_and_atomic_failures() {
     };
     assert_eq!(save(1, None).unwrap().revision, 2);
     assert_eq!(save(1, None).unwrap().revision, 2);
-    assert!(c.item_activity(SELECTED, item).unwrap().is_empty());
+    let first_clear = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(first_clear.len(), 2);
+    assert_ne!(first_clear[0].id, first_clear[1].id);
+    assert!(first_clear.iter().all(|entry| entry.revision == 2
+        && entry.field == "Notes"
+        && entry.before.is_empty()
+        && entry.after == "[]"));
     assert_eq!(save(0, Some("bad")), Err(EditError::Conflict));
     assert_eq!(save(3, Some("future")), Err(EditError::Conflict));
     assert_eq!(
@@ -280,7 +286,7 @@ fn typed_text_column_create_edit_clear_reopen_and_atomic_failures() {
     assert_eq!(save(1, Some(exact)).unwrap(), saved);
     assert_eq!(c.read_main_table_item(SELECTED, item).unwrap().revision, 3);
     let entries = c.item_activity(SELECTED, item).unwrap();
-    assert_eq!(entries.len(), 1);
+    assert_eq!(entries.len(), 3);
     assert!(!entries[0].id.is_nil());
     assert_eq!(
         (&*entries[0].field, &*entries[0].before, &*entries[0].after),
@@ -297,7 +303,7 @@ fn typed_text_column_create_edit_clear_reopen_and_atomic_failures() {
     assert_eq!(save(1, Some("")).unwrap().revision, 5);
     let accepted = c.read_columns(SELECTED).unwrap();
     let history = c.item_activity(SELECTED, item).unwrap();
-    assert_eq!(history.len(), 3);
+    assert_eq!(history.len(), 5);
     // History and deferred COMMIT faults cannot leave a value or revision behind.
     f.connect()
         .batch_execute("ALTER TABLE item_activity ADD CHECK (after_value <> 'rollback')")
@@ -479,7 +485,12 @@ fn typed_number_columns_keep_exact_values_history_effects_and_clear_after_reopen
         Err(EditError::Missing)
     );
     assert_eq!(c.read_columns(SELECTED).unwrap(), initialized);
-    assert!(c.item_activity(SELECTED, item).unwrap().is_empty());
+    let first_clear = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(first_clear.len(), 2);
+    assert!(first_clear.iter().all(|entry| entry.revision == 2
+        && entry.field == "Budget"
+        && entry.before.is_empty()
+        && entry.after == "[]"));
 
     let exact = "9007199254740993";
     c.save_automation_rule(
@@ -529,12 +540,12 @@ fn typed_number_columns_keep_exact_values_history_effects_and_clear_after_reopen
                 && cell.value.as_deref() == Some("done"))
     );
     let entries = c.item_activity(SELECTED, item).unwrap();
-    assert_eq!(entries.len(), 2);
-    assert!(
-        entries
-            .iter()
-            .all(|entry| entry.revision == 3 && !entry.id.is_nil())
+    assert_eq!(entries.len(), 4);
+    assert_eq!(
+        entries.iter().filter(|entry| entry.revision == 3).count(),
+        2
     );
+    assert!(entries.iter().all(|entry| !entry.id.is_nil()));
     assert!(
         entries.iter().any(|entry| entry.field == "Budget"
             && entry.before.is_empty()
@@ -579,7 +590,7 @@ fn typed_number_columns_keep_exact_values_history_effects_and_clear_after_reopen
     assert_eq!(save(1, None).unwrap(), cleared);
     let accepted = c.read_columns(SELECTED).unwrap();
     let entries = c.item_activity(SELECTED, item).unwrap();
-    assert_eq!(entries.len(), 5);
+    assert_eq!(entries.len(), 7);
     assert!(
         entries.iter().any(|entry| entry.field == "Budget"
             && entry.before == fraction
@@ -686,7 +697,7 @@ fn typed_number_scale_only_ack_differs_from_durable_read_and_drives_effects_once
         (2, CellValue::Number(Some("12.50".into())))
     );
     let history = c.item_activity(SELECTED, item).unwrap();
-    assert_eq!(history.len(), 1);
+    assert_eq!(history.len(), 3);
     assert_eq!(clocks(), (2, 2, 2, "12.50".into()));
     let scaled = save(1, "12.500").unwrap();
     assert_eq!(
@@ -792,13 +803,13 @@ fn typed_number_scale_only_ack_differs_from_durable_read_and_drives_effects_once
                 && cell.value.as_deref() == Some("working"))
     );
     let entries = c.item_activity(SELECTED, item).unwrap();
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 4);
     assert_eq!(
         entries
             .iter()
             .filter(|entry| entry.field == "Budget")
             .count(),
-        1
+        3
     );
     assert!(entries.iter().any(|entry| entry.field == "Status"
         && entry.revision == 5
@@ -844,6 +855,295 @@ fn typed_number_scale_only_ack_differs_from_durable_read_and_drives_effects_once
         Err(EditError::PermissionDenied)
     );
     assert_eq!(clocks(), (5, 2, 5, "12.50".into()));
+}
+
+#[test]
+fn typed_checkbox_columns_keep_false_null_history_and_atomic_effects_after_reopen() {
+    use boardcraft_mobile_edit_client::{
+        AutomationAction, AutomationActionKind, AutomationCondition, AutomationConditionOperator,
+        AutomationDefinition, AutomationTrigger, AutomationTriggerKind, CellEdit, CellValue,
+        ColumnKind, CreateColumn, EditClient, EditError, NameEdit, SaveAutomationRule,
+    };
+    use selection::{SELECTED, SIBLING, Selection};
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let initial = c.read_columns(SELECTED).unwrap();
+    let status = initial.columns[0].id;
+    let column = uuid::Uuid::new_v4();
+    let item = uuid::Uuid::from_u128(61);
+    let input = CreateColumn {
+        id: column,
+        board_revision: initial.board_revision,
+        column_revision: 0,
+        title: "  Checkbox  ".into(),
+        kind: ColumnKind::Checkbox,
+        position: 1,
+        width: 160,
+    };
+    assert_eq!(
+        c.create_column(SELECTED, &input),
+        Err(EditError::PermissionDenied)
+    );
+    f.connect()
+        .execute(
+            "UPDATE accounts SET role='owner' WHERE username='reader'",
+            &[],
+        )
+        .unwrap();
+    let created = c.create_column(SELECTED, &input).unwrap();
+    assert_eq!(c.create_column(SELECTED, &input).unwrap(), created);
+    assert!(
+        created
+            .columns
+            .iter()
+            .any(|definition| definition.id == column
+                && definition.title == "Checkbox"
+                && definition.kind == ColumnKind::Checkbox
+                && definition.width == 160
+                && definition.revision == 1)
+    );
+    assert!(
+        created
+            .cells
+            .iter()
+            .filter(|cell| cell.column_id == column)
+            .all(|cell| cell.value == CellValue::Checkbox(None) && cell.revision == 1)
+    );
+    let save = |revision, value| {
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision,
+                value: CellValue::Checkbox(value),
+            },
+        )
+    };
+    assert_eq!(save(1, None).unwrap().revision, 2);
+    assert_eq!(save(1, None).unwrap().revision, 2);
+    let first_clear = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(first_clear.len(), 2);
+    assert_ne!(first_clear[0].id, first_clear[1].id);
+    assert!(first_clear.iter().all(|entry| entry.revision == 2
+        && entry.field == "Checkbox"
+        && entry.before.is_empty()
+        && entry.after == "[]"));
+    assert_eq!(save(0, Some(true)), Err(EditError::Conflict));
+    assert_eq!(save(3, Some(true)), Err(EditError::Conflict));
+    assert_eq!(
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Number(None),
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(
+        c.save_cell(
+            SIBLING,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Checkbox(None),
+            }
+        ),
+        Err(EditError::Missing)
+    );
+    let sibling = uuid::Uuid::from_u128(73);
+    let first_false = c
+        .save_cell(
+            SELECTED,
+            column,
+            sibling,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Checkbox(Some(false)),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        (first_false.revision, first_false.value),
+        (2, CellValue::Checkbox(Some(false)))
+    );
+    let false_history = c.item_activity(SELECTED, sibling).unwrap();
+    assert_eq!(false_history.len(), 3);
+    assert_eq!(
+        false_history
+            .iter()
+            .filter(|entry| entry.after == "[]")
+            .count(),
+        2
+    );
+    assert!(
+        false_history
+            .iter()
+            .any(|entry| entry.before.is_empty() && entry.after == "False")
+    );
+
+    let catalog = c.automation_catalog(SELECTED).unwrap();
+    let checkbox = catalog
+        .columns
+        .iter()
+        .find(|entry| entry.id == column.to_string())
+        .unwrap();
+    assert_eq!(checkbox.kind, "checkbox");
+    assert!(
+        checkbox
+            .choices
+            .iter()
+            .any(|choice| choice.value == "true" && choice.name == "checked")
+    );
+    assert!(
+        checkbox
+            .choices
+            .iter()
+            .any(|choice| choice.value == "false" && choice.name == "unchecked")
+    );
+    let rule = SaveAutomationRule {
+        id: format!("custom-{}", uuid::Uuid::new_v4().simple()),
+        expected_revision: 0,
+        name: "Checked completes item".into(),
+        enabled: true,
+        definition: AutomationDefinition {
+            trigger: AutomationTrigger {
+                kind: AutomationTriggerKind::ColumnChanged,
+                column_id: Some(column.to_string()),
+                value: Some("true".into()),
+                previous_value: None,
+            },
+            conditions: vec![AutomationCondition {
+                column_id: column.to_string(),
+                operator: AutomationConditionOperator::Is,
+                value: Some("true".into()),
+            }],
+            conditions_mode: Default::default(),
+            action_groups: Vec::new(),
+            actions: vec![AutomationAction {
+                kind: AutomationActionKind::ChangeStatus,
+                column_id: Some(status.to_string()),
+                value: Some("done".into()),
+                person_ids: Vec::new(),
+                days: 0,
+                recipient: None,
+                title: None,
+                message: None,
+                date_basis: None,
+            }],
+        },
+    };
+    c.save_automation_rule(SELECTED, &rule).unwrap();
+    let mut false_rule = rule.clone();
+    false_rule.id = format!("custom-{}", uuid::Uuid::new_v4().simple());
+    false_rule.name = "Unchecked is stuck".into();
+    false_rule.definition.trigger.value = Some("false".into());
+    false_rule.definition.conditions[0].value = Some("false".into());
+    false_rule.definition.actions[0].value = Some("stuck".into());
+    c.save_automation_rule(SELECTED, &false_rule).unwrap();
+    let checked = save(1, Some(true)).unwrap();
+    assert_eq!(
+        (checked.revision, checked.value.clone()),
+        (3, CellValue::Checkbox(Some(true)))
+    );
+    assert_eq!(save(1, Some(true)).unwrap(), checked);
+    assert!(
+        c.read_status(SELECTED)
+            .unwrap()
+            .cells
+            .iter()
+            .any(|cell| cell.item_id == item
+                && cell.revision == 3
+                && cell.value.as_deref() == Some("done"))
+    );
+    let checked_history = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(checked_history.len(), 4);
+    assert!(checked_history.iter().any(|entry| entry.field == "Checkbox"
+        && entry.revision == 3
+        && entry.before.is_empty()
+        && entry.after == "True"));
+    assert_eq!(
+        c.automation_history(SELECTED, None, 0).unwrap().runs.len(),
+        1
+    );
+    assert_eq!(
+        c.rename_main_table_item(
+            SELECTED,
+            item,
+            &NameEdit {
+                title: "Ink checked".into(),
+                revision: 3,
+            }
+        )
+        .unwrap()
+        .revision,
+        4
+    );
+    assert_eq!(save(1, Some(true)).unwrap().revision, 4);
+    let unchecked = save(1, Some(false)).unwrap();
+    assert_eq!(
+        (unchecked.revision, unchecked.value.clone()),
+        (5, CellValue::Checkbox(Some(false)))
+    );
+    assert_eq!(save(1, Some(false)).unwrap(), unchecked);
+    let cleared = save(1, None).unwrap();
+    assert_eq!(
+        (cleared.revision, cleared.value.clone()),
+        (6, CellValue::Checkbox(None))
+    );
+    assert_eq!(save(1, None).unwrap(), cleared);
+    assert_eq!(
+        c.automation_history(SELECTED, None, 0).unwrap().runs.len(),
+        2
+    );
+    assert_eq!(save(1, Some(false)).unwrap().revision, 7);
+    let accepted = c.read_columns(SELECTED).unwrap();
+    assert!(accepted.cells.iter().any(|cell| cell.column_id == column
+        && cell.item_id == item
+        && cell.revision == 7
+        && cell.value == CellValue::Checkbox(Some(false))));
+    let history = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(history.len(), 9);
+    assert!(history.iter().any(|entry| entry.field == "Checkbox"
+        && entry.before == "True"
+        && entry.after == "False"));
+    assert!(history.iter().any(|entry| entry.field == "Checkbox"
+        && entry.before == "False"
+        && entry.after.is_empty()));
+    f.connect().batch_execute("ALTER TABLE item_activity ADD CONSTRAINT checkbox_history_failure CHECK (after_value <> 'True') NOT VALID").unwrap();
+    assert!(save(7, Some(true)).is_err());
+    assert_eq!(c.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
+    assert_eq!(
+        c.automation_history(SELECTED, None, 0).unwrap().runs.len(),
+        3
+    );
+    let reopened = boardcraft_mobile_edit_host::Host::start_with_navigation(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let fresh = EditClient::with_bearer(reopened.port, s.token.encoded()).unwrap();
+    assert_eq!(fresh.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(fresh.item_activity(SELECTED, item).unwrap(), history);
+    s.membership(&f, false);
+    assert_eq!(
+        fresh.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision: 7,
+                value: CellValue::Checkbox(Some(false)),
+            }
+        ),
+        Err(EditError::PermissionDenied)
+    );
 }
 
 #[path = "fixture/create.rs"]
@@ -2200,9 +2500,23 @@ fn typed_text_and_automation_routes_save_list_toggle_archive_and_record_runs() {
         .into_iter()
         .filter(|entry| entry.revision == 3)
         .collect();
-    assert_eq!(same_revision.len(), 2);
+    assert_eq!(same_revision.len(), 4);
     assert!(same_revision.iter().all(|entry| entry.field == "Status"));
-    assert_ne!(same_revision[0].id, same_revision[1].id);
+    assert_eq!(
+        same_revision
+            .iter()
+            .map(|entry| entry.id)
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        4
+    );
+    assert_eq!(
+        same_revision
+            .iter()
+            .filter(|entry| entry.before.is_empty() && entry.after == "[]")
+            .count(),
+        2
+    );
     assert!(
         same_revision
             .iter()

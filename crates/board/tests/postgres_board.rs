@@ -113,12 +113,38 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
     store::create_column(&mut tx, board, &input).unwrap();
     tx.commit().unwrap();
     let mut tx = db.transaction().unwrap();
-    let (first_clear, _) =
+    let (first_clear, before) =
         store::save_cell(&mut tx, board, number, item, 1, CellValue::Number(None)).unwrap();
     assert_eq!(first_clear.revision, 2);
-    let (repeat_clear, _) =
+    history::record_cell_change(
+        &mut tx,
+        board,
+        number,
+        item,
+        first_clear.revision,
+        first_clear.was_created(),
+        &before,
+        &first_clear.value,
+        actor,
+        "Owner",
+    )
+    .unwrap();
+    let (repeat_clear, before) =
         store::save_cell(&mut tx, board, number, item, 1, CellValue::Number(None)).unwrap();
     assert_eq!(repeat_clear.revision, 2);
+    history::record_cell_change(
+        &mut tx,
+        board,
+        number,
+        item,
+        repeat_clear.revision,
+        repeat_clear.was_created(),
+        &before,
+        &repeat_clear.value,
+        actor,
+        "Owner",
+    )
+    .unwrap();
     tx.commit().unwrap();
     let mut revision = 2;
     for (source, expected) in [
@@ -152,6 +178,7 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
             number,
             item,
             saved.revision,
+            saved.was_created(),
             &before,
             &saved.value,
             actor,
@@ -205,6 +232,7 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
                     number,
                     item,
                     durable.revision,
+                    accepted.was_created(),
                     &before,
                     &durable.value,
                     actor,
@@ -227,7 +255,7 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
                     history::entries(&mut db.transaction().unwrap(), board, item)
                         .unwrap()
                         .len(),
-                    3
+                    5
                 );
             }
             let mut tx = db.transaction().unwrap();
@@ -332,6 +360,7 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
         number,
         item,
         cleared.revision,
+        cleared.was_created(),
         &before,
         &cleared.value,
         actor,
@@ -349,7 +378,7 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
         history::entries(&mut db.transaction().unwrap(), board, item)
             .unwrap()
             .len(),
-        4
+        6
     );
     // A storage rejection aborts the cell and its shared item revision together.
     db.batch_execute("ALTER TABLE item_cells ADD CONSTRAINT reject_number_test CHECK(number_value IS NULL OR number_value<>42)").unwrap();
@@ -383,6 +412,7 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
         number,
         item,
         cleared.revision,
+        cleared.was_created(),
         &before,
         &cleared.value,
         actor,
@@ -409,7 +439,7 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
         history::entries(&mut db.transaction().unwrap(), board, item)
             .unwrap()
             .len(),
-        5
+        7
     );
     assert_eq!(
         store::read_columns(&mut db, board)
@@ -434,6 +464,389 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
             "accepted {expression}"
         );
     }
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn checkbox_upgrade_preserves_populated_scalars_and_records_nullable_values_atomically() {
+    use boardcraft_board::{
+        history,
+        store::{CellValue, ColumnError, ColumnKind, CreateColumn},
+    };
+    let config = test_config();
+    let schema = format!("checkbox_cells_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")).unwrap();
+    for (index, migration) in [
+        include_str!("../migrations/0001_boards.sql"),
+        include_str!("../migrations/0002_item_revision.sql"),
+        include_str!("../migrations/0003_board_groups.sql"),
+        include_str!("../migrations/0004_item_creation.sql"),
+        include_str!("../migrations/0005_item_group_move.sql"),
+        include_str!("../migrations/0006_group_reorder.sql"),
+        include_str!("../migrations/0007_selection_move.sql"),
+        include_str!("../migrations/0008_root_lifecycle.sql"),
+        include_str!("../migrations/0009_group_lifecycle.sql"),
+        include_str!("../migrations/0010_group_colour.sql"),
+        include_str!("../migrations/0011_main_table.sql"),
+        include_str!("../migrations/0012_selected_root_archive.sql"),
+        include_str!("../migrations/0013_root_trash.sql"),
+        include_str!("../migrations/0014_saved_views.sql"),
+        include_str!("../migrations/0015_automations.sql"),
+        include_str!("../migrations/0016_inbox_notifications.sql"),
+        include_str!("../migrations/0017_status_cells.sql"),
+        include_str!("../migrations/0018_item_activity.sql"),
+        include_str!("../migrations/0019_automation_engine.sql"),
+        include_str!("../migrations/0020_saved_view_filters.sql"),
+        include_str!("../migrations/0021_status_labels.sql"),
+        include_str!("../migrations/0022_shared_cell_revision.sql"),
+        include_str!("../migrations/0023_columns_and_cells.sql"),
+        include_str!("../migrations/0024_number_cells.sql"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        db.batch_execute(migration).unwrap();
+        db.execute(
+            "INSERT INTO rustday_migrations VALUES($1)",
+            &[&(index as i32 + 1)],
+        )
+        .unwrap();
+    }
+    let board = BoardId::new(Uuid::from_u128(90)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(91)).unwrap();
+    let checkbox = Uuid::from_u128(92);
+    let text = Uuid::from_u128(93);
+    let number = Uuid::from_u128(94);
+    let actor = Uuid::from_u128(95);
+    let empty = Uuid::from_u128(96);
+    let rejected = Uuid::from_u128(97);
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Sketch").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1",
+            &[&board.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    db.execute("INSERT INTO board_columns(board_id,id,title,kind,position,width) VALUES($1,$2,'Notes','text',1,160),($1,$3,'Budget','number',2,160)",&[&board.as_uuid(),&text,&number]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,revision) VALUES($1,$2,$3,'text','  keep  ',1)",&[&board.as_uuid(),&text,&item.as_uuid()]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,number_value,revision) VALUES($1,$2,$3,'number',12.50,1)",&[&board.as_uuid(),&number,&item.as_uuid()]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,value,revision) VALUES($1,$2,$3,'status','done',1)",&[&board.as_uuid(),&status,&item.as_uuid()]).unwrap();
+    let number_version: String = db
+        .query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1",
+            &[&number],
+        )
+        .unwrap()
+        .get(0);
+    let mut tx = db.transaction().unwrap();
+    history::record_cell_change(
+        &mut tx,
+        board,
+        text,
+        item,
+        1,
+        false,
+        &CellValue::Text(None),
+        &CellValue::Text(Some("  keep  ".into())),
+        actor,
+        "Owner",
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let original_history = history::entries(&mut db.transaction().unwrap(), board, item).unwrap();
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    let migrated_history = history::entries(&mut db.transaction().unwrap(), board, item).unwrap();
+    assert_eq!(migrated_history.len(), 1);
+    assert_eq!(migrated_history[0].id, original_history[0].id);
+    assert_eq!(
+        migrated_history[0].occurred_at,
+        original_history[0].occurred_at
+    );
+    assert_eq!(
+        (
+            &*migrated_history[0].field,
+            &*migrated_history[0].before,
+            &*migrated_history[0].after
+        ),
+        ("Notes", "", "  keep  ")
+    );
+    assert_eq!(
+        store::current_cell(&mut db, board, text, item)
+            .unwrap()
+            .value,
+        CellValue::Text(Some("  keep  ".into()))
+    );
+    assert_eq!(
+        store::current_cell(&mut db, board, number, item)
+            .unwrap()
+            .value,
+        CellValue::Number(Some("12.50".into()))
+    );
+    assert_eq!(
+        store::current_cell(&mut db, board, status, item)
+            .unwrap()
+            .value,
+        CellValue::Status(Some("done".into()))
+    );
+
+    let definition = |id, title: &str, board_revision, position| CreateColumn {
+        id,
+        board_revision,
+        column_revision: 0,
+        title: title.into(),
+        kind: ColumnKind::Checkbox,
+        position,
+        width: 160,
+    };
+    let mut tx = db.transaction().unwrap();
+    let input = definition(checkbox, "Checkbox", 1, 3);
+    store::create_column(&mut tx, board, &input).unwrap();
+    store::create_column(&mut tx, board, &input).unwrap();
+    tx.commit().unwrap();
+    let write = |tx: &mut postgres::Transaction<'_>, column, value| {
+        let (saved, before) =
+            store::save_cell(tx, board, column, item, 1, CellValue::Checkbox(value)).unwrap();
+        history::record_cell_change(
+            tx,
+            board,
+            column,
+            item,
+            saved.revision,
+            saved.was_created(),
+            &before,
+            &saved.value,
+            actor,
+            "Owner",
+        )
+        .unwrap();
+        saved
+    };
+    let mut tx = db.transaction().unwrap();
+    let first = write(&mut tx, checkbox, Some(false));
+    assert!(first.was_created());
+    assert_eq!(first.revision, 2);
+    assert_eq!(first.value, CellValue::Checkbox(Some(false)));
+    assert_eq!(first.value.content(), Some("false"));
+    let noop = write(&mut tx, checkbox, Some(false));
+    assert!(!noop.was_created());
+    assert_eq!(noop.revision, 2);
+    let checked = write(&mut tx, checkbox, Some(true));
+    assert_eq!(checked.revision, 3);
+    let cleared = write(&mut tx, checkbox, None);
+    assert_eq!(cleared.revision, 4);
+    assert_eq!(write(&mut tx, checkbox, None).revision, 4);
+    tx.commit().unwrap();
+    let entries = history::entries(&mut db.transaction().unwrap(), board, item).unwrap();
+    let entries: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.field == "Checkbox")
+        .collect();
+    assert_eq!(entries.len(), 5);
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry.before.is_empty() && entry.after == "[]")
+            .count(),
+        2
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.revision == 2 && entry.before.is_empty() && entry.after == "False")
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.revision == 3 && entry.before == "False" && entry.after == "True")
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.revision == 4 && entry.before == "True" && entry.after.is_empty())
+    );
+
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &definition(empty, "Empty check", 2, 4)).unwrap();
+    assert!(write(&mut tx, empty, None).was_created());
+    assert_eq!(write(&mut tx, empty, None).revision, 5);
+    tx.commit().unwrap();
+    let entries = history::entries(&mut db.transaction().unwrap(), board, item).unwrap();
+    let empty_entries: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.field == "Empty check")
+        .collect();
+    assert_eq!(empty_entries.len(), 2);
+    assert!(
+        empty_entries
+            .iter()
+            .all(|entry| entry.revision == 5 && entry.before.is_empty() && entry.after == "[]")
+    );
+
+    let mut tx = db.transaction().unwrap();
+    store::create_column(
+        &mut tx,
+        board,
+        &definition(rejected, "Rejected check", 3, 5),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    db.batch_execute("ALTER TABLE item_activity ADD CONSTRAINT reject_checkbox_arrays CHECK(after_value<>'[]') NOT VALID").unwrap();
+    let mut tx = db.transaction().unwrap();
+    let (saved, before) = store::save_cell(
+        &mut tx,
+        board,
+        rejected,
+        item,
+        1,
+        CellValue::Checkbox(Some(true)),
+    )
+    .unwrap();
+    assert!(matches!(
+        history::record_cell_change(
+            &mut tx,
+            board,
+            rejected,
+            item,
+            saved.revision,
+            saved.was_created(),
+            &before,
+            &saved.value,
+            actor,
+            "Owner"
+        ),
+        Err(ColumnError::Database(_))
+    ));
+    tx.rollback().unwrap();
+    db.batch_execute("ALTER TABLE item_activity DROP CONSTRAINT reject_checkbox_arrays")
+        .unwrap();
+    assert_eq!(
+        store::current_cell(&mut db, board, rejected, item)
+            .unwrap()
+            .revision,
+        5
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM item_cells WHERE column_id=$1",
+            &[&rejected]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        0
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM item_field_revisions WHERE item_id=$1 AND field=$2",
+            &[&item.as_uuid(), &format!("cell:{rejected}")]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        0
+    );
+    assert_eq!(
+        history::entries(&mut db.transaction().unwrap(), board, item)
+            .unwrap()
+            .len(),
+        8
+    );
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(write(&mut tx, rejected, Some(true)).revision, 6);
+    tx.commit().unwrap();
+    drop(db);
+    let mut db = reconnect(&config, &schema);
+    assert_eq!(
+        store::current_cell(&mut db, board, rejected, item)
+            .unwrap()
+            .value,
+        CellValue::Checkbox(Some(true))
+    );
+    assert_eq!(
+        history::entries(&mut db.transaction().unwrap(), board, item)
+            .unwrap()
+            .len(),
+        11
+    );
+    assert!(
+        history::entries(&mut db.transaction().unwrap(), board, item)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.id == original_history[0].id
+                && entry.occurred_at == original_history[0].occurred_at
+                && entry.field == original_history[0].field
+                && entry.before == original_history[0].before
+                && entry.after == original_history[0].after)
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1",
+            &[&number]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        number_version
+    );
+    assert_eq!(
+        store::current_cell(&mut db, board, text, item)
+            .unwrap()
+            .value,
+        CellValue::Text(Some("  keep  ".into()))
+    );
+    assert_eq!(
+        store::current_cell(&mut db, board, number, item)
+            .unwrap()
+            .value,
+        CellValue::Number(Some("12.50".into()))
+    );
+    assert_eq!(
+        store::current_cell(&mut db, board, status, item)
+            .unwrap()
+            .value,
+        CellValue::Status(Some("done".into()))
+    );
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::save_cell(
+            &mut tx,
+            board,
+            checkbox,
+            item,
+            7,
+            CellValue::Checkbox(Some(true))
+        ),
+        Err(ColumnError::Conflict)
+    ));
+    assert!(matches!(
+        store::save_cell(
+            &mut tx,
+            board,
+            checkbox,
+            item,
+            1,
+            CellValue::Text(Some("false".into()))
+        ),
+        Err(ColumnError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    assert!(
+        db.execute(
+            "UPDATE item_cells SET checked_value=false WHERE column_id=$1",
+            &[&text]
+        )
+        .is_err()
+    );
+    assert!(
+        db.execute(
+            "UPDATE item_cells SET text_value='wrong' WHERE column_id=$1",
+            &[&checkbox]
+        )
+        .is_err()
+    );
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
@@ -510,6 +923,7 @@ fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
         column,
         first,
         saved.revision,
+        saved.was_created(),
         &before,
         &saved.value,
         actor,
@@ -569,6 +983,7 @@ fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
         column,
         first,
         clear.revision,
+        clear.was_created(),
         &before,
         &clear.value,
         actor,
@@ -604,7 +1019,14 @@ fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
     tx.commit().unwrap();
     let mut tx = db.transaction().unwrap();
     let entries = history::entries(&mut tx, board, first).unwrap();
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 4);
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry.before.is_empty() && entry.after == "[]")
+            .count(),
+        2
+    );
     assert_ne!(entries[0].id, entries[1].id);
     assert_eq!(
         (&*entries[0].field, &*entries[0].before, &*entries[0].after),
@@ -673,6 +1095,7 @@ fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
         column,
         first,
         saved.revision,
+        saved.was_created(),
         &before,
         &saved.value,
         actor,
@@ -699,7 +1122,7 @@ fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
         .get(0);
     assert_eq!(stamp, 4);
     let mut tx = db.transaction().unwrap();
-    assert_eq!(history::entries(&mut tx, board, first).unwrap().len(), 2);
+    assert_eq!(history::entries(&mut tx, board, first).unwrap().len(), 4);
     tx.commit().unwrap();
     // Reviewing an uncertain creation may apply newer settings to that same identity.
     let mut tx = db.transaction().unwrap();

@@ -89,6 +89,7 @@ pub fn record_cell_change(
     column: Uuid,
     item: ItemId,
     revision: i64,
+    created: bool,
     before: &store::CellValue,
     after: &store::CellValue,
     actor: Uuid,
@@ -97,7 +98,7 @@ pub fn record_cell_change(
     if before.kind() != after.kind() {
         return Err(store::ColumnError::Invalid);
     }
-    if before == after {
+    if before == after && !created {
         return Ok(());
     }
     if let (store::CellValue::Status(before), store::CellValue::Status(after)) = (before, after) {
@@ -119,14 +120,32 @@ pub fn record_cell_change(
             columns::Error::Store(error) => store::ColumnError::Database(error),
         });
     }
-    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('text','number') AND state=0 FOR SHARE",
+    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('text','number','checkbox') AND state=0 FOR SHARE",
         &[&board.as_uuid(),&column])?.ok_or(store::ColumnError::Missing)?.get(0);
-    let before = before.content().unwrap_or("");
-    let after = after.content().unwrap_or("");
-    tx.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value,column_id)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-        &[&board.as_uuid(),&item.as_uuid(),&revision,&actor,&actor_name,&field,&before,&after,&column])?;
+    if before != after {
+        let before = cell_caption(before);
+        let after = cell_caption(after);
+        tx.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value,column_id)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            &[&board.as_uuid(),&item.as_uuid(),&revision,&actor,&actor_name,&field,&before,&after,&column])?;
+    }
+    if created {
+        // Added source cells also capture their two default empty collections.
+        // Each is its own activity entry, even when the scalar itself is null.
+        tx.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value,column_id)
+            SELECT $1,$2,$3,$4,$5,$6,'','[]',$7 FROM generate_series(1,2)",
+            &[&board.as_uuid(),&item.as_uuid(),&revision,&actor,&actor_name,&field,&column])?;
+    }
     Ok(())
+}
+
+fn cell_caption(value: &store::CellValue) -> &str {
+    match value {
+        store::CellValue::Checkbox(Some(true)) => "True",
+        store::CellValue::Checkbox(Some(false)) => "False",
+        store::CellValue::Checkbox(None) => "",
+        _ => value.content().unwrap_or(""),
+    }
 }
 
 fn status_label(
