@@ -23,6 +23,108 @@ fn reconnect(config: &Config, schema: &str) -> Client {
 }
 
 #[test]
+fn personal_date_presentation_upgrade_preserves_civil_cells_and_reads_without_inserting() {
+    use store::{CellValue, DateValue, UserDateFormat, UserPresentation, UserTimeFormat};
+    let config = test_config();
+    let schema = format!("date_presentation_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    db.batch_execute("DROP TABLE personal_users; DELETE FROM rustday_migrations WHERE version=27")
+        .unwrap();
+    let board = BoardId::new(Uuid::from_u128(831)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(832)).unwrap();
+    let date = Uuid::from_u128(833);
+    let actor = Uuid::from_u128(834);
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Sketch").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    db.execute("INSERT INTO board_columns(board_id,id,title,kind,position,width) VALUES($1,$2,'Date','date',1,160)",
+        &[&board.as_uuid(), &date]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,date_value,time_value,revision) VALUES($1,$2,$3,'date','2026-11-22','13:15:07',1)",
+        &[&board.as_uuid(), &date, &item.as_uuid()]).unwrap();
+    let row_version: String = db
+        .query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            &[&date, &item.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    assert_eq!(
+        store::read_user_presentation(&mut db, actor).unwrap(),
+        UserPresentation::default()
+    );
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM personal_users", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    db.execute("INSERT INTO personal_users(id,revision,date_format,time_format) VALUES($1,3,'month_first','twelve_hour')", &[&actor]).unwrap();
+    let accepted = UserPresentation::new(3, UserDateFormat::MonthFirst, UserTimeFormat::TwelveHour);
+    let mut again = reconnect(&config, &schema);
+    assert_eq!(
+        store::read_user_presentation(&mut again, actor).unwrap(),
+        accepted
+    );
+    let mut tx = again.transaction().unwrap();
+    tx.execute("UPDATE personal_users SET revision=4,date_format='day_first',time_format='twenty_four_hour' WHERE id=$1", &[&actor]).unwrap();
+    tx.rollback().unwrap();
+    assert_eq!(
+        store::read_user_presentation(&mut again, actor).unwrap(),
+        accepted
+    );
+    for change in [
+        "revision=0",
+        "date_format='locale'",
+        "time_format='local'",
+        "id='00000000-0000-0000-0000-000000000000'",
+    ] {
+        let mut tx = again.transaction().unwrap();
+        let error = tx
+            .execute(
+                &format!("UPDATE personal_users SET {change} WHERE id=$1"),
+                &[&actor],
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), Some(&SqlState::CHECK_VIOLATION));
+        tx.rollback().unwrap();
+    }
+    let cell = store::current_cell(&mut again, board, date, item).unwrap();
+    assert_eq!(cell.revision, 1);
+    assert_eq!(
+        cell.value,
+        CellValue::Date(Some(DateValue::new(
+            "2026-11-22".into(),
+            Some("13:15:07".into())
+        )))
+    );
+    let current_version: String = again
+        .query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            &[&date, &item.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(current_version, row_version);
+    assert_eq!(
+        again
+            .query_one("SELECT count(*) FROM item_activity", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    again
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn date_automation_cascades_persist_only_final_values_and_rollback_together() {
     use boardcraft_board::{
         history,

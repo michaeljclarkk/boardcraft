@@ -2,7 +2,7 @@
 use super::text_cell::{TextCell, TextEvent};
 use super::*;
 use boardcraft_mobile_edit_client::{
-    BoardColumn, CellValue, ColumnKind, ColumnTable, CreateColumn,
+    BoardColumn, CellValue, ColumnKind, ColumnTable, CreateColumn, UserDateFormat,
 };
 use gpui_kit::{
     AnyElement,
@@ -104,6 +104,8 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.binding
+            .accept_user_presentation(read.actor_id, read.user_presentation);
         if self
             .columns
             .accepted
@@ -421,19 +423,30 @@ impl Table {
                     .filter_map(|cell| cell.read(cx).accepted_date().map(|date| date.date.clone()))
                     .collect::<Vec<_>>();
                 values.sort();
+                let format = self.binding.user_presentation().date_format;
                 let summary = match (values.first(), values.last()) {
                     (Some(start), Some(end)) if start == end => {
-                        super::text_cell::date_caption(start, true)
+                        super::text_cell::date_caption(start, true, format)
+                    }
+                    (Some(start), Some(end))
+                        if start[..7] == end[..7] && format == UserDateFormat::MonthFirst =>
+                    {
+                        format!(
+                            "{} - {}, {}",
+                            super::text_cell::date_caption(start, false, format),
+                            end[8..].parse::<u32>().unwrap_or(0),
+                            &end[..4]
+                        )
                     }
                     (Some(start), Some(end)) if start[..7] == end[..7] => format!(
                         "{} - {}",
                         start[8..].parse::<u32>().unwrap_or(0),
-                        super::text_cell::date_caption(end, true)
+                        super::text_cell::date_caption(end, true, format)
                     ),
                     (Some(start), Some(end)) => format!(
                         "{} - {}",
-                        super::text_cell::date_caption(start, start[..4] != end[..4]),
-                        super::text_cell::date_caption(end, true)
+                        super::text_cell::date_caption(start, start[..4] != end[..4], format),
+                        super::text_cell::date_caption(end, true, format)
                     ),
                     _ => "–".into(),
                 };
@@ -1173,6 +1186,7 @@ pub(super) mod tests {
     };
     pub(in crate::groups) fn snapshot(width: i64) -> ColumnTable {
         ColumnTable {
+            user_presentation: boardcraft_mobile_edit_client::UserPresentation::default(),
             actor_id: Uuid::from_u128(700),
             board_revision: 7,
             can_manage: true,
@@ -1218,7 +1232,7 @@ pub(super) mod tests {
     fn date_column_picker_defaults_and_accepted_filtered_range(cx: &mut TestAppContext) {
         use boardcraft_mobile_edit_client::DateValue;
         assert_eq!(
-            super::super::text_cell::date_caption("0001-01-01", true),
+            super::super::text_cell::date_caption("0001-01-01", true, UserDateFormat::DayFirst),
             "1 Jan, 1"
         );
         let (window, table) = visit(cx);
@@ -1281,6 +1295,70 @@ pub(super) mod tests {
             });
             w.render_frame(cx);
             assert_eq!(w.find(summary).label(), Some("–"));
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn date_personal_ranges_follow_accepted_order_filtering_and_actor_boundary(
+        cx: &mut TestAppContext,
+    ) {
+        use boardcraft_mobile_edit_client::{DateValue, UserPresentation, UserTimeFormat};
+        let (window, table) = visit(cx);
+        cx.update_window(window,|_,w,cx|table.update(cx,|table,cx| {
+            let groups=serde_json::from_value(serde_json::json!([{"id":"g-a","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":[{"id":Uuid::from_u128(59),"title":"Ink","revision":1},{"id":Uuid::from_u128(61),"title":"Sketch","revision":1}]}])).unwrap();
+            table.read=MainTableRead::from_response(groups,7,1,true,true).unwrap();table.mount(w,cx);
+            let mut read=snapshot(160);
+            read.columns[1].kind=ColumnKind::Date;read.columns[1].title="Date".into();
+            read.cells[0].value=CellValue::Date(Some(DateValue::new("2026-11-03".into(),None)));
+            read.cells[1].value=CellValue::Date(Some(DateValue::new("2026-11-29".into(),None)));
+            read.user_presentation=UserPresentation::new(2,UserDateFormat::MonthFirst,UserTimeFormat::TwelveHour);
+            table.accept_columns(read,w,cx);
+        })).unwrap();
+        cx.run_until_parked();
+        let summary = format!("number-total-g-a-{}", Uuid::from_u128(501));
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find(summary.clone()).label(), Some("Nov 3 - 29, 2026"));
+            table.update(cx, |table, cx| {
+                let mut read = table.columns.accepted.clone().unwrap();
+                read.user_presentation = UserPresentation::default();
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(summary.clone()).label(), Some("Nov 3 - 29, 2026"));
+            for (start, end, expected) in [
+                ("2026-11-03", "2026-12-29", "Nov 3 - Dec 29, 2026"),
+                ("2025-12-31", "2026-11-29", "Dec 31, 2025 - Nov 29, 2026"),
+                ("2026-11-03", "2026-11-29", "Nov 3 - 29, 2026"),
+            ] {
+                table.update(cx, |table, cx| {
+                    let mut read = table.columns.accepted.clone().unwrap();
+                    read.cells[0].value = CellValue::Date(Some(DateValue::new(start.into(), None)));
+                    read.cells[1].value = CellValue::Date(Some(DateValue::new(end.into(), None)));
+                    table.accept_columns(read, w, cx);
+                });
+                w.render_frame(cx);
+                assert_eq!(w.find(summary.clone()).label(), Some(expected));
+            }
+            table.update(cx, |table, cx| {
+                table.result_search = "sketch".into();
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(summary.clone()).label(), Some("Nov 29, 2026"));
+            table.update(cx, |table, cx| {
+                table.result_search.clear();
+                let mut read = table.columns.accepted.clone().unwrap();
+                read.actor_id = Uuid::from_u128(701);
+                read.user_presentation = UserPresentation::default();
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                table.read(cx).binding.user_presentation(),
+                UserPresentation::default()
+            );
+            assert_eq!(w.find(summary.clone()).label(), Some("3 - 29 Nov, 2026"));
         })
         .unwrap();
     }

@@ -29,6 +29,41 @@ impl DateValue {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserDateFormat {
+    #[default]
+    DayFirst,
+    MonthFirst,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserTimeFormat {
+    TwelveHour,
+    #[default]
+    TwentyFourHour,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct UserPresentation {
+    pub revision: i64,
+    pub date_format: UserDateFormat,
+    pub time_format: UserTimeFormat,
+}
+
+impl UserPresentation {
+    pub fn new(revision: i64, date_format: UserDateFormat, time_format: UserTimeFormat) -> Self {
+        Self {
+            revision,
+            date_format,
+            time_format,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoardColumn {
@@ -288,6 +323,7 @@ fn valid_number_text(value: &str) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct ColumnTable {
     pub actor_id: Uuid,
+    pub user_presentation: UserPresentation,
     pub board_revision: i64,
     pub can_manage: bool,
     pub columns: Vec<BoardColumn>,
@@ -299,6 +335,7 @@ impl ColumnTable {
         let mut columns = HashMap::new();
         let mut cells = HashSet::new();
         if self.actor_id.is_nil()
+            || !(0..=i64::from(i32::MAX)).contains(&self.user_presentation.revision)
             || self.board_revision < 1
             || self.columns.iter().any(|column| {
                 column.id.is_nil()
@@ -603,6 +640,7 @@ mod tests {
         };
         let table = |cell: TypedCell| ColumnTable {
             actor_id: Uuid::from_u128(3),
+            user_presentation: UserPresentation::default(),
             board_revision: 1,
             can_manage: false,
             columns: vec![BoardColumn {
@@ -676,6 +714,7 @@ mod tests {
         };
         let table = |cell: TypedCell| ColumnTable {
             actor_id: Uuid::from_u128(3),
+            user_presentation: UserPresentation::default(),
             board_revision: 1,
             can_manage: false,
             columns: vec![BoardColumn {
@@ -772,5 +811,80 @@ mod tests {
         assert_eq!(input.column_revision, 0);
         input.column_revision = 3;
         assert_eq!(to_value(input).unwrap()["column_revision"], 3);
+    }
+
+    #[test]
+    fn column_snapshots_require_strict_bounded_personal_presentation() {
+        let table = ColumnTable {
+            actor_id: Uuid::from_u128(1),
+            user_presentation: UserPresentation::default(),
+            board_revision: 1,
+            can_manage: false,
+            columns: Vec::new(),
+            cells: Vec::new(),
+        };
+        let wire = to_value(&table).unwrap();
+        assert_eq!(
+            wire["user_presentation"],
+            json!({"revision":0,"date_format":"day_first","time_format":"twenty_four_hour"})
+        );
+        assert_eq!(
+            from_value::<ColumnTable>(wire.clone())
+                .unwrap()
+                .checked()
+                .unwrap(),
+            table
+        );
+        let mut missing = wire.clone();
+        missing.as_object_mut().unwrap().remove("user_presentation");
+        assert!(from_value::<ColumnTable>(missing).is_err());
+        for revision in [0, i64::from(i32::MAX)] {
+            for date_format in [UserDateFormat::DayFirst, UserDateFormat::MonthFirst] {
+                for time_format in [UserTimeFormat::TwelveHour, UserTimeFormat::TwentyFourHour] {
+                    let expected = ColumnTable {
+                        user_presentation: UserPresentation::new(
+                            revision,
+                            date_format,
+                            time_format,
+                        ),
+                        ..table.clone()
+                    };
+                    assert_eq!(
+                        from_value::<ColumnTable>(to_value(&expected).unwrap())
+                            .unwrap()
+                            .checked()
+                            .unwrap(),
+                        expected
+                    );
+                }
+            }
+        }
+        for revision in [-1, i64::from(i32::MAX) + 1, i64::MAX] {
+            assert_eq!(
+                ColumnTable {
+                    user_presentation: UserPresentation {
+                        revision,
+                        ..Default::default()
+                    },
+                    ..table.clone()
+                }
+                .checked(),
+                Err(EditError::Transport)
+            );
+        }
+        for presentation in [
+            json!(null),
+            json!({}),
+            json!({"revision":0,"date_format":"day_first"}),
+            json!({"revision":0,"time_format":"twenty_four_hour"}),
+            json!({"date_format":"day_first","time_format":"twenty_four_hour"}),
+            json!({"revision":0,"date_format":"iso","time_format":"twenty_four_hour"}),
+            json!({"revision":0,"date_format":"day_first","time_format":"locale"}),
+            json!({"revision":0,"date_format":"day_first","time_format":"twenty_four_hour","actor":"extra"}),
+        ] {
+            let mut invalid = wire.clone();
+            invalid["user_presentation"] = presentation;
+            assert!(from_value::<ColumnTable>(invalid).is_err());
+        }
     }
 }

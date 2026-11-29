@@ -3,6 +3,7 @@ use crate::{ApiError, ApiResult, access, read_json, read_json_limit};
 use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use boardcraft_mobile_edit_client::{
     BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, DateValue, TypedCell,
+    UserDateFormat, UserPresentation, UserTimeFormat,
 };
 use postgres::Client;
 use tiny_http::{Method, Request};
@@ -135,8 +136,20 @@ fn table(
     can_manage: bool,
 ) -> Result<Vec<u8>, ApiError> {
     let read = store::read_columns(tx, board).map_err(error)?;
+    let presentation = store::read_user_presentation(tx, actor_id).map_err(error)?;
     serde_json::to_vec(&ColumnTable {
         actor_id,
+        user_presentation: UserPresentation::new(
+            presentation.revision,
+            match presentation.date_format {
+                store::UserDateFormat::DayFirst => UserDateFormat::DayFirst,
+                store::UserDateFormat::MonthFirst => UserDateFormat::MonthFirst,
+            },
+            match presentation.time_format {
+                store::UserTimeFormat::TwelveHour => UserTimeFormat::TwelveHour,
+                store::UserTimeFormat::TwentyFourHour => UserTimeFormat::TwentyFourHour,
+            },
+        ),
         board_revision: read.board_revision,
         can_manage,
         columns: read

@@ -1061,7 +1061,8 @@ fn browser_typed_checkbox_columns_reject_coercion_and_share_nullable_boolean_val
 #[test]
 fn browser_typed_date_columns_require_complete_civil_pairs_and_bound_writes() {
     use boardcraft_mobile_edit_client::{
-        CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, DateValue, EditError, TypedCell,
+        CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, DateValue, EditError,
+        TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
     };
     use selection::SELECTED;
     use serde_json::json;
@@ -1089,6 +1090,72 @@ fn browser_typed_date_columns_require_complete_civil_pairs_and_bound_writes() {
     let path = format!("/web/api/navigation/columns/{SELECTED}");
     let initial: ColumnTable =
         serde_json::from_str(&send(host.port, "GET", &path, &authority, &pair, "").body).unwrap();
+    assert_eq!(initial.user_presentation, UserPresentation::default());
+    assert_eq!(
+        f.connect()
+            .query_one("SELECT count(*) FROM personal_users WHERE id=$1", &[&owner])
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    f.connect().execute("INSERT INTO personal_users(id,revision,date_format,time_format) VALUES($1,5,'month_first','twelve_hour')",&[&owner]).unwrap();
+    let presentation =
+        UserPresentation::new(5, UserDateFormat::MonthFirst, UserTimeFormat::TwelveHour);
+    let peer_password = Uuid::new_v4().to_string();
+    let peer = f.seed_account("date-peer", &peer_password, Role::Member);
+    f.connect()
+        .execute(
+            "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2)",
+            &[&SELECTED, &peer],
+        )
+        .unwrap();
+    f.connect().execute("INSERT INTO workspace_members(workspace_id,account_id) SELECT workspace_id,$2 FROM board_policies WHERE board_id=$1",&[&SELECTED,&peer]).unwrap();
+    let peer_login = send(
+        host.port,
+        "POST",
+        "/web/api/session",
+        &authority,
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"date-peer","password":peer_password}).to_string(),
+    );
+    assert_eq!(peer_login.status, 200);
+    let peer_binding: String = serde_json::from_str(&peer_login.body).unwrap();
+    let peer_cookie = peer_login
+        .cookie
+        .as_deref()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let peer_pair = [
+        ("Cookie", peer_cookie),
+        ("Boardcraft-Web", peer_binding.as_str()),
+    ];
+    let peer_response = send(host.port, "GET", &path, &authority, &peer_pair, "");
+    assert_eq!(peer_response.status, 200);
+    let peer_read: ColumnTable = serde_json::from_str(&peer_response.body).unwrap();
+    assert_eq!(peer_read.actor_id, peer);
+    assert_eq!(peer_read.user_presentation, UserPresentation::default());
+    assert_eq!(peer_read.cells, initial.cells);
+    assert_eq!(
+        f.connect()
+            .query_one("SELECT count(*) FROM personal_users WHERE id=$1", &[&peer])
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    f.connect().execute("INSERT INTO personal_users(id,revision,date_format,time_format) VALUES($1,6,'day_first','twenty_four_hour')",&[&peer]).unwrap();
+    let peer_read: ColumnTable =
+        serde_json::from_str(&send(host.port, "GET", &path, &authority, &peer_pair, "").body)
+            .unwrap();
+    assert_eq!(
+        peer_read.user_presentation,
+        UserPresentation::new(6, UserDateFormat::DayFirst, UserTimeFormat::TwentyFourHour)
+    );
+    let own_read: ColumnTable =
+        serde_json::from_str(&send(host.port, "GET", &path, &authority, &pair, "").body).unwrap();
+    assert_eq!(own_read.actor_id, owner);
+    assert_eq!(own_read.user_presentation, presentation);
     let column = Uuid::new_v4();
     let input = CreateColumn {
         id: column,
@@ -1112,6 +1179,7 @@ fn browser_typed_date_columns_require_complete_civil_pairs_and_bound_writes() {
         .unwrap()
         .checked()
         .unwrap();
+    assert_eq!(created.user_presentation, presentation);
     assert!(
         created
             .columns
