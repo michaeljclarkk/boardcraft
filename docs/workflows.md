@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+**2026-11-29 — Mobile Date year list/presentation correction.** The same TextCell uses Kit VirtualList for48/60px year rows and206px initial candidate placement, with one CalendarState candidate. Pointer reset, first-arrow entry, later movement and Enter preserve the raw pair until Set. Source resources/capture now supply16/34 header and16/26 year fonts,585/93/338/154 card sections, red Today and a passive40px circle over36px hit tracks. A reproduced26px mid-open resize clip is fixed with conditional Kit Nearest; intentional off-candidate pans are retained. Date21/21 and all three builds pass. Broad UI lint remains blocked by existing diagnostics.
+
+| Client on viewer64653 | Observed result |
+|---|---|
+| Windows/Chrome673×888 | Full default pairs/range and original Desktop Input focus; Cancel preserved the fixture. Intermittent frozen-name paint loss remains. |
+| Android360 portrait | Corrected header/Today/circle and variable year geometry;2027 touch stayed tentative, Cancel retained11/22/2026 plus13:15:07; real wheel/touch scrolling showed2004 while candidate stayed2026. Outside/outer Cancel saved nothing and no IME opened. |
+| Latest Tuesday v0.1.5 | Matching restored saved pairs; native Time seconds center accepted4,2,Tab, updated its neighboring labels only on commit, and Set changed only the draft to1:15:42PM. Outer Cancel preserved saved07. |
+
+Fresh board `b8c6b78a-f140-404a-9417-6d4c1933e9e2`: final SQL still has physical Date rows304996, clocks4/2, history0, unchanged other values/clocks and total10.25. Artifact hashes/fingerprint are in ROADMAP. Parallel sessions `/root/foundation_ui` and `/root/foundation_platform`, GPT-6.1 Sol xhigh; revised geometry was explicitly held/restarted after interrupt/list calls aborted before dispatch. No adapter, wire, store, journal, dependency or tooling changes. Estimates unchanged at Foundation61%, Columns31%, UI48%, Android26%. Remaining: minor day-grid/full geometry, historical calendar/native year bounds, live key/Back/rotation, cached Today freshness, segmented input and Time controls. Live Rust pre1900 scrolling was not reached; focused tests cover those years. Continue staged Time with editable centers and device-local empty defaults.
+
 **2026-11-29 — Staged Mobile Date calendar (partial milestone).** One shared Date owner separates its tentative CalendarState from the retained raw pair. Set/Clear affect Date only; Cancel/outside keep the pair; outer Apply alone writes. Desktop/narrow browser retain their existing text input and immediate calendar selection. Date18/18 and all three locked builds passed; no store/wire/journal/shell/dependency/tooling change.
 
 | Client on final viewer55933 | Live result |

@@ -8,10 +8,9 @@ use gpui_kit::{
     AnyElement,
     base::{CalendarItemKind, CalendarView, StyledExt as _, TestTextExt},
     component::{
-        IndexPath,
+        VirtualListScrollHandle,
         button::ButtonVariants,
         calendar::{Calendar, CalendarEvent, CalendarState, Date},
-        list::{List, ListDelegate, ListItem, ListState},
         popover::Popover,
     },
     deferred, rems,
@@ -149,6 +148,19 @@ fn mobile_date_accent() -> gpui_kit::Hsla {
     gpui_kit::rgb(0xD41818).into()
 }
 
+fn date_selection_circle(id: SharedString) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .absolute()
+        .left(rems(-0.125))
+        .top_0()
+        .size(rems(2.5))
+        .rounded_full()
+        .bg(mobile_date_accent())
+        .into_any_element()
+}
+
 pub(super) enum TextEvent {
     Changed,
     AccessLost(EditError),
@@ -171,7 +183,7 @@ pub(super) struct TextCell {
     calendar: Option<Entity<CalendarState>>,
     calendar_open: bool,
     calendar_focus: FocusHandle,
-    calendar_years: Option<Entity<ListState<DateYears>>>,
+    calendar_years: Option<DateYears>,
     date_events: Vec<Subscription>,
     focus: FocusHandle,
     presentation: UiPresentation,
@@ -201,91 +213,106 @@ pub(super) struct TextCell {
 }
 impl EventEmitter<TextEvent> for TextCell {}
 
-// The list owns only its keyboard cursor and scroll position. CalendarState
-// remains the sole tentative date, separate from the retained raw pair.
+// This is only year-view focus/cursor/geometry. CalendarState remains the sole
+// tentative Date, separate from the retained raw pair.
 struct DateYears {
-    owner: WeakEntity<TextCell>,
-    selected: Option<IndexPath>,
-    keyboard: bool,
+    cursor: Option<i32>,
+    focus: FocusHandle,
+    scroll: VirtualListScrollHandle,
+    sizes: Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>,
+    sized_year: i32,
+    rem_size: gpui_kit::Pixels,
+    viewport: gpui_kit::Size<gpui_kit::Pixels>,
 }
-#[derive(IntoElement)]
-struct DateYearRow {
-    item: ListItem,
-    keyboard: bool,
-    cursor: bool,
-}
-impl gpui_kit::base::Selectable for DateYearRow {
-    fn selected(mut self, selected: bool) -> Self {
-        self.cursor = selected;
-        self
-    }
-    fn is_selected(&self) -> bool {
-        self.cursor
-    }
-}
-impl gpui_kit::RenderOnce for DateYearRow {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.item.when(self.cursor && self.keyboard, |item| {
-            item.bg(cx.theme().muted)
-        })
-    }
-}
-impl ListDelegate for DateYears {
-    type Item = DateYearRow;
-
-    fn items_count(&self, _: usize, _: &App) -> usize {
-        9999
-    }
-    fn render_item(
-        &mut self,
-        index: IndexPath,
-        _: &mut Window,
-        cx: &mut Context<ListState<Self>>,
-    ) -> Option<DateYearRow> {
-        let year = index.row + 1;
-        let active = self.owner.upgrade().is_some_and(|owner| {
-            owner.read(cx).calendar.as_ref().is_some_and(|calendar| {
-                calendar
-                    .read(cx)
-                    .date()
-                    .start()
-                    .is_some_and(|date| date.year() as usize == year)
-            })
-        });
-        Some(DateYearRow {
-            item: ListItem::new(format!("date-year-{year}"))
-                .accessibility_label(year.to_string())
-                .h(rems(3.))
-                .justify_center()
-                .text_center()
-                .text_sm()
-                .when(active, |item| {
-                    item.text_color(mobile_date_accent()).text_2xl()
+impl DateYears {
+    fn sizes(year: i32, rem_size: gpui_kit::Pixels) -> Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>> {
+        Rc::new(
+            (1..=9999)
+                .map(|row| {
+                    gpui_kit::size(
+                        gpui_kit::px(0.),
+                        rems(if row == year { 3.75 } else { 3. }).to_pixels(rem_size),
+                    )
                 })
-                .child(year.to_string()),
-            keyboard: self.keyboard,
-            cursor: false,
-        })
+                .collect(),
+        )
     }
-    fn set_selected_index(
-        &mut self,
-        index: Option<IndexPath>,
-        _: &mut Window,
-        _: &mut Context<ListState<Self>>,
-    ) {
-        self.selected = index;
-    }
-    fn confirm(&mut self, _: bool, w: &mut Window, cx: &mut Context<ListState<Self>>) {
-        if let Some(index) = self.selected {
-            let _ = self.owner.update(cx, |cell, cx| {
-                cell.choose_date_year(index.row as i32 + 1, w, cx)
-            });
+    fn new(year: i32, w: &Window, cx: &mut App) -> Self {
+        let rem_size = w.rem_size();
+        let sizes = Self::sizes(year, rem_size);
+        let scroll = VirtualListScrollHandle::new();
+        let preceding = sizes[..year as usize - 1]
+            .iter()
+            .map(|row| row.height)
+            .sum::<gpui_kit::Pixels>();
+        // Native pointer-open places the candidate center ~206 below the card
+        // top: 93 header +113 within the year body. The Kit handle owns clamps.
+        let panel_height = rems(36.5625)
+            .to_pixels(rem_size)
+            .min(w.viewport_size().height - gpui_kit::px(16.));
+        let body_height = (panel_height - rems(15.4375).to_pixels(rem_size)).max(gpui_kit::px(0.));
+        let half = sizes[year as usize - 1].height / 2.;
+        let center = if body_height >= half * 2. {
+            rems(7.0625)
+                .to_pixels(rem_size)
+                .max(half)
+                .min(body_height - half)
+        } else {
+            body_height / 2.
+        };
+        let offset = center - preceding - half;
+        scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), offset));
+        Self {
+            cursor: None,
+            focus: cx.focus_handle().tab_stop(true),
+            scroll,
+            sizes,
+            sized_year: year,
+            rem_size,
+            viewport: w.viewport_size(),
         }
     }
-    fn cancel(&mut self, w: &mut Window, cx: &mut Context<ListState<Self>>) {
-        let _ = self
-            .owner
-            .update(cx, |cell, cx| cell.close_date_picker(w, cx));
+    fn layout(
+        &mut self,
+        year: i32,
+        rem_size: gpui_kit::Pixels,
+        viewport: gpui_kit::Size<gpui_kit::Pixels>,
+    ) {
+        let resized = self.rem_size != rem_size || self.viewport != viewport;
+        let visible = |row: i32| {
+            let index = row as usize - 1;
+            let top = self.sizes[..index]
+                .iter()
+                .map(|row| row.height)
+                .sum::<gpui_kit::Pixels>()
+                + self.scroll.offset().y;
+            top < self.scroll.bounds().size.height
+                && top + self.sizes[index].height > gpui_kit::px(0.)
+        };
+        let keep_visible = if resized {
+            self.cursor
+                .filter(|cursor| visible(*cursor))
+                .or_else(|| visible(year).then_some(year))
+        } else {
+            None
+        };
+        if self.sized_year != year || self.rem_size != rem_size {
+            let offset = self.scroll.offset();
+            self.scroll.set_offset(gpui_kit::point(
+                offset.x,
+                offset.y * (rem_size / self.rem_size),
+            ));
+            self.sizes = Self::sizes(year, rem_size);
+            self.sized_year = year;
+            self.rem_size = rem_size;
+        }
+        self.viewport = viewport;
+        if let Some(row) = keep_visible {
+            // Kit resolves Nearest against the new actual viewport. Deliberate
+            // pans away from both candidate/cursor remain where the user put them.
+            self.scroll
+                .scroll_to_item(row as usize - 1, gpui_kit::ScrollStrategy::Nearest);
+        }
     }
 }
 
@@ -571,47 +598,102 @@ impl TextCell {
             calendar.set_view(CalendarView::Year);
             cx.notify();
         });
-        let owner = cx.weak_entity();
-        let years = self.calendar_years.get_or_insert_with(|| {
-            cx.new(|cx| {
-                ListState::new(
-                    DateYears {
-                        owner,
-                        selected: None,
-                        keyboard: false,
-                    },
-                    w,
-                    cx,
-                )
-                .searchable(false)
-            })
-        });
-        years.update(cx, |years, cx| {
-            years.delegate_mut().keyboard = false;
-            let index = IndexPath::new(year as usize - 1);
-            years.set_selected_index(Some(index), w, cx);
-            years.scroll_to_item(index, gpui_kit::ScrollStrategy::Center, w, cx);
-            years.focus(w, cx);
-        });
+        let years = DateYears::new(year as i32, w, cx);
+        years.focus.focus(w, cx);
+        self.calendar_years = Some(years);
         cx.notify();
     }
-    fn enter_date_year_keyboard(&mut self, cx: &mut Context<Self>) -> bool {
+    fn move_date_year_cursor(&mut self, delta: i32, cx: &mut Context<Self>) -> bool {
         if self.calendar.as_ref().unwrap().read(cx).view() != CalendarView::Year {
             return false;
         }
-        self.calendar_years
+        let candidate = self
+            .calendar
             .as_ref()
             .unwrap()
-            .update(cx, |years, cx| {
-                if years.delegate().keyboard {
-                    return false;
-                }
-                // The first arrow enters the existing List cursor at the current
-                // candidate. Later arrows use List's ordinary navigation.
-                years.delegate_mut().keyboard = true;
-                cx.notify();
-                true
+            .read(cx)
+            .date()
+            .start()
+            .unwrap()
+            .year() as i32;
+        let years = self.calendar_years.as_mut().unwrap();
+        let cursor = years
+            .cursor
+            .map_or(candidate, |cursor| (cursor + delta).clamp(1, 9999));
+        years.cursor = Some(cursor);
+        years
+            .scroll
+            .scroll_to_item(cursor as usize - 1, gpui_kit::ScrollStrategy::Nearest);
+        cx.notify();
+        true
+    }
+    fn confirm_date_year(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.calendar.as_ref().unwrap().read(cx).view() != CalendarView::Year {
+            return false;
+        }
+        let years = self.calendar_years.as_ref().unwrap();
+        if !years.focus.is_focused(w) {
+            return false;
+        }
+        let year = years.cursor.unwrap_or_else(|| {
+            self.calendar
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .date()
+                .start()
+                .unwrap()
+                .year() as i32
+        });
+        self.choose_date_year(year, w, cx);
+        true
+    }
+    fn date_year_rows(
+        &mut self,
+        range: std::ops::Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let candidate = self
+            .calendar
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .date()
+            .start()
+            .unwrap()
+            .year() as i32;
+        let years = self.calendar_years.as_ref().unwrap();
+        let cursor = years.cursor;
+        range
+            .map(|row| {
+                let year = row as i32 + 1;
+                Button::new(format!("date-year-{year}"))
+                    .ghost()
+                    .w_full()
+                    .h(years.sizes[row].height)
+                    .px_0()
+                    .tab_stop(false)
+                    .accessibility_label(year.to_string())
+                    .when(cursor == Some(year), |button| button.bg(cx.theme().muted))
+                    .child(
+                        div()
+                            .w_full()
+                            .text_center()
+                            .text_size(rems(if year == candidate { 1.625 } else { 1. }))
+                            .when(year == candidate, |text| text.font_medium())
+                            .line_height(rems(if year == candidate { 1.875 } else { 1.25 }))
+                            .text_color(if year == candidate {
+                                mobile_date_accent()
+                            } else {
+                                cx.theme().foreground
+                            })
+                            .child(year.to_string()),
+                    )
+                    .on_click(cx.listener(move |cell, _, w, cx| cell.choose_date_year(year, w, cx)))
+                    .into_any_element()
             })
+            .collect()
     }
     fn show_date_days(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.calendar.as_ref().unwrap().update(cx, |calendar, cx| {
@@ -1591,7 +1673,7 @@ impl TextCell {
                 "Next month"
             })
             .min_w(if touch { rems(2.75) } else { rems(2.) })
-            .min_h(if touch { rems(3.75) } else { rems(2.) })
+            .min_h(if touch { rems(3.5) } else { rems(2.) })
             .disabled(if previous { year == 1 } else { year == 9999 })
             .on_click(move |_, _, cx| {
                 controls.update(cx, |calendar, cx| {
@@ -1631,7 +1713,10 @@ impl TextCell {
             }
         }
         let selected = state.date();
-        let mut grid = div().grid().grid_cols(7);
+        let mut grid = div()
+            .grid()
+            .grid_cols(7)
+            .when(touch, |grid| grid.w(rems(15.75)).mx_auto());
         for day in 0..7 {
             let index = (day + usize::from(!touch)) % 7;
             grid = grid.child(
@@ -1661,33 +1746,72 @@ impl TextCell {
                 unreachable!()
             };
             let controls = calendar.clone();
-            grid = grid.child(
-                Button::new(format!("boundary-calendar-{date}"))
-                    .ghost()
-                    .w(side)
-                    .h(row_height)
-                    .px_0()
-                    .label(day.to_string())
-                    .accessibility_label(date.to_string())
-                    .when(selected.is_active(&date), |button| {
-                        button
-                            .bg(if touch {
+            let active = selected.is_active(&date);
+            let button = Button::new(format!("boundary-calendar-{date}"))
+                .ghost()
+                .w(side)
+                .h(row_height)
+                .px_0()
+                .when(!touch, |button| button.label(day.to_string()))
+                .when(touch, |button| {
+                    button.child(
+                        div()
+                            .w_full()
+                            .text_center()
+                            .text_xs()
+                            .text_color(if active {
+                                cx.theme().danger_foreground
+                            } else if date == state.today() {
                                 mobile_date_accent()
                             } else {
-                                cx.theme().primary
+                                cx.theme().foreground
                             })
-                            .text_color(if touch {
-                                cx.theme().danger_foreground
-                            } else {
-                                cx.theme().primary_foreground
-                            })
-                    })
-                    .on_click(move |_, _, cx| {
-                        controls.update(cx, |calendar, cx| {
-                            calendar.activate_date(date, cx);
+                            .child(day.to_string()),
+                    )
+                })
+                .accessibility_label(date.to_string())
+                .when(!touch && active, |button| {
+                    button
+                        .bg(if touch {
+                            mobile_date_accent()
+                        } else {
+                            cx.theme().primary
                         })
-                    }),
-            );
+                        .text_color(if touch {
+                            cx.theme().danger_foreground
+                        } else {
+                            cx.theme().primary_foreground
+                        })
+                })
+                .when(touch && !active && date == state.today(), |button| {
+                    button.text_color(mobile_date_accent())
+                })
+                .when(touch && active, |button| {
+                    button.custom(
+                        gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                            .foreground(cx.theme().danger_foreground),
+                    )
+                })
+                .on_click(move |_, _, cx| {
+                    controls.update(cx, |calendar, cx| {
+                        calendar.activate_date(date, cx);
+                    })
+                });
+            grid = if touch && active {
+                grid.child(
+                    div()
+                        .relative()
+                        .w(side)
+                        .h(row_height)
+                        .child(date_selection_circle(key(format!(
+                            "date-picker-selection-{}-{}",
+                            self.column, self.item
+                        ))))
+                        .child(button.relative()),
+                )
+            } else {
+                grid.child(button)
+            };
         }
         Some(
             div()
@@ -1718,7 +1842,7 @@ impl TextCell {
             .w(rems(18.125)
                 .to_pixels(w.rem_size())
                 .min(w.viewport_size().width - gpui_kit::px(16.)))
-            .h(rems(36.6875)
+            .h(rems(36.5625)
                 .to_pixels(w.rem_size())
                 .min(w.viewport_size().height - gpui_kit::px(16.)))
             .bg(cx.theme().background)
@@ -1729,7 +1853,7 @@ impl TextCell {
             .overflow_hidden()
             .capture_action(
                 cx.listener(|cell, _: &gpui_kit::base::actions::SelectUp, _, cx| {
-                    if cell.enter_date_year_keyboard(cx) {
+                    if cell.move_date_year_cursor(-1, cx) {
                         cx.stop_propagation();
                     } else {
                         cx.propagate();
@@ -1738,7 +1862,16 @@ impl TextCell {
             )
             .capture_action(
                 cx.listener(|cell, _: &gpui_kit::base::actions::SelectDown, _, cx| {
-                    if cell.enter_date_year_keyboard(cx) {
+                    if cell.move_date_year_cursor(1, cx) {
+                        cx.stop_propagation();
+                    } else {
+                        cx.propagate();
+                    }
+                }),
+            )
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::base::actions::Confirm, w, cx| {
+                    if cell.confirm_date_year(w, cx) {
                         cx.stop_propagation();
                     } else {
                         cx.propagate();
@@ -1770,7 +1903,8 @@ impl TextCell {
                     .flex()
                     .flex_col()
                     .px_6()
-                    .py_2()
+                    .pt_4()
+                    .pb(rems(1.125))
                     .bg(mobile_date_accent())
                     .text_color(cx.theme().danger_foreground)
                     .child(
@@ -1780,7 +1914,8 @@ impl TextCell {
                         )))
                         .ghost()
                         .w_full()
-                        .h(rems(2.75))
+                        .h(rems(2.1875))
+                        .my(rems(-0.5))
                         .px_0()
                         .justify_start()
                         .text_color(if year_view {
@@ -1797,8 +1932,9 @@ impl TextCell {
                                 .test_support()
                                 .w_full()
                                 .text_left()
-                                .text_sm()
-                                .line_height(rems(1.25))
+                                .text_size(rems(1.))
+                                .font_medium()
+                                .line_height(rems(1.1875))
                                 .text_color(if year_view {
                                     cx.theme().danger_foreground
                                 } else {
@@ -1821,7 +1957,7 @@ impl TextCell {
                         )))
                         .ghost()
                         .w_full()
-                        .h(rems(2.25))
+                        .h(rems(2.5))
                         .py_0()
                         .px_0()
                         .justify_start()
@@ -1839,9 +1975,9 @@ impl TextCell {
                                 .test_support()
                                 .w_full()
                                 .text_left()
-                                .text_size(rems(1.875))
-                                .line_height(rems(2.25))
-                                .font_bold()
+                                .text_size(rems(2.125))
+                                .line_height(rems(2.5))
+                                .font_medium()
                                 .text_color(if year_view {
                                     cx.theme().danger_foreground.opacity(0.7)
                                 } else {
@@ -1859,6 +1995,11 @@ impl TextCell {
                     ),
             );
         if year_view {
+            let years = self.calendar_years.as_mut().unwrap();
+            years.layout(candidate.year() as i32, w.rem_size(), w.viewport_size());
+            let focus = years.focus.clone();
+            let scroll = years.scroll.clone();
+            let sizes = years.sizes.clone();
             panel = panel.child(
                 div()
                     .id(key(format!(
@@ -1868,10 +2009,32 @@ impl TextCell {
                     .test_support()
                     .flex_1()
                     .min_h_0()
-                    .child(List::new(self.calendar_years.as_ref().unwrap()).scroll_bounce(false)),
+                    .track_focus(&focus)
+                    .role(Role::List)
+                    .aria_label("Choose year")
+                    .key_context("List")
+                    .child(
+                        gpui_kit::component::v_virtual_list(
+                            cx.entity(),
+                            key(format!(
+                                "date-picker-year-scroll-{}-{}",
+                                self.column, self.item
+                            )),
+                            sizes,
+                            |cell, range, w, cx| cell.date_year_rows(range, w, cx),
+                        )
+                        .track_scroll(&scroll),
+                    ),
             );
         } else if let Some(boundary) = self.boundary_date_month(cx) {
-            panel = panel.child(div().flex_1().min_h_0().px_3().child(boundary));
+            panel = panel.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .px_3()
+                    .pt(rems(0.375))
+                    .child(boundary),
+            );
         } else {
             let month = calendar.read(cx).current_month();
             let year = calendar.read(cx).current_year();
@@ -1890,6 +2053,10 @@ impl TextCell {
                 "December",
             ][month as usize - 1];
             let controls = calendar.clone();
+            let selection_id = key(format!(
+                "date-picker-selection-{}-{}",
+                self.column, self.item
+            ));
             panel = panel.child(
                 div()
                     .id(key(format!(
@@ -1900,6 +2067,7 @@ impl TextCell {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px_3()
+                    .pt(rems(0.375))
                     .child(
                         gpui_kit::base::Calendar::new(
                             key(format!(
@@ -1936,7 +2104,7 @@ impl TextCell {
                                     "Next month"
                                 })
                                 .min_w(rems(2.75))
-                                .min_h(rems(3.75))
+                                .min_h(rems(3.5))
                                 .disabled(if previous {
                                     year == 1 && month == 1
                                 } else {
@@ -1962,6 +2130,29 @@ impl TextCell {
                             CalendarItemKind::Day if state.is_muted() => {
                                 div().w(rems(2.25)).h(rems(2.5)).into_any_element()
                             }
+                            CalendarItemKind::Day if state.is_active() => item
+                                .clear_children()
+                                .relative()
+                                .w(rems(2.25))
+                                .h(rems(2.5))
+                                .child(date_selection_circle(selection_id.clone()))
+                                .child(
+                                    div()
+                                        .relative()
+                                        .size_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_xs()
+                                        .text_color(cx.theme().danger_foreground)
+                                        .child(
+                                            candidate
+                                                .day()
+                                                .to_string()
+                                                .test_text(candidate.day().to_string()),
+                                        ),
+                                )
+                                .into_any_element(),
                             _ => item
                                 .w(rems(2.25))
                                 .h(if state.kind() == CalendarItemKind::Weekday {
@@ -1973,13 +2164,12 @@ impl TextCell {
                                 .items_center()
                                 .justify_center()
                                 .rounded_full()
-                                .text_sm()
+                                .text_xs()
                                 .when(state.kind() == CalendarItemKind::Weekday, |item| {
                                     item.text_xs().text_color(cx.theme().muted_foreground)
                                 })
-                                .when(state.is_active(), |item| {
-                                    item.bg(mobile_date_accent())
-                                        .text_color(cx.theme().danger_foreground)
+                                .when(state.is_today() && !state.is_active(), |item| {
+                                    item.text_color(mobile_date_accent())
                                 })
                                 .when(
                                     !state.is_active() && state.kind() == CalendarItemKind::Day,
@@ -1997,7 +2187,8 @@ impl TextCell {
                 .flex_col()
                 .items_end()
                 .px_6()
-                .pb_1()
+                .pt(rems(0.3125))
+                .pb(rems(0.3125))
                 .child(
                     Button::new(key(format!(
                         "date-picker-set-{}-{}",
@@ -2893,6 +3084,410 @@ mod tests {
     fn date_id(control: &str) -> String {
         format!("date-{control}-{}-{}", ids().0, ids().1)
     }
+    fn date_year_cursor(cell: &Entity<TextCell>, cx: &App) -> Option<i32> {
+        cell.read(cx).calendar_years.as_ref().unwrap().cursor
+    }
+    #[gpui_kit::test]
+    fn date_mobile_variable_year_geometry_scroll_and_pointer_reset_keep_raw_pair(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(360.), gpui_kit::px(640.)),
+        );
+        let writes = Rc::new(Cell::new(0));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                let mut read = date_snapshot();
+                read.cells[0].value = CellValue::Date(Some(DateValue::new(
+                    "2026-11-22".into(),
+                    Some("13:15:07".into()),
+                )));
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(-244.),
+                    gpui_kit::px(0.),
+                )),
+                cx,
+            );
+            let bounds = w.find(trigger(ids().1)).bounds();
+            let frozen = w.find(format!("name-cell-{}", ids().1)).bounds();
+            let point = gpui_kit::point(
+                (bounds.left() + gpui_kit::px(12.)).max(frozen.right() + gpui_kit::px(8.)),
+                bounds.center().y,
+            );
+            w.pointer_down(point, gpui_kit::MouseButton::Left, cx);
+            w.pointer_up(point, gpui_kit::MouseButton::Left, cx);
+            w.click(date_id("input"), cx);
+            let selected = w.find("calendar-2026-11-22-0-3");
+            let circle = w.find(date_id("picker-selection")).bounds();
+            assert_eq!(
+                circle.size,
+                gpui_kit::size(gpui_kit::px(40.), gpui_kit::px(40.))
+            );
+            assert_eq!(selected.bounds().size.width, gpui_kit::px(36.));
+            assert_eq!(circle.center(), selected.bounds().center());
+            let card = w.find(date_id("picker")).bounds();
+            assert_eq!(
+                w.find("calendar-2026-11-01-0-0").bounds().center().y - card.top(),
+                gpui_kit::px(211.)
+            );
+            assert_eq!(
+                w.find("calendar-2026-11-29-0-4").bounds().center().y - card.top(),
+                gpui_kit::px(371.)
+            );
+            assert!(gpui_kit::base::test_support::texts(w).iter().any(|text| {
+                text.path().starts_with(selected.path()) && text.text() == "22" && text.visible()
+            }));
+            let next = w.find("calendar-2026-11-23-0-3").bounds();
+            assert_eq!(
+                next.center().x - selected.bounds().center().x,
+                gpui_kit::px(36.)
+            );
+            w.click("calendar-2026-11-23-0-3", cx);
+            assert_eq!(
+                w.find(date_id("picker-selection")).bounds().center(),
+                w.find("calendar-2026-11-23-0-3").bounds().center()
+            );
+            w.click("calendar-2026-11-22-0-3", cx);
+            w.click(date_id("picker-year"), cx);
+            let card = w.find(date_id("picker")).bounds();
+            let body = w.find(date_id("picker-years")).bounds();
+            let candidate = w.find("date-year-2026").bounds();
+            assert_eq!(candidate.size.height, gpui_kit::px(60.));
+            assert_eq!(
+                w.find("date-year-2025").bounds().size.height,
+                gpui_kit::px(48.)
+            );
+            assert!(
+                (candidate.center().y - card.top() - gpui_kit::px(206.)).abs() < gpui_kit::px(0.5)
+            );
+            assert!(w.find("date-year-2024").bounds().top() < body.top());
+            assert!(w.find("date-year-2024").visible());
+            assert_eq!(date_year_cursor(&cell, cx), None);
+            assert!(
+                cell.read(cx)
+                    .calendar_years
+                    .as_ref()
+                    .unwrap()
+                    .focus
+                    .is_focused(w)
+            );
+            w.press("tab", cx);
+            assert!(cell.read(cx).calendar_focus.contains_focused(w, cx));
+            assert!(!cell.read(cx).input.read(cx).focus_handle(cx).is_focused(w));
+            assert!(
+                !cell
+                    .read(cx)
+                    .time_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(w)
+            );
+            w.click(date_id("picker-year"), cx);
+            w.scroll(
+                date_id("picker-years"),
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(-96.),
+                )),
+                cx,
+            );
+            assert_eq!(
+                cell.read(cx)
+                    .calendar
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .date()
+                    .to_string(),
+                "2026-11-22"
+            );
+            w.click("date-year-2028", cx);
+            assert_eq!(
+                cell.read(cx)
+                    .calendar
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .date()
+                    .to_string(),
+                "2028-11-22"
+            );
+            assert_eq!(cell.read(cx).input.read(cx).value().as_ref(), "11/22/2026");
+            assert_eq!(w.find(date_id("time")).value(), Some("13:15:07"));
+            w.click(date_id("picker-year"), cx);
+            assert_eq!(
+                w.find("date-year-2028").bounds().size.height,
+                gpui_kit::px(60.)
+            );
+            assert_eq!(
+                w.find("date-year-2026").bounds().size.height,
+                gpui_kit::px(48.)
+            );
+            assert!(
+                (w.find("date-year-2028").bounds().center().y
+                    - w.find(date_id("picker")).bounds().top()
+                    - gpui_kit::px(206.))
+                .abs()
+                    < gpui_kit::px(0.5)
+            );
+            assert_eq!(date_year_cursor(&cell, cx), None);
+            w.press("enter", cx);
+            assert!(cell.read(cx).calendar_open);
+            assert_eq!(
+                cell.read(cx).calendar.as_ref().unwrap().read(cx).view(),
+                CalendarView::Day
+            );
+            assert!(cell.read(cx).wanted.is_none());
+            assert_eq!(cell.read(cx).baseline, 1);
+            assert_eq!(writes.get(), 0);
+            w.click(date_id("picker-cancel"), cx);
+            w.click(date_id("cancel"), cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn date_mobile_variable_year_sizes_follow_zoom_and_short_viewport_open(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                let mut read = date_snapshot();
+                read.cells[0].value = CellValue::Date(Some(DateValue::new(
+                    "2026-11-22".into(),
+                    Some("13:15:07".into()),
+                )));
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.click(date_id("input"), cx);
+            w.click(date_id("picker-year"), cx);
+        })
+        .unwrap();
+        cx.update(|cx| {
+            gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(20.))
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.rem_size(), gpui_kit::px(20.));
+            assert_eq!(
+                w.find("date-year-2026").bounds().size.height,
+                gpui_kit::px(75.)
+            );
+            assert_eq!(
+                w.find("date-year-2025").bounds().size.height,
+                gpui_kit::px(60.)
+            );
+            let relative = w.find("date-year-2026").bounds().center().y
+                - w.find(date_id("picker")).bounds().top();
+            // Fractional rem geometry is rounded to the rendered pixel grid.
+            assert!(
+                (relative - gpui_kit::px(257.5)).abs() <= gpui_kit::px(0.5),
+                "relative={relative:?}, header={:?}, body={:?}, offset={:?}",
+                w.find(date_id("picker-header")).bounds(),
+                w.find(date_id("picker-years")).bounds(),
+                cell.read(cx)
+                    .calendar_years
+                    .as_ref()
+                    .unwrap()
+                    .scroll
+                    .offset()
+            );
+        })
+        .unwrap();
+        cx.update(|cx| {
+            gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(16.))
+        });
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(360.), gpui_kit::px(380.)),
+        );
+        cx.run_until_parked();
+        let offset = cx
+            .update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                let body = w.find(date_id("picker-years")).bounds();
+                let candidate = w.find("date-year-2026").bounds();
+                assert!(
+                    candidate.top() >= body.top() && candidate.bottom() <= body.bottom(),
+                    "open resize candidate={candidate:?}, body={body:?}"
+                );
+                assert_eq!(cell.read(cx).input.read(cx).value().as_ref(), "11/22/2026");
+                assert_eq!(w.find(date_id("time")).value(), Some("13:15:07"));
+                assert!(cell.read(cx).wanted.is_none());
+                w.scroll(
+                    date_id("picker-years"),
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(0.),
+                        gpui_kit::px(-500.),
+                    )),
+                    cx,
+                );
+                assert!(
+                    w.try_find("date-year-2026")
+                        .is_none_or(|row| !row.visible())
+                );
+                cell.read(cx)
+                    .calendar_years
+                    .as_ref()
+                    .unwrap()
+                    .scroll
+                    .offset()
+            })
+            .unwrap();
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(360.), gpui_kit::px(400.)),
+        );
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                cell.read(cx)
+                    .calendar_years
+                    .as_ref()
+                    .unwrap()
+                    .scroll
+                    .offset(),
+                offset
+            );
+            assert!(
+                w.try_find("date-year-2026")
+                    .is_none_or(|row| !row.visible())
+            );
+            assert!(cell.read(cx).wanted.is_none());
+            assert_eq!(date_year_cursor(&cell, cx), None);
+        })
+        .unwrap();
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(360.), gpui_kit::px(360.)),
+        );
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(date_id("picker-day"), cx);
+            w.click(date_id("picker-year"), cx);
+            let body = w.find(date_id("picker-years")).bounds();
+            let candidate = w.find("date-year-2026").bounds();
+            assert_eq!(candidate.size.height, gpui_kit::px(60.));
+            assert!(candidate.top() >= body.top() && candidate.bottom() <= body.bottom());
+            assert_eq!(date_year_cursor(&cell, cx), None);
+            assert!(cell.read(cx).wanted.is_none());
+            assert_eq!(cell.read(cx).input.read(cx).value().as_ref(), "11/22/2026");
+            w.press("escape", cx);
+            assert!(cell.read(cx).editing);
+            assert!(!cell.read(cx).calendar_open);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn date_mobile_variable_year_endpoints_scroll_and_keyboard_use_existing_clamps(
+        cx: &mut TestAppContext,
+    ) {
+        for (date, year, key, delta) in [
+            ("0001-01-22", 1, "up", 1_000_000.),
+            ("9999-12-22", 9999, "down", -1_000_000.),
+        ] {
+            let (window, table) = crate::groups::columns::tests::visit(cx);
+            cx.update_window(window, |_, w, cx| {
+                table.update(cx, |table, cx| {
+                    table.set_presentation(UiPresentation::Mobile, cx);
+                    let mut read = date_snapshot();
+                    read.cells[0].value = CellValue::Date(Some(DateValue::new(date.into(), None)));
+                    table.accept_columns(read, w, cx);
+                })
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                w.click(trigger(ids().1), cx);
+                w.click(date_id("input"), cx);
+                w.click(date_id("picker-year"), cx);
+                let bounds = w.find(format!("date-year-{year}")).bounds();
+                let body = w.find(date_id("picker-years")).bounds();
+                assert!(bounds.top() >= body.top() && bounds.bottom() <= body.bottom());
+                w.press(key, cx);
+                w.press(key, cx);
+                assert_eq!(date_year_cursor(&cell, cx), Some(year));
+                w.scroll(
+                    date_id("picker-years"),
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(0.),
+                        gpui_kit::px(delta),
+                    )),
+                    cx,
+                );
+                assert!(w.find(format!("date-year-{year}")).visible());
+                assert!(
+                    cell.read(cx)
+                        .calendar_years
+                        .as_ref()
+                        .unwrap()
+                        .scroll
+                        .offset()
+                        .y
+                        <= gpui_kit::px(0.)
+                );
+                w.click(format!("date-year-{year}"), cx);
+                assert_eq!(
+                    cell.read(cx).calendar.as_ref().unwrap().read(cx).view(),
+                    CalendarView::Day
+                );
+                let circle = w.find(date_id("picker-selection")).bounds();
+                assert_eq!(
+                    circle.size,
+                    gpui_kit::size(gpui_kit::px(40.), gpui_kit::px(40.))
+                );
+                assert_eq!(
+                    circle.center(),
+                    w.find(format!("boundary-calendar-{date}"))
+                        .bounds()
+                        .center()
+                );
+                w.click(date_id("picker-set"), cx);
+                assert!(cell.read(cx).wanted.is_none());
+                assert!(!cell.read(cx).pending());
+                assert_eq!(
+                    cell.read(cx).input.read(cx).value().as_ref(),
+                    date_input(date)
+                );
+            })
+            .unwrap();
+        }
+    }
     #[gpui_kit::test]
     fn date_mobile_chooser_stages_set_cancel_and_cold_pair_without_saving(cx: &mut TestAppContext) {
         use std::{cell::Cell, rc::Rc};
@@ -3062,10 +3657,10 @@ mod tests {
             w.click(date_id("input"), cx);
             let picker = w.find(date_id("picker")).bounds();
             assert_eq!(picker.size.width, gpui_kit::px(290.));
-            assert_eq!(picker.size.height, gpui_kit::px(587.));
+            assert_eq!(picker.size.height, gpui_kit::px(585.));
             assert_eq!(
                 w.find(date_id("picker-header")).bounds().size.height,
-                gpui_kit::px(96.)
+                gpui_kit::px(93.)
             );
             let header = w.find(date_id("picker-header")).bounds();
             for (caption, text, height) in [
@@ -3079,7 +3674,7 @@ mod tests {
                         .today()
                         .year()
                         .to_string(),
-                    20.,
+                    19.,
                 ),
                 (
                     "picker-day-caption",
@@ -3091,7 +3686,7 @@ mod tests {
                         .today()
                         .strftime("%a, %b %-d")
                         .to_string(),
-                    36.,
+                    40.,
                 ),
             ] {
                 let caption = w.find(date_id(caption));
@@ -3106,15 +3701,19 @@ mod tests {
                 );
             }
             let navigation = w.find("date-picker-prev").bounds();
-            assert_eq!(navigation.top(), header.bottom());
-            assert_eq!(navigation.size.height, gpui_kit::px(60.));
+            assert_eq!(navigation.top(), header.bottom() + gpui_kit::px(6.));
+            assert_eq!(navigation.size.height, gpui_kit::px(56.));
+            assert_eq!(
+                w.find(date_id("picker-year")).bounds().size.height,
+                gpui_kit::px(35.)
+            );
             assert_eq!(
                 w.find("weekday-0-0").bounds().size.height,
                 gpui_kit::px(36.)
             );
             assert_eq!(
                 picker.bottom() - w.find(date_id("picker-clear")).bounds().bottom(),
-                gpui_kit::px(4.)
+                gpui_kit::px(5.)
             );
             assert_eq!(
                 picker.center(),
@@ -3126,6 +3725,16 @@ mod tests {
                 assert!(bounds.top() >= picker.top() && bounds.bottom() <= picker.bottom());
                 assert!(bounds.size.height >= gpui_kit::px(44.));
                 assert!(bounds.center().x > picker.center().x);
+            }
+            for (action, center) in [
+                ("picker-set", 460.),
+                ("picker-cancel", 508.),
+                ("picker-clear", 556.),
+            ] {
+                assert_eq!(
+                    w.find(date_id(action)).bounds().center().y - picker.top(),
+                    gpui_kit::px(center)
+                );
             }
             assert_eq!(
                 cell.read(cx)
@@ -3237,14 +3846,11 @@ mod tests {
             );
             assert_eq!(cell.read(cx).input.read(cx).value().as_ref(), "11/22/1555");
             w.click(date_id("picker-year"), cx);
-            let years = cell.read(cx).calendar_years.as_ref().unwrap().clone();
-            assert!(!years.read(cx).delegate().keyboard);
-            assert_eq!(years.read(cx).selected_index(), Some(IndexPath::new(1555)));
+            assert_eq!(date_year_cursor(&cell, cx), None);
             w.press("down", cx);
-            assert!(years.read(cx).delegate().keyboard);
-            assert_eq!(years.read(cx).selected_index(), Some(IndexPath::new(1555)));
+            assert_eq!(date_year_cursor(&cell, cx), Some(1556));
             w.press("down", cx);
-            assert_eq!(years.read(cx).selected_index(), Some(IndexPath::new(1556)));
+            assert_eq!(date_year_cursor(&cell, cx), Some(1557));
             assert_eq!(
                 cell.read(cx)
                     .calendar
@@ -3270,11 +3876,9 @@ mod tests {
             );
             assert!(cell.read(cx).wanted.is_none());
             w.click(date_id("picker-year"), cx);
-            assert!(!years.read(cx).delegate().keyboard);
-            assert_eq!(years.read(cx).selected_index(), Some(IndexPath::new(1556)));
+            assert_eq!(date_year_cursor(&cell, cx), None);
             w.press("up", cx);
-            assert!(years.read(cx).delegate().keyboard);
-            assert_eq!(years.read(cx).selected_index(), Some(IndexPath::new(1556)));
+            assert_eq!(date_year_cursor(&cell, cx), Some(1557));
             w.click(date_id("picker-day"), cx);
             assert_eq!(
                 cell.read(cx).calendar.as_ref().unwrap().read(cx).view(),
@@ -3292,15 +3896,15 @@ mod tests {
             );
             assert_eq!(
                 w.find(date_id("picker-header")).bounds().size.height,
-                gpui_kit::px(96.)
+                gpui_kit::px(93.)
             );
             assert!(cell.read(cx).wanted.is_none());
             w.click(date_id("picker-year"), cx);
-            assert!(!years.read(cx).delegate().keyboard);
+            assert_eq!(date_year_cursor(&cell, cx), None);
             w.press("down", cx);
-            assert_eq!(years.read(cx).selected_index(), Some(IndexPath::new(1556)));
+            assert_eq!(date_year_cursor(&cell, cx), Some(1557));
             w.press("down", cx);
-            assert_eq!(years.read(cx).selected_index(), Some(IndexPath::new(1557)));
+            assert_eq!(date_year_cursor(&cell, cx), Some(1558));
             w.press("escape", cx);
             assert!(!cell.read(cx).calendar_open);
             assert!(cell.read(cx).editing);
