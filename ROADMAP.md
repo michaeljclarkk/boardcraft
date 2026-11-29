@@ -20,6 +20,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+**2026-11-30 - Foundation: Android Country completion and bounded mobile picker.** The shared add-column picker now caps its height to the window and scrolls with a retained handle, so a long category list cannot clip entries off-screen. The earlier Android "More columns" observation was the emulator's stylus-handwriting IME swallowing injected text, not a clipped list; the extra kinds are search-gated and reachable once the search field receives input.
+
+With the emulator IME reset to Gboard, Android opened the shared Country editor, accepted AU/Australia through the device keyboard, saved on Apply, and SQL showed code AU/name Australia at cell/item revision2 in schema mobile_test_18f658d178754b78bd8676af354f96a2. A full app force-stop/relaunch restored the stored session and reopened Review with both accepted fields. Android Country storage, UI and cold read are now verified alongside Windows/Chrome; Android Hour editing still needs the same IME check. UI192/2 pre-existing picker-name failures, formatting and locked Windows/WASM builds pass. Foundation70→71%, Columns40→41%.
+
 **2026-11-30 - Foundation: Country pair persistence and retained two-field editing (partial milestone).** Migration35 adds `country` to the existing text/label payload without rewriting prior kinds, cells or history. The reviewed source requires a two-letter ASCII uppercase code plus a non-blank name up to160 UTF-16 units, or clears both. The typed transaction carries null clears, exact no-ops, first-created arrays plus independent code/name activity, shared item/field revisions, automatic effects and full rollback.
 
 One shared TextCell owns the360px two-field editor, source labels/copy, Apply/Clear/Cancel, Escape/outside retention, the retained failure journal and `Name (CODE)` summary; no client duplicates the screen. The column picker places Country under More columns.

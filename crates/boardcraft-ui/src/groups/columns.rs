@@ -5,7 +5,7 @@ use boardcraft_mobile_edit_client::{
     BoardColumn, CellValue, ColumnKind, ColumnTable, CreateColumn, UserDateFormat,
 };
 use gpui_kit::{
-    AnyElement,
+    AnyElement, ScrollHandle,
     component::{
         button::ButtonVariants,
         popover::{Popover, PopoverState},
@@ -35,6 +35,7 @@ pub(super) struct Columns {
     pub(super) text: HashMap<(Uuid, Uuid), Entity<TextCell>>,
     pub(super) editor: Option<Entity<ColumnEditor>>,
     pub(super) picker: Option<String>,
+    pub(super) picker_scroll: ScrollHandle,
     pub(super) refresh_needed: bool,
     loading: bool,
     error: bool,
@@ -56,6 +57,7 @@ impl Columns {
             text: HashMap::new(),
             editor: None,
             picker: None,
+            picker_scroll: ScrollHandle::new(),
             refresh_needed: false,
             loading: false,
             error: false,
@@ -605,6 +607,10 @@ impl Table {
                 let _ = open.update(cx, |table, cx| {
                     if *shown {
                         table.columns.picker = Some(group_change.clone());
+                        table
+                            .columns
+                            .picker_scroll
+                            .set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)));
                         table.columns.search.update(cx, |input, cx| {
                             input.set_value("", w, cx);
                             input.focus(w, cx);
@@ -628,10 +634,13 @@ impl Table {
                     })
                     .disabled(!enabled),
             )
-            .content(move |_, _, cx| {
+            .content(move |_, w, cx| {
+                let max_height = w.viewport_size().height - gpui_kit::px(96.);
                 let popup = cx.weak_entity();
                 owner
-                    .update(cx, |table, cx| table.column_picker_content(popup, cx))
+                    .update(cx, |table, cx| {
+                        table.column_picker_content(popup, max_height, cx)
+                    })
                     .unwrap_or_else(|_| div().into_any_element())
             })
             .into_any_element()
@@ -639,6 +648,7 @@ impl Table {
     fn column_picker_content(
         &self,
         popup: WeakEntity<PopoverState>,
+        max_height: gpui_kit::Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let owner = cx.weak_entity();
@@ -674,6 +684,9 @@ impl Table {
             .gap_3()
             .w(rems(22.5))
             .p_3()
+            .max_h(max_height)
+            .overflow_y_scroll()
+            .track_scroll(&self.columns.picker_scroll)
             .child(
                 Input::new(&self.columns.search)
                     .id("column-search")
