@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 71
+percent: 72
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -34,6 +34,8 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: Android Hour is now verified end to end with the normal Gboard IME. The Android picker accepted the search query "hour" through the device keyboard, showed Hour under More columns, and created Hour/160. The shared mobile Hour editor opened its native-style clock dialog; setting 02:53 AM staged the value, Apply saved it, and SQL showed `02:53` at cell/item revision2 in schema mobile_test_72b6a2a147174cd986465bea402f773f. A full app force-stop/relaunch restored the session, reopened Review with the Hour column, and read `02:53` in the cell. This closes the previous Android Hour gap; the remaining gaps are the other typed columns, column lifecycle/system identity, atomic multi-column saves, imports/provenance/checkpoints, broader history/derived storage and the two pre-existing picker-name tests. Foundation71→72%, Columns41→42% credit the Android completion only. Continue the next Foundation typed column.
 
 2026-11-30: the shared add-column picker is now height-bounded to the window and scrollable with a retained handle, so a long category list cannot clip entries off-screen. Android Country is now verified end to end: with the emulator's stylus-handwriting IME reset to Gboard, the shared editor accepted AU/Australia via the device keyboard, Apply saved and SQL showed code AU/name Australia at cell/item revision2 (schema mobile_test_18f658d178754b78bd8676af354f96a2); after a full app force-stop/relaunch the stored session restored and reopening Review showed the accepted pair with both editor fields. The earlier "unreachable More columns" observation was the emulator's handwriting toolbar swallowing injected text, not a clipped list: more kinds are search-gated (`country` query) and reachable once the search receives input. Android Hour editing still needs the same IME check. Foundation70→71%, Columns40→41% credit the Android Country completion and bounded picker; the two pre-existing picker-name tests remain open.
 

@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+**2026-11-30 — Foundation Android Hour completion.** With the emulator IME reset to Gboard, Android's add-column picker accepted the search `hour` through the device keyboard, showed Hour under More columns and created Hour/160. The shared mobile Hour editor opened the native-style clock dialog; staging 02:53 AM and applying saved the value, SQL showed `02:53` at cell/item revision2 in schema `mobile_test_72b6a2a147174cd986465bea402f773f`, and a full app force-stop/relaunch read `02:53` in the Review row.
+
+| Check | Observed result |
+|---|---|
+| Android picker/IME | Search field received `hour` from the device keyboard; More columns → Hour; Add a column showed Hour/160. |
+| Android editor/save | Shared Hour editor with the clock dialog (dial, AM/PM, Set/Cancel/Clear, keyboard toggle); 02:53 AM staged, Apply saved. SQL cell/item revision2. |
+| Android cold read | Force-stop/relaunch restored the session; Review showed the Hour column with `02:53`. |
+
+Foundation71→72%, Columns41→42%. Both Hour and Country are now verified on Windows, Chrome and Android. The two pre-existing picker-name tests and the remaining lifecycle/import/history/derived-store scope remain open.
+
 **2026-11-30 — Foundation Android Country completion and bounded mobile picker.** The add-column picker is height-capped to the window and scrollable with a retained handle, preventing clipped categories on short screens. The earlier Android "More columns" gap was an emulator IME state (stylus handwriting), not clipping: the extra kinds are search-gated and reachable once the search receives text.
 
 | Check | Observed result |
