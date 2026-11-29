@@ -12,6 +12,7 @@ pub enum ColumnKind {
     Status,
     Number,
     Rating,
+    ColorPicker,
     Checkbox,
     Date,
 }
@@ -85,6 +86,7 @@ pub enum CellValue {
     Status(Option<String>),
     Number(Option<String>),
     Rating(Option<String>),
+    ColorPicker(Option<String>),
     Checkbox(Option<bool>),
     Date(Option<DateValue>),
 }
@@ -112,6 +114,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Status, Payload::Text(value)) => Ok(Self::Status(Some(value))),
             (ColumnKind::Number, Payload::Text(value)) => Ok(Self::Number(Some(value))),
             (ColumnKind::Rating, Payload::Text(value)) => Ok(Self::Rating(Some(value))),
+            (ColumnKind::ColorPicker, Payload::Text(value)) => Ok(Self::ColorPicker(Some(value))),
             (ColumnKind::Checkbox, Payload::Checkbox(value)) => Ok(Self::Checkbox(Some(value))),
             (ColumnKind::Date, Payload::Date(value)) => Ok(Self::Date(Some(value))),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
@@ -119,6 +122,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
             (ColumnKind::Number, Payload::Null(())) => Ok(Self::Number(None)),
             (ColumnKind::Rating, Payload::Null(())) => Ok(Self::Rating(None)),
+            (ColumnKind::ColorPicker, Payload::Null(())) => Ok(Self::ColorPicker(None)),
             (ColumnKind::Checkbox, Payload::Null(())) => Ok(Self::Checkbox(None)),
             (ColumnKind::Date, Payload::Null(())) => Ok(Self::Date(None)),
             _ => Err(serde::de::Error::custom("value does not match column kind")),
@@ -134,6 +138,7 @@ impl CellValue {
             Self::Status(_) => ColumnKind::Status,
             Self::Number(_) => ColumnKind::Number,
             Self::Rating(_) => ColumnKind::Rating,
+            Self::ColorPicker(_) => ColumnKind::ColorPicker,
             Self::Checkbox(_) => ColumnKind::Checkbox,
             Self::Date(_) => ColumnKind::Date,
         }
@@ -144,7 +149,8 @@ impl CellValue {
             | Self::LongText(value)
             | Self::Status(value)
             | Self::Number(value)
-            | Self::Rating(value) => value.as_deref(),
+            | Self::Rating(value)
+            | Self::ColorPicker(value) => value.as_deref(),
             Self::Checkbox(value) => value.map(|checked| if checked { "true" } else { "false" }),
             Self::Date(value) => value.as_ref().map(|value| value.date.as_str()),
         }
@@ -154,6 +160,14 @@ impl CellValue {
     pub fn rating_stars(&self) -> Option<u8> {
         match self {
             Self::Rating(Some(value)) => valid_rating_stars(value),
+            _ => None,
+        }
+    }
+
+    /// Read an accepted six-digit hex color without trimming or changing case.
+    pub fn color_hex(&self) -> Option<&str> {
+        match self {
+            Self::ColorPicker(Some(value)) if valid_color_hex(value) => Some(value.as_str()),
             _ => None,
         }
     }
@@ -265,6 +279,7 @@ impl TypedCell {
             && match &self.value {
                 CellValue::Number(Some(value)) => valid_number_text(value),
                 CellValue::Rating(Some(value)) => valid_rating_stars(value).is_some(),
+                CellValue::ColorPicker(Some(value)) => valid_color_hex(value),
                 CellValue::Date(Some(value)) => valid_date_value(value),
                 _ => true,
             }
@@ -349,6 +364,12 @@ fn valid_rating_stars(value: &str) -> Option<u8> {
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
     let stars = whole.parse::<u8>().ok()?;
     ((1..=5).contains(&stars) && fraction.bytes().all(|digit| digit == b'0')).then_some(stars)
+}
+
+fn valid_color_hex(value: &str) -> bool {
+    value.len() == 7
+        && value.starts_with('#')
+        && value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -564,6 +585,7 @@ mod tests {
             "status",
             "number",
             "rating",
+            "color_picker",
             "checkbox",
             "date",
         ] {
@@ -759,6 +781,116 @@ mod tests {
     }
 
     #[test]
+    fn color_payload_preserves_case_and_requires_an_explicit_string_or_null() {
+        assert_eq!(
+            to_value(ColumnKind::ColorPicker).unwrap(),
+            json!("color_picker")
+        );
+        for value in [
+            None,
+            Some("#000000"),
+            Some("#ffffff"),
+            Some("#ABCDEF"),
+            Some("#aBc123"),
+        ] {
+            let wire = json!({"kind":"color_picker","value":value});
+            let cell: CellValue = from_value(wire.clone()).unwrap();
+            assert_eq!(cell, CellValue::ColorPicker(value.map(str::to_owned)));
+            assert_eq!(cell.kind(), ColumnKind::ColorPicker);
+            assert_eq!(cell.content(), value);
+            assert_eq!(cell.color_hex(), value);
+            assert_eq!(to_value(cell).unwrap(), wire);
+        }
+        for value in [json!(0), json!(false), json!([]), json!({"hex":"#123456"})] {
+            assert!(from_value::<CellValue>(json!({"kind":"color_picker","value":value})).is_err());
+        }
+        for wire in [
+            json!({"kind":"color_picker"}),
+            json!({"kind":"colorPicker","value":"#123456"}),
+            json!({"kind":"color_picker","value":"#123456","text":"mixed"}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
+        }
+        assert!(
+            serde_json::from_str::<CellValue>(
+                r##"{"kind":"color_picker","value":"#123456","value":null}"##
+            )
+            .is_err()
+        );
+        assert_eq!(CellValue::Text(Some("#123456".into())).color_hex(), None);
+    }
+
+    #[test]
+    fn color_helper_and_snapshots_share_exact_ascii_validation_without_normalizing() {
+        let cell = TypedCell {
+            column_id: Uuid::from_u128(1),
+            item_id: Uuid::from_u128(2),
+            revision: 1,
+            value: CellValue::ColorPicker(None),
+        };
+        let table = |cell: TypedCell| ColumnTable {
+            actor_id: Uuid::from_u128(3),
+            user_presentation: UserPresentation::default(),
+            board_revision: 1,
+            can_manage: false,
+            columns: vec![BoardColumn {
+                id: cell.column_id,
+                title: "Color picker".into(),
+                kind: ColumnKind::ColorPicker,
+                position: 1,
+                width: 160,
+                revision: 1,
+            }],
+            cells: vec![cell],
+        };
+        assert!(table(cell.clone()).checked().is_ok());
+        for value in ["#000000", "#FFFFFF", "#aBc123"] {
+            let accepted = TypedCell {
+                value: CellValue::ColorPicker(Some(value.into())),
+                ..cell.clone()
+            };
+            assert_eq!(accepted.value.color_hex(), Some(value));
+            assert!(accepted.clone().checked().is_ok());
+            assert!(table(accepted).checked().is_ok());
+        }
+        for value in [
+            "",
+            "#fff",
+            "ffffff",
+            "#ffffffff",
+            "#GG0000",
+            " #123456",
+            "#123456 ",
+            "#１２３ＡＢＣ",
+            "#12345\n",
+            "＃123456",
+            "#12345g",
+            "#1234é",
+        ] {
+            let malformed = TypedCell {
+                value: CellValue::ColorPicker(Some(value.into())),
+                ..cell.clone()
+            };
+            assert_eq!(malformed.value.color_hex(), None, "{value}");
+            assert_eq!(
+                malformed.clone().checked().unwrap_err(),
+                EditError::Transport,
+                "{value}"
+            );
+            assert_eq!(
+                table(malformed).checked().unwrap_err(),
+                EditError::Transport,
+                "{value}"
+            );
+        }
+        let other = TypedCell {
+            value: CellValue::Text(Some("#123456".into())),
+            ..cell
+        };
+        assert_eq!(table(other).checked().unwrap_err(), EditError::Transport);
+    }
+
+    #[test]
     fn checkbox_payload_preserves_false_and_null_and_rejects_coercion_or_mixed_fields() {
         for value in [Some(true), Some(false), None] {
             let wire = json!({"kind":"checkbox","value":value});
@@ -788,7 +920,14 @@ mod tests {
         ] {
             assert!(from_value::<CellValue>(wire).is_err());
         }
-        for kind in ["text", "long_text", "status", "number", "rating"] {
+        for kind in [
+            "text",
+            "long_text",
+            "status",
+            "number",
+            "rating",
+            "color_picker",
+        ] {
             assert!(from_value::<CellValue>(json!({"kind":kind,"value":false})).is_err());
         }
         assert!(

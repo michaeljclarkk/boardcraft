@@ -1,10 +1,10 @@
 //! Transport boundary used by the single shared board UI.
 use crate::automation::{AutomationFuture, AutomationTransport};
 use boardcraft_mobile_edit_client::{
-    ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, CellEdit, ColumnTable,
-    CreateColumn, EditError, MainTableRead, NameEdit, SaveAutomationRule, SavedItem, SavedView,
-    StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
-    TypedCell, UserPresentation, UserTimeFormat, ViewFilters,
+    ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, CellEdit, CellValue,
+    ColumnTable, CreateColumn, EditError, MainTableRead, NameEdit, SaveAutomationRule, SavedItem,
+    SavedView, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable,
+    TableCommand, TypedCell, UserPresentation, UserTimeFormat, ViewFilters,
 };
 use futures::{
     FutureExt,
@@ -99,9 +99,11 @@ pub struct Session {
     edits: Rc<RefCell<HashMap<Uuid, BoardEdits>>>,
     user_presentation: Rc<RefCell<Option<(Uuid, UserPresentation)>>>,
     local_clock: Option<Rc<LocalClock>>,
+    screen_color_picker: Option<Rc<ScreenColorPicker>>,
 }
 
 type LocalClock = dyn Fn() -> Option<(u8, u8, UserTimeFormat)>;
+type ScreenColorPicker = dyn Fn() -> LocalBoxFuture<'static, Option<String>>;
 type EditBarrier = Shared<LocalBoxFuture<'static, ()>>;
 #[derive(Default)]
 struct BoardEdits {
@@ -185,6 +187,7 @@ impl Session {
             edits: Rc::new(RefCell::new(HashMap::new())),
             user_presentation: Rc::new(RefCell::new(None)),
             local_clock: None,
+            screen_color_picker: None,
         }
     }
 
@@ -204,6 +207,32 @@ impl Session {
 
     pub(crate) fn local_clock(&self) -> Option<(u8, u8, UserTimeFormat)> {
         self.local_clock.as_ref()?().filter(|(hour, minute, _)| *hour < 24 && *minute < 60)
+    }
+
+    /// Supplies the shell's screen-color facility to the shared chooser.
+    /// The callback starts synchronously to preserve browser user activation;
+    /// its future returns the selected hex color, or None on cancellation.
+    pub fn with_screen_color_picker(
+        mut self,
+        pick: impl Fn() -> LocalBoxFuture<'static, Option<String>> + 'static,
+    ) -> Self {
+        self.screen_color_picker = Some(Rc::new(pick));
+        self
+    }
+
+    pub(crate) fn has_screen_color_picker(&self) -> bool {
+        self.screen_color_picker.is_some()
+    }
+
+    pub(crate) fn pick_screen_color(&self) -> Option<LocalBoxFuture<'static, Option<String>>> {
+        let selected = self.screen_color_picker.as_ref()?();
+        Some(
+            async move {
+                let value = CellValue::ColorPicker(selected.await);
+                value.color_hex().map(str::to_owned)
+            }
+            .boxed_local(),
+        )
     }
 
     /// A personal revision belongs to one actor, independently of board/item revisions.
@@ -520,6 +549,48 @@ mod synthetic;
 mod write_tests {
     use super::*;
     use futures::{channel::oneshot, task::noop_waker_ref};
+
+    #[test]
+    fn screen_color_starts_during_the_gesture_and_validates_optional_results() {
+        let session = Session::unavailable();
+        assert!(!session.has_screen_color_picker());
+        assert!(session.pick_screen_color().is_none());
+        let calls = Rc::new(Cell::new(0));
+        let result = Rc::new(RefCell::new(Some("#aBcD09".to_owned())));
+        let invoked = calls.clone();
+        let selected = result.clone();
+        let session = session.with_screen_color_picker(move || {
+            invoked.set(invoked.get() + 1);
+            futures::future::ready(selected.borrow().clone()).boxed_local()
+        });
+        let same_session = session.clone();
+        assert!(same_session.has_screen_color_picker());
+        let pending = same_session.pick_screen_color().unwrap();
+        assert_eq!(
+            calls.get(),
+            1,
+            "the OS operation starts before the future is polled"
+        );
+        assert_eq!(pending.now_or_never(), Some(Some("#aBcD09".into())));
+        for invalid in [
+            Some(""),
+            Some("#abc"),
+            Some("#abcdef00"),
+            Some(" #abcdef"),
+            None,
+        ] {
+            *result.borrow_mut() = invalid.map(str::to_owned);
+            assert_eq!(
+                session.pick_screen_color().unwrap().now_or_never(),
+                Some(None)
+            );
+        }
+        *result.borrow_mut() = Some("#00ffff".into());
+        assert_eq!(
+            same_session.pick_screen_color().unwrap().now_or_never(),
+            Some(Some("#00ffff".into()))
+        );
+    }
 
     #[test]
     fn local_clock_is_fresh_across_session_clones_and_rejects_invalid_readings() {
