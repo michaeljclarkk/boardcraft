@@ -105,7 +105,14 @@ pub struct Session {
 
 type LocalClock = dyn Fn() -> Option<(u8, u8, UserTimeFormat)>;
 type ScreenColorPicker = dyn Fn() -> LocalBoxFuture<'static, Option<String>>;
-type ExternalUrlOpener = dyn Fn(&str);
+type ExternalUrlOpener = dyn Fn(&str, ExternalUrlTarget);
+
+/// The browser context requested by the shared external-resource control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExternalUrlTarget {
+    NewWindow,
+    CurrentContext,
+}
 type EditBarrier = Shared<LocalBoxFuture<'static, ()>>;
 #[derive(Default)]
 struct BoardEdits {
@@ -228,17 +235,28 @@ impl Session {
     }
 
     /// Supplies browser/OS URL opening while shared controls own the allowed destination.
-    pub fn with_external_url_opener(mut self, open: impl Fn(&str) + 'static) -> Self {
+    pub fn with_external_url_opener(
+        mut self,
+        open: impl Fn(&str, ExternalUrlTarget) + 'static,
+    ) -> Self {
         self.external_url_opener = Some(Rc::new(open));
         self
     }
 
-    pub(crate) fn open_external_url(&self, url: &str, cx: &mut gpui_kit::App) {
+    pub(crate) fn open_external_url(
+        &self,
+        url: &str,
+        target: ExternalUrlTarget,
+        cx: &mut gpui_kit::App,
+    ) {
         if let Some(open) = &self.external_url_opener {
-            open(url);
-        } else {
+            open(url, target);
+        } else if target != ExternalUrlTarget::CurrentContext || !url.starts_with("mailto:") {
             cx.open_url(url);
         }
+        // Email encodes the whole address, including '@'. The native reference
+        // rejects that mailto URI before its external confirmation helper, so
+        // its current-context Email action does not invoke an OS application.
     }
 
     pub(crate) fn pick_screen_color(&self) -> Option<LocalBoxFuture<'static, Option<String>>> {

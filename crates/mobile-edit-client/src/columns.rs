@@ -16,6 +16,7 @@ pub enum ColumnKind {
     Checkbox,
     Date,
     Link,
+    Email,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +52,27 @@ impl LinkValue {
         &self.url
     }
 
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct EmailValue {
+    address: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    label: Option<String>,
+}
+
+impl EmailValue {
+    pub fn new(address: String, label: Option<String>) -> Self {
+        Self { address, label }
+    }
+    pub fn address(&self) -> &str {
+        &self.address
+    }
     pub fn label(&self) -> Option<&str> {
         self.label.as_deref()
     }
@@ -114,6 +136,7 @@ pub enum CellValue {
     Checkbox(Option<bool>),
     Date(Option<DateValue>),
     Link(Option<LinkValue>),
+    Email(Option<EmailValue>),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -125,6 +148,7 @@ impl<'de> Deserialize<'de> for CellValue {
             Checkbox(bool),
             Date(DateValue),
             Link(LinkValue),
+            Email(EmailValue),
             Null(()),
         }
         #[derive(Deserialize)]
@@ -144,6 +168,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Checkbox, Payload::Checkbox(value)) => Ok(Self::Checkbox(Some(value))),
             (ColumnKind::Date, Payload::Date(value)) => Ok(Self::Date(Some(value))),
             (ColumnKind::Link, Payload::Link(value)) => Ok(Self::Link(Some(value))),
+            (ColumnKind::Email, Payload::Email(value)) => Ok(Self::Email(Some(value))),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
             (ColumnKind::LongText, Payload::Null(())) => Ok(Self::LongText(None)),
             (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
@@ -153,6 +178,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Checkbox, Payload::Null(())) => Ok(Self::Checkbox(None)),
             (ColumnKind::Date, Payload::Null(())) => Ok(Self::Date(None)),
             (ColumnKind::Link, Payload::Null(())) => Ok(Self::Link(None)),
+            (ColumnKind::Email, Payload::Null(())) => Ok(Self::Email(None)),
             _ => Err(serde::de::Error::custom("value does not match column kind")),
         }
     }
@@ -170,6 +196,7 @@ impl CellValue {
             Self::Checkbox(_) => ColumnKind::Checkbox,
             Self::Date(_) => ColumnKind::Date,
             Self::Link(_) => ColumnKind::Link,
+            Self::Email(_) => ColumnKind::Email,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -183,6 +210,7 @@ impl CellValue {
             Self::Checkbox(value) => value.map(|checked| if checked { "true" } else { "false" }),
             Self::Date(value) => value.as_ref().map(|value| value.date.as_str()),
             Self::Link(value) => value.as_ref().map(LinkValue::url),
+            Self::Email(value) => value.as_ref().map(EmailValue::address),
         }
     }
 
@@ -312,6 +340,13 @@ impl TypedCell {
                 CellValue::ColorPicker(Some(value)) => valid_color_hex(value),
                 CellValue::Date(Some(value)) => valid_date_value(value),
                 CellValue::Link(Some(value)) => valid_link_value(value),
+                CellValue::Email(Some(value)) => {
+                    !value.address().is_empty()
+                        && value.address().encode_utf16().count() <= 100_000
+                        && value
+                            .label()
+                            .is_none_or(|label| label.encode_utf16().count() <= 1000)
+                }
                 _ => true,
             }
     }
@@ -574,6 +609,9 @@ mod tests {
             ("number_inexact", EditError::NumberInexact),
             ("date_clock", EditError::DateClock),
             ("date_range", EditError::DateRange),
+            ("email_format", EditError::EmailFormat),
+            ("text_limit", EditError::TextLimit),
+            ("link_format", EditError::LinkFormat),
         ] {
             let frame = format!(r#"{{"code":"{code}"}}"#);
             let exact = format!("{frame}{}", " ".repeat(128 - frame.len()));
@@ -590,6 +628,22 @@ mod tests {
 
     #[test]
     fn only_exact_bounded_validation_frames_receive_typed_feedback() {
+        for (code, error) in [
+            ("email_format", EditError::EmailFormat),
+            ("text_limit", EditError::TextLimit),
+            ("link_format", EditError::LinkFormat),
+        ] {
+            assert_eq!(
+                EditError::from_validation_body(&format!(r#"{{"code":"{code}"}}"#)),
+                error
+            );
+            assert_eq!(
+                EditError::from_validation_body(&format!(
+                    r#"{{"code":"{code}","message":"ignored"}}"#
+                )),
+                EditError::InvalidDraft
+            );
+        }
         assert_eq!(
             EditError::from_validation_body(r#"{"code":"number_format"}"#),
             EditError::NumberFormat
@@ -643,6 +697,7 @@ mod tests {
             "checkbox",
             "date",
             "link",
+            "email",
         ] {
             let clear = json!({"revision":1,"value":{"kind":kind,"value":null}});
             let edit: CellEdit = from_value(clear.clone()).unwrap();
@@ -833,6 +888,91 @@ mod tests {
         };
         assert_eq!(other.value.rating_stars(), None);
         assert_eq!(table(other).checked().unwrap_err(), EditError::Transport);
+    }
+
+    #[test]
+    fn email_pair_preserves_nullable_label_and_requires_strict_address_fields() {
+        assert_eq!(to_value(ColumnKind::Email).unwrap(), json!("email"));
+        for value in [
+            None,
+            Some(EmailValue::new("Review+Tag@Example.INVALID".into(), None)),
+            Some(EmailValue::new("a@b".into(), Some(String::new()))),
+            Some(EmailValue::new(
+                "\"a b\"@[x y]".into(),
+                Some(" Label\t😀 ".into()),
+            )),
+        ] {
+            let cell = CellValue::Email(value.clone());
+            assert_eq!(cell.kind(), ColumnKind::Email);
+            assert_eq!(cell.content(), value.as_ref().map(EmailValue::address));
+            assert_eq!(
+                from_value::<CellValue>(to_value(&cell).unwrap()).unwrap(),
+                cell
+            );
+        }
+        for value in [
+            json!("a@b"),
+            json!(false),
+            json!(1),
+            json!([]),
+            json!({"address":"a@b"}),
+            json!({"label":null}),
+            json!({"address":null,"label":null}),
+            json!({"address":"a@b","label":true}),
+            json!({"address":"a@b","label":null,"url":"x"}),
+        ] {
+            assert!(from_value::<CellValue>(json!({"kind":"email","value":value})).is_err());
+        }
+        for raw in [
+            r#"{"kind":"email"}"#,
+            r#"{"kind":"email","value":{"address":"a@b","address":"c@d","label":null}}"#,
+            r#"{"kind":"email","value":{"address":"a@b","label":null,"label":"x"}}"#,
+            r#"{"kind":"email","value":null,"value":null}"#,
+            r#"{"kind":"link","value":{"address":"a@b","label":null}}"#,
+        ] {
+            assert!(serde_json::from_str::<CellValue>(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn email_snapshot_checks_pair_bounds_without_duplicating_server_grammar() {
+        let cell = TypedCell {
+            column_id: Uuid::from_u128(1),
+            item_id: Uuid::from_u128(2),
+            revision: 1,
+            value: CellValue::Email(None),
+        };
+        for value in [
+            EmailValue::new("😀".repeat(50_000), Some("😀".repeat(500))),
+            EmailValue::new("not server-validated here".into(), None),
+        ] {
+            assert!(
+                TypedCell {
+                    value: CellValue::Email(Some(value)),
+                    ..cell.clone()
+                }
+                .checked()
+                .is_ok()
+            );
+        }
+        for value in [
+            EmailValue::new(String::new(), None),
+            EmailValue::new("x".repeat(100_001), None),
+            EmailValue::new("x".into(), Some("x".repeat(1001))),
+        ] {
+            assert_eq!(
+                TypedCell {
+                    value: CellValue::Email(Some(value)),
+                    ..cell.clone()
+                }
+                .checked(),
+                Err(EditError::Transport)
+            );
+        }
+        assert_ne!(
+            CellValue::Email(Some(EmailValue::new("a@b".into(), None))),
+            CellValue::Email(Some(EmailValue::new("a@b".into(), Some(String::new()))))
+        );
     }
 
     #[test]

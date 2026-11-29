@@ -35,8 +35,8 @@ pub use automation::{
     AutomationRun, AutomationTrigger, AutomationTriggerKind, RuleDisposition, SaveAutomationRule,
 };
 pub use columns::{
-    BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, DateValue, LinkValue,
-    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, sum_number_texts,
+    BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, DateValue, EmailValue,
+    LinkValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, sum_number_texts,
 };
 pub use directory::DirectoryUser;
 pub use group_fields::GroupFields;
@@ -103,6 +103,9 @@ pub enum EditError {
     NumberInexact,
     DateClock,
     DateRange,
+    EmailFormat,
+    TextLimit,
+    LinkFormat,
     Conflict,
     Missing,
     HostFault,
@@ -125,6 +128,9 @@ impl EditError {
             Ok("number_inexact") => Self::NumberInexact,
             Ok("date_clock") => Self::DateClock,
             Ok("date_range") => Self::DateRange,
+            Ok("email_format") => Self::EmailFormat,
+            Ok("text_limit") => Self::TextLimit,
+            Ok("link_format") => Self::LinkFormat,
             _ => Self::InvalidDraft,
         }
     }

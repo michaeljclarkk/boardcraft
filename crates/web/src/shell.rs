@@ -5,7 +5,7 @@ use boardcraft_mobile_edit_client::{
 };
 use boardcraft_ui::{
     LoginForm, SignIn, SignInFailure, SignInSubmitted, UiPresentation,
-    session::Session,
+    session::{ExternalUrlTarget, Session},
     workspace::{Workspace, WorkspaceEvent},
 };
 use gpui_kit::{component::button::Button, *};
@@ -34,9 +34,20 @@ fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
     ))
 }
 
-fn open_external_url(url: &str) {
+fn open_external_url(url: &str, target: ExternalUrlTarget) {
     if let Some(window) = web_sys::window() {
-        let _ = window.open_with_url_and_target_and_features(url, "_blank", "noopener,noreferrer");
+        match target {
+            ExternalUrlTarget::NewWindow => {
+                let _ = window.open_with_url_and_target_and_features(
+                    url,
+                    "_blank",
+                    "noopener,noreferrer",
+                );
+            }
+            ExternalUrlTarget::CurrentContext => {
+                let _ = window.location().assign(url);
+            }
+        }
     }
 }
 

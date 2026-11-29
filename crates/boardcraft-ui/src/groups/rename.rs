@@ -36,6 +36,9 @@ fn reason(error: &EditError) -> &'static str {
         EditError::HostFault
         | EditError::NumberFormat
         | EditError::NumberInexact
+        | EditError::LinkFormat
+        | EditError::EmailFormat
+        | EditError::TextLimit
         | EditError::DateClock
         | EditError::DateRange => "The server could not complete the request.",
         EditError::Transport => {

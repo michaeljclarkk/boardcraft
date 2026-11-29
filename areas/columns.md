@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 36
+percent: 37
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: Email/160 now uses the same canonical paired editor as Link, with Email address/Text to display, no footer or Email maxlength gates, HTML sanitation/validation, readable IDN projection and current-context encoded mailto. Separate nullable labels remain real storage changes while untouched editor projections are no-ops. Live comparison corrected warning blur behavior, natural width, source text/icon/arrow composition; final browser body315×63 versus source311×62 and public8px clamp remain recorded differences. Actual creation/saves, all-client rejected pairs, cold/reload retention, explicit Retry and Android paired clear passed on64967. Final63051 copied70 entries; unchanged fresh reads did not write, and actual UI restoration left Sketch28/Ink20/history72. Android Activity shows40/32 changes with separate address/label clear and restoration. Email7/Link8, focused core/HTTP/client checks and all builds pass. Columns36→37%, Foundation66→67%; full IDN display filtering, native opening/IME/key/Back/rotation, source failure observations and prior table/paint/pan/realtime/Windows-entry gaps remain open. Continue Phone within the full Foundation task.
 
 2026-11-30: Link/160 creation and one shared300×171 URL/label editor now use distinct raw pair storage, UTF-16 validation, nullable property history and the existing retained journal/FIFO lane. Enter/outside/trigger save; focused Escape discards; rejected outside focus does not make global Escape dismiss. Label-only validation, accepted destination clear, unsupported plain captions, separate Open/edit controls, raw tooltip and keyboard/read-only behavior are implemented. Windows actually created the column; browser Open used a separate tab; Android cold-recovered an unsent pair and cleared the accepted destination/label. Live comparison corrected4px popup gap,21px inputs,1px focused border, fill/radius and normal error typography. A pending-reopen regression was reproduced and fixed in the same owner; final Link8 passes. Final50812 ran all clients together, retained all rejected values without writes, cold/reloaded and explicitly retried. Windows/Chrome established the pending-reopen/Label-only path; Android's attempted reopen arrived after failure. Actual UI restoration/fresh reads and Android Activity agree with SQL: Sketch23/Ink15/history56, preserved other cells/clocks/total10.25. Columns35→36%, Foundation65→66%; native Open integration, single-line TAB/maxlength differences, Android pending timing, full geometry/key/Back/rotation and prior table/realtime/ownership gaps remain. Continue Email within the full Foundation task.
 

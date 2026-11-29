@@ -2,8 +2,8 @@
 use crate::{ApiError, ApiResult, access, read_json, read_json_limit};
 use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use boardcraft_mobile_edit_client::{
-    BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, DateValue, LinkValue,
-    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
+    BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, DateValue, EmailValue,
+    LinkValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
 };
 use postgres::Client;
 use tiny_http::{Method, Request};
@@ -204,6 +204,12 @@ fn values(value: &store::CellValue) -> Vec<String> {
                 ]
             })
             .collect(),
+        store::CellValue::Email(value) => value
+            .iter()
+            .flat_map(|value| {
+                std::iter::once(value.address().to_owned()).chain(value.label().map(str::to_owned))
+            })
+            .collect(),
     }
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
@@ -217,6 +223,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::Checkbox => store::ColumnKind::Checkbox,
         ColumnKind::Date => store::ColumnKind::Date,
         ColumnKind::Link => store::ColumnKind::Link,
+        ColumnKind::Email => store::ColumnKind::Email,
     }
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
@@ -230,6 +237,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::Checkbox => ColumnKind::Checkbox,
         store::ColumnKind::Date => ColumnKind::Date,
         store::ColumnKind::Link => ColumnKind::Link,
+        store::ColumnKind::Email => ColumnKind::Email,
     }
 }
 fn to_value(value: CellValue) -> store::CellValue {
@@ -246,6 +254,9 @@ fn to_value(value: CellValue) -> store::CellValue {
         }
         CellValue::Link(value) => store::CellValue::Link(value.map(|value| {
             store::LinkValue::new(value.url().to_owned(), value.label().map(str::to_owned))
+        })),
+        CellValue::Email(value) => store::CellValue::Email(value.map(|value| {
+            store::EmailValue::new(value.address().to_owned(), value.label().map(str::to_owned))
         })),
     }
 }
@@ -266,6 +277,9 @@ fn from_value(value: store::CellValue) -> CellValue {
                 LinkValue::new(value.url().to_owned(), value.label().map(str::to_owned))
             }))
         }
+        store::CellValue::Email(value) => CellValue::Email(value.map(|value| {
+            EmailValue::new(value.address().to_owned(), value.label().map(str::to_owned))
+        })),
     }
 }
 fn error(error: store::ColumnError) -> ApiError {
@@ -278,7 +292,9 @@ fn error(error: store::ColumnError) -> ApiError {
         store::ColumnError::DateRange => ApiError::DateRange,
         store::ColumnError::RatingRange => ApiError::Status(422),
         store::ColumnError::ColorHex => ApiError::Status(422),
-        store::ColumnError::LinkFormat => ApiError::Status(422),
+        store::ColumnError::LinkFormat => ApiError::LinkFormat,
+        store::ColumnError::EmailFormat => ApiError::EmailFormat,
+        store::ColumnError::TextLimit => ApiError::TextLimit,
         store::ColumnError::HistoryEncoding => ApiError::Status(500),
         store::ColumnError::Conflict => ApiError::Status(409),
         store::ColumnError::Database(error) => {

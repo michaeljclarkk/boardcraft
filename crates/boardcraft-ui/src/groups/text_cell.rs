@@ -1,7 +1,7 @@
 //! One retained Text editor, shared by every board presentation.
 use super::*;
 use boardcraft_mobile_edit_client::{
-    CellEdit, CellValue, ColumnKind, DateValue, LinkValue, TypedCell, UserDateFormat,
+    CellEdit, CellValue, ColumnKind, DateValue, EmailValue, LinkValue, TypedCell, UserDateFormat,
     UserPresentation, UserTimeFormat,
 };
 use gpui_kit::{
@@ -55,9 +55,13 @@ struct DateDraft {
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LinkDraft {
+struct DestinationDraft {
+    // Keep the existing Link journal key when the destination is an email.
     url: String,
     label: String,
+}
+fn destination_kind(kind: ColumnKind) -> bool {
+    matches!(kind, ColumnKind::Link | ColumnKind::Email)
 }
 fn ecma_trim(value: &str) -> &str {
     value.trim_matches(|ch|matches!(ch,'\u{0009}'..='\u{000d}'|'\u{0020}'|'\u{00a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'|'\u{feff}'))
@@ -75,15 +79,171 @@ fn link_target(raw: &str) -> Option<String> {
     let url = gpui_kit::http_client::Url::parse(&raw).ok()?;
     matches!(url.scheme(), "http" | "https" | "mailto").then(|| url.as_str().to_owned())
 }
-fn link_raw(value: Option<&LinkValue>) -> String {
-    serde_json::to_string(&LinkDraft {
-        url: value.map_or_else(String::new, |v| v.url().to_owned()),
-        label: value
-            .and_then(LinkValue::label)
-            .unwrap_or_default()
-            .to_owned(),
-    })
-    .unwrap()
+fn destination_pair(value: Option<&CellValue>) -> DestinationDraft {
+    let (address, label) = match value {
+        Some(CellValue::Link(Some(value))) => (value.url(), value.label()),
+        Some(CellValue::Email(Some(value))) => (value.address(), value.label()),
+        _ => ("", None),
+    };
+    DestinationDraft {
+        url: address.to_owned(),
+        label: label.unwrap_or_default().to_owned(),
+    }
+}
+fn destination_raw(value: Option<&CellValue>) -> String {
+    serde_json::to_string(&destination_pair(value)).unwrap()
+}
+fn email_sanitize(raw: &str) -> String {
+    raw.replace(['\r', '\n'], "")
+        .trim_matches(|ch| matches!(ch, '\t' | '\n' | '\x0c' | '\r' | ' '))
+        .to_owned()
+}
+fn email_from_input(raw: &str) -> String {
+    let sanitized = email_sanitize(raw);
+    if !sanitized.is_ascii()
+        && let Some((local, domain)) = sanitized.split_once('@')
+        && let Ok(gpui_kit::http_client::Host::Domain(domain)) =
+            gpui_kit::http_client::Host::parse(domain)
+    {
+        let converted = format!("{local}@{domain}");
+        if domain.len() <= 255 && email_validation(&converted).is_none() {
+            return converted;
+        }
+    }
+    sanitized
+}
+fn email_projection(raw: &str) -> String {
+    let value = email_sanitize(raw);
+    if !value.is_ascii() {
+        return value;
+    }
+    let Some((local, domain)) = value.split_once('@') else {
+        return value;
+    };
+    let mut shown = Vec::new();
+    for label in domain.split('.') {
+        shown.push(decode_email_label(label).unwrap_or_else(|| label.to_owned()));
+    }
+    format!("{local}@{}", shown.join("."))
+}
+fn decode_email_label(label: &str) -> Option<String> {
+    let Some(encoded) = label.strip_prefix("xn--") else {
+        return Some(label.to_owned());
+    };
+    if encoded.is_empty() || encoded.len() > 63 {
+        return None;
+    }
+    let (basic, mut cursor) = encoded
+        .rfind('-')
+        .map_or(("", 0), |split| (&encoded[..split], split + 1));
+    if !basic.is_ascii() {
+        return None;
+    }
+    let mut output: Vec<u32> = basic.bytes().map(u32::from).collect();
+    let (mut n, mut index, mut bias) = (128_u32, 0_u32, 72_u32);
+    while cursor < encoded.len() {
+        let (old, mut weight, mut k) = (index, 1_u32, 36_u32);
+        loop {
+            let byte = *encoded.as_bytes().get(cursor)?;
+            cursor += 1;
+            let digit = match byte {
+                b'a'..=b'z' => u32::from(byte - b'a'),
+                b'A'..=b'Z' => u32::from(byte - b'A'),
+                b'0'..=b'9' => u32::from(byte - b'0') + 26,
+                _ => return None,
+            };
+            index = index.checked_add(digit.checked_mul(weight)?)?;
+            let threshold = k.saturating_sub(bias).clamp(1, 26);
+            if digit < threshold {
+                break;
+            }
+            weight = weight.checked_mul(36 - threshold)?;
+            k = k.checked_add(36)?;
+        }
+        let points = u32::try_from(output.len()).ok()?.checked_add(1)?;
+        let mut delta = index.checked_sub(old)?;
+        delta = if old == 0 { delta / 700 } else { delta / 2 };
+        delta = delta.checked_add(delta / points)?;
+        let mut adjustment = 0_u32;
+        while delta > 455 {
+            delta /= 35;
+            adjustment = adjustment.checked_add(36)?;
+        }
+        bias = adjustment.checked_add(36_u32.checked_mul(delta)? / (delta + 38))?;
+        n = n.checked_add(index / points)?;
+        index %= points;
+        char::from_u32(n)?;
+        output.insert(index as usize, n);
+        index = index.checked_add(1)?;
+    }
+    let decoded: String = output
+        .into_iter()
+        .map(char::from_u32)
+        .collect::<Option<_>>()?;
+    match gpui_kit::http_client::Host::parse(&decoded).ok()? {
+        gpui_kit::http_client::Host::Domain(encoded) if encoded.eq_ignore_ascii_case(label) => {
+            Some(decoded)
+        }
+        _ => None,
+    }
+}
+fn email_validation(value: &str) -> Option<String> {
+    if value.is_empty() {
+        return None;
+    }
+    let Some((local, domain)) = value.split_once('@') else {
+        return Some(format!(
+            "Please include an '@' in the email address. '{value}' is missing an '@'."
+        ));
+    };
+    if local.is_empty() {
+        return Some(format!(
+            "Please enter a part followed by '@'. '{value}' is incomplete."
+        ));
+    }
+    if domain.is_empty() {
+        return Some(format!(
+            "Please enter a part following '@'. '{value}' is incomplete."
+        ));
+    }
+    if let Some(ch) = local
+        .chars()
+        .find(|ch| !(ch.is_ascii_alphanumeric() || "!#$%&'*+/=?^_`{|}~.-".contains(*ch)))
+    {
+        return Some(format!(
+            "A part followed by '@' should not contain the symbol '{ch}'."
+        ));
+    }
+    if let Some(ch) = domain
+        .chars()
+        .find(|ch| !(ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-')))
+    {
+        return Some(format!(
+            "A part following '@' should not contain the symbol '{ch}'."
+        ));
+    }
+    if domain.starts_with('.') || domain.ends_with('.') || domain.contains("..") {
+        return Some(format!("'.' is used at a wrong position in '{domain}'."));
+    }
+    if domain
+        .split('.')
+        .any(|label| label.len() > 63 || label.starts_with('-') || label.ends_with('-'))
+    {
+        return Some("Please enter an email address.".into());
+    }
+    None
+}
+fn email_target(address: &str) -> String {
+    let mut href = String::from("mailto:");
+    for byte in address.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+            href.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            write!(href, "%{byte:02X}").unwrap();
+        }
+    }
+    href
 }
 
 fn date_input(value: &str) -> String {
@@ -538,6 +698,7 @@ pub(super) struct TextCell {
     link_scope: FocusHandle,
     link_focused: bool,
     link_visit: u64,
+    email_validation: Option<String>,
     link_trigger_bounds: Rc<std::cell::Cell<gpui_kit::Bounds<gpui_kit::Pixels>>>,
     calendar: Option<Entity<CalendarState>>,
     calendar_open: bool,
@@ -719,7 +880,7 @@ impl TextCell {
         let mut cell = Self::state(binding, (actor, board), identity, Some(accepted), w, cx);
         cell.ensure_date_inputs(w, cx);
         cell.ensure_long_text(w, cx);
-        cell.ensure_link_inputs(w, cx);
+        cell.ensure_destination_inputs(w, cx);
         cell.recover(w, cx);
         cell
     }
@@ -742,6 +903,7 @@ impl TextCell {
                                 | ColumnKind::Rating
                                 | ColumnKind::ColorPicker
                                 | ColumnKind::Link
+                                | ColumnKind::Email
                         )
                     })
                     .map_or("", text),
@@ -749,15 +911,15 @@ impl TextCell {
         });
         let events = cx.subscribe_in(&input, w, |cell, _, event, w, cx| match event {
             InputEvent::Change if cell.editing => {
-                if cell.kind == ColumnKind::Link {
-                    cell.change_link_field(false, w, cx);
+                if destination_kind(cell.kind) {
+                    cell.change_destination_field(false, w, cx);
                 } else {
                     cell.retain(w, cx);
                 }
             }
             InputEvent::PressEnter { .. } => {
-                if cell.kind == ColumnKind::Link {
-                    cell.commit_link(true, w, cx);
+                if destination_kind(cell.kind) {
+                    cell.commit_destination(true, w, cx);
                 } else if cell.kind == ColumnKind::Date {
                     cell.apply_date(false, w, cx);
                 } else if cell.kind == ColumnKind::ColorPicker {
@@ -767,7 +929,13 @@ impl TextCell {
                 }
                 cx.stop_propagation();
             }
-            InputEvent::Focus | InputEvent::Blur if cell.kind == ColumnKind::Link => cx.notify(),
+            InputEvent::Blur if cell.kind == ColumnKind::Email => {
+                if !cell.input.read(cx).focus_handle(cx).is_focused(w) {
+                    cell.email_validation = None;
+                }
+                cx.notify();
+            }
+            InputEvent::Focus | InputEvent::Blur if destination_kind(cell.kind) => cx.notify(),
             InputEvent::Blur
                 if !matches!(
                     cell.kind,
@@ -775,6 +943,7 @@ impl TextCell {
                         | ColumnKind::LongText
                         | ColumnKind::ColorPicker
                         | ColumnKind::Link
+                        | ColumnKind::Email
                 ) =>
             {
                 cell.submit(false, w, cx)
@@ -791,6 +960,7 @@ impl TextCell {
                         | ColumnKind::LongText
                         | ColumnKind::ColorPicker
                         | ColumnKind::Link
+                        | ColumnKind::Email
                 ) {
                     cell.submit(false, w, cx);
                 }
@@ -824,6 +994,7 @@ impl TextCell {
             link_scope: cx.focus_handle().tab_stop(false),
             link_focused: false,
             link_visit: 0,
+            email_validation: None,
             link_trigger_bounds: Rc::new(std::cell::Cell::new(gpui_kit::Bounds::default())),
             calendar: None,
             calendar_open: false,
@@ -908,12 +1079,12 @@ impl TextCell {
         {
             return Err(());
         }
-        if draft.kind == Some(ColumnKind::Link)
-            && (serde_json::from_str::<LinkDraft>(&draft.value).is_err()
+        if draft.kind.is_some_and(destination_kind)
+            && (serde_json::from_str::<DestinationDraft>(&draft.value).is_err()
                 || draft
                     .previous_failure
                     .as_ref()
-                    .is_some_and(|f| serde_json::from_str::<LinkDraft>(&f.value).is_err()))
+                    .is_some_and(|f| serde_json::from_str::<DestinationDraft>(&f.value).is_err()))
         {
             return Err(());
         }
@@ -929,11 +1100,8 @@ impl TextCell {
         })
     }
     fn accepted_raw(&self) -> String {
-        if self.kind == ColumnKind::Link {
-            link_raw(self.accepted.as_ref().and_then(|cell| match &cell.value {
-                CellValue::Link(value) => value.as_ref(),
-                _ => None,
-            }))
+        if destination_kind(self.kind) {
+            destination_raw(self.accepted.as_ref().map(|cell| &cell.value))
         } else if self.kind == ColumnKind::Date {
             let value = self.accepted_date();
             serde_json::to_string(&DateDraft {
@@ -948,7 +1116,10 @@ impl TextCell {
         }
     }
     fn current_raw(&self, cx: &App) -> String {
-        if matches!(self.kind, ColumnKind::ColorPicker | ColumnKind::Link) {
+        if matches!(
+            self.kind,
+            ColumnKind::ColorPicker | ColumnKind::Link | ColumnKind::Email
+        ) {
             self.unsubmitted
                 .as_ref()
                 .map_or_else(|| self.accepted_raw(), |draft| draft.value.clone())
@@ -1001,20 +1172,26 @@ impl TextCell {
             }));
         self.long_text = Some(state);
     }
-    fn ensure_link_inputs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.kind != ColumnKind::Link || self.link_label.is_some() {
+    fn ensure_destination_inputs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !destination_kind(self.kind) || self.link_label.is_some() {
             return;
         }
+        let is_link = self.kind == ColumnKind::Link;
         self.input.update(cx, |input, cx| {
-            input.set_validator(|raw, _| raw.encode_utf16().count() <= 8192, cx)
+            input.set_validator(
+                move |raw, _| !is_link || raw.encode_utf16().count() <= 8192,
+                cx,
+            )
         });
-        let label = cx
-            .new(|cx| InputState::new(w, cx).validate(|raw, _| raw.encode_utf16().count() <= 1000));
+        let label = cx.new(|cx| {
+            InputState::new(w, cx)
+                .validate(move |raw, _| !is_link || raw.encode_utf16().count() <= 1000)
+        });
         self.link_events.push(
             cx.subscribe_in(&label, w, |cell, _, event, w, cx| match event {
-                InputEvent::Change if cell.editing => cell.change_link_field(true, w, cx),
+                InputEvent::Change if cell.editing => cell.change_destination_field(true, w, cx),
                 InputEvent::PressEnter { .. } => {
-                    cell.commit_link(true, w, cx);
+                    cell.commit_destination(true, w, cx);
                     cx.stop_propagation();
                 }
                 InputEvent::Focus | InputEvent::Blur => cx.notify(),
@@ -1045,11 +1222,11 @@ impl TextCell {
             }));
         self.link_label = Some(label);
     }
-    fn change_link_field(&mut self, label: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.kind != ColumnKind::Link || !self.editing || !self.editable || self.blocked {
+    fn change_destination_field(&mut self, label: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if !destination_kind(self.kind) || !self.editing || !self.editable || self.blocked {
             return;
         }
-        let Ok(mut pair) = serde_json::from_str::<LinkDraft>(&self.current_raw(cx)) else {
+        let Ok(mut pair) = serde_json::from_str::<DestinationDraft>(&self.current_raw(cx)) else {
             return;
         };
         if label {
@@ -1061,8 +1238,21 @@ impl TextCell {
                 .value()
                 .to_string();
         } else {
-            pair.url = self.input.read(cx).value().to_string();
+            let shown = self.input.read(cx).value().to_string();
+            pair.url = if self.kind == ColumnKind::Email {
+                email_from_input(&shown)
+            } else {
+                shown.clone()
+            };
+            if self.kind == ColumnKind::Email {
+                let sanitized = email_sanitize(&shown);
+                if sanitized != shown {
+                    self.input
+                        .update(cx, |input, cx| input.set_value(sanitized, w, cx));
+                }
+            }
         }
+        self.email_validation = None;
         self.unsubmitted = Some(RetainedValue {
             value: serde_json::to_string(&pair).unwrap(),
             revision: self.baseline,
@@ -1071,23 +1261,36 @@ impl TextCell {
         self.retain(w, cx);
         cx.notify();
     }
-    fn commit_link(&mut self, return_focus: bool, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.kind != ColumnKind::Link || !self.editing {
+    fn commit_destination(
+        &mut self,
+        return_focus: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !destination_kind(self.kind) || !self.editing {
             return true;
         }
         if !self.editable || self.blocked || self.accepted.is_none() {
             return false;
         }
-        let Ok(mut pair) = serde_json::from_str::<LinkDraft>(&self.current_raw(cx)) else {
+        let Ok(mut pair) = serde_json::from_str::<DestinationDraft>(&self.current_raw(cx)) else {
             return false;
         };
+        if self.kind == ColumnKind::Email
+            && let Some(message) = email_validation(&email_sanitize(&pair.url))
+        {
+            self.email_validation = Some(message);
+            self.input.update(cx, |input, cx| input.focus(w, cx));
+            cx.notify();
+            return false;
+        }
         if ecma_trim(&pair.url).is_empty() {
             if !pair.label.is_empty()
                 && self
                     .intent_preview
                     .as_ref()
                     .or(self.accepted.as_ref().map(|cell| &cell.value))
-                    .is_none_or(|value| matches!(value, CellValue::Link(None)))
+                    .is_none_or(|value| destination_pair(Some(value)).url.is_empty())
             {
                 self.error = Some("Enter a destination for this display text.".into());
                 cx.notify();
@@ -1105,6 +1308,7 @@ impl TextCell {
         self.editing = false;
         self.link_visit += 1;
         self.error = None;
+        self.email_validation = None;
         if same {
             self.unsubmitted = None;
             self.retain(w, cx);
@@ -1598,11 +1802,20 @@ impl TextCell {
         if matches!(self.kind, ColumnKind::Rating | ColumnKind::ColorPicker) {
             return;
         }
-        if self.kind == ColumnKind::Link {
-            self.ensure_link_inputs(w, cx);
-            if let Ok(pair) = serde_json::from_str::<LinkDraft>(raw) {
-                self.input
-                    .update(cx, |input, cx| input.set_value(pair.url, w, cx));
+        if destination_kind(self.kind) {
+            self.ensure_destination_inputs(w, cx);
+            if let Ok(pair) = serde_json::from_str::<DestinationDraft>(raw) {
+                self.input.update(cx, |input, cx| {
+                    input.set_value(
+                        if self.kind == ColumnKind::Email {
+                            email_projection(&pair.url)
+                        } else {
+                            pair.url
+                        },
+                        w,
+                        cx,
+                    )
+                });
                 self.link_label
                     .as_ref()
                     .unwrap()
@@ -1762,6 +1975,7 @@ impl TextCell {
                                     | ColumnKind::Rating
                                     | ColumnKind::ColorPicker
                                     | ColumnKind::Link
+                                    | ColumnKind::Email
                                     | ColumnKind::Date
                             )
                             && (draft.kind != Some(ColumnKind::Checkbox)
@@ -1780,10 +1994,11 @@ impl TextCell {
                                                 .is_ok()
                                         },
                                     )))
-                            && (draft.kind != Some(ColumnKind::Link)
-                                || (serde_json::from_str::<LinkDraft>(&draft.value).is_ok()
+                            && (!draft.kind.is_some_and(destination_kind)
+                                || (serde_json::from_str::<DestinationDraft>(&draft.value)
+                                    .is_ok()
                                     && draft.previous_failure.as_ref().is_none_or(|f| {
-                                        serde_json::from_str::<LinkDraft>(&f.value).is_ok()
+                                        serde_json::from_str::<DestinationDraft>(&f.value).is_ok()
                                     })))
                             && self.accepted.as_ref().is_none_or(|cell| {
                                 cell.value.kind() == draft.kind.unwrap_or(ColumnKind::Text)
@@ -1819,6 +2034,7 @@ impl TextCell {
                                     | ColumnKind::LongText
                                     | ColumnKind::ColorPicker
                                     | ColumnKind::Link
+                                    | ColumnKind::Email
                             );
                         if self.name.is_empty() || self.accepted.is_none() {
                             self.name = draft.item_name;
@@ -1862,6 +2078,7 @@ impl TextCell {
                         | ColumnKind::LongText
                         | ColumnKind::ColorPicker
                         | ColumnKind::Link
+                        | ColumnKind::Email
                 ))
             || !self.loaded
             || self.accepted.is_none()
@@ -1891,8 +2108,12 @@ impl TextCell {
             .map_or(self.accepted_revision(), |draft| draft.revision);
         let value = self.unsubmitted.as_ref().map_or_else(
             || {
-                if let Some(CellValue::Link(value)) = &self.intent_preview {
-                    link_raw(value.as_ref())
+                if let Some(value) = self
+                    .intent_preview
+                    .as_ref()
+                    .filter(|value| destination_kind(value.kind()))
+                {
+                    destination_raw(Some(value))
                 } else if let Some(CellValue::Date(value)) = &self.intent_preview {
                     serde_json::to_string(&DateDraft {
                         date: value
@@ -1919,8 +2140,9 @@ impl TextCell {
             |draft| draft.value.clone(),
         );
         self.set_raw(&value, w, cx);
-        if self.kind == ColumnKind::Link {
+        if destination_kind(self.kind) {
             self.link_visit += 1;
+            self.email_validation = None;
             // The single canonical pair retains bytes the single-line controls
             // cannot display. Opening does not write a recovery journal.
             self.unsubmitted = Some(RetainedValue {
@@ -1936,6 +2158,7 @@ impl TextCell {
                     | ColumnKind::LongText
                     | ColumnKind::ColorPicker
                     | ColumnKind::Link
+                    | ColumnKind::Email
             )
         {
             self.error = None;
@@ -1953,7 +2176,7 @@ impl TextCell {
     }
 
     pub(super) fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.kind == ColumnKind::Link && self.editing {
+        if destination_kind(self.kind) && self.editing {
             if self.input.read(cx).focus_handle(cx).is_focused(w)
                 || self
                     .link_label
@@ -1969,7 +2192,11 @@ impl TextCell {
         }
         if matches!(
             self.kind,
-            ColumnKind::Date | ColumnKind::LongText | ColumnKind::ColorPicker | ColumnKind::Link
+            ColumnKind::Date
+                | ColumnKind::LongText
+                | ColumnKind::ColorPicker
+                | ColumnKind::Link
+                | ColumnKind::Email
         ) && self.editing
         {
             if self.color_picker.is_some() {
@@ -2032,6 +2259,7 @@ impl TextCell {
             self.long_text_resize_start.set(None);
         }
         self.editing = false;
+        self.email_validation = None;
         self.calendar_open = false;
         self.drop_time_picker();
         self.drop_color_picker();
@@ -2538,12 +2766,15 @@ impl TextCell {
         ))
     }
     fn scalar_value(&self, raw: &str) -> Result<CellValue, &'static str> {
-        if self.kind == ColumnKind::Link {
-            let pair: LinkDraft = serde_json::from_str(raw)
+        if destination_kind(self.kind) {
+            let pair: DestinationDraft = serde_json::from_str(raw)
                 .map_err(|_| "Enter a destination for this display text.")?;
-            Ok(CellValue::Link((!pair.url.is_empty()).then(|| {
-                LinkValue::new(pair.url, (!pair.label.is_empty()).then_some(pair.label))
-            })))
+            let label = (!pair.label.is_empty()).then_some(pair.label);
+            Ok(if self.kind == ColumnKind::Email {
+                CellValue::Email((!pair.url.is_empty()).then(|| EmailValue::new(pair.url, label)))
+            } else {
+                CellValue::Link((!pair.url.is_empty()).then(|| LinkValue::new(pair.url, label)))
+            })
         } else if self.kind == ColumnKind::LongText {
             Ok(CellValue::LongText(
                 (!raw.is_empty()).then(|| raw.to_owned()),
@@ -2557,16 +2788,12 @@ impl TextCell {
         }
     }
     fn scalar_matches(&self, raw: &str, value: &CellValue) -> bool {
-        if self.kind == ColumnKind::Link {
-            if let (Ok(pair), CellValue::Link(value)) =
-                (serde_json::from_str::<LinkDraft>(raw), value)
+        if destination_kind(self.kind) {
+            if value.kind() == self.kind
+                && let Ok(pair) = serde_json::from_str::<DestinationDraft>(raw)
             {
-                pair.url == value.as_ref().map_or("", LinkValue::url)
-                    && pair.label
-                        == value
-                            .as_ref()
-                            .and_then(LinkValue::label)
-                            .unwrap_or_default()
+                let accepted = destination_pair(Some(value));
+                pair.url == accepted.url && pair.label == accepted.label
             } else {
                 false
             }
@@ -2991,7 +3218,7 @@ impl TextCell {
             // into both Inputs. Keep it until the effective accepted value
             // agrees, so a failure or different ACK cannot detach the fields
             // from the pair used by a subsequent one-field edit.
-            let preserve_open_link = self.kind == ColumnKind::Link
+            let preserve_open_link = destination_kind(self.kind)
                 && self.editing
                 && !result.as_ref().is_ok_and(|saved| {
                     let effective = self
@@ -3004,7 +3231,10 @@ impl TextCell {
             if !preserve_open_link
                 && (matches!(
                     self.kind,
-                    ColumnKind::LongText | ColumnKind::ColorPicker | ColumnKind::Link
+                    ColumnKind::LongText
+                        | ColumnKind::ColorPicker
+                        | ColumnKind::Link
+                        | ColumnKind::Email
                 ) || self.kind == ColumnKind::Date
                     && result.as_ref().is_ok_and(|saved| {
                         let effective = self
@@ -3128,6 +3358,7 @@ impl TextCell {
                         | ColumnKind::LongText
                         | ColumnKind::ColorPicker
                         | ColumnKind::Link
+                        | ColumnKind::Email
                 ) && self.editing)
                 {
                     self.error = None;
@@ -3142,12 +3373,15 @@ impl TextCell {
                     EditError::NumberInexact => NUMBER_INEXACT_ERROR,
                     EditError::DateClock => "Choose an unambiguous Brisbane time. This historical clock transition is not supported.",
                     EditError::DateRange => "The Brisbane time falls outside the source UTC calendar.",
+                    EditError::EmailFormat => "Enter an email address.",
+                    EditError::TextLimit => "Text cells support up to 100,000 characters.",
+                    EditError::LinkFormat => "A link needs a URL up to 8,192 characters and an optional label up to 1,000 characters. Unsupported URLs are stored without an Open action.",
                     EditError::InvalidDraft if self.kind == ColumnKind::Date => "This date could not be saved. Your draft is retained.",
                     EditError::InvalidDraft if self.kind == ColumnKind::Number => "This number could not be saved. Your draft is retained.",
                     EditError::InvalidDraft if self.kind == ColumnKind::Checkbox => "This change could not be saved. Your choice is retained.",
                     EditError::InvalidDraft if self.kind == ColumnKind::Rating => "Choose one to five stars, or clear the rating.",
                     EditError::InvalidDraft if self.kind == ColumnKind::ColorPicker => "Choose a six-digit hex color.",
-                    EditError::InvalidDraft if self.kind == ColumnKind::Link => "A link needs a URL up to 8,192 characters and an optional label up to 1,000 characters. Unsupported URLs are stored without an Open action.",
+                    EditError::InvalidDraft if destination_kind(self.kind) => "A link needs a URL up to 8,192 characters and an optional label up to 1,000 characters. Unsupported URLs are stored without an Open action.",
                     EditError::InvalidDraft => "Text cells support up to 100,000 characters. Your draft is retained.",
                     EditError::Conflict => "This item changed. Review the current value before retrying your retained draft.",
                     EditError::Missing => "This column or item is unavailable. Your draft is retained.",
@@ -3168,6 +3402,7 @@ impl TextCell {
                         | ColumnKind::LongText
                         | ColumnKind::ColorPicker
                         | ColumnKind::Link
+                        | ColumnKind::Email
                 ) && self.editing)
                 {
                     self.error = Some(reason);
@@ -3219,6 +3454,7 @@ impl TextCell {
                     | ColumnKind::LongText
                     | ColumnKind::ColorPicker
                     | ColumnKind::Link
+                    | ColumnKind::Email
             ) {
                 self.close_scalar(false, w, cx);
             } else {
@@ -3251,6 +3487,7 @@ impl TextCell {
                         | ColumnKind::Date
                         | ColumnKind::ColorPicker
                         | ColumnKind::Link
+                        | ColumnKind::Email
                 ) && cell.intent_generation != generation
                 {
                     if let Err(error) = &result
@@ -3280,6 +3517,7 @@ impl TextCell {
                                     | ColumnKind::LongText
                                     | ColumnKind::ColorPicker
                                     | ColumnKind::Link
+                                    | ColumnKind::Email
                             ) {
                                 cell.accepted.as_ref().is_some_and(|accepted| {
                                     cell.scalar_matches(&value, &accepted.value)
@@ -3311,6 +3549,7 @@ impl TextCell {
                                         | ColumnKind::LongText
                                         | ColumnKind::ColorPicker
                                         | ColumnKind::Link
+                                        | ColumnKind::Email
                                 ) {
                                     if let Ok(edit) = cell.scalar_value(&value) {
                                         cell.begin_scalar(
@@ -5852,7 +6091,7 @@ impl TextCell {
             .popup(panel)
             .into_any_element()
     }
-    fn link_outside(
+    fn destination_outside(
         &mut self,
         visit: u64,
         position: gpui_kit::Point<gpui_kit::Pixels>,
@@ -5865,7 +6104,10 @@ impl TextCell {
         {
             return;
         }
-        self.commit_link(false, w, cx);
+        self.commit_destination(false, w, cx);
+        if self.email_validation.is_some() {
+            return;
+        }
         // The document outside pointer handler does not refocus a rejected
         // editor. The actual outside target can receive focus normally.
         if self.input.read(cx).focus_handle(cx).is_focused(w)
@@ -5877,12 +6119,20 @@ impl TextCell {
             w.blur(cx);
         }
     }
-    fn link_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn destination_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let visit = self.link_visit;
+        let prefix = if self.kind == ColumnKind::Email {
+            "email"
+        } else {
+            "link"
+        };
         let trigger = self.link_trigger_bounds.clone();
         let owner = cx.weak_entity();
         let mut panel = div()
-            .id(key(format!("link-editor-{}-{}", self.column, self.item)))
+            .id(key(format!(
+                "{prefix}-editor-{}-{}",
+                self.column, self.item
+            )))
             .test_support()
             .role(Role::Dialog)
             .aria_label(format!("Edit {} for {}", self.title, self.name))
@@ -5917,16 +6167,20 @@ impl TextCell {
             )
             .capture_action(
                 cx.listener(|cell, _: &gpui_kit::component::input::Enter, w, cx| {
-                    cell.commit_link(true, w, cx);
+                    cell.commit_destination(true, w, cx);
                     cx.stop_propagation();
                 }),
             )
             .on_mouse_down_out(
                 cx.listener(move |cell, event: &gpui_kit::MouseDownEvent, w, cx| {
-                    cell.link_outside(visit, event.position, w, cx)
+                    cell.destination_outside(visit, event.position, w, cx)
                 }),
             )
-            .child(div().font_bold().child("Link"));
+            .child(div().font_bold().child(if self.kind == ColumnKind::Email {
+                "Email"
+            } else {
+                "Link"
+            }));
         for (part, input) in [
             self.input.clone(),
             self.link_label.as_ref().unwrap().clone(),
@@ -5938,7 +6192,11 @@ impl TextCell {
                 self.editable && !self.blocked && input.read(cx).focus_handle(cx).is_focused(w);
             let focus_color = cx.theme().ring;
             let label = if part == 0 {
-                "Write or paste a link"
+                if self.kind == ColumnKind::Email {
+                    "Email address"
+                } else {
+                    "Write or paste a link"
+                }
             } else {
                 "Text to display"
             };
@@ -5950,10 +6208,10 @@ impl TextCell {
                     .py(rems(0.375))
                     .min_w_0()
                     .child(div().child(label))
-                    .child(
-                        Input::new(&input)
+                    .child({
+                        let field = Input::new(&input)
                             .id(key(format!(
-                                "link-input-{part}-{}-{}",
+                                "{prefix}-input-{part}-{}-{}",
                                 self.column, self.item
                             )))
                             .aria_label(format!("{label} for {}", self.title))
@@ -5970,14 +6228,226 @@ impl TextCell {
                             .py(rems(0.0625))
                             .text_size(rems(0.875))
                             .line_height(rems(1.0625))
-                            .disabled(!self.editable || self.blocked),
-                    ),
+                            .when(self.kind == ColumnKind::Email && part == 0, |input| {
+                                input.content_type(
+                                    gpui_kit::component::input::InputContentType::EmailAddress,
+                                )
+                            })
+                            .disabled(!self.editable || self.blocked);
+                        if self.kind != ColumnKind::Email || part != 0 {
+                            field.into_any_element()
+                        } else {
+                            let mut feedback = gpui_kit::base::Popup::new(
+                                key(format!(
+                                    "{prefix}-feedback-{part}-{}-{}",
+                                    self.column, self.item
+                                )),
+                                field,
+                            )
+                            .w_full()
+                            .anchor(gpui_kit::Anchor::TopCenter);
+                            if part == 0
+                                && let Some(message) = &self.email_validation
+                            {
+                                let (main, sub) = message.split_once(". '").map_or_else(
+                                    || (message.clone(), None),
+                                    |(main, sub)| (format!("{main}."), Some(format!("'{sub}"))),
+                                );
+                                let dark = cx.theme().is_dark();
+                                let background: gpui_kit::Hsla =
+                                    gpui_kit::rgb(if dark { 0x3b3b3b } else { 0xffffff }).into();
+                                let border: gpui_kit::Hsla =
+                                    gpui_kit::rgb(if dark { 0x858585 } else { 0x808080 }).into();
+                                let foreground: gpui_kit::Hsla =
+                                    gpui_kit::rgb(if dark { 0xffffff } else { 0 }).into();
+                                let sub_color: gpui_kit::Hsla =
+                                    gpui_kit::rgb(if dark { 0xefefef } else { 0x444444 }).into();
+                                let arrow_trigger = Rc::new(std::cell::Cell::new(
+                                    gpui_kit::Bounds::<gpui_kit::Pixels>::default(),
+                                ));
+                                let positioned_trigger = arrow_trigger.clone();
+                                feedback = feedback.on_position(move |_, trigger| {
+                                    positioned_trigger.set(trigger);
+                                });
+                                feedback = feedback.content(
+                                    div()
+                                        .id(key(format!(
+                                            "email-validation-{}-{}",
+                                            self.column, self.item
+                                        )))
+                                        .role(Role::Alert)
+                                        .aria_label(message.clone())
+                                        .test_support()
+                                        .relative()
+                                        .max_w(w.viewport_size().width / 2.)
+                                        .pt(rems(0.5))
+                                        .child(
+                                            div()
+                                                .id(key(format!(
+                                                    "email-validation-body-{}-{}",
+                                                    self.column, self.item
+                                                )))
+                                                .test_support()
+                                                .p_2()
+                                                .flex()
+                                                .items_start()
+                                                .gap_2()
+                                                .bg(background)
+                                                .text_color(foreground)
+                                                .border_1()
+                                                .border_color(border)
+                                                .rounded(rems(0.25))
+                                                .shadow(vec![
+                                                    gpui_kit::BoxShadow::new(
+                                                        rems(0.25).to_pixels(w.rem_size()),
+                                                        rems(0.25).to_pixels(w.rem_size()),
+                                                        gpui_kit::rgba(0x00000033).into(),
+                                                    )
+                                                    .blur_radius(
+                                                        rems(0.25).to_pixels(w.rem_size()),
+                                                    ),
+                                                ])
+                                                .child(
+                                                    div()
+                                                        .id(key(format!(
+                                                            "email-validation-icon-{}-{}",
+                                                            self.column, self.item
+                                                        )))
+                                                        .test_support()
+                                                        .flex_none()
+                                                        .w(rems(1.4375))
+                                                        .h(rems(1.4375))
+                                                        .rounded(rems(0.125))
+                                                        .relative()
+                                                        .bg(gpui_kit::rgb(0xed5d00))
+                                                        // Chromium158 input_alert.svg is a 23px
+                                                        // passive icon with a 47-unit view box.
+                                                        .child(
+                                                            div()
+                                                                .absolute()
+                                                                .left(gpui_kit::relative(19. / 47.))
+                                                                .top(gpui_kit::relative(10. / 47.))
+                                                                .w(gpui_kit::relative(9. / 47.))
+                                                                .h(gpui_kit::relative(15. / 47.))
+                                                                .bg(gpui_kit::rgb(0xdf7900)),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .absolute()
+                                                                .left(gpui_kit::relative(20. / 47.))
+                                                                .top(gpui_kit::relative(10. / 47.))
+                                                                .w(gpui_kit::relative(7. / 47.))
+                                                                .h(gpui_kit::relative(15. / 47.))
+                                                                .bg(gpui_kit::rgb(0xffffff)),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .absolute()
+                                                                .left(gpui_kit::relative(20. / 47.))
+                                                                .top(gpui_kit::relative(29.5 / 47.))
+                                                                .w(gpui_kit::relative(7. / 47.))
+                                                                .h(gpui_kit::relative(7. / 47.))
+                                                                .rounded_full()
+                                                                .bg(gpui_kit::rgb(0xffffff)),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .flex_1()
+                                                        .child(
+                                                            div()
+                                                                .id(key(format!(
+                                                                    "email-validation-main-{}-{}",
+                                                                    self.column, self.item
+                                                                )))
+                                                                .test_support()
+                                                                .aria_label(main.clone())
+                                                                .mt(rems(0.1875))
+                                                                .mb(rems(0.25))
+                                                                .text_size(rems(0.875))
+                                                                .line_height(rems(1.25))
+                                                                .child(main),
+                                                        )
+                                                        .when_some(sub, |text, sub| {
+                                                            text.child(
+                                                                div()
+                                                                    .id(key(format!(
+                                                                        "email-validation-sub-{}-{}",
+                                                                        self.column, self.item
+                                                                    )))
+                                                                    .test_support()
+                                                                    .aria_label(sub.clone())
+                                                                    .text_size(rems(0.8125))
+                                                                    .line_height(rems(1.0625))
+                                                                    .text_color(sub_color)
+                                                                    .child(sub),
+                                                            )
+                                                        }),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(key(format!(
+                                                    "email-validation-arrow-{}-{}",
+                                                    self.column, self.item
+                                                )))
+                                                .test_support()
+                                                .absolute()
+                                                .top_0()
+                                                .left_0()
+                                                .w_full()
+                                                .h(rems(0.5))
+                                                .child(
+                                                    gpui_kit::canvas(
+                                                        |_, _, _| (),
+                                                        move |bounds, _, w, _| {
+                                                            // Passive Chromium bubble arrow; the
+                                                            // existing Popup owns placement.
+                                                            let unit = w.rem_size() / 16.;
+                                                            let tip = (arrow_trigger.get().left()
+                                                                + unit * 8.)
+                                                                .max(bounds.left() + unit * 18.)
+                                                                .min(bounds.right() - unit * 18.);
+                                                            for (inset, color) in [
+                                                                (0., border),
+                                                                (1., background),
+                                                            ] {
+                                                                let mut triangle =
+                                                                    gpui_kit::PathBuilder::fill();
+                                                                triangle.move_to(gpui_kit::point(
+                                                                    tip,
+                                                                    bounds.top() + unit * inset,
+                                                                ));
+                                                                triangle.line_to(gpui_kit::point(
+                                                                    tip + unit * 8.,
+                                                                    bounds.bottom() + unit * inset,
+                                                                ));
+                                                                triangle.line_to(gpui_kit::point(
+                                                                    tip - unit * 8.,
+                                                                    bounds.bottom() + unit * inset,
+                                                                ));
+                                                                triangle.close();
+                                                                if let Ok(path) = triangle.build() {
+                                                                    w.paint_path(path, color);
+                                                                }
+                                                            }
+                                                        },
+                                                    )
+                                                    .size_full(),
+                                                ),
+                                        )
+                                );
+                            }
+                            feedback.into_any_element()
+                        }
+                    }),
             );
         }
         if let Some(error) = &self.error {
             panel = panel.child(
                 div()
-                    .id(key(format!("link-error-{}-{}", self.column, self.item)))
+                    .id(key(format!("{prefix}-error-{}-{}", self.column, self.item)))
                     .role(Role::Alert)
                     .test_support()
                     .my(rems(0.875))
@@ -6000,7 +6470,7 @@ impl TextCell {
                                 return;
                             }
                             let _ = owner.update(cx, |cell, cx| {
-                                cell.link_outside(visit, event.position, w, cx)
+                                cell.destination_outside(visit, event.position, w, cx)
                             });
                         });
                     },
@@ -6010,28 +6480,37 @@ impl TextCell {
             )
             .into_any_element()
     }
-    fn link_cell(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn destination_cell(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let prefix = if self.kind == ColumnKind::Email {
+            "email"
+        } else {
+            "link"
+        };
         let value = self
             .intent_preview
             .as_ref()
             .or(self.accepted.as_ref().map(|cell| &cell.value));
-        let value = match value {
-            Some(CellValue::Link(value)) => value.as_ref(),
-            _ => None,
-        };
-        let summary = value
-            .map_or("", |value| {
-                value
-                    .label()
-                    .filter(|label| !label.is_empty())
-                    .unwrap_or(value.url())
-            })
-            .to_owned();
+        let pair = destination_pair(value);
+        let summary = if pair.label.is_empty() {
+            &pair.url
+        } else {
+            &pair.label
+        }
+        .to_owned();
         let caption = long_text_caption(&summary);
-        let target = value.and_then(|value| link_target(value.url()));
-        let title = value.map_or("", LinkValue::url).to_owned();
+        let target = if self.kind == ColumnKind::Email {
+            (!pair.url.is_empty()).then(|| email_target(&pair.url))
+        } else {
+            link_target(&pair.url)
+        };
+        let open_target = if self.kind == ColumnKind::Email {
+            session::ExternalUrlTarget::CurrentContext
+        } else {
+            session::ExternalUrlTarget::NewWindow
+        };
+        let title = pair.url;
         let editable = self.editable && !self.blocked && self.loaded;
-        let group = key(format!("link-group-{}-{}", self.column, self.item));
+        let group = key(format!("{prefix}-group-{}-{}", self.column, self.item));
         let inset = if editable && self.presentation.is_touch() {
             1.5
         } else if editable && self.link_focused {
@@ -6058,7 +6537,7 @@ impl TextCell {
                 .h_full()
                 .on_click(cx.listener(|cell, _, w, cx| {
                     if cell.editing {
-                        cell.commit_link(true, w, cx);
+                        cell.commit_destination(true, w, cx);
                     } else {
                         cell.open(w, cx);
                     }
@@ -6098,7 +6577,7 @@ impl TextCell {
         }
         let bounds = self.link_trigger_bounds.clone();
         let mut popup = gpui_kit::base::Popup::new(
-            key(format!("link-popup-{}-{}", self.column, self.item)),
+            key(format!("{prefix}-popup-{}-{}", self.column, self.item)),
             trigger,
         )
         .absolute()
@@ -6106,10 +6585,10 @@ impl TextCell {
         .offset(gpui_kit::px(4.))
         .on_position(move |_, trigger| bounds.set(trigger));
         if self.editing {
-            popup = popup.content(self.link_editor(w, cx));
+            popup = popup.content(self.destination_editor(w, cx));
         }
         let mut cell = div()
-            .id(key(format!("link-cell-{}-{}", self.column, self.item)))
+            .id(key(format!("{prefix}-cell-{}-{}", self.column, self.item)))
             .test_support()
             .group(group.clone())
             .track_focus(&self.link_scope)
@@ -6126,14 +6605,14 @@ impl TextCell {
             .child(popup);
         if let Some(target) = target {
             let binding = self.binding.clone();
-            cell=cell.child(gpui_kit::base::Link::new(key(format!("link-open-{}-{}",self.column,self.item)))
+            cell=cell.child(gpui_kit::base::Link::new(key(format!("{prefix}-open-{}-{}",self.column,self.item)))
                 .href(target).accessibility_label(summary).aria_description(title.clone())
                 .tooltip(move |w,cx|gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(w,cx))
                 .relative().min_w_0().max_w_full().mx(rems(inset)).text_color(cx.theme().link)
                 .hover(|style|style.text_decoration_1()).focus_visible(|style|style.text_decoration_1())
                 .when(editable && !self.presentation.is_touch(),|link|link.group_hover(group,|style|style.mx(rems(1.3125))))
-                .child(div().id(key(format!("link-caption-{}-{}",self.column,self.item))).test_support().truncate().child(caption))
-                .open_with(move |url,event,_,cx|{cx.stop_propagation();if matches!(event,gpui_kit::ClickEvent::Keyboard(event) if event.button==gpui_kit::KeyboardButton::Space){return;}binding.open_external_url(url,cx);}));
+                .child(div().id(key(format!("{prefix}-caption-{}-{}",self.column,self.item))).test_support().truncate().child(caption))
+                .open_with(move |url,event,_,cx|{cx.stop_propagation();if matches!(event,gpui_kit::ClickEvent::Keyboard(event) if event.button==gpui_kit::KeyboardButton::Space){return;}binding.open_external_url(url,open_target,cx);}));
         }
         cell.into_any_element()
     }
@@ -6598,8 +7077,8 @@ impl Render for TextCell {
         if self.accepted.is_none() {
             return lane.child("Unavailable");
         }
-        if self.kind == ColumnKind::Link {
-            return lane.child(self.link_cell(w, cx));
+        if destination_kind(self.kind) {
+            return lane.child(self.destination_cell(w, cx));
         }
         if self.kind == ColumnKind::Rating {
             let selected = self
@@ -6724,7 +7203,11 @@ impl Render for TextCell {
         }
         if matches!(
             self.kind,
-            ColumnKind::Date | ColumnKind::LongText | ColumnKind::ColorPicker | ColumnKind::Link
+            ColumnKind::Date
+                | ColumnKind::LongText
+                | ColumnKind::ColorPicker
+                | ColumnKind::Link
+                | ColumnKind::Email
         ) {
             let summary = match self
                 .intent_preview
@@ -6979,6 +7462,561 @@ mod tests {
         read.cells[0].value = CellValue::ColorPicker(value.map(str::to_owned));
         read
     }
+    fn email_snapshot(
+        address: Option<&str>,
+        label: Option<&str>,
+    ) -> boardcraft_mobile_edit_client::ColumnTable {
+        let mut read = crate::groups::columns::tests::snapshot(160);
+        read.columns[1].kind = ColumnKind::Email;
+        read.columns[1].title = "Email".into();
+        for cell in &mut read.cells {
+            cell.value = CellValue::Email(None);
+        }
+        read.cells[0].value = CellValue::Email(
+            address.map(|address| EmailValue::new(address.to_owned(), label.map(str::to_owned))),
+        );
+        read
+    }
+    fn email_id(part: &str) -> String {
+        format!("email-{part}-{}-{}", ids().0, ids().1)
+    }
+    #[test]
+    fn email_html_sanitization_validation_idn_projection_and_mailto_are_exact() {
+        assert_eq!(
+            email_from_input(" \tReview+Tag@Example.INVALID\r\n "),
+            "Review+Tag@Example.INVALID"
+        );
+        assert_eq!(
+            email_from_input("a@bücher.example"),
+            "a@xn--bcher-kva.example"
+        );
+        assert_eq!(
+            email_projection("a@xn--bcher-kva.example"),
+            "a@bücher.example"
+        );
+        assert_eq!(
+            email_projection("a@xn--invalid-.example"),
+            "a@xn--invalid-.example"
+        );
+        assert_eq!(
+            email_target("Review+Tag@Example.INVALID"),
+            "mailto:Review%2BTag%40Example.INVALID"
+        );
+        assert_eq!(
+            email_target("é!'()*~@example.invalid"),
+            "mailto:%C3%A9!'()*~%40example.invalid"
+        );
+        for value in [
+            "",
+            "a@b",
+            ".a..b.@example.invalid",
+            "a+b@Example.INVALID",
+            "a@xn--bcher-kva.example",
+        ] {
+            assert!(email_validation(value).is_none(), "{value}");
+        }
+        assert!(email_validation(&format!("{}@b", "a".repeat(8193))).is_none());
+        for (value, message) in [
+            (
+                "ink",
+                "Please include an '@' in the email address. 'ink' is missing an '@'.",
+            ),
+            (
+                "@example.invalid",
+                "Please enter a part followed by '@'. '@example.invalid' is incomplete.",
+            ),
+            (
+                "ink@",
+                "Please enter a part following '@'. 'ink@' is incomplete.",
+            ),
+            (
+                "in k@example.invalid",
+                "A part followed by '@' should not contain the symbol ' '.",
+            ),
+            (
+                "ink@example,invalid",
+                "A part following '@' should not contain the symbol ','.",
+            ),
+            (
+                "ink@example..invalid",
+                "'.' is used at a wrong position in 'example..invalid'.",
+            ),
+            ("ink@-example.invalid", "Please enter an email address."),
+        ] {
+            assert_eq!(email_validation(value).as_deref(), Some(message));
+        }
+        assert!(email_validation(&format!("a@{}", "b".repeat(64))).is_some());
+    }
+    #[gpui_kit::test]
+    fn email_editor_native_style_validation_overlay_sanitization_and_paired_commit(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(email_snapshot(None, None), w, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            click_link_edit(w, cx);
+            assert_eq!(w.find(email_id("input-0")).focused(), Some(true));
+            assert_eq!(
+                w.find(email_id("editor")).bounds().size,
+                gpui_kit::size(gpui_kit::px(300.), gpui_kit::px(171.))
+            );
+            assert_eq!(
+                w.find(email_id("input-0")).bounds().size.height,
+                gpui_kit::px(21.)
+            );
+            for part in ["apply", "clear", "cancel"] {
+                assert!(w.try_find(email_id(part)).is_none());
+            }
+            w.input("ink", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let ink_width = cx
+            .update_window(window, |_, w, cx| {
+                w.press("enter", cx);
+                assert!(cell.read(cx).editing);
+                assert!(!cell.read(cx).pending());
+                assert_eq!(cell.read(cx).intent_generation, 0);
+                assert_eq!(w.find(email_id("input-0")).focused(), Some(true));
+                assert_eq!(
+                    w.find(email_id("editor")).bounds().size.height,
+                    gpui_kit::px(171.)
+                );
+                assert_eq!(
+                    w.find(email_id("validation")).label(),
+                    Some("Please include an '@' in the email address. 'ink' is missing an '@'.")
+                );
+                let warning = w.find(email_id("validation")).bounds();
+                let body = w.find(email_id("validation-body")).bounds();
+                let arrow = w.find(email_id("validation-arrow")).bounds();
+                let icon = w.find(email_id("validation-icon")).bounds();
+                let main = w.find(email_id("validation-main"));
+                let sub = w.find(email_id("validation-sub"));
+                assert!(warning.size.width <= w.viewport_size().width / 2.);
+                assert_eq!(warning.top(), w.find(email_id("input-0")).bounds().bottom());
+                assert_eq!(arrow.size.height, gpui_kit::px(8.));
+                assert_eq!(body.top(), arrow.bottom());
+                assert_eq!(
+                    icon.size,
+                    gpui_kit::size(gpui_kit::px(23.), gpui_kit::px(23.))
+                );
+                assert_eq!(icon.left() - body.left(), gpui_kit::px(9.));
+                assert_eq!(icon.top() - body.top(), gpui_kit::px(9.));
+                assert_eq!(main.bounds().left() - icon.right(), gpui_kit::px(8.));
+                assert_eq!(main.bounds().top() - body.top(), gpui_kit::px(12.));
+                assert_eq!(
+                    sub.bounds().top() - main.bounds().bottom(),
+                    gpui_kit::px(4.)
+                );
+                assert_eq!(
+                    main.label(),
+                    Some("Please include an '@' in the email address.")
+                );
+                assert_eq!(sub.label(), Some("'ink' is missing an '@'."));
+                assert!(body.left() >= gpui_kit::px(8.));
+                assert!(body.right() <= w.viewport_size().width - gpui_kit::px(8.));
+                assert!(
+                    w.find(email_id("validation")).bounds().top()
+                        < w.find(email_id("input-1")).bounds().bottom()
+                );
+                assert!(w.try_find(email_id("error")).is_none());
+                w.click("board-search-input", cx);
+                assert!(cell.read(cx).editing);
+                assert_eq!(w.find("board-search-input").focused(), Some(true));
+                warning.size.width
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(w.find("board-search-input").focused(), Some(true));
+            assert!(w.try_find(email_id("validation")).is_none());
+            assert!(!cell.read(cx).pending());
+            assert_eq!(cell.read(cx).intent_generation, 0);
+            let pair: DestinationDraft =
+                serde_json::from_str(&cell.read(cx).current_raw(cx)).unwrap();
+            assert_eq!(pair.url, "ink");
+            assert_eq!(cell.read(cx).accepted_text(), "");
+            w.click(email_id("input-0"), cx);
+            assert_eq!(w.find(email_id("input-0")).focused(), Some(true));
+            assert!(w.try_find(email_id("validation")).is_none());
+            w.press("secondary-a", cx);
+            w.input("ink@-example.invalid", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.press("enter", cx);
+            let warning = w.find(email_id("validation")).bounds();
+            assert!(warning.size.width < ink_width);
+            assert!(warning.size.width <= w.viewport_size().width / 2.);
+            assert_eq!(
+                w.find(email_id("validation-main")).label(),
+                Some("Please enter an email address.")
+            );
+            assert!(w.try_find(email_id("validation-sub")).is_none());
+            assert!(!cell.read(cx).pending());
+            w.press("secondary-a", cx);
+            w.input("  Review+Tag@Example.INVALID  ", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find(email_id("validation")).is_none());
+            assert_eq!(
+                w.find(email_id("input-0")).value(),
+                Some("Review+Tag@Example.INVALID")
+            );
+            w.click(email_id("input-1"), cx);
+            w.input("  Mail reference  ", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.click("board-search-input", cx);
+            assert!(!cell.read(cx).editing);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::Email(Some(EmailValue::new(
+                    "Review+Tag@Example.INVALID".into(),
+                    Some("  Mail reference  ".into())
+                ))))
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn email_label_only_outside_escape_and_paired_clear_follow_the_existing_action_editor(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(email_snapshot(None, None), w, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            click_link_edit(w, cx);
+            w.click(email_id("input-1"), cx);
+            w.input("Orphan", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.click("board-search-input", cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(w.find("board-search-input").focused(), Some(true));
+            assert_eq!(
+                cell.read(cx).error.as_deref(),
+                Some("Enter a destination for this display text.")
+            );
+            w.press("escape", cx);
+            assert!(table.update(cx, |table, cx| table.dismiss_top(w, cx)));
+            assert!(cell.read(cx).editing);
+            w.click(email_id("input-1"), cx);
+            w.press("escape", cx);
+            assert!(!cell.read(cx).editing);
+            assert!(cell.read(cx).wanted.is_none());
+            table.update(cx, |table, cx| {
+                table.accept_columns(
+                    email_snapshot(Some("ink@example.invalid"), Some("Label")),
+                    w,
+                    cx,
+                )
+            });
+            click_link_edit(w, cx);
+            w.press("secondary-a", cx);
+            w.press("backspace", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.press("enter", cx);
+            assert_eq!(cell.read(cx).intent_preview, Some(CellValue::Email(None)));
+            let pair: DestinationDraft =
+                serde_json::from_str(&cell.read(cx).current_raw(cx)).unwrap();
+            assert_eq!(pair.url, "");
+            assert_eq!(pair.label, "");
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn email_open_current_context_and_idn_label_projection_preserve_canonical_bytes(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::RefCell, rc::Rc};
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = email_snapshot(Some("a@xn--bcher-kva.example"), Some("\tMail\t"));
+                let opened = opened.clone();
+                table.binding = session::Session::with_column_snapshot_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                )
+                .with_external_url_opener(move |url, target| {
+                    opened.borrow_mut().push((url.to_owned(), target))
+                });
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(email_id("caption"), cx);
+            assert_eq!(
+                opened.borrow().as_slice(),
+                [(
+                    "mailto:a%40xn--bcher-kva.example".into(),
+                    session::ExternalUrlTarget::CurrentContext
+                )]
+            );
+            w.press("space", cx);
+            assert_eq!(opened.borrow().len(), 1);
+            w.press("tab", cx);
+            assert_eq!(w.find(trigger(ids().1)).focused(), Some(true));
+            w.press("enter", cx);
+            assert_eq!(
+                w.find(email_id("input-0")).value(),
+                Some("a@bücher.example")
+            );
+            let pair: DestinationDraft =
+                serde_json::from_str(&cell.read(cx).current_raw(cx)).unwrap();
+            assert_eq!(pair.url, "a@xn--bcher-kva.example");
+            assert_eq!(pair.label, "\tMail\t");
+            w.press("enter", cx);
+            assert!(!cell.read(cx).pending());
+            assert!(cell.read(cx).wanted.is_none());
+            cell.update(cx, |cell, cx| {
+                cell.configure(UiPresentation::Desktop, false, false, cx)
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(trigger(ids().1)).disabled(), Some(true));
+            w.click(email_id("caption"), cx);
+            assert_eq!(opened.borrow().len(), 2);
+            cell.update(cx, |cell, cx| {
+                cell.configure(UiPresentation::Desktop, true, false, cx)
+            });
+            click_link_edit(w, cx);
+            w.click(email_id("input-1"), cx);
+            w.press("secondary-a", cx);
+            w.input("Fresh", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let pair: DestinationDraft =
+                serde_json::from_str(&cell.read(cx).current_raw(cx)).unwrap();
+            assert_eq!(pair.url, "a@xn--bcher-kva.example");
+            assert_eq!(pair.label, "Fresh");
+            assert_eq!(
+                w.find(email_id("input-0")).value(),
+                Some("a@bücher.example")
+            );
+            w.press("escape", cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn email_pending_failure_and_cold_journal_keep_pair_reason_and_fresh_edit_independent(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(
+                    email_snapshot(Some("accepted@example.invalid"), None),
+                    w,
+                    cx,
+                )
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        for (error, reason) in [
+            (EditError::EmailFormat, "Enter an email address."),
+            (
+                EditError::TextLimit,
+                "Text cells support up to 100,000 characters.",
+            ),
+            (
+                EditError::LinkFormat,
+                "A link needs a URL up to 8,192 characters and an optional label up to 1,000 characters. Unsupported URLs are stored without an Open action.",
+            ),
+        ] {
+            cx.update_window(window, |_, w, cx| {
+                click_link_edit(w, cx);
+                w.press("secondary-a", cx);
+                w.input("submitted@example.invalid", cx);
+                w.click(email_id("input-1"), cx);
+                w.press("secondary-a", cx);
+                w.input("Submitted", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.press("enter", cx);
+                let generation = cell.read(cx).intent_generation;
+                let raw = cell.read(cx).current_raw(cx);
+                let revision = cell.read(cx).baseline;
+                if error == EditError::EmailFormat {
+                    click_link_edit(w, cx);
+                }
+                cell.update(cx, |cell, cx| {
+                    cell.finish_intent(generation, raw, revision, Err(error), None, w, cx)
+                });
+                assert_eq!(
+                    cell.read(cx)
+                        .failed_value
+                        .as_ref()
+                        .unwrap()
+                        .reason
+                        .as_deref(),
+                    Some(reason)
+                );
+                if error == EditError::EmailFormat {
+                    assert_eq!(
+                        w.find(email_id("input-0")).value(),
+                        Some("submitted@example.invalid")
+                    );
+                    w.click(email_id("input-1"), cx);
+                    w.press("secondary-a", cx);
+                    w.input("Independent fresh", cx);
+                } else {
+                    assert!(cell.read(cx).unsubmitted.is_none());
+                }
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                let stored = cell.read(cx).wanted.clone();
+                cell.update(cx, |cell, cx| cell.finish_recovery(Ok(stored), w, cx));
+                assert!(!cell.read(cx).editing);
+                assert!(cell.read(cx).failed);
+                assert!(!cell.read(cx).pending());
+                click_link_edit(w, cx);
+                assert_eq!(
+                    w.find(email_id("input-0")).value(),
+                    Some(if error == EditError::EmailFormat {
+                        "submitted@example.invalid"
+                    } else {
+                        "accepted@example.invalid"
+                    })
+                );
+                w.press("escape", cx);
+                assert!(cell.read(cx).failed);
+                w.click(format!("text-retry-{}-{}", ids().0, ids().1), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                assert_eq!(
+                    cell.read(cx)
+                        .failed_value
+                        .as_ref()
+                        .unwrap()
+                        .reason
+                        .as_deref(),
+                    Some(reason)
+                );
+                w.render_frame(cx);
+                w.click(format!("text-dismiss-{}-{}", ids().0, ids().1), cx);
+                assert!(cell.read(cx).wanted.is_none());
+            })
+            .unwrap();
+        }
+    }
+    #[gpui_kit::test]
+    fn email_mobile_touch_pan_bounds_idn_and_long_label_use_the_same_editor(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{PlatformInput, TouchEvent, TouchId, TouchPhase, point, px};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.simulate_window_resize(window, gpui_kit::size(px(360.), px(640.)));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                table.accept_columns(email_snapshot(None, None), w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(point(px(-244.), px(0.))),
+                cx,
+            );
+            w.render_frame(cx);
+            let bounds = w.find(trigger(ids().1)).bounds();
+            let p = point(
+                (bounds.left().max(px(220.)) + bounds.right().min(px(359.))) / 2.,
+                bounds.center().y,
+            );
+            for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                w.dispatch_event(
+                    PlatformInput::Touch(TouchEvent {
+                        id: TouchId(82),
+                        phase,
+                        position: p,
+                        predicted_position: None,
+                        force: None,
+                    }),
+                    cx,
+                );
+                w.render_frame(cx);
+            }
+            let panel = w.find(email_id("editor")).bounds();
+            assert_eq!(panel.size, gpui_kit::size(px(300.), px(171.)));
+            assert!(panel.left() >= px(8.) && panel.right() <= px(352.));
+            assert_eq!(w.find(email_id("input-0")).focused(), Some(true));
+            w.input("a@bücher.example", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let pair: DestinationDraft =
+                serde_json::from_str(&cell.read(cx).current_raw(cx)).unwrap();
+            assert_eq!(pair.url, "a@xn--bcher-kva.example");
+            assert_eq!(
+                w.find(email_id("input-0")).value(),
+                Some("a@bücher.example")
+            );
+            w.click(email_id("input-1"), cx);
+            w.input(&"x".repeat(1001), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(w.find(email_id("input-1")).value().unwrap().len(), 1001);
+            w.press("enter", cx);
+            assert!(cell.read(cx).pending());
+            assert_eq!(
+                cell.read(cx).intent_preview.as_ref().unwrap().content(),
+                Some("a@xn--bcher-kva.example")
+            );
+        })
+        .unwrap();
+    }
     fn link_snapshot(
         url: Option<&str>,
         label: Option<&str>,
@@ -7131,7 +8169,7 @@ mod tests {
             cell.update(cx, |cell, cx| {
                 cell.finish_intent(
                     generation,
-                    serde_json::to_string(&LinkDraft {
+                    serde_json::to_string(&DestinationDraft {
                         url: "  www.Example.COM/Path  ".into(),
                         label: "  Reference  ".into(),
                     })
@@ -7188,7 +8226,8 @@ mod tests {
                 w.find(link_id("input-0")).value(),
                 Some("www.Example.COM/Path")
             );
-            let pair: LinkDraft = serde_json::from_str(&cell.read(cx).current_raw(cx)).unwrap();
+            let pair: DestinationDraft =
+                serde_json::from_str(&cell.read(cx).current_raw(cx)).unwrap();
             assert_eq!(pair.url, "\twww.Example.COM/Path\t");
             assert_eq!(pair.label, "\tLabel\t");
             w.press("enter", cx);
@@ -7202,13 +8241,14 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, w, cx| {
-            let pair: LinkDraft = serde_json::from_str(&cell.read(cx).current_raw(cx)).unwrap();
+            let pair: DestinationDraft =
+                serde_json::from_str(&cell.read(cx).current_raw(cx)).unwrap();
             assert_eq!(pair.url, "\twww.Example.COM/Path\t");
             assert_eq!(pair.label, "New label");
             w.press("enter", cx);
             assert!(cell.read(cx).pending());
             let generation = cell.read(cx).intent_generation;
-            let raw = serde_json::to_string(&LinkDraft {
+            let raw = serde_json::to_string(&DestinationDraft {
                 url: "\twww.Example.COM/Path\t".into(),
                 label: "New label".into(),
             })
@@ -7281,7 +8321,7 @@ mod tests {
                 assert!(!cell.failed);
                 cell.finish_intent(
                     generation,
-                    serde_json::to_string(&LinkDraft::default()).unwrap(),
+                    serde_json::to_string(&DestinationDraft::default()).unwrap(),
                     3,
                     Ok(TypedCell {
                         column_id: cell.column,
@@ -7313,7 +8353,10 @@ mod tests {
                     table.read.clone(),
                     read.clone(),
                 )
-                .with_external_url_opener(move |url| opened.borrow_mut().push(url.to_owned()));
+                .with_external_url_opener(move |url, target| {
+                    assert_eq!(target, session::ExternalUrlTarget::NewWindow);
+                    opened.borrow_mut().push(url.to_owned())
+                });
                 table.columns.text.clear();
                 table.accept_columns(read, w, cx);
             })
@@ -7381,7 +8424,7 @@ mod tests {
         cx.update_window(window, |_, w, cx| {
             w.press("enter", cx);
             let generation = cell.read(cx).intent_generation;
-            let raw = serde_json::to_string(&LinkDraft {
+            let raw = serde_json::to_string(&DestinationDraft {
                 url: "https://failed.example".into(),
                 label: "Failed label".into(),
             })
@@ -7421,10 +8464,10 @@ mod tests {
         cx.update_window(window, |_, w, cx| {
             let stored = cell.read(cx).wanted.clone();
             let saved: Draft = serde_json::from_str(stored.as_deref().unwrap()).unwrap();
-            let fresh: LinkDraft = serde_json::from_str(&saved.value).unwrap();
+            let fresh: DestinationDraft = serde_json::from_str(&saved.value).unwrap();
             assert_eq!(fresh.url, "https://fresh.example");
             assert!(!saved.failed);
-            let failed: LinkDraft =
+            let failed: DestinationDraft =
                 serde_json::from_str(&saved.previous_failure.as_ref().unwrap().value).unwrap();
             assert_eq!(failed.url, "https://failed.example");
             cell.update(cx, |cell, cx| cell.finish_recovery(Ok(stored), w, cx));
@@ -7516,7 +8559,8 @@ mod tests {
                 w.find(link_id("input-0")).value(),
                 Some("https://submitted.example")
             );
-            let pair: LinkDraft = serde_json::from_str(&cell.read(cx).current_raw(cx)).unwrap();
+            let pair: DestinationDraft =
+                serde_json::from_str(&cell.read(cx).current_raw(cx)).unwrap();
             assert_eq!(
                 pair.url, "https://submitted.example",
                 "an open pair must agree with its visible URL after failure"
@@ -7531,10 +8575,10 @@ mod tests {
         cx.update_window(window, |_, w, cx| {
             let journal: Draft =
                 serde_json::from_str(cell.read(cx).wanted.as_deref().unwrap()).unwrap();
-            let pair: LinkDraft = serde_json::from_str(&journal.value).unwrap();
+            let pair: DestinationDraft = serde_json::from_str(&journal.value).unwrap();
             assert_eq!(pair.url, "https://submitted.example");
             assert_eq!(pair.label, "Fresh label");
-            let failure: LinkDraft =
+            let failure: DestinationDraft =
                 serde_json::from_str(&journal.previous_failure.as_ref().unwrap().value).unwrap();
             assert_eq!(failure.url, "https://submitted.example");
             assert_eq!(failure.label, "Submitted");
@@ -7630,7 +8674,8 @@ mod tests {
                     w.find(link_id("input-0")).value(),
                     Some("https://submitted.example")
                 );
-                let pair: LinkDraft = serde_json::from_str(&cell.read(cx).current_raw(cx)).unwrap();
+                let pair: DestinationDraft =
+                    serde_json::from_str(&cell.read(cx).current_raw(cx)).unwrap();
                 assert_eq!(pair.url, "https://submitted.example");
                 w.click(link_id("input-1"), cx);
                 w.press("secondary-a", cx);
@@ -7641,7 +8686,7 @@ mod tests {
             cx.update_window(window, |_, w, cx| {
                 let journal: Draft =
                     serde_json::from_str(cell.read(cx).wanted.as_deref().unwrap()).unwrap();
-                let pair: LinkDraft = serde_json::from_str(&journal.value).unwrap();
+                let pair: DestinationDraft = serde_json::from_str(&journal.value).unwrap();
                 assert_eq!(pair.url, "https://submitted.example");
                 assert_eq!(pair.label, "Fresh label");
                 assert!(journal.previous_failure.is_none());
@@ -7720,7 +8765,7 @@ mod tests {
             w.press("escape", cx);
             click_link_edit(w, cx);
             cell.update(cx, |cell, cx| {
-                cell.link_outside(old, point(px(0.), px(0.)), w, cx)
+                cell.destination_outside(old, point(px(0.), px(0.)), w, cx)
             });
             assert!(cell.read(cx).editing);
             w.input("https://mobile.example", cx);

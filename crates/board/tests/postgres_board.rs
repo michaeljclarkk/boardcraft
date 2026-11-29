@@ -23,6 +23,394 @@ fn reconnect(config: &Config, schema: &str) -> Client {
 }
 
 #[test]
+fn email_upgrade_preserves_nullable_labels_nfc_and_atomic_history() {
+    use boardcraft_board::history;
+    use store::{CellValue, ColumnError, ColumnKind, CreateColumn, EmailValue};
+    let config = test_config();
+    let schema = format!("email_upgrade_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")).unwrap();
+    for (index, migration) in [
+        include_str!("../migrations/0001_boards.sql"),
+        include_str!("../migrations/0002_item_revision.sql"),
+        include_str!("../migrations/0003_board_groups.sql"),
+        include_str!("../migrations/0004_item_creation.sql"),
+        include_str!("../migrations/0005_item_group_move.sql"),
+        include_str!("../migrations/0006_group_reorder.sql"),
+        include_str!("../migrations/0007_selection_move.sql"),
+        include_str!("../migrations/0008_root_lifecycle.sql"),
+        include_str!("../migrations/0009_group_lifecycle.sql"),
+        include_str!("../migrations/0010_group_colour.sql"),
+        include_str!("../migrations/0011_main_table.sql"),
+        include_str!("../migrations/0012_selected_root_archive.sql"),
+        include_str!("../migrations/0013_root_trash.sql"),
+        include_str!("../migrations/0014_saved_views.sql"),
+        include_str!("../migrations/0015_automations.sql"),
+        include_str!("../migrations/0016_inbox_notifications.sql"),
+        include_str!("../migrations/0017_status_cells.sql"),
+        include_str!("../migrations/0018_item_activity.sql"),
+        include_str!("../migrations/0019_automation_engine.sql"),
+        include_str!("../migrations/0020_saved_view_filters.sql"),
+        include_str!("../migrations/0021_status_labels.sql"),
+        include_str!("../migrations/0022_shared_cell_revision.sql"),
+        include_str!("../migrations/0023_columns_and_cells.sql"),
+        include_str!("../migrations/0024_number_cells.sql"),
+        include_str!("../migrations/0025_checkbox_cells.sql"),
+        include_str!("../migrations/0026_date_cells.sql"),
+        include_str!("../migrations/0027_personal_date_presentation.sql"),
+        include_str!("../migrations/0028_long_text_cells.sql"),
+        include_str!("../migrations/0029_rating_cells.sql"),
+        include_str!("../migrations/0030_color_picker_cells.sql"),
+        include_str!("../migrations/0031_link_cells.sql"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        db.batch_execute(migration).unwrap();
+        db.execute(
+            "INSERT INTO rustday_migrations VALUES($1)",
+            &[&(index as i32 + 1)],
+        )
+        .unwrap();
+    }
+    let board = BoardId::new(Uuid::from_u128(1_181)).unwrap();
+    let sketch = ItemId::new(Uuid::from_u128(1_182)).unwrap();
+    let ink = ItemId::new(Uuid::from_u128(1_183)).unwrap();
+    let plain = ItemId::new(Uuid::from_u128(1_184)).unwrap();
+    let actor = Uuid::from_u128(1_185);
+    let email = Uuid::from_u128(1_194);
+    let mut seed = Board::new(board);
+    for (id, title) in [(sketch, "Sketch"), (ink, "Ink"), (plain, "Plain")] {
+        seed.add_item(id, title).unwrap();
+    }
+    store::create_board(&mut db, &seed).unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1",
+            &[&board.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,value,revision) VALUES($1,$2,$3,'status','done',1)", &[&board.as_uuid(),&status,&sketch.as_uuid()]).unwrap();
+    for (position, kind) in [
+        "text",
+        "number",
+        "checkbox",
+        "date",
+        "long_text",
+        "rating",
+        "color_picker",
+        "link",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let column = Uuid::from_u128(1_186 + position as u128);
+        db.execute(
+            "INSERT INTO board_columns(board_id,id,title,kind,position) VALUES($1,$2,$3,$3,$4)",
+            &[&board.as_uuid(), &column, &kind, &(position as i64 + 1)],
+        )
+        .unwrap();
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,date_value,time_value,link_url,link_text,revision) VALUES($1,$2,$3,$4,CASE WHEN $4 IN ('text','long_text') THEN E'  keep\\r\\nmultiline\\t  ' WHEN $4='color_picker' THEN '#aBcD09' END,CASE WHEN $4='number' THEN 12.50 WHEN $4='rating' THEN 3.00 END,CASE WHEN $4='checkbox' THEN true END,CASE WHEN $4='date' THEN DATE '2026-11-22' END,CASE WHEN $4='date' THEN TIME '13:15:07' END,CASE WHEN $4='link' THEN '  www.Example.COM/raw  ' END,CASE WHEN $4='link' THEN ' Caption ' END,1)", &[&board.as_uuid(),&column,&sketch.as_uuid(),&kind]).unwrap();
+    }
+    db.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value) VALUES($1,$2,1,$3,'Review','name','Before','Sketch')", &[&board.as_uuid(),&sketch.as_uuid(),&actor]).unwrap();
+    let other_rows = |db: &mut Client| -> String {
+        db.query_one("SELECT jsonb_agg(to_jsonb(c)||jsonb_build_object('xmin',c.xmin::text,'number_text',c.number_value::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1 AND column_id<>$2", &[&board.as_uuid(),&email]).unwrap().get(0)
+    };
+    let original_rows = other_rows(&mut db);
+    let original_history: Uuid = db
+        .query_one("SELECT id FROM item_activity", &[])
+        .unwrap()
+        .get(0);
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    assert_eq!(other_rows(&mut db), original_rows);
+    assert_eq!(
+        db.query_one("SELECT max(version) FROM rustday_migrations", &[])
+            .unwrap()
+            .get::<_, i32>(0),
+        32
+    );
+    let definition = CreateColumn {
+        id: email,
+        board_revision: 1,
+        column_revision: 0,
+        title: "Email".into(),
+        kind: ColumnKind::Email,
+        position: 9,
+        width: 160,
+    };
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    tx.commit().unwrap();
+    let write = |tx: &mut postgres::Transaction<'_>,
+                 item,
+                 value|
+     -> Result<store::TypedCell, ColumnError> {
+        let (saved, previous) =
+            store::save_cell(tx, board, email, item, 1, CellValue::Email(value))?;
+        let durable = store::current_cell(tx, board, email, item)?;
+        history::record_cell_change(
+            tx,
+            board,
+            email,
+            item,
+            saved.revision,
+            saved.was_created(),
+            &previous,
+            &durable.value,
+            actor,
+            "Review",
+        )?;
+        Ok(durable)
+    };
+    let address = "Review+Tag@Example.INVALID";
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        write(&mut tx, sketch, Some(EmailValue::new(address.into(), None)))
+            .unwrap()
+            .revision,
+        2
+    );
+    assert_eq!(write(&mut tx, ink, None).unwrap().revision, 2);
+    assert_eq!(
+        write(
+            &mut tx,
+            plain,
+            Some(EmailValue::new(
+                "plain@example.invalid".into(),
+                Some(String::new())
+            ))
+        )
+        .unwrap()
+        .revision,
+        2
+    );
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let entries = history::entries(&mut tx, board, sketch).unwrap();
+    assert_eq!(entries.len(), 4);
+    assert!(entries.iter().any(|entry| entry.id == original_history));
+    assert_eq!(history::entries(&mut tx, board, ink).unwrap().len(), 2);
+    assert_eq!(history::entries(&mut tx, board, plain).unwrap().len(), 4);
+    tx.rollback().unwrap();
+    // Email's one-element versus two-element scalar values distinguish null
+    // from an explicit empty label, unlike Link's coalescing comparison.
+    for (label, revision) in [(Some(String::new()), 3), (None, 4)] {
+        let mut tx = db.transaction().unwrap();
+        assert_eq!(
+            write(
+                &mut tx,
+                sketch,
+                Some(EmailValue::new(address.into(), label))
+            )
+            .unwrap()
+            .revision,
+            revision
+        );
+        tx.commit().unwrap();
+    }
+    let entries = history::entries(&mut db.transaction().unwrap(), board, sketch).unwrap();
+    assert_eq!(entries.len(), 6);
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry.revision > 2 && entry.before.is_empty() && entry.after.is_empty())
+            .count(),
+        2
+    );
+    let snapshot = |db: &mut Client| -> String {
+        db.query_one("SELECT jsonb_build_object('items',(SELECT jsonb_agg(to_jsonb(i)||jsonb_build_object('xmin',i.xmin::text) ORDER BY id) FROM board_items i),'cells',(SELECT jsonb_agg(to_jsonb(c)||jsonb_build_object('xmin',c.xmin::text,'number_text',c.number_value::text) ORDER BY column_id,item_id) FROM item_cells c),'stamps',(SELECT jsonb_agg(to_jsonb(s) ORDER BY item_id,field) FROM item_field_revisions s),'activity',(SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM item_activity a))::text", &[]).unwrap().get(0)
+    };
+    let stable = snapshot(&mut db);
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        write(&mut tx, sketch, Some(EmailValue::new(address.into(), None)))
+            .unwrap()
+            .revision,
+        4
+    );
+    assert_eq!(write(&mut tx, ink, None).unwrap().revision, 2);
+    tx.commit().unwrap();
+    assert_eq!(snapshot(&mut db), stable);
+    for invalid in [
+        "",
+        " a@example.invalid",
+        "a@example.invalid ",
+        "Display <a@b>",
+        ".a@b",
+        "a..b@c",
+        "a@b..c",
+        "a\r\n@b",
+        "e\u{301}@example.invalid",
+    ] {
+        let mut tx = db.transaction().unwrap();
+        assert!(
+            matches!(
+                write(&mut tx, sketch, Some(EmailValue::new(invalid.into(), None))),
+                Err(ColumnError::EmailFormat)
+            ),
+            "{invalid:?}"
+        );
+        tx.rollback().unwrap();
+    }
+    for accepted in [
+        "é@example.invalid",
+        "\"quoted local\"@example.invalid",
+        "x@[domain]",
+        "a.@b.",
+    ] {
+        let mut tx = db.transaction().unwrap();
+        assert_eq!(
+            write(
+                &mut tx,
+                sketch,
+                Some(EmailValue::new(accepted.into(), None))
+            )
+            .unwrap()
+            .value,
+            CellValue::Email(Some(EmailValue::new(accepted.into(), None)))
+        );
+        tx.rollback().unwrap();
+    }
+    let full = format!("{}@b", "a".repeat(99_998));
+    let mut tx = db.transaction().unwrap();
+    assert!(
+        write(
+            &mut tx,
+            sketch,
+            Some(EmailValue::new(full.clone(), Some("😀".repeat(500))))
+        )
+        .is_ok()
+    );
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        write(
+            &mut tx,
+            sketch,
+            Some(EmailValue::new(format!("a{full}"), None))
+        ),
+        Err(ColumnError::TextLimit)
+    ));
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        write(
+            &mut tx,
+            sketch,
+            Some(EmailValue::new(address.into(), Some("😀".repeat(501))))
+        ),
+        Err(ColumnError::LinkFormat)
+    ));
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        write(
+            &mut tx,
+            sketch,
+            Some(EmailValue::new(format!("a{full}"), Some("a".repeat(1_001))))
+        ),
+        Err(ColumnError::LinkFormat)
+    ));
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        write(
+            &mut tx,
+            sketch,
+            Some(EmailValue::new(
+                format!("{}😀@example.invalid", "a".repeat(999)),
+                None
+            ))
+        ),
+        Err(ColumnError::HistoryEncoding)
+    ));
+    tx.rollback().unwrap();
+    assert_eq!(snapshot(&mut db), stable);
+    for sql in [
+        "UPDATE item_cells SET link_url='mixed' WHERE kind='email'",
+        "UPDATE item_cells SET link_text='label only' WHERE kind='email' AND text_value IS NULL",
+        "UPDATE item_cells SET number_value=6 WHERE kind='rating'",
+        "UPDATE item_cells SET text_value='#abc' WHERE kind='color_picker'",
+    ] {
+        let mut tx = db.transaction().unwrap();
+        assert_eq!(
+            tx.batch_execute(sql).unwrap_err().code(),
+            Some(&SqlState::CHECK_VIOLATION)
+        );
+        tx.rollback().unwrap();
+    }
+    db.batch_execute("ALTER TABLE item_cells ADD CONSTRAINT reject_email_review CHECK(kind<>'email' OR text_value IS DISTINCT FROM 'rejected@example.invalid')").unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(
+        matches!(write(&mut tx, sketch, Some(EmailValue::new("rejected@example.invalid".into(), None))), Err(ColumnError::Database(error)) if error.code()==Some(&SqlState::CHECK_VIOLATION))
+    );
+    tx.rollback().unwrap();
+    assert_eq!(snapshot(&mut db), stable);
+    db.batch_execute("ALTER TABLE item_cells ADD CONSTRAINT email_commit_failure UNIQUE(column_id,text_value) DEFERRABLE INITIALLY DEFERRED").unwrap();
+    let mut tx = db.transaction().unwrap();
+    write(
+        &mut tx,
+        sketch,
+        Some(EmailValue::new(
+            "duplicate@example.invalid".into(),
+            Some("Changed".into()),
+        )),
+    )
+    .unwrap();
+    write(
+        &mut tx,
+        ink,
+        Some(EmailValue::new("duplicate@example.invalid".into(), None)),
+    )
+    .unwrap();
+    assert_eq!(
+        tx.commit().unwrap_err().code(),
+        Some(&SqlState::UNIQUE_VIOLATION)
+    );
+    drop(db);
+    let mut db = reconnect(&config, &schema);
+    assert_eq!(snapshot(&mut db), stable);
+    db.batch_execute("ALTER TABLE item_cells DROP CONSTRAINT reject_email_review; ALTER TABLE item_cells DROP CONSTRAINT email_commit_failure").unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        write(
+            &mut tx,
+            sketch,
+            Some(EmailValue::new(
+                "rejected@example.invalid".into(),
+                Some(" Caption ".into())
+            ))
+        )
+        .unwrap()
+        .revision,
+        5
+    );
+    assert_eq!(write(&mut tx, sketch, None).unwrap().revision, 6);
+    assert_eq!(write(&mut tx, sketch, None).unwrap().revision, 6);
+    tx.commit().unwrap();
+    drop(db);
+    let mut db = reconnect(&config, &schema);
+    assert_eq!(
+        store::current_cell(&mut db, board, email, sketch)
+            .unwrap()
+            .value,
+        CellValue::Email(None)
+    );
+    assert_eq!(
+        history::entries(&mut db.transaction().unwrap(), board, sketch)
+            .unwrap()
+            .len(),
+        10
+    );
+    assert_eq!(other_rows(&mut db), original_rows);
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn link_upgrade_retains_exact_pairs_nullable_history_and_atomic_recovery() {
     use boardcraft_board::history;
     use store::{CellValue, ColumnError, ColumnKind, CreateColumn, LinkValue};
@@ -129,7 +517,7 @@ fn link_upgrade_retains_exact_pairs_nullable_history_and_atomic_recovery() {
         db.query_one("SELECT max(version) FROM rustday_migrations", &[])
             .unwrap()
             .get::<_, i32>(0),
-        31
+        32
     );
     let definition = CreateColumn {
         id: link,
@@ -568,7 +956,7 @@ fn color_picker_upgrade_exact_case_and_failed_transactions_preserve_cells() {
         db.query_one("SELECT max(version) FROM rustday_migrations", &[])
             .unwrap()
             .get::<_, i32>(0),
-        31
+        32
     );
     assert_eq!(other_rows(&mut db), original_rows);
     let definition = CreateColumn {
