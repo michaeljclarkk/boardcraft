@@ -159,6 +159,8 @@ fn board_request(
         crate::notifications::route(db, req, path, Ok(actor))
     } else if path.starts_with("/navigation/activity/") {
         crate::activity::read_as(db, req, path, Ok(actor))
+    } else if path.starts_with("/navigation/columns/") {
+        crate::column_cells::route(db, req, path, Ok(actor))
     } else if path.starts_with("/navigation/status/") {
         crate::columns::route(db, req, path, Ok(actor))
     } else if path.starts_with("/navigation/boards/") && path.contains("/automation/") {

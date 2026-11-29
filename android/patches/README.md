@@ -11,6 +11,9 @@ patched Git tree. The diff is checked out with LF endings on every platform.
   this is not an iOS implementation or verification claim.
 - Pass the existing Android renderer's surface configuration to the updated
   `WgpuContext::new` API. Backend selection and rendering policy are unchanged.
+- Route committed Enter/Done through GPUI's focused input action. Single-line
+  Text cells now submit and dismiss the keyboard; ordinary text, multiline
+  paste, composition updates and user keyboard hiding keep their own paths.
 
 The patch is maintained by boardcraft. It changes no upstream author credit,
 copyright notice, license file or license expression. In particular, the host's

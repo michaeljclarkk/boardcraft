@@ -523,11 +523,13 @@ impl RenderOnce for BoardToolbar {
 pub struct BoardRow {
     leading: Option<AnyElement>,
     name: AnyElement,
-    cells: Vec<AnyElement>,
+    cells: Vec<(AnyElement, Option<f32>)>,
+    trailing: Option<AnyElement>,
     header: bool,
     touch: bool,
     presentation: UiPresentation,
     horizontal_offset: f32,
+    viewport_width: Option<gpui_kit::Pixels>,
 }
 
 impl BoardRow {
@@ -536,10 +538,12 @@ impl BoardRow {
             leading: None,
             name: name.into_any_element(),
             cells: Vec::new(),
+            trailing: None,
             header: false,
             touch: false,
             presentation: UiPresentation::default(),
             horizontal_offset: 0.,
+            viewport_width: None,
         }
     }
     pub fn leading(mut self, leading: impl IntoElement) -> Self {
@@ -547,7 +551,19 @@ impl BoardRow {
         self
     }
     pub fn cell(mut self, cell: impl IntoElement) -> Self {
-        self.cells.push(cell.into_any_element());
+        self.cells.push((cell.into_any_element(), None));
+        self
+    }
+    /// Saved column geometry is data; all presentations consume the same width.
+    pub fn cell_with_width(mut self, cell: impl IntoElement, width: i64) -> Self {
+        self.cells.push((
+            cell.into_any_element(),
+            Some(width.clamp(48, 800) as f32 / 16.),
+        ));
+        self
+    }
+    pub fn trailing(mut self, trailing: impl IntoElement) -> Self {
+        self.trailing = Some(trailing.into_any_element());
         self
     }
     pub fn header(mut self) -> Self {
@@ -568,19 +584,47 @@ impl BoardRow {
         self.horizontal_offset = offset;
         self
     }
+    pub(crate) fn viewport_width(mut self, width: gpui_kit::Pixels) -> Self {
+        self.viewport_width = Some(width);
+        self
+    }
+}
+
+fn compact_board_rows(presentation: UiPresentation, window: &Window) -> bool {
+    presentation.is_touch() || window.viewport_size().width <= gpui_kit::px(700.)
+}
+fn compact_board_viewport(width: gpui_kit::Pixels, window: &Window) -> f32 {
+    (width / window.rem_size() - 3.).max(0.)
+}
+fn compact_name_track(viewport: f32) -> f32 {
+    (viewport - 4.).clamp(10., 22.5)
 }
 
 impl RenderOnce for BoardRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        if self.presentation.is_touch() {
+        if compact_board_rows(self.presentation, window) {
             // Mobile bridge geometry belongs to this shared row. The name lane
             // remains frozen while the same table scroll owner reveals columns.
-            let viewport = (window.viewport_size().width / window.rem_size() - 1.5).max(0.);
-            let name_track = (viewport - 4.).clamp(10., 38.75);
+            // The shared table content has a 1.5rem inset at each edge. Cap
+            // against that usable viewport, including in a narrow browser.
+            let viewport = compact_board_viewport(
+                self.viewport_width.unwrap_or(window.viewport_size().width),
+                window,
+            );
+            let name_track = compact_name_track(viewport);
             let rail = 2.375;
-            let cell_width = 8.75;
-            let width = rail + name_track + cell_width * self.cells.len() as f32;
-            let offset = self.horizontal_offset.clamp(0., (width - viewport).max(0.));
+            let width = rail
+                + name_track
+                + self
+                    .cells
+                    .iter()
+                    .map(|(_, width)| width.unwrap_or(8.75))
+                    .sum::<f32>()
+                + if self.trailing.is_some() { 4.25 } else { 0. };
+            // The scroll owner already clamps its offset to the content. A
+            // second clamp here can lag that offset and slide frozen names
+            // underneath the workspace rail.
+            let offset = self.horizontal_offset.max(0.);
             let frozen = (name_track - offset).clamp(10., name_track);
             let mut row = div()
                 .relative()
@@ -588,19 +632,32 @@ impl RenderOnce for BoardRow {
                 .items_center()
                 .w_full()
                 .min_w(rems(width))
-                .min_h_11()
+                .min_h(rems(if self.touch { 2.75 } else { 2.25 }))
                 .border_b_1()
                 .border_color(cx.theme().border);
-            for (ix, cell) in self.cells.into_iter().enumerate() {
+            let mut cell_left = rail + name_track;
+            for (cell, width) in self.cells {
+                let cell_width = width.unwrap_or(8.75);
                 row = row.child(
                     div()
                         .absolute()
-                        .left(rems(rail + name_track + ix as f32 * cell_width))
+                        .left(rems(cell_left))
                         .w(rems(cell_width))
                         .h_full()
                         .flex()
                         .items_stretch()
                         .child(cell),
+                );
+                cell_left += cell_width;
+            }
+            if let Some(trailing) = self.trailing {
+                row = row.child(
+                    div()
+                        .absolute()
+                        .left(rems(cell_left))
+                        .w(rems(4.25))
+                        .h_full()
+                        .child(trailing),
                 );
             }
             let mut name = div()
@@ -608,7 +665,7 @@ impl RenderOnce for BoardRow {
                 .left(rems(offset))
                 .flex()
                 .items_center()
-                .min_h_11()
+                .min_h(rems(if self.touch { 2.75 } else { 2.25 }))
                 .w(rems(rail + frozen))
                 .bg(cx.theme().background)
                 .border_r_1()
@@ -638,7 +695,14 @@ impl RenderOnce for BoardRow {
             .border_l_1()
             .border_color(cx.theme().border)
             .child(self.name);
-        let width = rems(26. + 10. * self.cells.len() as f32);
+        let width = rems(
+            26. + self
+                .cells
+                .iter()
+                .map(|(_, width)| width.unwrap_or(10.))
+                .sum::<f32>()
+                + if self.trailing.is_some() { 4.25 } else { 0. },
+        );
         let mut row = div()
             .flex()
             .w_full()
@@ -659,9 +723,9 @@ impl RenderOnce for BoardRow {
                     .children(self.leading),
             )
             .child(name);
-        for cell in self.cells {
+        for (cell, width) in self.cells {
             let mut slot = div()
-                .w(rems(10.))
+                .w(rems(width.unwrap_or(10.)))
                 .flex_shrink_0()
                 .flex()
                 .border_l_1()
@@ -677,7 +741,12 @@ impl RenderOnce for BoardRow {
         if self.header {
             row = row.text_sm().text_color(cx.theme().muted_foreground);
         }
-        row.child(div().flex_1().min_w_0())
+        row.child(
+            div()
+                .flex_1()
+                .min_w(rems(if self.trailing.is_some() { 4.25 } else { 0. }))
+                .children(self.trailing),
+        )
     }
 }
 

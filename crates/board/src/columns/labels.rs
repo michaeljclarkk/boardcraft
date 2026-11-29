@@ -9,7 +9,7 @@ pub fn read_status_labels(
     column: Uuid,
 ) -> Result<Vec<Choice>, Error> {
     tx.query_opt(
-        "SELECT 1 FROM status_columns WHERE board_id=$1 AND id=$2 FOR SHARE",
+        "SELECT 1 FROM board_columns WHERE board_id=$1 AND id=$2 AND kind='status' AND state=0 FOR SHARE",
         &[&board.as_uuid(), &column],
     )?
     .ok_or(Error::Missing)?;
@@ -60,7 +60,7 @@ pub fn save_status_label(
     )?
     .ok_or(Error::Missing)?;
     tx.query_opt(
-        "SELECT 1 FROM status_columns WHERE board_id=$1 AND id=$2 FOR UPDATE",
+        "SELECT 1 FROM board_columns WHERE board_id=$1 AND id=$2 AND kind='status' AND state=0 FOR UPDATE",
         &[&board.as_uuid(), &column],
     )?
     .ok_or(Error::Missing)?;
@@ -95,7 +95,7 @@ pub fn save_status_label(
         &[&column,&key,&label,&color])?;
     if changed > 0 {
         tx.execute(
-            "UPDATE status_columns SET revision=revision+1 WHERE id=$1",
+            "UPDATE board_columns SET revision=revision+1 WHERE id=$1",
             &[&column],
         )?;
         tx.execute(

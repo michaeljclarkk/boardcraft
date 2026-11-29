@@ -209,7 +209,7 @@ fn status_labels_browser_binding_and_native_share_configuration() {
     let mut db = f.connect();
     let col: Uuid = db
         .query_one(
-            "SELECT id FROM status_columns WHERE board_id=$1",
+            "SELECT id FROM board_columns WHERE board_id=$1 AND kind='status'",
             &[&SELECTED],
         )
         .unwrap()
@@ -264,18 +264,69 @@ fn status_labels_browser_binding_and_native_share_configuration() {
 
 #[test]
 fn status_labels_migration_preserves_cell_values_and_revisions() {
-    let f = Fixture::start();
-    let mut db = f.connect();
+    let schema = super::fixture::Schema::new();
+    let mut db = schema.config.connect(postgres::NoTls).unwrap();
+    db.batch_execute("CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")
+        .unwrap();
+    // Reconstruct the historical schema this test downgrades; current fixtures
+    // already use the unified typed tables and cannot stand in for that upgrade.
+    for (version, migration) in [
+        include_str!("../../../board/migrations/0001_boards.sql"),
+        include_str!("../../../board/migrations/0002_item_revision.sql"),
+        include_str!("../../../board/migrations/0003_board_groups.sql"),
+        include_str!("../../../board/migrations/0004_item_creation.sql"),
+        include_str!("../../../board/migrations/0005_item_group_move.sql"),
+        include_str!("../../../board/migrations/0006_group_reorder.sql"),
+        include_str!("../../../board/migrations/0007_selection_move.sql"),
+        include_str!("../../../board/migrations/0008_root_lifecycle.sql"),
+        include_str!("../../../board/migrations/0009_group_lifecycle.sql"),
+        include_str!("../../../board/migrations/0010_group_colour.sql"),
+        include_str!("../../../board/migrations/0011_main_table.sql"),
+        include_str!("../../../board/migrations/0012_selected_root_archive.sql"),
+        include_str!("../../../board/migrations/0013_root_trash.sql"),
+        include_str!("../../../board/migrations/0014_saved_views.sql"),
+        include_str!("../../../board/migrations/0015_automations.sql"),
+        include_str!("../../../board/migrations/0016_inbox_notifications.sql"),
+        include_str!("../../../board/migrations/0017_status_cells.sql"),
+        include_str!("../../../board/migrations/0018_item_activity.sql"),
+        include_str!("../../../board/migrations/0019_automation_engine.sql"),
+        include_str!("../../../board/migrations/0020_saved_view_filters.sql"),
+        include_str!("../../../board/migrations/0021_status_labels.sql"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        db.batch_execute(migration).unwrap();
+        db.execute(
+            "INSERT INTO rustday_migrations VALUES($1)",
+            &[&((version + 1) as i32)],
+        )
+        .unwrap();
+    }
+    let board_id = Uuid::new_v4();
+    db.execute("INSERT INTO boards(id) VALUES($1)", &[&board_id])
+        .unwrap();
+    db.execute(
+        "INSERT INTO status_columns(board_id) VALUES($1)",
+        &[&board_id],
+    )
+    .unwrap();
+    db.execute("INSERT INTO board_groups(board_id,id,name,position,active) VALUES($1,'main','Items',0,true)", &[&board_id]).unwrap();
+    db.execute(
+        "INSERT INTO board_items(board_id,id,title,position) VALUES($1,$2,'Review',0)",
+        &[&board_id, &super::fixture::FIRST],
+    )
+    .unwrap();
     let col: Uuid = db
         .query_one(
             "SELECT id FROM status_columns WHERE board_id=$1",
-            &[&f.board],
+            &[&board_id],
         )
         .unwrap()
         .get(0);
     db.execute(
         "INSERT INTO status_cells VALUES ($1,$2,$3,'done',7)",
-        &[&f.board, &col, &super::fixture::FIRST],
+        &[&board_id, &col, &super::fixture::FIRST],
     )
     .unwrap();
     db.batch_execute(
@@ -290,27 +341,27 @@ fn status_labels_migration_preserves_cell_values_and_revisions() {
     store::migrate(&mut db).unwrap();
     let mut tx = db.transaction().unwrap();
     let table =
-        boardcraft_board::columns::read_status(&mut tx, BoardId::new(f.board).unwrap()).unwrap();
+        boardcraft_board::columns::read_status(&mut tx, BoardId::new(board_id).unwrap()).unwrap();
     assert_eq!(table.choices.len(), 4);
     let cell = table
         .cells
         .iter()
         .find(|c| c.item == super::fixture::FIRST)
         .unwrap();
-    assert_eq!((cell.value.as_deref(), cell.revision), (Some("done"), 1));
+    assert_eq!((cell.value.as_deref(), cell.revision), (Some("done"), 8));
     let stored_cell_revision: i64 = tx
         .query_one(
-            "SELECT revision FROM status_cells WHERE column_id=$1 AND item_id=$2",
+            "SELECT revision FROM item_cells WHERE column_id=$1 AND item_id=$2",
             &[&col, &super::fixture::FIRST],
         )
         .unwrap()
         .get(0);
     assert_eq!(stored_cell_revision, 7);
     let before: i64 = tx
-        .query_one("SELECT revision FROM boards WHERE id=$1", &[&f.board])
+        .query_one("SELECT revision FROM boards WHERE id=$1", &[&board_id])
         .unwrap()
         .get(0);
-    let board = BoardId::new(f.board).unwrap();
+    let board = BoardId::new(board_id).unwrap();
     boardcraft_board::columns::save_status_label(
         &mut tx,
         board,
@@ -330,7 +381,7 @@ fn status_labels_migration_preserves_cell_values_and_revisions() {
     )
     .unwrap();
     let after: i64 = tx
-        .query_one("SELECT revision FROM boards WHERE id=$1", &[&f.board])
+        .query_one("SELECT revision FROM boards WHERE id=$1", &[&board_id])
         .unwrap()
         .get(0);
     assert_eq!(after, before + 1);

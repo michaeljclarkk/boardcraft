@@ -236,10 +236,7 @@ fn activity_entry(entry: &ActivityEntry, cx: &App) -> impl IntoElement {
         .map(|iso| format!("{} UTC", iso.replace('T', " ")))
         .unwrap_or_else(|| entry.occurred_at.clone());
     div()
-        .id(SharedString::from(format!(
-            "activity-{}-{}",
-            entry.revision, entry.field
-        )))
+        .id(SharedString::from(format!("activity-{}", entry.id)))
         .role(Role::ListItem)
         .flex()
         .gap_3()
@@ -364,12 +361,13 @@ mod tests {
                     let entries = (1..=51)
                         .rev()
                         .map(|revision| ActivityEntry {
+                            id: Uuid::from_u128(revision as u128),
                             board_id: Uuid::from_u128(8),
                             item_id: Uuid::from_u128(42),
                             actor_id: Uuid::from_u128(9),
                             actor_name: if revision == 51 { "Casey" } else { "Jess" }.into(),
                             occurred_at: "2026-11-28T11:00:00Z".into(),
-                            field: if revision == 51 { "Status" } else { "name" }.into(),
+                            field: if revision >= 50 { "Status" } else { "name" }.into(),
                             before: if revision == 51 {
                                 "Working on it"
                             } else {
@@ -377,7 +375,7 @@ mod tests {
                             }
                             .into(),
                             after: if revision == 51 { "" } else { "Ready" }.into(),
-                            revision,
+                            revision: if revision == 50 { 51 } else { revision },
                         })
                         .collect();
                     Log {
@@ -395,24 +393,31 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(
                 window
-                    .within("activity-51-Status")
+                    .within("activity-00000000-0000-0000-0000-000000000033")
                     .find("previous-value")
                     .value(),
                 Some("Working on it")
             );
             assert_eq!(
                 window
-                    .within("activity-51-Status")
+                    .within("activity-00000000-0000-0000-0000-000000000033")
                     .find("activity-change")
                     .value(),
                 Some("Changed Status · Revision 51")
             );
             assert_eq!(
                 window
-                    .within("activity-51-Status")
+                    .within("activity-00000000-0000-0000-0000-000000000033")
                     .find("new-value")
                     .value(),
                 Some("Empty")
+            );
+            assert_eq!(
+                window
+                    .within("activity-00000000-0000-0000-0000-000000000032")
+                    .find("activity-change")
+                    .value(),
+                Some("Changed Status · Revision 51")
             );
             window.dispatch_event(
                 ScrollEvent {
@@ -435,7 +440,7 @@ mod tests {
             assert_eq!(log.read(cx).offset, 50);
             assert!(
                 window
-                    .within("activity-1-name")
+                    .within("activity-00000000-0000-0000-0000-000000000001")
                     .try_find("previous-value")
                     .is_some()
             );
@@ -455,7 +460,7 @@ mod tests {
             assert_eq!(log.read(cx).offset, 0);
             assert!(
                 window
-                    .within("activity-51-Status")
+                    .within("activity-00000000-0000-0000-0000-000000000033")
                     .try_find("previous-value")
                     .is_some()
             );

@@ -6,6 +6,7 @@ use postgres::{GenericClient, Transaction};
 use uuid::Uuid;
 
 pub struct Entry {
+    pub id: Uuid,
     pub actor_id: Uuid,
     pub actor_name: String,
     pub occurred_at: String,
@@ -66,17 +67,65 @@ pub fn record_status_change(
     if previous != value {
         let field: String = tx
             .query_opt(
-                "SELECT title FROM status_columns WHERE board_id=$1 AND id=$2 FOR SHARE",
+                "SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 FOR SHARE",
                 &[&board.as_uuid(), &column],
             )?
             .ok_or(columns::Error::Missing)?
             .get(0);
         let before = status_label(tx, column, previous)?;
         let after = status_label(tx, column, value)?;
-        tx.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
-            &[&board.as_uuid(),&item.as_uuid(),&revision,&actor,&actor_name,&field,&before,&after])?;
+        tx.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value,column_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            &[&board.as_uuid(),&item.as_uuid(),&revision,&actor,&actor_name,&field,&before,&after,&column])?;
     }
+    Ok(())
+}
+
+/// Capture a typed cell's original-to-final values after the accepted automatic effects.
+#[allow(clippy::too_many_arguments)]
+pub fn record_cell_change(
+    tx: &mut impl GenericClient,
+    board: BoardId,
+    column: Uuid,
+    item: ItemId,
+    revision: i64,
+    before: &store::CellValue,
+    after: &store::CellValue,
+    actor: Uuid,
+    actor_name: &str,
+) -> Result<(), store::ColumnError> {
+    if before.kind() != after.kind() {
+        return Err(store::ColumnError::Invalid);
+    }
+    if before == after {
+        return Ok(());
+    }
+    if let (store::CellValue::Status(before), store::CellValue::Status(after)) = (before, after) {
+        return record_status_change(
+            tx,
+            board,
+            column,
+            item,
+            revision,
+            before.as_deref(),
+            after.as_deref(),
+            actor,
+            actor_name,
+        )
+        .map_err(|error| match error {
+            columns::Error::Missing => store::ColumnError::Missing,
+            columns::Error::Invalid => store::ColumnError::Invalid,
+            columns::Error::Conflict => store::ColumnError::Conflict,
+            columns::Error::Store(error) => store::ColumnError::Database(error),
+        });
+    }
+    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind='text' AND state=0 FOR SHARE",
+        &[&board.as_uuid(),&column])?.ok_or(store::ColumnError::Missing)?.get(0);
+    let before = before.content().unwrap_or("");
+    let after = after.content().unwrap_or("");
+    tx.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value,column_id)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        &[&board.as_uuid(),&item.as_uuid(),&revision,&actor,&actor_name,&field,&before,&after,&column])?;
     Ok(())
 }
 
@@ -120,6 +169,6 @@ pub fn entries(
     board: BoardId,
     item: ItemId,
 ) -> Result<Vec<Entry>, postgres::Error> {
-    tx.query("SELECT actor_id,actor_name,to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),field,before_value,after_value,revision
-        FROM item_activity WHERE board_id=$1 AND item_id=$2 ORDER BY revision DESC,field COLLATE \"C\"", &[&board.as_uuid(),&item.as_uuid()])?.into_iter().map(|r| Ok(Entry{actor_id:r.try_get(0)?,actor_name:r.try_get(1)?,occurred_at:r.try_get(2)?,field:r.try_get(3)?,before:r.try_get(4)?,after:r.try_get(5)?,revision:r.try_get(6)?})).collect()
+    tx.query("SELECT actor_id,actor_name,to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),field,before_value,after_value,revision,id
+        FROM item_activity WHERE board_id=$1 AND item_id=$2 ORDER BY revision DESC,occurred_at DESC,id", &[&board.as_uuid(),&item.as_uuid()])?.into_iter().map(|r| Ok(Entry{id:r.try_get(7)?,actor_id:r.try_get(0)?,actor_name:r.try_get(1)?,occurred_at:r.try_get(2)?,field:r.try_get(3)?,before:r.try_get(4)?,after:r.try_get(5)?,revision:r.try_get(6)?})).collect()
 }

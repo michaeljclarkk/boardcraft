@@ -136,8 +136,78 @@ pub(super) async fn read() -> Result<Option<String>, ()> {
     }
 }
 
-/// Label drafts share the existing origin database, scoped to actor/board/column.
+fn draft_key(key: &str) -> Result<(), ()> {
+    let (suffix, count) = if let Some(suffix) = key.strip_prefix("status-labels:") {
+        (suffix, 3)
+    } else if let Some(suffix) = key.strip_prefix("cell:") {
+        (suffix, 4)
+    } else {
+        return Err(());
+    };
+    let parts: Vec<_> = suffix.split(':').collect();
+    if parts.len() != count
+        || parts
+            .iter()
+            .any(|part| uuid::Uuid::parse_str(part).is_err())
+    {
+        return Err(());
+    }
+    Ok(())
+}
+
+pub(super) async fn stored_cell_drafts(
+    actor: uuid::Uuid,
+    board: uuid::Uuid,
+) -> Result<Vec<boardcraft_ui::session::StoredCellDraft>, ()> {
+    if actor.is_nil() || board.is_nil() {
+        return Err(());
+    }
+    let db = open().await?;
+    let tx = db.0.transaction_with_str("session").map_err(|_| ())?;
+    let keys = request(
+        &tx.object_store("session")
+            .map_err(|_| ())?
+            .get_all_keys()
+            .map_err(|_| ())?,
+    )
+    .await?;
+    let prefix = format!("cell:{actor}:{board}:");
+    let mut drafts = Vec::new();
+    for key in web_sys::js_sys::Array::from(&keys)
+        .iter()
+        .filter_map(|key| key.as_string())
+    {
+        let Some(suffix) = key.strip_prefix(&prefix) else {
+            continue;
+        };
+        if draft_key(&key).is_err() {
+            continue;
+        }
+        let Some((item, column)) = suffix.split_once(':') else {
+            continue;
+        };
+        let (Ok(item), Ok(column)) = (uuid::Uuid::parse_str(item), uuid::Uuid::parse_str(column))
+        else {
+            continue;
+        };
+        if item.is_nil() || column.is_nil() || key != format!("{prefix}{item}:{column}") {
+            continue;
+        }
+        if let Some(value) = read_label_draft(&key).await? {
+            drafts.push(boardcraft_ui::session::StoredCellDraft {
+                item,
+                column,
+                value,
+            });
+        }
+    }
+    drafts.sort_by_key(|draft| (draft.item, draft.column));
+    Ok(drafts)
+}
+
+/// Label and cell drafts share the existing exact-origin database.
 pub(super) async fn read_label_draft(key: &str) -> Result<Option<String>, ()> {
+    draft_key(key)?;
     let db = open().await?;
     let tx = db.0.transaction_with_str("session").map_err(|_| ())?;
     let value = request(
@@ -160,6 +230,7 @@ pub(super) async fn update_label_draft(
     expected: Option<String>,
     replacement: Option<String>,
 ) -> Result<bool, ()> {
+    draft_key(key)?;
     let db = open().await?;
     let tx =
         db.0.transaction_with_str_and_mode("session", IdbTransactionMode::Readwrite)

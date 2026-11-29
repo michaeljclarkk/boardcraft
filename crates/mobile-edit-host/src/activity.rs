@@ -39,6 +39,7 @@ pub(super) fn read_as(
         .map_err(|_| 503u16)?
         .into_iter()
         .map(|e| ActivityEntry {
+            id: e.id,
             board_id: board.as_uuid(),
             item_id: item.as_uuid(),
             actor_id: e.actor_id,

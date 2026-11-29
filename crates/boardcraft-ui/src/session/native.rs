@@ -1,5 +1,5 @@
 //! Native transport and draft storage for the single shared application UI.
-use super::{BoardFuture, BoardTransport};
+use super::{BoardFuture, BoardTransport, StoredCellDraft};
 use crate::{
     NotificationAction,
     automation::{AutomationTransport, NativeAutomationTransport},
@@ -7,9 +7,10 @@ use crate::{
 };
 use boardcraft_mobile_edit_client::{
     ActivityEntry, ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardSummary,
-    DirectoryUser, EditClient, EditError, MainTableRead, NameEdit, NotificationInbox,
-    SaveAutomationRule, SavedItem, SavedView, StatusCell, StatusChoice, StatusEdit,
-    StatusLabelEdit, StatusLabels, StatusTable, TableCommand, ViewFilters,
+    CellEdit, ColumnTable, CreateColumn, DirectoryUser, EditClient, EditError, MainTableRead,
+    NameEdit, NotificationInbox, SaveAutomationRule, SavedItem, SavedView, StatusCell,
+    StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TypedCell,
+    ViewFilters,
 };
 use gpui_kit::BackgroundExecutor;
 use std::{
@@ -52,12 +53,15 @@ impl NativeSessionTransport {
     }
 
     fn draft_file(&self, key: &str) -> Result<PathBuf, EditError> {
-        let parts: Vec<_> = key
-            .strip_prefix("status-labels:")
-            .ok_or(EditError::InvalidDraft)?
-            .split(':')
-            .collect();
-        if parts.len() != 3 || parts.iter().any(|part| Uuid::parse_str(part).is_err()) {
+        let (suffix, count) = if let Some(suffix) = key.strip_prefix("status-labels:") {
+            (suffix, 3)
+        } else if let Some(suffix) = key.strip_prefix("cell:") {
+            (suffix, 4)
+        } else {
+            return Err(EditError::InvalidDraft);
+        };
+        let parts: Vec<_> = suffix.split(':').collect();
+        if parts.len() != count || parts.iter().any(|part| Uuid::parse_str(part).is_err()) {
             return Err(EditError::InvalidDraft);
         }
         Ok(self
@@ -138,6 +142,28 @@ impl AutomationTransport for NativeSessionTransport {
 }
 
 impl BoardTransport for NativeSessionTransport {
+    fn stored_cell_drafts(&self, actor: Uuid, board: Uuid) -> BoardFuture<Vec<StoredCellDraft>> {
+        let directory = self.drafts.clone();
+        let work = self.executor.spawn(async move {
+            stored_cell_drafts(&directory.ok_or(EditError::Transport)?, actor, board)
+        });
+        Box::pin(async move { work.await })
+    }
+    fn read_columns(&self, board: Uuid) -> BoardFuture<ColumnTable> {
+        self.request(move |client| client.read_columns(board))
+    }
+    fn create_column(&self, board: Uuid, input: CreateColumn) -> BoardFuture<ColumnTable> {
+        self.request(move |client| client.create_column(board, &input))
+    }
+    fn save_cell(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        edit: CellEdit,
+    ) -> BoardFuture<TypedCell> {
+        self.request(move |client| client.save_cell(board, column, item, &edit))
+    }
     fn table(&self, board: Uuid) -> BoardFuture<MainTableRead> {
         self.request(move |client| match client.read_main_table(board) {
             Err(EditError::Missing) => {
@@ -304,7 +330,79 @@ impl WorkspaceTransport for NativeSessionTransport {
     }
 }
 
+const CELL_DRAFT_BYTE_LIMIT: usize = 2 * 1024 * 1024;
+
+fn stored_cell_drafts(
+    directory: &Path,
+    actor: Uuid,
+    board: Uuid,
+) -> Result<Vec<StoredCellDraft>, EditError> {
+    if actor.is_nil() || board.is_nil() {
+        return Err(EditError::InvalidDraft);
+    }
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(EditError::Transport),
+    };
+    let prefix = format!("cell-{actor}-{board}-");
+    let mut drafts = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|_| EditError::Transport)?;
+        if !entry
+            .file_type()
+            .map_err(|_| EditError::Transport)?
+            .is_file()
+        {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(suffix) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(&prefix))
+            .and_then(|name| name.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        let (Some(item), Some(column)) = (suffix.get(..36), suffix.get(37..)) else {
+            continue;
+        };
+        if suffix.get(36..37) != Some("-") {
+            continue;
+        }
+        let (Ok(item), Ok(column)) = (Uuid::parse_str(item), Uuid::parse_str(column)) else {
+            continue;
+        };
+        if item.is_nil() || column.is_nil() || suffix != format!("{item}-{column}") {
+            continue;
+        }
+        if let Some(value) = read_draft(&entry.path())? {
+            drafts.push(StoredCellDraft {
+                item,
+                column,
+                value,
+            });
+        }
+    }
+    drafts.sort_by_key(|draft| (draft.item, draft.column));
+    Ok(drafts)
+}
+
+fn draft_byte_limit(file: &Path) -> usize {
+    if file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("cell-"))
+    {
+        // A cell record retains both the new draft and an earlier failed intent.
+        CELL_DRAFT_BYTE_LIMIT
+    } else {
+        1_200_000
+    }
+}
+
 fn read_draft(file: &Path) -> Result<Option<String>, EditError> {
+    let limit = draft_byte_limit(file);
     let input = match fs::File::open(file) {
         Ok(input) => input,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -312,10 +410,10 @@ fn read_draft(file: &Path) -> Result<Option<String>, EditError> {
     };
     let mut value = String::new();
     input
-        .take(400_001)
+        .take(limit as u64 + 1)
         .read_to_string(&mut value)
         .map_err(|_| EditError::Transport)?;
-    if value.len() > 400_000 {
+    if value.len() > limit {
         return Err(EditError::Transport);
     }
     Ok(Some(value))
@@ -360,7 +458,7 @@ fn update_draft(
         return Ok(false);
     }
     if let Some(wanted) = wanted {
-        if wanted.len() > 400_000 {
+        if wanted.len() > draft_byte_limit(file) {
             return Err(EditError::InvalidDraft);
         }
         let pending = file.with_extension(format!("{}.pending", Uuid::new_v4()));
@@ -395,6 +493,97 @@ fn update_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn cell_drafts_share_connection_store_and_preserve_source_sized_text(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let directory =
+            std::env::temp_dir().join(format!("boardcraft-cell-draft-{}", Uuid::new_v4()));
+        let transport =
+            NativeSessionTransport::new(EditClient::new(1234), cx.background_executor.clone())
+                .draft_directory(directory.clone());
+        let actor = Uuid::new_v4();
+        let board = Uuid::new_v4();
+        let item = Uuid::new_v4();
+        let column = Uuid::new_v4();
+        let key = format!("cell:{actor}:{board}:{item}:{column}");
+        let file = transport.draft_file(&key).unwrap();
+        let label_key = format!("status-labels:{actor}:{board}:{column}");
+        assert_ne!(file, transport.draft_file(&label_key).unwrap());
+        assert!(file.starts_with(&directory));
+        assert!(transport.legacy_draft_file(&key).is_none());
+        assert!(
+            transport
+                .draft_file(&format!("cell:{actor}:{board}:{column}"))
+                .is_err()
+        );
+        assert!(transport.draft_file("cell:../draft").is_err());
+        let source_value = "\u{0001}".repeat(100_000);
+        let exact = serde_json::json!({
+            "value": source_value,
+            "revision": 3,
+            "failed": false,
+            "previous_failure": {"value": source_value, "revision": 2},
+        })
+        .to_string();
+        assert!(exact.len() > 1_200_000);
+        assert!(exact.len() < CELL_DRAFT_BYTE_LIMIT);
+        assert!(update_draft(&file, None, Some(exact.clone())).unwrap());
+        assert_eq!(read_draft(&file).unwrap(), Some(exact.clone()));
+        let orphan_item = Uuid::new_v4();
+        let orphan_column = Uuid::new_v4();
+        let orphan = transport
+            .draft_file(&format!(
+                "cell:{actor}:{board}:{orphan_item}:{orphan_column}"
+            ))
+            .unwrap();
+        let orphan_value = r#"{"value":"Removed field intent","revision":1,"failed":true}"#;
+        fs::write(&orphan, orphan_value).unwrap();
+        fs::write(
+            directory.join(format!(
+                "cell-{}-{board}-{item}-{column}.json",
+                Uuid::new_v4()
+            )),
+            "other actor",
+        )
+        .unwrap();
+        fs::write(
+            directory.join(format!("cell-{actor}-{board}-invalid.json")),
+            "invalid identity",
+        )
+        .unwrap();
+        let other_origin = directory.join("other-origin");
+        fs::create_dir(&other_origin).unwrap();
+        fs::write(other_origin.join(file.file_name().unwrap()), "other origin").unwrap();
+        let discovered = stored_cell_drafts(&directory, actor, board).unwrap();
+        assert_eq!(discovered.len(), 2);
+        assert!(discovered.contains(&StoredCellDraft {
+            item,
+            column,
+            value: exact.clone()
+        }));
+        assert!(discovered.contains(&StoredCellDraft {
+            item: orphan_item,
+            column: orphan_column,
+            value: orphan_value.into()
+        }));
+        assert!(!update_draft(&file, None, None).unwrap());
+        assert_eq!(
+            update_draft(
+                &file,
+                Some(exact.clone()),
+                Some("x".repeat(CELL_DRAFT_BYTE_LIMIT + 1))
+            ),
+            Err(EditError::InvalidDraft)
+        );
+        assert_eq!(read_draft(&file).unwrap(), Some(exact.clone()));
+        assert!(update_draft(&file, Some(exact), None).unwrap());
+        assert_eq!(read_draft(&file).unwrap(), None);
+        fs::write(&file, "x".repeat(CELL_DRAFT_BYTE_LIMIT + 1)).unwrap();
+        assert_eq!(read_draft(&file), Err(EditError::Transport));
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn legacy_journal_keeps_exact_bytes_and_rejects_stale_replacement() {

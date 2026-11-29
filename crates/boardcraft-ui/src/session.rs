@@ -1,12 +1,24 @@
 //! Transport boundary used by the single shared board UI.
 use crate::automation::{AutomationFuture, AutomationTransport};
 use boardcraft_mobile_edit_client::{
-    ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, EditError, MainTableRead,
-    NameEdit, SaveAutomationRule, SavedItem, SavedView, StatusCell, StatusChoice, StatusEdit,
-    StatusLabelEdit, StatusLabels, StatusTable, TableCommand, ViewFilters,
+    ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, CellEdit, ColumnTable,
+    CreateColumn, EditError, MainTableRead, NameEdit, SaveAutomationRule, SavedItem, SavedView,
+    StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
+    TypedCell, ViewFilters,
+};
+use futures::{
+    FutureExt,
+    future::{LocalBoxFuture, Shared, poll_fn},
 };
 use gpui_kit::BackgroundExecutor;
-use std::rc::Rc;
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    future::Future,
+    pin::Pin,
+    rc::{Rc, Weak},
+    task::{Poll, Waker},
+};
 use uuid::Uuid;
 
 #[cfg(not(target_family = "wasm"))]
@@ -16,8 +28,27 @@ pub use native::NativeSessionTransport;
 
 pub type BoardFuture<T> = AutomationFuture<T>;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredCellDraft {
+    pub item: Uuid,
+    pub column: Uuid,
+    pub value: String,
+}
+
 /// Shells implement I/O; screen state, controls and result handling stay shared.
 pub trait BoardTransport: AutomationTransport {
+    fn stored_cell_drafts(&self, _: Uuid, _: Uuid) -> BoardFuture<Vec<StoredCellDraft>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn read_columns(&self, _: Uuid) -> BoardFuture<ColumnTable> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn create_column(&self, _: Uuid, _: CreateColumn) -> BoardFuture<ColumnTable> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn save_cell(&self, _: Uuid, _: Uuid, _: Uuid, _: CellEdit) -> BoardFuture<TypedCell> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn table(&self, board: Uuid) -> BoardFuture<MainTableRead>;
     fn command(&self, board: Uuid, command: TableCommand) -> BoardFuture<()>;
     fn recovery(
@@ -65,11 +96,155 @@ pub trait BoardTransport: AutomationTransport {
 #[derive(Clone)]
 pub struct Session {
     transport: Rc<dyn BoardTransport>,
+    edits: Rc<RefCell<HashMap<Uuid, BoardEdits>>>,
+}
+
+type EditBarrier = Shared<LocalBoxFuture<'static, ()>>;
+#[derive(Default)]
+struct BoardEdits {
+    tails: HashMap<Uuid, EditBarrier>,
+    active: Vec<EditBarrier>,
+    in_flight: usize,
+    waiting: Vec<Waker>,
+}
+type EditState = Weak<RefCell<HashMap<Uuid, BoardEdits>>>;
+
+struct ItemWritePermit {
+    state: EditState,
+    board: Uuid,
+}
+impl Drop for ItemWritePermit {
+    fn drop(&mut self) {
+        let Some(state) = self.state.upgrade() else {
+            return;
+        };
+        let waiting = {
+            let mut state = state.borrow_mut();
+            let edits = state.get_mut(&self.board).expect("admitted board edit");
+            edits.in_flight -= 1;
+            std::mem::take(&mut edits.waiting)
+        };
+        for waiter in waiting {
+            waiter.wake();
+        }
+    }
+}
+struct CancelWaitingEdit(Rc<Cell<bool>>);
+impl Drop for CancelWaitingEdit {
+    fn drop(&mut self) {
+        self.0.set(true);
+    }
+}
+
+async fn admit_item_write(state: EditState, board: Uuid) -> Result<ItemWritePermit, EditError> {
+    poll_fn(move |cx| {
+        let Some(shared) = state.upgrade() else {
+            return Poll::Ready(Err(EditError::Transport));
+        };
+        let active = shared
+            .borrow()
+            .get(&board)
+            .expect("registered board edit")
+            .active
+            .clone();
+        // Keep an already submitted write alive when its view stops awaiting it.
+        // Its actual completion releases the slot before another item is admitted.
+        for mut request in active {
+            let _ = Pin::new(&mut request).poll(cx);
+        }
+        let mut shared = shared.borrow_mut();
+        let edits = shared.get_mut(&board).expect("registered board edit");
+        edits.active.retain(|request| request.peek().is_none());
+        if edits.in_flight < 4 {
+            edits.in_flight += 1;
+            Poll::Ready(Ok(ItemWritePermit {
+                state: state.clone(),
+                board,
+            }))
+        } else {
+            if !edits
+                .waiting
+                .iter()
+                .any(|waiter| waiter.will_wake(cx.waker()))
+            {
+                edits.waiting.push(cx.waker().clone());
+            }
+            Poll::Pending
+        }
+    })
+    .await
 }
 
 impl Session {
     pub fn new(transport: Rc<dyn BoardTransport>) -> Self {
-        Self { transport }
+        Self {
+            transport,
+            edits: Rc::new(RefCell::new(HashMap::new())),
+        }
+    }
+
+    /// Scalar user intent stays ordered per item, with four items in flight per board.
+    fn write_item<T: Clone + 'static>(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        call: impl FnOnce(Rc<dyn BoardTransport>) -> BoardFuture<T> + 'static,
+    ) -> BoardFuture<T> {
+        let previous = self
+            .edits
+            .borrow_mut()
+            .entry(board)
+            .or_default()
+            .tails
+            .get(&item)
+            .cloned();
+        let state = Rc::downgrade(&self.edits);
+        let transport = self.transport.clone();
+        let canceled = Rc::new(Cell::new(false));
+        let cancellation = CancelWaitingEdit(canceled.clone());
+        let write = async move {
+            // Even a canceled waiting intent keeps its predecessor in this barrier.
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            if canceled.get() {
+                return Err(EditError::Transport);
+            }
+            let permit = admit_item_write(state.clone(), board).await?;
+            if canceled.get() {
+                return Err(EditError::Transport);
+            }
+            let request = async move {
+                let result = call(transport).await;
+                drop(permit);
+                result
+            }
+            .boxed_local()
+            .shared();
+            let active = request.clone().map(|_| ()).boxed_local().shared();
+            let shared = state.upgrade().ok_or(EditError::Transport)?;
+            shared
+                .borrow_mut()
+                .get_mut(&board)
+                .expect("registered board edit")
+                .active
+                .push(active);
+            drop(shared);
+            request.await
+        }
+        .boxed_local()
+        .shared();
+        self.edits
+            .borrow_mut()
+            .get_mut(&board)
+            .expect("registered board edit")
+            .tails
+            .insert(item, write.clone().map(|_| ()).boxed_local().shared());
+        Box::pin(async move {
+            let result = write.await;
+            drop(cancellation);
+            result
+        })
     }
 
     pub async fn read_label_draft(&self, key: String) -> Result<Option<String>, ()> {
@@ -84,6 +259,27 @@ impl Session {
     ) -> Result<bool, ()> {
         self.transport
             .update_label_draft(key, expected, wanted)
+            .await
+            .map_err(|_| ())
+    }
+    pub async fn read_cell_draft(&self, key: String) -> Result<Option<String>, ()> {
+        self.read_label_draft(key).await
+    }
+    pub async fn update_cell_draft(
+        &self,
+        key: String,
+        expected: Option<String>,
+        wanted: Option<String>,
+    ) -> Result<bool, ()> {
+        self.update_label_draft(key, expected, wanted).await
+    }
+    pub async fn stored_cell_drafts(
+        &self,
+        actor: Uuid,
+        board: Uuid,
+    ) -> Result<Vec<StoredCellDraft>, ()> {
+        self.transport
+            .stored_cell_drafts(actor, board)
             .await
             .map_err(|_| ())
     }
@@ -171,7 +367,12 @@ pub(crate) async fn rename(
     edit: &NameEdit,
     _: &BackgroundExecutor,
 ) -> Result<SavedItem, EditError> {
-    binding.transport.rename(board, item, edit.clone()).await
+    let edit = edit.clone();
+    binding
+        .write_item(board, item, move |transport| {
+            transport.rename(board, item, edit)
+        })
+        .await
 }
 pub(crate) async fn read_status(
     binding: &Session,
@@ -179,6 +380,36 @@ pub(crate) async fn read_status(
     _: &BackgroundExecutor,
 ) -> Result<StatusTable, EditError> {
     binding.transport.read_status(board).await
+}
+pub(crate) async fn read_columns(
+    binding: &Session,
+    board: Uuid,
+    _: &BackgroundExecutor,
+) -> Result<ColumnTable, EditError> {
+    binding.transport.read_columns(board).await
+}
+pub(crate) async fn create_column(
+    binding: &Session,
+    board: Uuid,
+    input: &CreateColumn,
+    _: &BackgroundExecutor,
+) -> Result<ColumnTable, EditError> {
+    binding.transport.create_column(board, input.clone()).await
+}
+pub(crate) async fn save_cell(
+    binding: &Session,
+    board: Uuid,
+    column: Uuid,
+    item: Uuid,
+    edit: &CellEdit,
+    _: &BackgroundExecutor,
+) -> Result<TypedCell, EditError> {
+    let edit = edit.clone();
+    binding
+        .write_item(board, item, move |transport| {
+            transport.save_cell(board, column, item, edit)
+        })
+        .await
 }
 pub(crate) async fn set_status(
     binding: &Session,
@@ -188,9 +419,11 @@ pub(crate) async fn set_status(
     edit: &StatusEdit,
     _: &BackgroundExecutor,
 ) -> Result<StatusCell, EditError> {
+    let edit = edit.clone();
     binding
-        .transport
-        .set_status(board, column, item, edit.clone())
+        .write_item(board, item, move |transport| {
+            transport.set_status(board, column, item, edit)
+        })
         .await
 }
 pub(crate) async fn read_status_labels(
@@ -238,3 +471,136 @@ pub(crate) async fn save_view(
 
 #[cfg(test)]
 mod synthetic;
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+    use futures::{channel::oneshot, task::noop_waker_ref};
+
+    fn pending(write: &mut BoardFuture<()>) {
+        assert!(
+            write
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(noop_waker_ref()))
+                .is_pending()
+        );
+    }
+    fn done(write: &mut BoardFuture<()>) {
+        assert_eq!(
+            write
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(noop_waker_ref())),
+            Poll::Ready(Ok(()))
+        );
+    }
+    fn intent(
+        session: &Session,
+        board: Uuid,
+        item: Uuid,
+        label: &'static str,
+        events: &Rc<RefCell<Vec<&'static str>>>,
+    ) -> (BoardFuture<()>, oneshot::Sender<()>) {
+        let events = events.clone();
+        let (release, wait) = oneshot::channel();
+        let write = session.write_item(board, item, move |_| {
+            // Native transports start their work when this method is invoked.
+            events.borrow_mut().push(label);
+            Box::pin(async move { wait.await.map_err(|_| EditError::Transport) })
+        });
+        (write, release)
+    }
+
+    #[test]
+    fn scalar_writes_keep_item_order_and_other_items_progress() {
+        let session = Session::unavailable();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let board = Uuid::from_u128(1);
+        let item = Uuid::from_u128(2);
+        let (mut first, release_first) = intent(&session, board, item, "name", &events);
+        let (mut second, release_second) = intent(&session, board, item, "status", &events);
+        let (mut third, release_third) = intent(&session, board, item, "text", &events);
+        let (mut other, release_other) =
+            intent(&session, board, Uuid::from_u128(3), "other", &events);
+        pending(&mut first);
+        pending(&mut second);
+        pending(&mut third);
+        pending(&mut other);
+        assert_eq!(&*events.borrow(), &["name", "other"]);
+        release_other.send(()).unwrap();
+        done(&mut other);
+        release_first.send(()).unwrap();
+        done(&mut first);
+        pending(&mut third);
+        assert_eq!(&*events.borrow(), &["name", "other", "status"]);
+        release_second.send(()).unwrap();
+        done(&mut second);
+        pending(&mut third);
+        assert_eq!(&*events.borrow(), &["name", "other", "status", "text"]);
+        release_third.send(()).unwrap();
+        done(&mut third);
+    }
+
+    #[test]
+    fn scalar_writes_bound_four_items_per_board_and_finish_abandoned_requests() {
+        let session = Session::unavailable();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let board = Uuid::from_u128(1);
+        let mut writes = Vec::new();
+        let mut releases = Vec::new();
+        for (item, label) in [(1, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e")] {
+            let (write, release) = intent(&session, board, Uuid::from_u128(item), label, &events);
+            writes.push(write);
+            releases.push(Some(release));
+        }
+        for write in &mut writes {
+            pending(write);
+        }
+        assert_eq!(&*events.borrow(), &["a", "b", "c", "d"]);
+        let (mut other_board, release_other) = intent(
+            &session,
+            Uuid::from_u128(9),
+            Uuid::from_u128(1),
+            "other board",
+            &events,
+        );
+        pending(&mut other_board);
+        assert_eq!(events.borrow().last(), Some(&"other board"));
+        // Dropping the caller does not release its still-running transport slot.
+        drop(writes.remove(0));
+        pending(writes.last_mut().unwrap());
+        assert!(!events.borrow().contains(&"e"));
+        releases[0].take().unwrap().send(()).unwrap();
+        pending(writes.last_mut().unwrap());
+        assert_eq!(events.borrow().last(), Some(&"e"));
+        for release in releases.into_iter().flatten() {
+            release.send(()).unwrap();
+        }
+        for write in &mut writes {
+            done(write);
+        }
+        release_other.send(()).unwrap();
+        done(&mut other_board);
+    }
+
+    #[test]
+    fn canceled_waiting_intent_keeps_the_prior_writer_barrier() {
+        let session = Session::unavailable();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let board = Uuid::from_u128(1);
+        let item = Uuid::from_u128(2);
+        let (mut first, release_first) = intent(&session, board, item, "a", &events);
+        let (mut canceled, _release_canceled) = intent(&session, board, item, "b", &events);
+        pending(&mut first);
+        pending(&mut canceled);
+        drop(canceled);
+        let (mut last, release_last) = intent(&session, board, item, "c", &events);
+        pending(&mut last);
+        assert_eq!(&*events.borrow(), &["a"]);
+        release_first.send(()).unwrap();
+        done(&mut first);
+        pending(&mut last);
+        assert_eq!(&*events.borrow(), &["a", "c"]);
+        release_last.send(()).unwrap();
+        done(&mut last);
+    }
+}

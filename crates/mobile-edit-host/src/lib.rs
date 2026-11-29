@@ -2,6 +2,7 @@
 mod access;
 mod activity;
 pub(crate) mod automation_routes;
+mod column_cells;
 mod columns;
 mod directory;
 mod notifications;
@@ -169,6 +170,10 @@ impl Host {
                         }
                         _ if navigation && path.starts_with("/navigation/activity/") => {
                             activity::read(&mut db, &req, &path)
+                        }
+                        _ if navigation && path.starts_with("/navigation/columns/") => {
+                            let actor = access::bearer(&req).map(access::Actor::Session);
+                            column_cells::route(&mut db, &mut req, &path, actor)
                         }
                         _ if navigation && path.starts_with("/navigation/status/") => {
                             let actor = access::bearer(&req).map(access::Actor::Session);
