@@ -9,6 +9,7 @@ use uuid::Uuid;
 pub enum ColumnKind {
     Text,
     Status,
+    Number,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +28,7 @@ pub struct BoardColumn {
 pub enum CellValue {
     Text(Option<String>),
     Status(Option<String>),
+    Number(Option<String>),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -42,6 +44,7 @@ impl<'de> Deserialize<'de> for CellValue {
         Ok(match value.kind {
             ColumnKind::Text => Self::Text(value.value),
             ColumnKind::Status => Self::Status(value.value),
+            ColumnKind::Number => Self::Number(value.value),
         })
     }
 }
@@ -51,13 +54,95 @@ impl CellValue {
         match self {
             Self::Text(_) => ColumnKind::Text,
             Self::Status(_) => ColumnKind::Status,
+            Self::Number(_) => ColumnKind::Number,
         }
     }
     pub fn content(&self) -> Option<&str> {
         match self {
-            Self::Text(value) | Self::Status(value) => value.as_deref(),
+            Self::Text(value) | Self::Status(value) | Self::Number(value) => value.as_deref(),
         }
     }
+}
+
+/// Sum accepted plain decimal strings without rounding or a fixed aggregate limit.
+/// The result retains the greatest fractional scale, including when it is zero.
+pub fn sum_number_texts<'a>(values: impl IntoIterator<Item = &'a str>) -> String {
+    let mut total = vec![0u8]; // Least significant digit first.
+    let mut negative = false;
+    let mut scale = 0;
+    for value in values {
+        let (value_negative, value) = value
+            .strip_prefix('-')
+            .map_or((false, value), |value| (true, value));
+        let value_scale = value.split_once('.').map_or(0, |(_, part)| part.len());
+        let mut digits: Vec<_> = value
+            .bytes()
+            .rev()
+            .filter(|byte| *byte != b'.')
+            .map(|byte| byte - b'0')
+            .collect();
+        if value_scale > scale {
+            total.splice(0..0, std::iter::repeat_n(0, value_scale - scale));
+            scale = value_scale;
+        } else {
+            digits.splice(0..0, std::iter::repeat_n(0, scale - value_scale));
+        }
+        while digits.len() > 1 && digits.last() == Some(&0) {
+            digits.pop();
+        }
+        while total.len() > 1 && total.last() == Some(&0) {
+            total.pop();
+        }
+        if negative == value_negative {
+            let length = total.len().max(digits.len());
+            total.resize(length, 0);
+            let mut carry = 0;
+            for (index, digit) in total.iter_mut().enumerate() {
+                let sum = *digit + digits.get(index).copied().unwrap_or(0) + carry;
+                *digit = sum % 10;
+                carry = sum / 10;
+            }
+            if carry > 0 {
+                total.push(carry);
+            }
+        } else {
+            if total
+                .len()
+                .cmp(&digits.len())
+                .then_with(|| total.iter().rev().cmp(digits.iter().rev()))
+                == std::cmp::Ordering::Less
+            {
+                std::mem::swap(&mut total, &mut digits);
+                negative = value_negative;
+            }
+            let mut borrow = 0i8;
+            for (index, digit) in total.iter_mut().enumerate() {
+                let difference =
+                    *digit as i8 - digits.get(index).copied().unwrap_or(0) as i8 - borrow;
+                *digit = difference.rem_euclid(10) as u8;
+                borrow = i8::from(difference < 0);
+            }
+        }
+        while total.len() > 1 && total.last() == Some(&0) {
+            total.pop();
+        }
+        if total == [0] {
+            negative = false;
+        }
+    }
+    total.resize(total.len().max(scale + 1), 0);
+    let mut result: String = total
+        .iter()
+        .rev()
+        .map(|digit| char::from(b'0' + digit))
+        .collect();
+    if scale > 0 {
+        result.insert(result.len() - scale, '.');
+    }
+    if negative {
+        result.insert(0, '-');
+    }
+    result
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +152,55 @@ pub struct TypedCell {
     pub item_id: Uuid,
     pub revision: i64,
     pub value: CellValue,
+}
+
+impl TypedCell {
+    pub fn checked(self) -> Result<Self, EditError> {
+        if self.is_valid() {
+            Ok(self)
+        } else {
+            Err(EditError::Transport)
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        !self.column_id.is_nil()
+            && !self.item_id.is_nil()
+            && self.revision > 0
+            && match &self.value {
+                CellValue::Number(Some(value)) => valid_number_text(value),
+                _ => true,
+            }
+    }
+}
+
+fn valid_number_text(value: &str) -> bool {
+    let negative = value.starts_with('-');
+    let unsigned = value.strip_prefix('-').unwrap_or(value);
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    if whole.is_empty()
+        || whole.len() > 29
+        || (whole.len() > 1 && whole.starts_with('0'))
+        || fraction.len() > 28
+        || unsigned.ends_with('.')
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|byte| byte.is_ascii_digit())
+    {
+        return false;
+    }
+    whole
+        .bytes()
+        .chain(fraction.bytes())
+        .try_fold(0u128, |coefficient, byte| {
+            coefficient
+                .checked_mul(10)?
+                .checked_add((byte - b'0') as u128)
+        })
+        .is_some_and(|coefficient| {
+            coefficient <= 79_228_162_514_264_337_593_543_950_335 && (!negative || coefficient != 0)
+        })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,8 +226,7 @@ impl ColumnTable {
                     || columns.insert(column.id, column.kind).is_some()
             })
             || self.cells.iter().any(|cell| {
-                cell.item_id.is_nil()
-                    || cell.revision < 1
+                !cell.is_valid()
                     || columns.get(&cell.column_id) != Some(&cell.value.kind())
                     || !cells.insert((cell.column_id, cell.item_id))
             })
@@ -170,6 +303,7 @@ impl crate::EditClient {
             )))
             .send_json(edit),
         )?;
+        let cell = cell.checked()?;
         if cell.column_id != column
             || cell.item_id != item
             || cell.revision < 1
@@ -188,7 +322,7 @@ mod tests {
     use serde_json::{from_value, json, to_value};
     #[test]
     fn typed_clear_requires_an_explicit_value_and_keeps_exact_text() {
-        for kind in ["text", "status"] {
+        for kind in ["text", "status", "number"] {
             let clear = json!({"revision":1,"value":{"kind":kind,"value":null}});
             let edit: CellEdit = from_value(clear.clone()).unwrap();
             assert_eq!(to_value(edit).unwrap(), clear);
@@ -200,6 +334,117 @@ mod tests {
             text
         );
         assert!(from_value::<CellValue>(json!({"kind":"text","value":null,"extra":true})).is_err());
+    }
+
+    #[test]
+    fn number_payload_keeps_exact_digits_and_uses_typed_strings() {
+        for value in ["9007199254740993", "-0.1234567890123456789012345678"] {
+            let wire = json!({"kind":"number","value":value});
+            let number: CellValue = from_value(wire.clone()).unwrap();
+            assert_eq!(number.kind(), ColumnKind::Number);
+            assert_eq!(number.content(), Some(value));
+            assert_eq!(to_value(number).unwrap(), wire);
+        }
+        assert!(from_value::<CellValue>(json!({"kind":"number","value":1.5})).is_err());
+    }
+
+    #[test]
+    fn number_snapshots_and_acknowledgements_reject_malformed_accepted_values() {
+        let cell = TypedCell {
+            column_id: Uuid::from_u128(1),
+            item_id: Uuid::from_u128(2),
+            revision: 1,
+            value: CellValue::Number(Some("0.1234567890123456789012345678".into())),
+        };
+        let table = |cell: TypedCell| ColumnTable {
+            actor_id: Uuid::from_u128(3),
+            board_revision: 1,
+            can_manage: false,
+            columns: vec![BoardColumn {
+                id: cell.column_id,
+                title: "Numbers".into(),
+                kind: ColumnKind::Number,
+                position: 1,
+                width: 160,
+                revision: 1,
+            }],
+            cells: vec![cell],
+        };
+        assert!(cell.clone().checked().is_ok());
+        assert!(table(cell.clone()).checked().is_ok());
+        for value in [
+            "",
+            "+1",
+            " 1",
+            "1e3",
+            "NaN",
+            "1.2.3",
+            ".1",
+            "1.",
+            "01",
+            "-0.00",
+            "79228162514264337593543950336",
+            "0.00000000000000000000000000001",
+        ] {
+            let invalid = TypedCell {
+                value: CellValue::Number(Some(value.into())),
+                ..cell.clone()
+            };
+            assert_eq!(
+                invalid.clone().checked(),
+                Err(EditError::Transport),
+                "{value}"
+            );
+            assert_eq!(
+                table(invalid).checked(),
+                Err(EditError::Transport),
+                "{value}"
+            );
+        }
+        for value in [
+            None,
+            Some("0.00"),
+            Some("-9007199254740993"),
+            Some("79228162514264337593543950335"),
+        ] {
+            assert!(
+                TypedCell {
+                    value: CellValue::Number(value.map(str::to_owned)),
+                    ..cell.clone()
+                }
+                .checked()
+                .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn number_totals_keep_scale_and_exact_digits_beyond_database_capacity() {
+        assert_eq!(sum_number_texts([]), "0");
+        for (values, expected) in [
+            (vec!["9007199254740993", "0.1", "0.2"], "9007199254740993.3"),
+            (
+                vec![
+                    "0.0000000000000000000000000001",
+                    "0.0000000000000000000000000002",
+                ],
+                "0.0000000000000000000000000003",
+            ),
+            (vec!["1.200", "-1.2"], "0.000"),
+            (vec!["-9.50", "2", "-0.005"], "-7.505"),
+            (vec!["-10", "25.00", "-14.99"], "0.01"),
+            (
+                vec![
+                    "79228162514264337593543950335",
+                    "79228162514264337593543950335",
+                ],
+                "158456325028528675187087900670",
+            ),
+            (vec!["-0.00", "0"], "0.00"),
+            (vec!["1", "-0.01", "-0.99", "2.0000"], "2.0000"),
+        ] {
+            assert_eq!(sum_number_texts(values), expected);
+        }
     }
 
     #[test]

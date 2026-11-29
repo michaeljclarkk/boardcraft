@@ -681,6 +681,153 @@ fn browser_typed_text_columns_share_values_and_reject_unbound_writes() {
 }
 
 #[test]
+fn browser_typed_number_columns_preserve_digits_and_require_bound_typed_writes() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, TypedCell,
+    };
+    use selection::SELECTED;
+    use serde_json::json;
+    use uuid::Uuid;
+    let f = Fixture::start();
+    let password = Uuid::new_v4().to_string();
+    let owner = f.seed_account("number-owner", &password, Role::Owner);
+    let _catalog = selection::Catalog::new(&f, owner);
+    let host = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let authority = format!("127.0.0.1:{}", host.port);
+    let origin = format!("http://{authority}");
+    let login = send(
+        host.port,
+        "POST",
+        "/web/api/session",
+        &authority,
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"number-owner","password":password}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let pair = [("Cookie", cookie), ("Boardcraft-Web", binding.as_str())];
+    let headers = [pair[0], pair[1], ("Origin", origin.as_str())];
+    let path = format!("/web/api/navigation/columns/{SELECTED}");
+    let response = send(host.port, "GET", &path, &authority, &pair, "");
+    assert_eq!(response.status, 200);
+    let initial: ColumnTable = serde_json::from_str(&response.body).unwrap();
+    let column = Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: initial.board_revision,
+        column_revision: 0,
+        title: "Numbers".into(),
+        kind: ColumnKind::Number,
+        position: 1,
+        width: 160,
+    };
+    let response = send(
+        host.port,
+        "POST",
+        &path,
+        &authority,
+        &headers,
+        &serde_json::to_string(&input).unwrap(),
+    );
+    assert_eq!(response.status, 200);
+    let created = serde_json::from_str::<ColumnTable>(&response.body)
+        .unwrap()
+        .checked()
+        .unwrap();
+    assert!(
+        created
+            .columns
+            .iter()
+            .any(|definition| definition.id == column && definition.kind == ColumnKind::Number)
+    );
+    let item = Uuid::from_u128(61);
+    let cell_path = format!("{path}/{column}/{item}");
+    let write = |body: &str| send(host.port, "PUT", &cell_path, &authority, &headers, body);
+    for body in [
+        r#"{"revision":1,"value":{"kind":"number"}}"#,
+        r#"{"revision":1,"value":{"kind":"number","value":9007199254740993}}"#,
+    ] {
+        assert_eq!(write(body).status, 400);
+    }
+    let exact = "0.1234567890123456789012345678";
+    let edit = CellEdit {
+        revision: 1,
+        value: CellValue::Number(Some(exact.into())),
+    };
+    let body = serde_json::to_string(&edit).unwrap();
+    assert_eq!(
+        send(host.port, "PUT", &cell_path, &authority, &pair, &body).status,
+        403
+    );
+    let response = write(&body);
+    assert_eq!(response.status, 200);
+    let saved: TypedCell = serde_json::from_str(&response.body).unwrap();
+    assert_eq!((saved.revision, saved.value.clone()), (2, edit.value));
+    let token = boardcraft_account::sign_in(&f.schema.config, "number-owner", &password).unwrap();
+    let native = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    assert!(
+        native
+            .read_columns(SELECTED)
+            .unwrap()
+            .cells
+            .contains(&saved)
+    );
+    let large = native
+        .save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Number(Some("9007199254740993".into())),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        (large.revision, large.value),
+        (3, CellValue::Number(Some("9007199254740993".into())))
+    );
+    assert_eq!(
+        write(r#"{"revision":4,"value":{"kind":"number","value":null}}"#).status,
+        409
+    );
+    assert_eq!(
+        write(r#"{"revision":1,"value":{"kind":"text","value":"2"}}"#).status,
+        422
+    );
+    assert_eq!(
+        write(r#"{"revision":1,"value":{"kind":"number","value":"1e3"}}"#).status,
+        422
+    );
+    let response = write(r#"{"revision":1,"value":{"kind":"number","value":null}}"#);
+    assert_eq!(response.status, 200);
+    let cleared: TypedCell = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(
+        (cleared.revision, cleared.value.clone()),
+        (4, CellValue::Number(None))
+    );
+    let read = send(host.port, "GET", &path, &authority, &pair, "");
+    assert_eq!(read.status, 200);
+    assert_eq!(
+        serde_json::from_str::<ColumnTable>(&read.body).unwrap(),
+        native.read_columns(SELECTED).unwrap()
+    );
+    let entries = native.item_activity(SELECTED, item).unwrap();
+    assert_eq!(entries.len(), 3);
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.before == exact && entry.after == "9007199254740993")
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.before == "9007199254740993" && entry.after.is_empty())
+    );
+}
+
+#[test]
 fn saved_quick_filters_reopen_across_clients_and_keep_personal_names_private() {
     use boardcraft_mobile_edit_client::{SavedView, ViewFilters};
     use selection::SELECTED;

@@ -621,6 +621,7 @@ impl Table {
                         grid = grid.child(status(entry.notice));
                     }
                 }
+                grid = grid.children(self.column_summary(&id, horizontal_offset, window, cx));
                 section = section.child(grid);
             }
             groups = groups.child(section);

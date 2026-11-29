@@ -119,7 +119,7 @@ pub fn record_cell_change(
             columns::Error::Store(error) => store::ColumnError::Database(error),
         });
     }
-    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind='text' AND state=0 FOR SHARE",
+    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('text','number') AND state=0 FOR SHARE",
         &[&board.as_uuid(),&column])?.ok_or(store::ColumnError::Missing)?.get(0);
     let before = before.content().unwrap_or("");
     let after = after.content().unwrap_or("");

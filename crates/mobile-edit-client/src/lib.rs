@@ -36,6 +36,7 @@ pub use automation::{
 };
 pub use columns::{
     BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, TypedCell,
+    sum_number_texts,
 };
 pub use directory::DirectoryUser;
 pub use group_fields::GroupFields;

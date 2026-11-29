@@ -263,6 +263,16 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         tx.batch_execute(include_str!("../migrations/0023_columns_and_cells.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (23)", &[])?;
     }
+    if tx
+        .query_opt(
+            "SELECT version FROM rustday_migrations WHERE version=24",
+            &[],
+        )?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0024_number_cells.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (24)", &[])?;
+    }
     tx.commit()
 }
 
