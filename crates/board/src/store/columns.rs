@@ -7,6 +7,7 @@ pub enum ColumnKind {
     Text,
     LongText,
     Number,
+    Rating,
     Checkbox,
     Date,
     Status,
@@ -18,6 +19,7 @@ impl ColumnKind {
             Self::Text => "text",
             Self::LongText => "long_text",
             Self::Number => "number",
+            Self::Rating => "rating",
             Self::Checkbox => "checkbox",
             Self::Date => "date",
             Self::Status => "status",
@@ -29,6 +31,7 @@ impl ColumnKind {
             "text" => Ok(Self::Text),
             "long_text" => Ok(Self::LongText),
             "number" => Ok(Self::Number),
+            "rating" => Ok(Self::Rating),
             "checkbox" => Ok(Self::Checkbox),
             "date" => Ok(Self::Date),
             "status" => Ok(Self::Status),
@@ -42,6 +45,7 @@ pub enum CellValue {
     Text(Option<String>),
     LongText(Option<String>),
     Number(Option<String>),
+    Rating(Option<String>),
     Checkbox(Option<bool>),
     Date(Option<DateValue>),
     Status(Option<String>),
@@ -53,6 +57,7 @@ impl CellValue {
             Self::Text(_) => ColumnKind::Text,
             Self::LongText(_) => ColumnKind::LongText,
             Self::Number(_) => ColumnKind::Number,
+            Self::Rating(_) => ColumnKind::Rating,
             Self::Checkbox(_) => ColumnKind::Checkbox,
             Self::Date(_) => ColumnKind::Date,
             Self::Status(_) => ColumnKind::Status,
@@ -64,6 +69,7 @@ impl CellValue {
             Self::Text(value)
             | Self::LongText(value)
             | Self::Number(value)
+            | Self::Rating(value)
             | Self::Status(value) => value.as_deref(),
             Self::Checkbox(Some(true)) => Some("true"),
             Self::Checkbox(Some(false)) => Some("false"),
@@ -183,8 +189,11 @@ impl TypedCell {
             && self
                 .stored_revision
                 .is_some_and(|revision| revision < accepted.revision)
-            && matches!(self.value, CellValue::Number(Some(_)))
-            && matches!(accepted.value, CellValue::Number(Some(_)))
+            && matches!(
+                (&self.value, &accepted.value),
+                (CellValue::Number(Some(_)), CellValue::Number(Some(_)))
+                    | (CellValue::Rating(Some(_)), CellValue::Rating(Some(_)))
+            )
         {
             self.value = accepted.value.clone();
         }
@@ -214,6 +223,7 @@ pub enum ColumnError {
     Invalid,
     NumberFormat,
     NumberInexact,
+    RatingRange,
     DateClock,
     DateRange,
     HistoryEncoding,
@@ -299,6 +309,7 @@ pub fn create_column(
             ColumnKind::Text
                 | ColumnKind::LongText
                 | ColumnKind::Number
+                | ColumnKind::Rating
                 | ColumnKind::Checkbox
                 | ColumnKind::Date
         )
@@ -364,6 +375,7 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
         ColumnKind::Text => CellValue::Text(row.get(4)),
         ColumnKind::LongText => CellValue::LongText(row.get(4)),
         ColumnKind::Number => CellValue::Number(row.get(6)),
+        ColumnKind::Rating => CellValue::Rating(row.get(6)),
         ColumnKind::Checkbox => CellValue::Checkbox(row.get(8)),
         ColumnKind::Date => CellValue::Date(
             row.get::<_, Option<String>>(9)
@@ -371,7 +383,7 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
         ),
         ColumnKind::Status => CellValue::Status(row.get(5)),
     };
-    let stored_revision = if value.kind() == ColumnKind::Number {
+    let stored_revision = if matches!(value.kind(), ColumnKind::Number | ColumnKind::Rating) {
         row.get(7)
     } else {
         None
@@ -479,7 +491,7 @@ pub fn save_cell(
             // empty/null values compare as the same scalar, like the reference.
             value
         }
-        CellValue::Number(value) => value
+        CellValue::Number(value) | CellValue::Rating(value) => value
             .map(|value| {
                 exact_number(&value).ok_or_else(|| {
                     if number_can_round(&value) {
@@ -494,21 +506,31 @@ pub fn save_cell(
         CellValue::Date(value) => value.map(|value| value.date),
         CellValue::Status(_) => unreachable!(),
     };
+    if kind == ColumnKind::Rating
+        && let Some(value) = value.as_deref()
+    {
+        let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+        if !matches!(whole, "1" | "2" | "3" | "4" | "5")
+            || fraction.bytes().any(|digit| digit != b'0')
+        {
+            return Err(ColumnError::RatingRange);
+        }
+    }
     let revision: i64 = db.query_opt("SELECT i.revision FROM board_items i JOIN board_groups g
         ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0
         FOR UPDATE OF i FOR SHARE OF g", &[&board.as_uuid(),&item.as_uuid()])?.ok_or(ColumnError::Missing)?.get(0);
     if !(1..=revision).contains(&expected) {
         return Err(ColumnError::Conflict);
     }
-    let number = if kind == ColumnKind::Number {
+    let number = if matches!(kind, ColumnKind::Number | ColumnKind::Rating) {
         value.as_deref()
     } else {
         None
     };
     let stored = db
         .query_opt(
-            "SELECT CASE kind WHEN 'number' THEN number_value::text WHEN 'checkbox' THEN checked_value::text
-            WHEN 'date' THEN to_char(date_value,'YYYY-MM-DD') ELSE text_value END,revision,
+            "SELECT CASE WHEN kind IN ('number','rating') THEN number_value::text WHEN kind='checkbox' THEN checked_value::text
+            WHEN kind='date' THEN to_char(date_value,'YYYY-MM-DD') ELSE text_value END,revision,
             number_value IS NOT DISTINCT FROM $3::text::numeric,checked_value,to_char(time_value,'HH24:MI:SS')
             FROM item_cells WHERE column_id=$1 AND item_id=$2",
             &[&column, &item.as_uuid(), &number],
@@ -531,7 +553,7 @@ pub fn save_cell(
     {
         let next: i64 = db.query_one("UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2 RETURNING revision",
             &[&board.as_uuid(),&item.as_uuid()])?.get(0);
-        let stored_revision: i64 = if kind == ColumnKind::Number
+        let stored_revision: i64 = if matches!(kind, ColumnKind::Number | ColumnKind::Rating)
             && let Some(stored) = stored.as_ref().filter(|stored| stored.get::<_, bool>(2))
         {
             // Match numeric property tracking: a spelling-only accepted change
@@ -539,7 +561,7 @@ pub fn save_cell(
             stored.get(1)
         } else {
             db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,revision,date_value,time_value)
-                VALUES($1,$2,$3,$6,CASE WHEN $6 IN ('text','long_text') THEN $4::text END,CASE WHEN $6='number' THEN $4::text::numeric END,$7,$5,
+                VALUES($1,$2,$3,$6,CASE WHEN $6 IN ('text','long_text') THEN $4::text END,CASE WHEN $6 IN ('number','rating') THEN $4::text::numeric END,$7,$5,
                 CASE WHEN $6='date' THEN $4::text::date END,$8::text::time)
                 ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,number_value=excluded.number_value,
                 checked_value=excluded.checked_value,date_value=excluded.date_value,time_value=excluded.time_value,revision=excluded.revision
@@ -566,7 +588,7 @@ pub fn save_cell(
             item_id: item.as_uuid(),
             revision,
             value: scalar_value(kind, value, checked, time),
-            stored_revision: if kind == ColumnKind::Number {
+            stored_revision: if matches!(kind, ColumnKind::Number | ColumnKind::Rating) {
                 stored_revision
             } else {
                 None
@@ -592,6 +614,7 @@ fn scalar_value(
         ColumnKind::Text => CellValue::Text(value),
         ColumnKind::LongText => CellValue::LongText(value),
         ColumnKind::Number => CellValue::Number(value),
+        ColumnKind::Rating => CellValue::Rating(value),
         ColumnKind::Checkbox => CellValue::Checkbox(checked),
         ColumnKind::Date => CellValue::Date(value.map(|date| DateValue::new(date, time))),
         ColumnKind::Status => CellValue::Status(value),

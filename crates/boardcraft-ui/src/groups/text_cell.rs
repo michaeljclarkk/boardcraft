@@ -84,6 +84,12 @@ struct LongTextResize {
     visit: u64,
     start: LongTextResizeStart,
 }
+fn valid_rating_raw(value: &str) -> bool {
+    value.is_empty()
+        || CellValue::Rating(Some(value.to_owned()))
+            .rating_stars()
+            .is_some()
+}
 fn date_key(value: &str) -> Option<String> {
     if value.is_empty() {
         return Some(String::new());
@@ -364,6 +370,7 @@ pub(super) struct TextCell {
     intent_requests: Vec<(u64, Task<()>)>,
     intent_generation: u64,
     intent_preview: Option<CellValue>,
+    rating_hover: u8,
     storage: Option<Task<()>>,
     _input: Subscription,
     _blur: Subscription,
@@ -527,7 +534,9 @@ impl TextCell {
             InputState::new(w, cx).default_value(
                 accepted
                     .as_ref()
-                    .filter(|cell| cell.value.kind() != ColumnKind::LongText)
+                    .filter(|cell| {
+                        !matches!(cell.value.kind(), ColumnKind::LongText | ColumnKind::Rating)
+                    })
                     .map_or("", text),
             )
         });
@@ -606,6 +615,7 @@ impl TextCell {
             intent_requests: Vec::new(),
             intent_generation: 0,
             intent_preview: None,
+            rating_hover: 0,
             storage: None,
             _input: events,
             _blur: blur,
@@ -639,6 +649,13 @@ impl TextCell {
             && (!draft.failed
                 || draft.previous_failure.is_some()
                 || !matches!(draft.value.as_str(), "true" | "false"))
+        {
+            return Err(());
+        }
+        if draft.kind == Some(ColumnKind::Rating)
+            && (!draft.failed
+                || draft.previous_failure.is_some()
+                || !valid_rating_raw(&draft.value))
         {
             return Err(());
         }
@@ -676,7 +693,15 @@ impl TextCell {
         }
     }
     fn current_raw(&self, cx: &App) -> String {
-        if self.kind == ColumnKind::LongText {
+        if self.kind == ColumnKind::Rating {
+            self.intent_preview
+                .as_ref()
+                .map_or_else(
+                    || self.accepted_text(),
+                    |value| value.content().unwrap_or(""),
+                )
+                .to_owned()
+        } else if self.kind == ColumnKind::LongText {
             self.long_text.as_ref().map_or_else(
                 || self.accepted_raw(),
                 |state| state.read(cx).value().to_string(),
@@ -1190,6 +1215,9 @@ impl TextCell {
         cx.notify();
     }
     fn set_raw(&mut self, raw: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == ColumnKind::Rating {
+            return;
+        }
         if self.kind == ColumnKind::LongText {
             self.ensure_long_text(w, cx);
             self.long_text
@@ -1337,12 +1365,17 @@ impl TextCell {
                                     | ColumnKind::LongText
                                     | ColumnKind::Number
                                     | ColumnKind::Checkbox
+                                    | ColumnKind::Rating
                                     | ColumnKind::Date
                             )
                             && (draft.kind != Some(ColumnKind::Checkbox)
                                 || (draft.failed
                                     && draft.previous_failure.is_none()
                                     && matches!(draft.value.as_str(), "true" | "false")))
+                            && (draft.kind != Some(ColumnKind::Rating)
+                                || (draft.failed
+                                    && draft.previous_failure.is_none()
+                                    && valid_rating_raw(&draft.value)))
                             && (draft.kind != Some(ColumnKind::Date)
                                 || (serde_json::from_str::<DateDraft>(&draft.value).is_ok()
                                     && draft.previous_failure.as_ref().is_none_or(
@@ -1368,17 +1401,21 @@ impl TextCell {
                             draft.previous_failure
                         };
                         self.failed = self.failed_value.is_some();
-                        self.unsubmitted = (!draft.failed && self.kind != ColumnKind::Checkbox)
-                            .then(|| RetainedValue {
-                                value: draft.value.clone(),
-                                revision: draft.revision,
-                                reason: None,
-                            });
+                        self.unsubmitted = (!draft.failed
+                            && !matches!(self.kind, ColumnKind::Checkbox | ColumnKind::Rating))
+                        .then(|| RetainedValue {
+                            value: draft.value.clone(),
+                            revision: draft.revision,
+                            reason: None,
+                        });
                         self.editing = !draft.failed
                             && self.accepted.is_some()
                             && !matches!(
                                 self.kind,
-                                ColumnKind::Checkbox | ColumnKind::Date | ColumnKind::LongText
+                                ColumnKind::Checkbox
+                                    | ColumnKind::Rating
+                                    | ColumnKind::Date
+                                    | ColumnKind::LongText
                             );
                         if self.name.is_empty() || self.accepted.is_none() {
                             self.name = draft.item_name;
@@ -1411,7 +1448,7 @@ impl TextCell {
     }
 
     fn open(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.kind == ColumnKind::Checkbox
+        if matches!(self.kind, ColumnKind::Checkbox | ColumnKind::Rating)
             || self.editing
             || !self.editable
             || self.blocked
@@ -1719,14 +1756,16 @@ impl TextCell {
     fn retain(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.unreadable = false;
         self.storage_failed = false;
-        if self.editing && self.kind != ColumnKind::Checkbox {
+        if self.editing && !matches!(self.kind, ColumnKind::Checkbox | ColumnKind::Rating) {
             self.unsubmitted = Some(RetainedValue {
                 value: self.current_raw(cx),
                 revision: self.baseline,
                 reason: None,
             });
         }
-        let pending = (self.saving && self.kind != ColumnKind::Checkbox).then(|| RetainedValue {
+        let pending = (self.saving
+            && !matches!(self.kind, ColumnKind::Checkbox | ColumnKind::Rating))
+        .then(|| RetainedValue {
             value: self.input.read(cx).value().to_string(),
             revision: self.baseline,
             reason: None,
@@ -1846,7 +1885,22 @@ impl TextCell {
     }
 
     fn choose_checkbox(&mut self, checked: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.kind != ColumnKind::Checkbox
+        if self.kind == ColumnKind::Checkbox {
+            self.choose_direct(CellValue::Checkbox(Some(checked)), w, cx);
+        }
+    }
+    fn choose_rating(&mut self, stars: Option<u8>, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == ColumnKind::Rating {
+            self.choose_direct(
+                CellValue::Rating(stars.map(|stars| stars.to_string())),
+                w,
+                cx,
+            );
+        }
+    }
+    fn choose_direct(&mut self, value: CellValue, w: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.kind, ColumnKind::Checkbox | ColumnKind::Rating)
+            || value.kind() != self.kind
             || !self.editable
             || self.blocked
             || !self.loaded
@@ -1857,7 +1911,7 @@ impl TextCell {
         self.intent_generation += 1;
         let generation = self.intent_generation;
         let revision = self.accepted_revision();
-        self.intent_preview = Some(CellValue::Checkbox(Some(checked)));
+        self.intent_preview = Some(value.clone());
         self.failed = false;
         self.failed_value = None;
         self.error = None;
@@ -1877,7 +1931,7 @@ impl TextCell {
                 item,
                 &CellEdit {
                     revision,
-                    value: CellValue::Checkbox(Some(checked)),
+                    value: value.clone(),
                 },
                 &executor,
             )
@@ -1888,7 +1942,19 @@ impl TextCell {
                 None
             };
             let _ = cell.update_in(cx, |cell, w, cx| {
-                cell.finish_checkbox(generation, checked, revision, result, reread, w, cx)
+                if let CellValue::Checkbox(Some(checked)) = value {
+                    cell.finish_checkbox(generation, checked, revision, result, reread, w, cx)
+                } else {
+                    cell.finish_intent(
+                        generation,
+                        value.content().unwrap_or("").to_owned(),
+                        revision,
+                        result,
+                        reread,
+                        w,
+                        cx,
+                    )
+                }
             });
         });
         // Session owns ordering; retain every admitted intent until it finishes.
@@ -1930,9 +1996,11 @@ impl TextCell {
             .retain(|(pending, _)| *pending != generation);
         if generation == self.intent_generation {
             self.intent_preview = None;
-            if self.kind == ColumnKind::Checkbox {
+            if matches!(self.kind, ColumnKind::Checkbox | ColumnKind::Rating) {
                 self.baseline = revision;
-                self.set_raw(&raw, w, cx);
+                if self.kind == ColumnKind::Checkbox {
+                    self.set_raw(&raw, w, cx);
+                }
             }
             if (self.kind == ColumnKind::LongText
                 || self.kind == ColumnKind::Date
@@ -2067,6 +2135,7 @@ impl TextCell {
                     EditError::InvalidDraft if self.kind == ColumnKind::Date => "This date could not be saved. Your draft is retained.",
                     EditError::InvalidDraft if self.kind == ColumnKind::Number => "This number could not be saved. Your draft is retained.",
                     EditError::InvalidDraft if self.kind == ColumnKind::Checkbox => "This change could not be saved. Your choice is retained.",
+                    EditError::InvalidDraft if self.kind == ColumnKind::Rating => "Choose one to five stars, or clear the rating.",
                     EditError::InvalidDraft => "Text cells support up to 100,000 characters. Your draft is retained.",
                     EditError::Conflict => "This item changed. Review the current value before retrying your retained draft.",
                     EditError::Missing => "This column or item is unavailable. Your draft is retained.",
@@ -2148,8 +2217,10 @@ impl TextCell {
             let result = session::read_columns(&binding, board, &executor).await;
             let _ = cell.update_in(cx, |cell, w, cx| {
                 cell.reading = false;
-                if matches!(cell.kind, ColumnKind::Checkbox | ColumnKind::Date)
-                    && cell.intent_generation != generation
+                if matches!(
+                    cell.kind,
+                    ColumnKind::Checkbox | ColumnKind::Rating | ColumnKind::Date
+                ) && cell.intent_generation != generation
                 {
                     if let Err(error) = &result
                         && access_error(error)
@@ -2191,6 +2262,12 @@ impl TextCell {
                                     if let Ok(checked) = value.parse::<bool>() {
                                         cell.choose_checkbox(checked, w, cx);
                                     }
+                                } else if cell.kind == ColumnKind::Rating {
+                                    cell.choose_direct(
+                                        CellValue::Rating((!value.is_empty()).then_some(value)),
+                                        w,
+                                        cx,
+                                    );
                                 } else if matches!(
                                     cell.kind,
                                     ColumnKind::Date | ColumnKind::LongText
@@ -3957,7 +4034,7 @@ impl TextCell {
             return None;
         }
         let dismiss = entity.downgrade();
-        let storage_notice = if self.kind == ColumnKind::Checkbox {
+        let storage_notice = if matches!(self.kind, ColumnKind::Checkbox | ColumnKind::Rating) {
             "A failed change could not be retained. Retry it before leaving this board."
         } else {
             "This cell draft could not be retained. Keep the editor open until it is saved."
@@ -4075,7 +4152,7 @@ impl TextCell {
 }
 
 impl Render for TextCell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let disabled = !self.editable || self.blocked || self.pending() || !self.loaded;
         let mut lane = div()
             .w_full()
@@ -4086,6 +4163,89 @@ impl Render for TextCell {
             .relative();
         if self.accepted.is_none() {
             return lane.child("Unavailable");
+        }
+        if self.kind == ColumnKind::Rating {
+            let selected = self
+                .intent_preview
+                .as_ref()
+                .or_else(|| self.accepted.as_ref().map(|cell| &cell.value))
+                .and_then(CellValue::rating_stars);
+            let disabled = !self.editable || self.blocked || !self.loaded;
+            return lane.justify_center().child(
+                div()
+                    .id(key(format!("cell-rating-{}-{}", self.item, self.column)))
+                    .role(Role::Group)
+                    .aria_label(format!("{} for {}", self.title, self.name))
+                    .test_support()
+                    .flex()
+                    .justify_center()
+                    .children((1..=5_u8).map(|stars| {
+                        let pressed = selected == Some(stars);
+                        gpui_kit::base::Button::new(key(format!(
+                            "cell-rating-{}-{}-{stars}",
+                            self.item, self.column
+                        )))
+                        .accessibility_label(if pressed {
+                            "Clear rating".into()
+                        } else {
+                            format!("{stars} {}", if stars == 1 { "star" } else { "stars" })
+                        })
+                        .aria_toggled(if pressed {
+                            gpui_kit::accesskit::Toggled::True
+                        } else {
+                            gpui_kit::accesskit::Toggled::False
+                        })
+                        .disabled(disabled)
+                        .px(rems(0.0625))
+                        .py_0()
+                        .h(rems(1.1875))
+                        .rounded(rems(0.25))
+                        .text_size(rems(1.1875))
+                        .text_color(
+                            if selected.is_some_and(|value| value >= stars)
+                                || self.rating_hover >= stars
+                            {
+                                gpui_kit::rgb(0xe5a000).into()
+                            } else {
+                                cx.theme().border
+                            },
+                        )
+                        .when(disabled, |button| button.opacity(0.45))
+                        .focus_visible(|style| {
+                            style.shadow(vec![
+                                gpui_kit::BoxShadow::new(
+                                    gpui_kit::px(0.),
+                                    gpui_kit::px(0.),
+                                    cx.theme().ring,
+                                )
+                                .spread_radius(rems(0.125).to_pixels(w.rem_size())),
+                            ])
+                        })
+                        .on_hover(cx.listener(move |cell, hovered, _, cx| {
+                            let next = if *hovered {
+                                stars
+                            } else if cell.rating_hover == stars {
+                                0
+                            } else {
+                                cell.rating_hover
+                            };
+                            if cell.rating_hover != next {
+                                cell.rating_hover = next;
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            // Source's 19px font star advances 15.5px, plus 1px
+                            // on each side. The SVG box uses that advance while
+                            // the Button keeps its 19px focus/hit frame.
+                            gpui_kit::component::Icon::new(gpui_kit::assets::IconName::StarFill)
+                                .size(rems(0.96875)),
+                        )
+                        .on_click(cx.listener(move |cell, _, w, cx| {
+                            cell.choose_rating((!pressed).then_some(stars), w, cx)
+                        }))
+                    })),
+            );
         }
         if self.kind == ColumnKind::Checkbox {
             let checked = self.intent_preview.as_ref().map_or_else(
@@ -4330,6 +4490,498 @@ mod tests {
             cell.value = CellValue::Checkbox(None);
         }
         read
+    }
+    fn rating_snapshot(value: Option<&str>) -> boardcraft_mobile_edit_client::ColumnTable {
+        let mut read = crate::groups::columns::tests::snapshot(160);
+        read.columns[1].kind = ColumnKind::Rating;
+        read.columns[1].title = "Rating".into();
+        for cell in &mut read.cells {
+            cell.value = CellValue::Rating(None);
+        }
+        read.cells[0].value = CellValue::Rating(value.map(str::to_owned));
+        read
+    }
+    fn rating_id(stars: u8) -> String {
+        format!("cell-rating-{}-{}-{stars}", ids().1, ids().0)
+    }
+    #[gpui_kit::test]
+    fn rating_buttons_select_clear_scaled_values_and_tab_space_enter_without_an_editor(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(rating_snapshot(Some("3.000")), w, cx)
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find(rating_id(3)).label(), Some("Clear rating"));
+            assert_eq!(w.find(rating_id(1)).label(), Some("1 star"));
+            assert_eq!(w.find(rating_id(3)).role(), Some(Role::Button));
+            assert_eq!(w.find(rating_id(3)).checked(), Some(true));
+            assert_eq!(w.find(rating_id(1)).checked(), Some(false));
+            w.click(rating_id(1), cx);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::Rating(Some("1".into())))
+            );
+            assert_eq!(w.find(rating_id(1)).label(), Some("Clear rating"));
+            assert_eq!(w.find(rating_id(1)).focused(), Some(true));
+            w.click(rating_id(1), cx);
+            assert_eq!(cell.read(cx).intent_preview, Some(CellValue::Rating(None)));
+            for stars in 1..=5 {
+                assert_eq!(w.find(rating_id(stars)).checked(), Some(false));
+            }
+            assert_eq!(cell.read(cx).rating_hover, 1);
+            w.pointer_move(
+                gpui_kit::point(gpui_kit::px(4.), gpui_kit::px(4.)),
+                None,
+                cx,
+            );
+            assert_eq!(cell.read(cx).rating_hover, 0);
+            w.click(rating_id(3), cx);
+            w.press("tab", cx);
+            assert_eq!(w.find(rating_id(4)).focused(), Some(true));
+            w.press("space", cx);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::Rating(Some("4".into())))
+            );
+            w.press("space", cx);
+            assert_eq!(cell.read(cx).intent_preview, Some(CellValue::Rating(None)));
+            w.press("enter", cx);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::Rating(Some("4".into())))
+            );
+            let generation = cell.read(cx).intent_generation;
+            cell.update(cx, |cell, cx| {
+                cell.configure(UiPresentation::Desktop, false, false, cx)
+            });
+            w.render_frame(cx);
+            for stars in 1..=5 {
+                assert_eq!(w.find(rating_id(stars)).disabled(), Some(true));
+            }
+            w.click(rating_id(2), cx);
+            w.press("space", cx);
+            assert_eq!(cell.read(cx).intent_generation, generation);
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert!(cell.read(cx).wanted.is_none());
+            assert!(!cell.read(cx).editing);
+            assert!(w.try_find(input(ids().1)).is_none());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn rating_pending_choices_keep_latest_preview_failure_reason_and_final_automation_value(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(rating_snapshot(None), w, cx)
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(rating_id(2), cx);
+            let first = cell.read(cx).intent_generation;
+            w.click(rating_id(5), cx);
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(first, "2".into(), 1, Err(EditError::Transport), None, w, cx)
+            });
+            w.render_frame(cx);
+            assert!(!cell.read(cx).failed);
+            assert_eq!(w.find(rating_id(5)).label(), Some("Clear rating"));
+            assert_ne!(w.find(rating_id(5)).disabled(), Some(true));
+            assert!(table.read(cx).is_busy(cx));
+            w.click(rating_id(5), cx);
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    first + 1,
+                    "5".into(),
+                    1,
+                    Ok(TypedCell {
+                        column_id: cell.column,
+                        item_id: cell.item,
+                        revision: 2,
+                        value: CellValue::Rating(Some("5".into())),
+                    }),
+                    None,
+                    w,
+                    cx,
+                );
+            });
+            w.render_frame(cx);
+            assert_eq!(cell.read(cx).intent_preview, Some(CellValue::Rating(None)));
+            assert_eq!(cell.read(cx).intent_requests.len(), 1);
+            assert_ne!(w.find(rating_id(3)).disabled(), Some(true));
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    first + 2,
+                    String::new(),
+                    1,
+                    Err(EditError::InvalidDraft),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            w.render_frame(cx);
+            assert!(cell.read(cx).failed);
+            assert!(!cell.read(cx).pending());
+            assert_eq!(w.find(rating_id(5)).label(), Some("Clear rating"));
+            let saved = cell.read(cx).wanted.clone().unwrap();
+            let journal: Draft = serde_json::from_str(&saved).unwrap();
+            assert_eq!(journal.kind, Some(ColumnKind::Rating));
+            assert!(journal.failed && journal.value.is_empty());
+            assert_eq!(
+                journal.reason.as_deref(),
+                Some("Choose one to five stars, or clear the rating.")
+            );
+            assert!(journal.previous_failure.is_none());
+            cell.update(cx, |cell, cx| {
+                cell.finish_recovery(Ok(Some(saved.clone())), w, cx)
+            });
+            assert_eq!(cell.read(cx).wanted.as_deref(), Some(saved.as_str()));
+            assert_eq!(
+                cell.read(cx).failed_value.as_ref().unwrap().reason,
+                journal.reason
+            );
+            w.click(rating_id(3), cx);
+            assert!(!cell.read(cx).failed);
+            assert!(cell.read(cx).wanted.is_none());
+            let generation = cell.read(cx).intent_generation;
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    generation,
+                    "3".into(),
+                    2,
+                    Ok(TypedCell {
+                        column_id: cell.column,
+                        item_id: cell.item,
+                        revision: 3,
+                        value: CellValue::Rating(Some("4.00".into())),
+                    }),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(rating_id(4)).label(), Some("Clear rating"));
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert!(cell.read(cx).wanted.is_none());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn rating_pointer_focus_blurs_another_text_editor_into_its_existing_save_lane(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let rating_column = Uuid::from_u128(502);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let mut read = crate::groups::columns::tests::snapshot(160);
+                let mut column = read.columns[1].clone();
+                column.id = rating_column;
+                column.kind = ColumnKind::Rating;
+                column.title = "Rating".into();
+                column.position = 2;
+                read.columns.push(column);
+                for item in [59, 61] {
+                    read.cells.push(TypedCell {
+                        column_id: rating_column,
+                        item_id: Uuid::from_u128(item),
+                        revision: 1,
+                        value: CellValue::Rating(None),
+                    });
+                }
+                table.accept_columns(read, w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let text = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        let rating = cx.update(|cx| table.read(cx).columns.text[&(rating_column, ids().1)].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.input("Independent text", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let star = format!("cell-rating-{}-{rating_column}-3", ids().1);
+            w.click(star.clone(), cx);
+            assert_eq!(w.find(star).focused(), Some(true));
+            assert!(rating.read(cx).pending());
+            assert_eq!(
+                rating.read(cx).intent_preview,
+                Some(CellValue::Rating(Some("3".into())))
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(!text.read(cx).editing);
+            assert_eq!(
+                text.read(cx).failed_value.as_ref().unwrap().value,
+                "Independent text"
+            );
+            assert!(rating.read(cx).unsubmitted.is_none());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn rating_panned_mobile_touch_and_narrow_desktop_keep_five_compact_controls_reachable(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{PlatformInput, TouchEvent, TouchId, TouchPhase, point, px};
+        for (width, presentation) in [
+            (360., UiPresentation::Mobile),
+            (673., UiPresentation::Desktop),
+        ] {
+            let (window, table) = crate::groups::columns::tests::visit(cx);
+            cx.simulate_window_resize(window, gpui_kit::size(px(width), px(888.)));
+            cx.update_window(window, |_, w, cx| {
+                table.update(cx, |table, cx| {
+                    table.set_presentation(presentation, cx);
+                    table.accept_columns(rating_snapshot(None), w, cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                w.scroll(
+                    "content-scroll",
+                    gpui_kit::ScrollDelta::Pixels(point(px(-1000.), px(0.))),
+                    cx,
+                );
+                w.scroll(
+                    "content-scroll",
+                    gpui_kit::ScrollDelta::Pixels(point(px(75.), px(0.))),
+                    cx,
+                );
+                let frozen = w.find(format!("name-cell-{}", ids().1)).bounds();
+                let mut previous = None::<gpui_kit::Pixels>;
+                for stars in 1..=5 {
+                    let bounds = w.find(rating_id(stars)).bounds();
+                    assert!(
+                        bounds.left() >= frozen.right() && bounds.right() <= px(width),
+                        "{width}: star{stars}={bounds:?}, frozen={frozen:?}"
+                    );
+                    assert!(bounds.size.width < px(44.));
+                    assert!((bounds.size.height - px(19.)).abs() <= px(0.5));
+                    if let Some(previous) = previous {
+                        assert!((bounds.center().x - previous - px(17.5)).abs() <= px(0.5));
+                    }
+                    previous = Some(bounds.center().x);
+                }
+                if presentation.is_touch() {
+                    let position = w.find(rating_id(3)).bounds().center();
+                    for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                        w.dispatch_event(
+                            PlatformInput::Touch(TouchEvent {
+                                id: TouchId(1),
+                                phase,
+                                position,
+                                predicted_position: None,
+                                force: None,
+                            }),
+                            cx,
+                        );
+                        w.render_frame(cx);
+                    }
+                } else {
+                    w.click(rating_id(3), cx);
+                }
+                assert_eq!(
+                    cell.read(cx).intent_preview,
+                    Some(CellValue::Rating(Some("3".into())))
+                );
+                assert_eq!(w.find(rating_id(3)).focused(), Some(true));
+                assert!(!cell.read(cx).editing);
+                assert!(w.try_find(input(ids().1)).is_none());
+                let generation = cell.read(cx).intent_generation;
+                cell.update(cx, |cell, cx| {
+                    cell.configure(presentation, false, false, cx)
+                });
+                w.render_frame(cx);
+                w.click(rating_id(2), cx);
+                assert_eq!(cell.read(cx).intent_generation, generation);
+            })
+            .unwrap();
+            cx.update(|cx| {
+                gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(20.))
+            });
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                let mut previous = None::<gpui_kit::Pixels>;
+                for stars in 1..=5 {
+                    let bounds = w.find(rating_id(stars)).bounds();
+                    assert!((bounds.size.height - px(23.75)).abs() <= px(0.5));
+                    if let Some(previous) = previous {
+                        assert!((bounds.center().x - previous - px(21.875)).abs() <= px(0.5));
+                    }
+                    previous = Some(bounds.center().x);
+                }
+            })
+            .unwrap();
+            cx.update(|cx| {
+                gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(16.))
+            });
+            cx.run_until_parked();
+        }
+    }
+    #[gpui_kit::test]
+    fn rating_cold_orphan_and_stale_retry_keep_only_actual_failed_intent(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let writes = Rc::new(Cell::new(0));
+        let raw = serde_json::to_string(&Draft {
+            kind: Some(ColumnKind::Rating),
+            value: "3.000".into(),
+            revision: 1,
+            failed: true,
+            reason: Some("Choose one to five stars, or clear the rating.".into()),
+            item_name: "Ink".into(),
+            column_title: "Rating".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(TextCell::stored_failure(&raw), Ok(true));
+        let mut invalid: Draft = serde_json::from_str(&raw).unwrap();
+        invalid.failed = false;
+        assert_eq!(
+            TextCell::stored_failure(&serde_json::to_string(&invalid).unwrap()),
+            Err(())
+        );
+        invalid.failed = true;
+        invalid.value = "3.5".into();
+        assert_eq!(
+            TextCell::stored_failure(&serde_json::to_string(&invalid).unwrap()),
+            Err(())
+        );
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let mut read = rating_snapshot(None);
+                read.columns.retain(|column| column.id != ids().0);
+                read.cells.clear();
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+                table.recover_stored_cells(
+                    vec![session::StoredCellDraft {
+                        item: ids().1,
+                        column: ids().0,
+                        value: raw.clone(),
+                    }],
+                    w,
+                    cx,
+                );
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let orphan = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(orphan.read(cx).failed && !orphan.read(cx).editing);
+            assert!(orphan.read(cx).unsubmitted.is_none());
+            w.click(format!("text-retry-{}-{}", ids().0, ids().1), cx);
+            assert_eq!(writes.get(), 0);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(writes.get(), 0);
+            assert_eq!(
+                orphan.read(cx).failed_value.as_ref().unwrap().value,
+                "3.000"
+            );
+            w.click(format!("text-dismiss-{}-{}", ids().0, ids().1), cx);
+            assert!(orphan.read(cx).wanted.is_none());
+            table.update(cx, |table, cx| {
+                let read = rating_snapshot(Some("5"));
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            cell.update(cx, |cell, cx| {
+                cell.finish_recovery(Ok(Some(raw.clone())), w, cx)
+            });
+            w.render_frame(cx);
+            w.click(format!("text-retry-{}-{}", ids().0, ids().1), cx);
+            assert!(cell.read(cx).reading);
+            w.click(rating_id(2), cx);
+            assert!(!cell.read(cx).failed);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(writes.get(), 1);
+            assert_eq!(cell.read(cx).failed_value.as_ref().unwrap().value, "2");
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert!(w.try_find(input(ids().1)).is_none());
+            let mut clear: Draft = serde_json::from_str(&raw).unwrap();
+            clear.value.clear();
+            cell.update(cx, |cell, cx| {
+                cell.finish_recovery(Ok(Some(serde_json::to_string(&clear).unwrap())), w, cx)
+            });
+            w.render_frame(cx);
+            w.click(format!("text-retry-{}-{}", ids().0, ids().1), cx);
+            assert_eq!(writes.get(), 1);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(writes.get(), 2);
+            assert_eq!(
+                cell.read(cx).accepted.as_ref().unwrap().value,
+                CellValue::Rating(Some("5".into()))
+            );
+            assert!(
+                cell.read(cx)
+                    .failed_value
+                    .as_ref()
+                    .unwrap()
+                    .value
+                    .is_empty()
+            );
+            assert!(cell.read(cx).unsubmitted.is_none());
+            w.click(format!("text-dismiss-{}-{}", ids().0, ids().1), cx);
+            assert!(cell.read(cx).wanted.is_none());
+        })
+        .unwrap();
     }
     fn date_snapshot() -> boardcraft_mobile_edit_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);

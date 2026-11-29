@@ -23,6 +23,522 @@ fn reconnect(config: &Config, schema: &str) -> Client {
 }
 
 #[test]
+fn rating_upgrade_validates_whole_stars_and_preserves_existing_cells() {
+    use boardcraft_board::history;
+    use store::{CellValue, ColumnError, ColumnKind, CreateColumn};
+    let config = test_config();
+    let schema = format!("rating_upgrade_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")).unwrap();
+    for (index, migration) in [
+        include_str!("../migrations/0001_boards.sql"),
+        include_str!("../migrations/0002_item_revision.sql"),
+        include_str!("../migrations/0003_board_groups.sql"),
+        include_str!("../migrations/0004_item_creation.sql"),
+        include_str!("../migrations/0005_item_group_move.sql"),
+        include_str!("../migrations/0006_group_reorder.sql"),
+        include_str!("../migrations/0007_selection_move.sql"),
+        include_str!("../migrations/0008_root_lifecycle.sql"),
+        include_str!("../migrations/0009_group_lifecycle.sql"),
+        include_str!("../migrations/0010_group_colour.sql"),
+        include_str!("../migrations/0011_main_table.sql"),
+        include_str!("../migrations/0012_selected_root_archive.sql"),
+        include_str!("../migrations/0013_root_trash.sql"),
+        include_str!("../migrations/0014_saved_views.sql"),
+        include_str!("../migrations/0015_automations.sql"),
+        include_str!("../migrations/0016_inbox_notifications.sql"),
+        include_str!("../migrations/0017_status_cells.sql"),
+        include_str!("../migrations/0018_item_activity.sql"),
+        include_str!("../migrations/0019_automation_engine.sql"),
+        include_str!("../migrations/0020_saved_view_filters.sql"),
+        include_str!("../migrations/0021_status_labels.sql"),
+        include_str!("../migrations/0022_shared_cell_revision.sql"),
+        include_str!("../migrations/0023_columns_and_cells.sql"),
+        include_str!("../migrations/0024_number_cells.sql"),
+        include_str!("../migrations/0025_checkbox_cells.sql"),
+        include_str!("../migrations/0026_date_cells.sql"),
+        include_str!("../migrations/0027_personal_date_presentation.sql"),
+        include_str!("../migrations/0028_long_text_cells.sql"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        db.batch_execute(migration).unwrap();
+        db.execute(
+            "INSERT INTO rustday_migrations VALUES($1)",
+            &[&(index as i32 + 1)],
+        )
+        .unwrap();
+    }
+    let board = BoardId::new(Uuid::from_u128(941)).unwrap();
+    let sketch = ItemId::new(Uuid::from_u128(942)).unwrap();
+    let ink = ItemId::new(Uuid::from_u128(943)).unwrap();
+    let actor = Uuid::from_u128(944);
+    let rating = Uuid::from_u128(950);
+    let mut seed = Board::new(board);
+    seed.add_item(sketch, "Sketch").unwrap();
+    seed.add_item(ink, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1",
+            &[&board.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    for (position, kind) in ["text", "number", "checkbox", "date", "long_text"]
+        .into_iter()
+        .enumerate()
+    {
+        let id = Uuid::from_u128(945 + position as u128);
+        db.execute(
+            "INSERT INTO board_columns(board_id,id,title,kind,position) VALUES($1,$2,$3,$3,$4)",
+            &[&board.as_uuid(), &id, &kind, &(position as i64 + 1)],
+        )
+        .unwrap();
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,date_value,time_value,revision) VALUES($1,$2,$3,$4,CASE WHEN $4 IN ('text','long_text') THEN E'  keep\\r\\nmultiline\\t  ' END,CASE WHEN $4='number' THEN 12.50 END,CASE WHEN $4='checkbox' THEN true END,CASE WHEN $4='date' THEN DATE '2026-11-22' END,CASE WHEN $4='date' THEN TIME '13:15:07' END,1)", &[&board.as_uuid(),&id,&sketch.as_uuid(),&kind]).unwrap();
+    }
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,value,revision) VALUES($1,$2,$3,'status','done',1)", &[&board.as_uuid(),&status,&sketch.as_uuid()]).unwrap();
+    db.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value,column_id) VALUES($1,$2,1,$3,'Review','Status','','Done',$4)", &[&board.as_uuid(),&sketch.as_uuid(),&actor,&status]).unwrap();
+    let other_rows = |db: &mut Client| -> Vec<String> {
+        db.query("SELECT column_id::text||':'||xmin::text FROM item_cells WHERE kind<>'rating' ORDER BY column_id", &[]).unwrap().iter().map(|r|r.get(0)).collect()
+    };
+    let original_rows = other_rows(&mut db);
+    let original_history: Uuid = db
+        .query_one("SELECT id FROM item_activity", &[])
+        .unwrap()
+        .get(0);
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    assert_eq!(other_rows(&mut db), original_rows);
+    let definition = CreateColumn {
+        id: rating,
+        board_revision: 1,
+        column_revision: 0,
+        title: "Rating".into(),
+        kind: ColumnKind::Rating,
+        position: 6,
+        width: 160,
+    };
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    tx.commit().unwrap();
+    let read = store::read_columns(&mut db, board).unwrap();
+    assert_eq!(read.board_revision, 2);
+    let column = read.columns.iter().find(|c| c.id == rating).unwrap();
+    assert_eq!(
+        (&*column.title, column.kind, column.width, column.revision),
+        ("Rating", ColumnKind::Rating, 160, 1)
+    );
+    let write = |tx: &mut postgres::Transaction<'_>,
+                 item,
+                 value|
+     -> Result<store::TypedCell, ColumnError> {
+        let (accepted, previous) =
+            store::save_cell(tx, board, rating, item, 1, CellValue::Rating(value))?;
+        let durable = store::current_cell(tx, board, rating, item)?;
+        history::record_cell_change(
+            tx,
+            board,
+            rating,
+            item,
+            accepted.revision,
+            accepted.was_created(),
+            &previous,
+            &durable.value,
+            actor,
+            "Review",
+        )?;
+        Ok(durable.with_accepted_scale(&accepted))
+    };
+    let mut tx = db.transaction().unwrap();
+    let created = write(&mut tx, sketch, Some("+003.00".into())).unwrap();
+    assert_eq!(
+        (created.revision, created.value),
+        (2, CellValue::Rating(Some("3.00".into())))
+    );
+    tx.commit().unwrap();
+    let entries = history::entries(&mut db.transaction().unwrap(), board, sketch).unwrap();
+    assert_eq!(entries.len(), 4);
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.field == "Rating" && e.after == "3.00")
+    );
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|e| e.field == "Rating" && e.after == "[]")
+            .count(),
+        2
+    );
+    assert!(entries.iter().any(|e| e.id == original_history));
+    let first_version: String = db
+        .query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            &[&rating, &sketch.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        write(&mut tx, sketch, Some("3.00".into()))
+            .unwrap()
+            .revision,
+        2
+    );
+    assert_eq!(write(&mut tx, ink, None).unwrap().revision, 2);
+    tx.commit().unwrap();
+    assert_eq!(
+        db.query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            &[&rating, &sketch.as_uuid()]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        first_version
+    );
+    let null_version: String = db
+        .query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            &[&rating, &ink.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(write(&mut tx, ink, None).unwrap().revision, 2);
+    assert_eq!(
+        write(&mut tx, sketch, Some("1".into())).unwrap().revision,
+        3
+    );
+    assert_eq!(
+        write(
+            &mut tx,
+            sketch,
+            Some("5.0000000000000000000000000000".into())
+        )
+        .unwrap()
+        .revision,
+        4
+    );
+    tx.commit().unwrap();
+    assert_eq!(
+        db.query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            &[&rating, &ink.as_uuid()]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        null_version
+    );
+    let before = store::current_cell(&mut db, board, rating, sketch).unwrap();
+    let before_history = history::entries(&mut db.transaction().unwrap(), board, sketch)
+        .unwrap()
+        .len();
+    for raw in ["0", "-1", "6", "1.5", "4.0000000000000000000000000001"] {
+        let mut tx = db.transaction().unwrap();
+        assert!(
+            matches!(
+                write(&mut tx, sketch, Some(raw.into())),
+                Err(ColumnError::RatingRange)
+            ),
+            "{raw}"
+        );
+        tx.rollback().unwrap();
+    }
+    for (raw, inexact) in [
+        ("bad", false),
+        ("79228162514264337593543950336", false),
+        ("5.00000000000000000000000000001", true),
+    ] {
+        let mut tx = db.transaction().unwrap();
+        let error = write(&mut tx, sketch, Some(raw.into())).unwrap_err();
+        assert!(
+            if inexact {
+                matches!(error, ColumnError::NumberInexact)
+            } else {
+                matches!(error, ColumnError::NumberFormat)
+            },
+            "{raw}"
+        );
+        tx.rollback().unwrap();
+    }
+    for bad in ["0", "1.5", "NaN"] {
+        let mut tx = db.transaction().unwrap();
+        let error = tx
+            .execute(
+                "UPDATE item_cells SET number_value=$2::text::numeric WHERE column_id=$1",
+                &[&rating, &bad],
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), Some(&SqlState::CHECK_VIOLATION));
+        tx.rollback().unwrap();
+    }
+    for baseline in [0, 5] {
+        let mut tx = db.transaction().unwrap();
+        assert!(matches!(
+            store::save_cell(
+                &mut tx,
+                board,
+                rating,
+                sketch,
+                baseline,
+                CellValue::Rating(Some("3".into()))
+            ),
+            Err(ColumnError::Conflict)
+        ));
+        tx.rollback().unwrap();
+    }
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::save_cell(
+            &mut tx,
+            board,
+            rating,
+            sketch,
+            1,
+            CellValue::Number(Some("3".into()))
+        ),
+        Err(ColumnError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    assert_eq!(
+        store::current_cell(&mut db, board, rating, sketch).unwrap(),
+        before
+    );
+    assert_eq!(
+        history::entries(&mut db.transaction().unwrap(), board, sketch)
+            .unwrap()
+            .len(),
+        before_history
+    );
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(write(&mut tx, sketch, None).unwrap().revision, 5);
+    assert_eq!(write(&mut tx, sketch, None).unwrap().revision, 5);
+    tx.commit().unwrap();
+    drop(db);
+    let mut db = reconnect(&config, &schema);
+    assert_eq!(
+        store::current_cell(&mut db, board, rating, sketch)
+            .unwrap()
+            .value,
+        CellValue::Rating(None)
+    );
+    assert_eq!(
+        history::entries(&mut db.transaction().unwrap(), board, sketch)
+            .unwrap()
+            .len(),
+        7
+    );
+    assert_eq!(
+        history::entries(&mut db.transaction().unwrap(), board, ink)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(other_rows(&mut db), original_rows);
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn rating_scale_acknowledgements_and_failed_commits_preserve_durable_values() {
+    use boardcraft_board::history;
+    use store::{CellValue, ColumnError, ColumnKind, CreateColumn};
+    let config = test_config();
+    let schema = format!("rating_atomic_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(961)).unwrap();
+    let sketch = ItemId::new(Uuid::from_u128(962)).unwrap();
+    let ink = ItemId::new(Uuid::from_u128(963)).unwrap();
+    let rating = Uuid::from_u128(964);
+    let actor = Uuid::from_u128(965);
+    let mut seed = Board::new(board);
+    seed.add_item(sketch, "Sketch").unwrap();
+    seed.add_item(ink, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let mut tx = db.transaction().unwrap();
+    store::create_column(
+        &mut tx,
+        board,
+        &CreateColumn {
+            id: rating,
+            board_revision: 1,
+            column_revision: 0,
+            title: "Rating".into(),
+            kind: ColumnKind::Rating,
+            position: 1,
+            width: 160,
+        },
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let write = |tx: &mut postgres::Transaction<'_>,
+                 item,
+                 raw: &str|
+     -> Result<store::TypedCell, ColumnError> {
+        let (accepted, previous) = store::save_cell(
+            tx,
+            board,
+            rating,
+            item,
+            1,
+            CellValue::Rating(Some(raw.into())),
+        )?;
+        let durable = store::current_cell(tx, board, rating, item)?;
+        history::record_cell_change(
+            tx,
+            board,
+            rating,
+            item,
+            accepted.revision,
+            accepted.was_created(),
+            &previous,
+            &durable.value,
+            actor,
+            "Review",
+        )?;
+        Ok(durable.with_accepted_scale(&accepted))
+    };
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(write(&mut tx, sketch, "3.0").unwrap().revision, 2);
+    tx.commit().unwrap();
+    let row_version: String = db
+        .query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1",
+            &[&rating],
+        )
+        .unwrap()
+        .get(0);
+    for (raw, revision) in [("3.00", 3), ("3.000", 4)] {
+        let mut tx = db.transaction().unwrap();
+        let accepted = write(&mut tx, sketch, raw).unwrap();
+        assert_eq!(
+            (accepted.revision, accepted.value.clone()),
+            (revision, CellValue::Rating(Some(raw.into())))
+        );
+        let durable = store::current_cell(&mut tx, board, rating, sketch).unwrap();
+        assert_eq!(durable.value, CellValue::Rating(Some("3.0".into())));
+        let mut wrong_kind = accepted.clone();
+        wrong_kind.value = CellValue::Number(Some(raw.into()));
+        assert_eq!(
+            durable.clone().with_accepted_scale(&wrong_kind).value,
+            durable.value
+        );
+        let mut wrong_current = durable;
+        wrong_current.value = CellValue::Number(Some("3.0".into()));
+        assert_eq!(
+            wrong_current.with_accepted_scale(&accepted).value,
+            CellValue::Number(Some("3.0".into()))
+        );
+        tx.commit().unwrap();
+    }
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(write(&mut tx, sketch, "3.0").unwrap().revision, 4);
+    tx.commit().unwrap();
+    assert_eq!(
+        history::entries(&mut db.transaction().unwrap(), board, sketch)
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1",
+            &[&rating]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        row_version
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT revision FROM item_cells WHERE column_id=$1",
+            &[&rating]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        2
+    );
+    db.batch_execute("ALTER TABLE item_cells ADD CONSTRAINT reject_four_stars CHECK(kind<>'rating' OR number_value IS DISTINCT FROM 4)").unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(
+        matches!(write(&mut tx,sketch,"4"),Err(ColumnError::Database(error)) if error.code()==Some(&SqlState::CHECK_VIOLATION))
+    );
+    tx.rollback().unwrap();
+    db.batch_execute("ALTER TABLE item_cells ADD CONSTRAINT rating_commit_failure UNIQUE(column_id,number_value) DEFERRABLE INITIALLY DEFERRED").unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(write(&mut tx, sketch, "5").unwrap().revision, 5);
+    assert_eq!(write(&mut tx, ink, "5").unwrap().revision, 2);
+    assert_eq!(
+        tx.commit().unwrap_err().code(),
+        Some(&SqlState::UNIQUE_VIOLATION)
+    );
+    let mut again = reconnect(&config, &schema);
+    let saved = store::current_cell(&mut again, board, rating, sketch).unwrap();
+    assert_eq!(
+        (saved.revision, saved.value),
+        (4, CellValue::Rating(Some("3.0".into())))
+    );
+    assert_eq!(
+        store::current_cell(&mut again, board, rating, ink)
+            .unwrap()
+            .value,
+        CellValue::Rating(None)
+    );
+    assert_eq!(
+        again
+            .query_one(
+                "SELECT count(*) FROM item_cells WHERE column_id=$1",
+                &[&rating]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+        1
+    );
+    assert_eq!(
+        again
+            .query_one(
+                "SELECT xmin::text FROM item_cells WHERE column_id=$1",
+                &[&rating]
+            )
+            .unwrap()
+            .get::<_, String>(0),
+        row_version
+    );
+    assert_eq!(
+        again
+            .query_one(
+                "SELECT revision FROM item_field_revisions WHERE item_id=$1 AND field=$2",
+                &[&sketch.as_uuid(), &format!("cell:{rating}")]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+        4
+    );
+    assert_eq!(
+        history::entries(&mut again.transaction().unwrap(), board, sketch)
+            .unwrap()
+            .len(),
+        3
+    );
+    assert!(
+        history::entries(&mut again.transaction().unwrap(), board, ink)
+            .unwrap()
+            .is_empty()
+    );
+    again
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn long_text_upgrade_multiline_and_empty_values_preserve_cells_and_history() {
     use boardcraft_board::history;
     use store::{CellValue, ColumnKind, CreateColumn};
