@@ -4,7 +4,7 @@ use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, CellEdit, ColumnTable,
     CreateColumn, EditError, MainTableRead, NameEdit, SaveAutomationRule, SavedItem, SavedView,
     StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
-    TypedCell, ViewFilters,
+    TypedCell, UserPresentation, ViewFilters,
 };
 use futures::{
     FutureExt,
@@ -97,6 +97,7 @@ pub trait BoardTransport: AutomationTransport {
 pub struct Session {
     transport: Rc<dyn BoardTransport>,
     edits: Rc<RefCell<HashMap<Uuid, BoardEdits>>>,
+    user_presentation: Rc<RefCell<Option<(Uuid, UserPresentation)>>>,
 }
 
 type EditBarrier = Shared<LocalBoxFuture<'static, ()>>;
@@ -180,7 +181,29 @@ impl Session {
         Self {
             transport,
             edits: Rc::new(RefCell::new(HashMap::new())),
+            user_presentation: Rc::new(RefCell::new(None)),
         }
+    }
+
+    /// A personal revision belongs to one actor, independently of board/item revisions.
+    pub(crate) fn accept_user_presentation(&self, actor: Uuid, snapshot: UserPresentation) {
+        if actor.is_nil() || !(0..=i64::from(i32::MAX)).contains(&snapshot.revision) {
+            return;
+        }
+        let mut accepted = self.user_presentation.borrow_mut();
+        if accepted
+            .as_ref()
+            .is_none_or(|(owner, current)| *owner != actor || snapshot.revision >= current.revision)
+        {
+            *accepted = Some((actor, snapshot));
+        }
+    }
+
+    pub(crate) fn user_presentation(&self) -> UserPresentation {
+        self.user_presentation
+            .borrow()
+            .as_ref()
+            .map_or_else(UserPresentation::default, |(_, value)| *value)
     }
 
     /// Scalar user intent stays ordered per item, with four items in flight per board.
@@ -476,6 +499,35 @@ mod synthetic;
 mod write_tests {
     use super::*;
     use futures::{channel::oneshot, task::noop_waker_ref};
+
+    #[test]
+    fn personal_presentation_keeps_newer_revision_across_clones_and_resets_for_another_actor() {
+        use boardcraft_mobile_edit_client::{UserDateFormat, UserTimeFormat};
+        let session = Session::unavailable();
+        let same_session = session.clone();
+        let first = Uuid::from_u128(700);
+        let second = Uuid::from_u128(701);
+        let changed =
+            UserPresentation::new(3, UserDateFormat::MonthFirst, UserTimeFormat::TwelveHour);
+        assert_eq!(session.user_presentation(), UserPresentation::default());
+        session.accept_user_presentation(first, changed);
+        same_session.accept_user_presentation(first, UserPresentation::default());
+        assert_eq!(same_session.user_presentation(), changed);
+        for revision in [-1, i64::from(i32::MAX) + 1] {
+            session.accept_user_presentation(
+                first,
+                UserPresentation::new(
+                    revision,
+                    UserDateFormat::DayFirst,
+                    UserTimeFormat::TwentyFourHour,
+                ),
+            );
+        }
+        session.accept_user_presentation(Uuid::nil(), UserPresentation::default());
+        assert_eq!(session.user_presentation(), changed);
+        same_session.accept_user_presentation(second, UserPresentation::default());
+        assert_eq!(session.user_presentation(), UserPresentation::default());
+    }
 
     fn pending(write: &mut BoardFuture<()>) {
         assert!(

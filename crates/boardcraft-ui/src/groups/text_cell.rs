@@ -1,8 +1,12 @@
 //! One retained Text editor, shared by every board presentation.
 use super::*;
-use boardcraft_mobile_edit_client::{CellEdit, CellValue, ColumnKind, DateValue, TypedCell};
+use boardcraft_mobile_edit_client::{
+    CellEdit, CellValue, ColumnKind, DateValue, TypedCell, UserDateFormat, UserPresentation,
+    UserTimeFormat,
+};
 use gpui_kit::{
     AnyElement,
+    base::TestTextExt,
     component::{
         button::ButtonVariants,
         calendar::{Calendar, CalendarEvent, CalendarState, Date},
@@ -83,7 +87,7 @@ fn date_key(value: &str) -> Option<String> {
     };
     Some(candidate)
 }
-pub(super) fn date_caption(value: &str, year: bool) -> String {
+pub(super) fn date_caption(value: &str, year: bool, format: UserDateFormat) -> String {
     let parts: Vec<_> = value.split('-').collect();
     let Some(month) = parts
         .get(1)
@@ -96,26 +100,44 @@ pub(super) fn date_caption(value: &str, year: bool) -> String {
         .get(2)
         .and_then(|day| day.parse::<u32>().ok())
         .unwrap_or(0);
-    let caption = format!(
-        "{day} {}",
-        [
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-        ][month - 1]
-    );
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ][month - 1];
+    let caption = match format {
+        UserDateFormat::DayFirst => format!("{day} {month}"),
+        UserDateFormat::MonthFirst => format!("{month} {day}"),
+    };
     if year {
         format!("{caption}, {}", parts[0].parse::<u32>().unwrap_or(0))
     } else {
         caption
     }
 }
-fn date_summary(value: Option<&DateValue>) -> String {
+fn date_summary(value: Option<&DateValue>, presentation: &UserPresentation) -> String {
     let Some(value) = value else {
         return String::new();
     };
-    let mut summary = date_caption(&value.date, true);
+    let mut summary = date_caption(&value.date, true, presentation.date_format);
     if let Some(time) = &value.time {
         let shown = time.strip_suffix(":00").unwrap_or(time);
-        summary.push_str(&format!(" {shown} Brisbane"));
+        let clock = if presentation.time_format == UserTimeFormat::TwelveHour {
+            time.get(..2)
+                .and_then(|hour| hour.parse::<u32>().ok())
+                .map_or_else(
+                    || shown.to_owned(),
+                    |hour| {
+                        format!(
+                            "{:02}:{} {}",
+                            (hour + 11) % 12 + 1,
+                            &shown[3..],
+                            if hour < 12 { "AM" } else { "PM" }
+                        )
+                    },
+                )
+        } else {
+            shown.to_owned()
+        };
+        summary.push_str(&format!(" {clock} Brisbane"));
     }
     summary
 }
@@ -1422,7 +1444,22 @@ impl TextCell {
                     ),
             );
         if self.accepted_revision() > self.baseline {
-            panel=panel.child(div().id(key(format!("date-changed-{}-{}",self.column,self.item))).role(Role::Status).text_sm().child(format!("Changed while you were editing. Latest saved: {}. Your draft is unchanged.",self.accepted_date().map_or("Empty".into(),|value|date_summary(Some(value))))));
+            let message = format!(
+                "Changed while you were editing. Latest saved: {}. Your draft is unchanged.",
+                self.accepted_date()
+                    .map_or("Empty".into(), |value| date_summary(
+                        Some(value),
+                        &self.binding.user_presentation()
+                    ))
+            );
+            panel = panel.child(
+                div()
+                    .id(key(format!("date-changed-{}-{}", self.column, self.item)))
+                    .role(Role::Status)
+                    .test_support()
+                    .text_sm()
+                    .child(message.clone().test_text(message)),
+            );
         }
         if let Some(error) = &self.error {
             panel = panel.child(
@@ -1674,7 +1711,9 @@ impl Render for TextCell {
                 .as_ref()
                 .or(self.accepted.as_ref().map(|cell| &cell.value))
             {
-                Some(CellValue::Date(value)) => date_summary(value.as_ref()),
+                Some(CellValue::Date(value)) => {
+                    date_summary(value.as_ref(), &self.binding.user_presentation())
+                }
                 _ => String::new(),
             };
             let shown = summary.clone();
@@ -1714,7 +1753,14 @@ impl Render for TextCell {
                                     &summary
                                 }
                             ))
-                            .child(div().w_full().min_w_0().truncate().child(shown)),
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_center()
+                                    .child(shown),
+                            ),
                     )
                     .content(move |_, w, cx| {
                         content_owner
@@ -1850,6 +1896,192 @@ mod tests {
             cell.value = CellValue::Date(None);
         }
         read
+    }
+    #[gpui_kit::test]
+    fn date_personal_formats_update_accepted_captions_without_rewriting_structured_drafts_or_saves(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        let twelve =
+            UserPresentation::new(1, UserDateFormat::MonthFirst, UserTimeFormat::TwelveHour);
+        assert_eq!(
+            date_summary(
+                Some(&DateValue::new(
+                    "2026-11-03".into(),
+                    Some("14:05:00".into())
+                )),
+                &twelve
+            ),
+            "Nov 3, 2026 02:05 PM Brisbane"
+        );
+        assert_eq!(
+            date_summary(
+                Some(&DateValue::new(
+                    "2026-11-03".into(),
+                    Some("23:59:01".into())
+                )),
+                &twelve
+            ),
+            "Nov 3, 2026 11:59:01 PM Brisbane"
+        );
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let writes = Rc::new(Cell::new(0));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let mut read = date_snapshot();
+                read.cells[0].revision = 2;
+                read.cells[0].value = CellValue::Date(Some(DateValue::new(
+                    "2026-11-03".into(),
+                    Some("00:04:05".into()),
+                )));
+                read.cells[1].value = CellValue::Date(Some(DateValue::new(
+                    "2026-11-29".into(),
+                    Some("12:15:00".into()),
+                )));
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(
+                w.find(trigger(ids().1))
+                    .label()
+                    .unwrap()
+                    .contains("3 Nov, 2026 00:04:05 Brisbane")
+            );
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(date_id("input")).value(), Some("11/03/2026"));
+            assert_eq!(w.find(date_id("time")).value(), Some("00:04:05"));
+            w.press("secondary-a", cx);
+            w.input("12/31/2030", cx);
+            w.click(date_id("time"), cx);
+            w.press("secondary-a", cx);
+            w.input("09:", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let journal = cx
+            .update_window(window, |_, w, cx| {
+                let journal = cell.read(cx).wanted.clone();
+                assert!(journal.is_some());
+                table.update(cx, |table, cx| {
+                    let mut read = table.columns.accepted.clone().unwrap();
+                    read.user_presentation = UserPresentation::new(
+                        2,
+                        UserDateFormat::MonthFirst,
+                        UserTimeFormat::TwelveHour,
+                    );
+                    read.cells[0].revision = 3;
+                    read.cells[0].value = CellValue::Date(Some(DateValue::new(
+                        "2026-11-04".into(),
+                        Some("00:04:05".into()),
+                    )));
+                    table.accept_columns(read, w, cx);
+                });
+                journal
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(cell.read(cx).editing);
+            assert!(
+                w.find(trigger(ids().1))
+                    .label()
+                    .unwrap()
+                    .contains("Nov 4, 2026 12:04:05 AM Brisbane")
+            );
+            assert!(
+                w.find(trigger(Uuid::from_u128(61)))
+                    .label()
+                    .unwrap()
+                    .contains("Nov 29, 2026 12:15 PM Brisbane")
+            );
+            let notice = w.find(date_id("changed"));
+            assert!(gpui_kit::base::test_support::texts(w).iter().any(|text| {
+                text.path().starts_with(notice.path())
+                    && text
+                        .text()
+                        .contains("Latest saved: Nov 4, 2026 12:04:05 AM Brisbane")
+                    && text.visible()
+            }));
+            assert_eq!(w.find(date_id("input")).value(), Some("12/31/2030"));
+            assert_eq!(w.find(date_id("time")).value(), Some("09:"));
+            assert_eq!(cell.read(cx).wanted, journal);
+            assert_eq!(cell.read(cx).baseline, 2);
+            assert_eq!(writes.get(), 0);
+            table.update(cx, |table, cx| {
+                let mut read = table.columns.accepted.clone().unwrap();
+                read.user_presentation = UserPresentation::new(
+                    1,
+                    UserDateFormat::DayFirst,
+                    UserTimeFormat::TwentyFourHour,
+                );
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(table.read(cx).binding.user_presentation().revision, 2);
+            assert!(
+                w.find(trigger(ids().1))
+                    .label()
+                    .unwrap()
+                    .contains("Nov 4, 2026 12:04:05 AM Brisbane")
+            );
+            assert_eq!(cell.read(cx).wanted, journal);
+            table.update(cx, |table, cx| {
+                let mut read = table.columns.accepted.clone().unwrap();
+                read.user_presentation = UserPresentation::new(
+                    3,
+                    UserDateFormat::DayFirst,
+                    UserTimeFormat::TwentyFourHour,
+                );
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            let notice = w.find(date_id("changed"));
+            assert!(gpui_kit::base::test_support::texts(w).iter().any(|text| {
+                text.path().starts_with(notice.path())
+                    && text
+                        .text()
+                        .contains("Latest saved: 4 Nov, 2026 00:04:05 Brisbane")
+                    && text.visible()
+            }));
+            assert_eq!(w.find(date_id("time")).value(), Some("09:"));
+            assert_eq!(cell.read(cx).wanted, journal);
+            assert_eq!(writes.get(), 0);
+            w.click(date_id("time"), cx);
+            w.press("secondary-a", cx);
+            w.input("09:15:07", cx);
+            w.click(date_id("apply"), cx);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::Date(Some(DateValue::new(
+                    "2030-12-31".into(),
+                    Some("09:15:07".into())
+                ))))
+            );
+            assert_eq!(cell.read(cx).unsubmitted.as_ref().unwrap().revision, 2);
+            assert_eq!(cell.read(cx).accepted_revision(), 3);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(writes.get(), 1);
+            assert_eq!(cell.read(cx).accepted_revision(), 3);
+            assert_eq!(cell.read(cx).accepted_date().unwrap().date, "2026-11-04");
+            assert!(cell.read(cx).failed);
+        })
+        .unwrap();
     }
     fn date_id(control: &str) -> String {
         format!("date-{control}-{}-{}", ids().0, ids().1)

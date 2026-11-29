@@ -1152,12 +1152,58 @@ fn typed_date_columns_preserve_optional_seconds_history_effects_and_recovery() {
         AutomationAction, AutomationActionKind, AutomationCondition, AutomationConditionOperator,
         AutomationDefinition, AutomationTrigger, AutomationTriggerKind, CellEdit, CellValue,
         ColumnKind, CreateColumn, DateValue, EditClient, EditError, NameEdit, SaveAutomationRule,
+        UserDateFormat, UserPresentation, UserTimeFormat,
     };
     use selection::{SELECTED, SIBLING, Selection};
     let f = fixture::Fixture::start();
     let s = Selection::new(&f);
     let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
     let initial = c.read_columns(SELECTED).unwrap();
+    assert_eq!(initial.user_presentation, UserPresentation::default());
+    assert_eq!(
+        f.connect()
+            .query_one(
+                "SELECT count(*) FROM personal_users WHERE id=$1",
+                &[&initial.actor_id]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    let peer_password = uuid::Uuid::new_v4().to_string();
+    let peer = f.seed_account(
+        "date-peer",
+        &peer_password,
+        boardcraft_account::Role::Member,
+    );
+    let mut db = f.connect();
+    db.execute(
+        "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2)",
+        &[&SELECTED, &peer],
+    )
+    .unwrap();
+    db.execute("INSERT INTO workspace_members(workspace_id,account_id) SELECT workspace_id,$2 FROM board_policies WHERE board_id=$1", &[&SELECTED,&peer]).unwrap();
+    db.execute("INSERT INTO personal_users(id,revision,date_format,time_format) VALUES($1,9,'month_first','twelve_hour'),($2,3,'day_first','twenty_four_hour')", &[&initial.actor_id,&peer]).unwrap();
+    let presentation =
+        UserPresentation::new(9, UserDateFormat::MonthFirst, UserTimeFormat::TwelveHour);
+    assert_eq!(
+        c.read_columns(SELECTED).unwrap().user_presentation,
+        presentation
+    );
+    assert_eq!(
+        c.read_columns(SIBLING).unwrap().user_presentation,
+        presentation
+    );
+    let peer_token =
+        boardcraft_account::sign_in(&f.schema.config, "date-peer", &peer_password).unwrap();
+    let peer_client = EditClient::with_bearer(s.host.port, peer_token.encoded()).unwrap();
+    let peer_read = peer_client.read_columns(SELECTED).unwrap();
+    assert_eq!(peer_read.actor_id, peer);
+    assert_eq!(
+        peer_read.user_presentation,
+        UserPresentation::new(3, UserDateFormat::DayFirst, UserTimeFormat::TwentyFourHour)
+    );
+    assert_eq!(peer_read.cells, initial.cells);
     let column = uuid::Uuid::new_v4();
     let item = uuid::Uuid::from_u128(61);
     let input = CreateColumn {
@@ -1180,6 +1226,7 @@ fn typed_date_columns_preserve_optional_seconds_history_effects_and_recovery() {
         )
         .unwrap();
     let created = c.create_column(SELECTED, &input).unwrap();
+    assert_eq!(created.user_presentation, presentation);
     assert_eq!(c.create_column(SELECTED, &input).unwrap(), created);
     assert!(
         created

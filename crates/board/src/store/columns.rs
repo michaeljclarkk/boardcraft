@@ -79,6 +79,65 @@ impl DateValue {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UserDateFormat {
+    #[default]
+    DayFirst,
+    MonthFirst,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UserTimeFormat {
+    TwelveHour,
+    #[default]
+    TwentyFourHour,
+}
+
+/// Accepted personal settings format captions; they never reinterpret board dates or clocks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UserPresentation {
+    pub revision: i64,
+    pub date_format: UserDateFormat,
+    pub time_format: UserTimeFormat,
+}
+
+impl UserPresentation {
+    pub fn new(revision: i64, date_format: UserDateFormat, time_format: UserTimeFormat) -> Self {
+        Self {
+            revision,
+            date_format,
+            time_format,
+        }
+    }
+}
+
+pub fn read_user_presentation(
+    db: &mut impl GenericClient,
+    actor: Uuid,
+) -> Result<UserPresentation, ColumnError> {
+    let Some(row) = db.query_opt(
+        "SELECT revision,date_format,time_format FROM personal_users WHERE id=$1",
+        &[&actor],
+    )?
+    else {
+        return Ok(UserPresentation::default());
+    };
+    Ok(UserPresentation::new(
+        i64::from(row.get::<_, i32>(0)),
+        match row.get::<_, &str>(1) {
+            "day_first" => UserDateFormat::DayFirst,
+            "month_first" => UserDateFormat::MonthFirst,
+            _ => return Err(ColumnError::Invalid),
+        },
+        match row.get::<_, &str>(2) {
+            "twelve_hour" => UserTimeFormat::TwelveHour,
+            "twenty_four_hour" => UserTimeFormat::TwentyFourHour,
+            _ => return Err(ColumnError::Invalid),
+        },
+    ))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoardColumn {
     pub id: Uuid,

@@ -7,7 +7,8 @@ mod columns;
 pub(crate) use columns::set_date_automatic;
 pub use columns::{
     BoardColumn, CellValue, ColumnError, ColumnKind, ColumnTable, CreateColumn, DateValue,
-    TypedCell, create_column, current_cell, read_columns, save_cell,
+    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, create_column, current_cell,
+    read_columns, read_user_presentation, save_cell,
 };
 mod group_fields;
 pub use group_fields::{create_group, edit_group};
@@ -293,6 +294,18 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
     {
         tx.batch_execute(include_str!("../migrations/0026_date_cells.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (26)", &[])?;
+    }
+    if tx
+        .query_opt(
+            "SELECT version FROM rustday_migrations WHERE version=27",
+            &[],
+        )?
+        .is_none()
+    {
+        tx.batch_execute(include_str!(
+            "../migrations/0027_personal_date_presentation.sql"
+        ))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (27)", &[])?;
     }
     tx.commit()
 }
