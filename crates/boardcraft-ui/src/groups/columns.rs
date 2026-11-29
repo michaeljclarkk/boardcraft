@@ -34,6 +34,7 @@ pub(super) struct Columns {
     request: Option<Task<()>>,
     drafts: Option<Task<()>>,
     draft_error: bool,
+    retry_read_error: Option<EditError>,
     subscriptions: Vec<Subscription>,
     _search: Subscription,
 }
@@ -54,6 +55,7 @@ impl Columns {
             request: None,
             drafts: None,
             draft_error: false,
+            retry_read_error: None,
             subscriptions: Vec::new(),
             _search: events,
         }
@@ -109,6 +111,7 @@ impl Table {
         {
             self.columns.text.clear();
             self.columns.subscriptions.clear();
+            self.columns.retry_read_error = None;
         }
         read.cells.retain(|cell| {
             matches!(
@@ -182,6 +185,9 @@ impl Table {
                         table.refresh_text_board(w, cx);
                     }
                     TextEvent::AccessLost(error) => cx.emit(AccessLost(*error)),
+                    TextEvent::RetryReadFailed(error) => {
+                        table.columns.retry_read_error = Some(*error)
+                    }
                 }
                 cx.notify();
             },
@@ -420,6 +426,35 @@ impl Table {
         let horizontal_offset =
             (-self.scroll.offset().x).clamp(gpui_kit::px(0.), self.scroll.max_offset().x);
         let mut notices = Vec::new();
+        if let Some(error) = self.columns.retry_read_error {
+            let message = match error {
+                EditError::Transport => {
+                    "The server could not be reached. Retry when the connection is restored."
+                }
+                EditError::Missing => "This column or item is unavailable. Your draft is retained.",
+                _ => "Could not read the current value. Your draft is retained.",
+            };
+            notices.push(
+                div()
+                    .id("cell-retry-read-error")
+                    .role(Role::Alert)
+                    .aria_label(message)
+                    .test_support()
+                    .relative()
+                    .left(horizontal_offset)
+                    .w_full()
+                    .min_w_0()
+                    .max_w(width)
+                    .p_3()
+                    .border_1()
+                    .border_color(cx.theme().danger)
+                    .bg(cx.theme().danger.opacity(0.08))
+                    .text_size(rems(0.8125))
+                    .line_height(rems(0.9375))
+                    .child(message)
+                    .into_any_element(),
+            );
+        }
         if self.columns.error {
             notices.push(
                 div()

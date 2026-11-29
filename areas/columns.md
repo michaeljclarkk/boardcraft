@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 27
+percent: 28
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-29: failed Retry reads now have a separate viewport-anchored warning in the one shared table, preserving the original failed intent, reason and journal. Windows/Chrome observed its 41px height and 12px gap on final viewer 51368; Android observed the exact connection warning wrapped to 56px above its unchanged failure. Dismiss and successful Retry remove only the original failure; accepted-data reload preserves the warning and a new visit clears it. Chrome Retry checked Sketch at 5; Android Retry unchecked Ink at 4, with one True→False activity entry and no keyboard. Final clients/SQL agreed on true/false, five activity rows and preserved total 10.25. Focused shared TextCell 19 and final geometry 1 pass. Columns 27→28%; raw non-network source messages, global connection feedback and other typed columns/settings/lifecycle remain open. Date is next.
 
 2026-11-29: Text/Numbers/Checkbox now retain an actual save-failure reason in the existing shared journal, independently of fresh draft validation and transient Retry-read errors. Windows cold-reopened the exact rounding warning, showed a separate grouped-number error without replacing that warning, then cancelled/Dismissed correctly. Chrome cold-reloaded its precise Transport reason and Dismissed without saving. Android cold-reopened the same Transport reason, then explicit Retry unchecked at revision 5 with one activity entry and no keyboard. All clients used viewer 54242 and reread the final accepted state; SQL confirmed no writes before Retry and preserved other cells/total 10.25. Legacy/unknown journals, reason roundtrips, independent failures and existing pending rules pass 17 focused GPUI checks. Columns 26→27%; source placement for separate Retry-read feedback remains next, and other typed columns/settings/lifecycle are still missing.
 
