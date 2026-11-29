@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 22
+percent: 23
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-29: Numbers precision rejection, Retry and Dismiss were observed on the same Windows/Chrome/Android fixture, with source preservation advice and unchanged accepted 12.50/-2.25/total 10.25. The shared red warning stays within the visible board during pan, retains orphan captions and uses 44px touch actions. Mobile board insets are 16px/0px, and the short values and total were readable at an intermediate touch pan position. The source's 68px tail is retained; absolute-end overlap is not claimed fixed. Focused TextCell 11, normal-frame geometry/hit 1, client 7 and typed host 5 pass. Columns 22→23%, Foundation 52→53%. Native Tuesday still fails to load, the live frozen-name paint issue is unresolved, and scale-only ACK/reload behavior remains next. Michael chose to keep the decimal-keyboard gap recorded without compatibility-tooling changes.
 
 2026-11-29: Numbers extends the shared Text editor and retained journal, including typed orphan recovery, lexical validation, Enter/blur save, Escape cancellation and exact accepted-value group totals. The picker/form offers Text and Numbers, with Numbers/160 defaults; reviewed creation cannot silently convert an already accepted column type. Windows creation/save, Chrome validation/negative/clear, Android visible 12.50 entry/Enter/keyboard dismissal and cross-client rereads were observed on one fixture. The total 10.25 matches Tuesday; final rebuilt clients reopened a copied review fixture and Android displayed Numbers activity 4/3/2. A live clipped/overpainted error panel was corrected to source width 240 and elevated drawing, then checked again in Chrome. Shared GPUI 92 plus one example, exact DTO/sum 5 and typed host 5 pass. Columns 20→22%, Foundation 50→52%; neither Numbers nor the whole area is complete. Decimal keyboard presentation, exact server precision-error copy, Tuesday's scale-only ACK/reload discrepancy, source mobile observations and full column lifecycle/settings remain open.
 

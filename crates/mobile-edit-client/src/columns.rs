@@ -296,13 +296,24 @@ impl crate::EditClient {
         item: Uuid,
         edit: &CellEdit,
     ) -> Result<TypedCell, EditError> {
-        let cell: TypedCell = crate::decode(
-            self.authorize(self.http.put(format!(
+        let mut response = self
+            .authorize(self.http.put(format!(
                 "{}/navigation/columns/{board}/{column}/{item}",
                 self.origin()
             )))
-            .send_json(edit),
-        )?;
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .send_json(edit)
+            .map_err(crate::request_error)?;
+        let status = response.status().as_u16();
+        if status == 422 {
+            return Err(read_validation_error(response.body_mut()));
+        }
+        if (400..600).contains(&status) {
+            return Err(crate::request_error(ureq::Error::StatusCode(status)));
+        }
+        let cell: TypedCell = crate::decode(Ok(response))?;
         let cell = cell.checked()?;
         if cell.column_id != column
             || cell.item_id != item
@@ -316,10 +327,69 @@ impl crate::EditClient {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn read_validation_error(body: &mut ureq::Body) -> EditError {
+    let body = body
+        .with_config()
+        .limit(128)
+        .read_to_string()
+        .unwrap_or_default();
+    EditError::from_validation_body(&body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{from_value, json, to_value};
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn native_validation_read_accepts_exact_limit_and_rejects_an_extra_byte() {
+        let frame = r#"{"code":"number_inexact"}"#;
+        let exact = format!("{frame}{}", " ".repeat(128 - frame.len()));
+        assert_eq!(
+            read_validation_error(&mut ureq::Body::builder().data(exact.clone())),
+            EditError::NumberInexact
+        );
+        assert_eq!(
+            read_validation_error(&mut ureq::Body::builder().data(format!("{exact} "))),
+            EditError::InvalidDraft
+        );
+    }
+
+    #[test]
+    fn only_exact_bounded_validation_frames_receive_number_feedback() {
+        assert_eq!(
+            EditError::from_validation_body(r#"{"code":"number_format"}"#),
+            EditError::NumberFormat
+        );
+        assert_eq!(
+            EditError::from_validation_body(" { \"code\": \"number_inexact\" } "),
+            EditError::NumberInexact
+        );
+        for body in [
+            "",
+            "null",
+            "[]",
+            "{}",
+            "not json",
+            r#"{"code":"unknown"}"#,
+            r#"{"code":422}"#,
+            r#"{"code":"number_format","message":"ignored"}"#,
+            r#"{"code":"number_format","code":"number_inexact"}"#,
+        ] {
+            assert_eq!(
+                EditError::from_validation_body(body),
+                EditError::InvalidDraft,
+                "{body}"
+            );
+        }
+        let oversized = format!("{}{}", " ".repeat(128), r#"{"code":"number_inexact"}"#);
+        assert_eq!(
+            EditError::from_validation_body(&oversized),
+            EditError::InvalidDraft
+        );
+    }
     #[test]
     fn typed_clear_requires_an_explicit_value_and_keeps_exact_text() {
         for kind in ["text", "status", "number"] {

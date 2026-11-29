@@ -89,6 +89,8 @@ pub struct CreateColumn {
 pub enum ColumnError {
     Missing,
     Invalid,
+    NumberFormat,
+    NumberInexact,
     Conflict,
     Database(postgres::Error),
 }
@@ -306,7 +308,15 @@ pub fn save_cell(
             value.filter(|value| !value.is_empty())
         }
         CellValue::Number(value) => value
-            .map(|value| exact_number(&value).ok_or(ColumnError::Invalid))
+            .map(|value| {
+                exact_number(&value).ok_or_else(|| {
+                    if number_can_round(&value) {
+                        ColumnError::NumberInexact
+                    } else {
+                        ColumnError::NumberFormat
+                    }
+                })
+            })
             .transpose()?,
         CellValue::Status(_) => unreachable!(),
     };
@@ -417,9 +427,63 @@ fn exact_number(source: &str) -> Option<String> {
     Some(value)
 }
 
+/// Distinguish Tuesday's two validation failures without accepting a rounded
+/// value. Decimal.TryParse succeeds when a rounded 96-bit representation exists;
+/// ExactDecimal then rejects it with the more specific preservation message.
+fn number_can_round(source: &str) -> bool {
+    const MAX: u128 = 79_228_162_514_264_337_593_543_950_335;
+    if source.is_empty() || source.len() > 10_000 {
+        return false;
+    }
+    let unsigned = source.strip_prefix(['+', '-']).unwrap_or(source);
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    if whole.is_empty() && fraction.is_empty()
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|byte| byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let digits = format!("{whole}{fraction}");
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return true;
+    }
+    let mut scale = fraction.len().min(28);
+    loop {
+        let discard = fraction.len() - scale;
+        let keep = digits.len().saturating_sub(discard);
+        // More than 29 integer coefficient digits cannot fit System.Decimal.
+        if keep <= 29 {
+            let mut coefficient = if keep == 0 {
+                0
+            } else {
+                digits[..keep].parse::<u128>().unwrap()
+            };
+            let round_up = if discard == 0 || discard > digits.len() {
+                false
+            } else {
+                let removed = &digits.as_bytes()[keep..];
+                removed[0] > b'5'
+                    || removed[0] == b'5'
+                        && (removed[1..].iter().any(|digit| *digit != b'0') || coefficient % 2 == 1)
+            };
+            coefficient += u128::from(round_up);
+            if coefficient <= MAX {
+                return true;
+            }
+        }
+        if scale == 0 {
+            return false;
+        }
+        scale -= 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::exact_number;
+    use super::{exact_number, number_can_round};
 
     #[test]
     fn numbers_keep_every_digit_and_representable_scale() {
@@ -484,5 +548,32 @@ mod tests {
             assert_eq!(exact_number(source), None, "{source}");
         }
         assert_eq!(exact_number(&format!("{}1", "0".repeat(10_000))), None);
+    }
+
+    #[test]
+    fn number_errors_distinguish_rounding_from_invalid_format_or_overflow() {
+        for source in [
+            "0.00000000000000000000000000001",
+            "-1.00000000000000000000000000001",
+            "1.1234567890123456789012345678901",
+            "79228162514264337593543950335.4",
+            "0.99999999999999999999999999999",
+        ] {
+            assert_eq!(exact_number(source), None);
+            assert!(number_can_round(source), "{source}");
+        }
+        for source in [
+            "",
+            ".",
+            "1e3",
+            "1,234",
+            " 1",
+            "NaN",
+            "79228162514264337593543950336",
+            "79228162514264337593543950335.5",
+        ] {
+            assert_eq!(exact_number(source), None);
+            assert!(!number_can_round(source), "{source}");
+        }
     }
 }

@@ -440,21 +440,19 @@ fn typed_number_columns_keep_exact_values_history_effects_and_clear_after_reopen
     let initialized = c.read_columns(SELECTED).unwrap();
     assert_eq!(save(0, Some("1")), Err(EditError::Conflict));
     assert_eq!(save(3, Some("1")), Err(EditError::Conflict));
-    for value in [
-        "",
-        " ",
-        "1e3",
-        "1,234",
-        "NaN",
-        "1.2.3",
-        "79228162514264337593543950336",
-        "0.00000000000000000000000000001",
+    for (value, error) in [
+        ("", EditError::NumberFormat),
+        (" ", EditError::NumberFormat),
+        ("1e3", EditError::NumberFormat),
+        ("1,234", EditError::NumberFormat),
+        ("NaN", EditError::NumberFormat),
+        ("1.2.3", EditError::NumberFormat),
+        ("79228162514264337593543950336", EditError::NumberFormat),
+        ("0.00000000000000000000000000001", EditError::NumberInexact),
+        ("79228162514264337593543950335.4", EditError::NumberInexact),
+        ("79228162514264337593543950335.5", EditError::NumberFormat),
     ] {
-        assert_eq!(
-            save(1, Some(value)),
-            Err(EditError::InvalidDraft),
-            "{value}"
-        );
+        assert_eq!(save(1, Some(value)), Err(error), "{value}");
     }
     assert_eq!(
         c.save_cell(

@@ -1227,6 +1227,8 @@ impl Table {
 
 impl Render for Table {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (left_inset, right_inset) =
+            crate::board_chrome::board_content_insets(self.presentation);
         let show_dock = self.dock_visible
             && self.editor.is_none()
             && self.filter_dialog.is_none()
@@ -1451,7 +1453,7 @@ impl Render for Table {
             if let Some(notice) = self.status_notice(cx) {
                 body = body.child(notice);
             }
-            body = body.children(self.column_notices(cx));
+            body = body.children(self.column_notices(w, cx));
             if (!self.result_search.is_empty() || self.view_filters != ViewFilters::default())
                 && self.matching_order(cx).is_empty()
             {
@@ -1546,7 +1548,8 @@ impl Render for Table {
                         div()
                             .flex_none()
                             .min_w_full()
-                            .px_6()
+                            .pl(gpui_kit::rems(left_inset))
+                            .pr(gpui_kit::rems(right_inset))
                             // Leave the final row reachable above the floating actions
                             // without shrinking the table's scrolling viewport.
                             .pb(if self.inventory.is_none() && !self.selection.is_empty() {
