@@ -7,6 +7,7 @@ pub enum ColumnKind {
     Text,
     Number,
     Checkbox,
+    Date,
     Status,
 }
 
@@ -16,6 +17,7 @@ impl ColumnKind {
             Self::Text => "text",
             Self::Number => "number",
             Self::Checkbox => "checkbox",
+            Self::Date => "date",
             Self::Status => "status",
         }
     }
@@ -25,6 +27,7 @@ impl ColumnKind {
             "text" => Ok(Self::Text),
             "number" => Ok(Self::Number),
             "checkbox" => Ok(Self::Checkbox),
+            "date" => Ok(Self::Date),
             "status" => Ok(Self::Status),
             _ => Err(ColumnError::Invalid),
         }
@@ -36,6 +39,7 @@ pub enum CellValue {
     Text(Option<String>),
     Number(Option<String>),
     Checkbox(Option<bool>),
+    Date(Option<DateValue>),
     Status(Option<String>),
 }
 
@@ -45,6 +49,7 @@ impl CellValue {
             Self::Text(_) => ColumnKind::Text,
             Self::Number(_) => ColumnKind::Number,
             Self::Checkbox(_) => ColumnKind::Checkbox,
+            Self::Date(_) => ColumnKind::Date,
             Self::Status(_) => ColumnKind::Status,
         }
     }
@@ -55,7 +60,22 @@ impl CellValue {
             Self::Checkbox(Some(true)) => Some("true"),
             Self::Checkbox(Some(false)) => Some("false"),
             Self::Checkbox(None) => None,
+            Self::Date(value) => value.as_ref().map(|value| value.date.as_str()),
         }
+    }
+}
+
+/// Brisbane civil date and optional whole-second clock. Date-only values have no zone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DateValue {
+    pub date: String,
+    pub time: Option<String>,
+}
+
+impl DateValue {
+    pub fn new(date: String, time: Option<String>) -> Self {
+        Self { date, time }
     }
 }
 
@@ -127,6 +147,8 @@ pub enum ColumnError {
     Invalid,
     NumberFormat,
     NumberInexact,
+    DateClock,
+    DateRange,
     Conflict,
     Database(postgres::Error),
 }
@@ -173,7 +195,8 @@ pub fn read_columns(
         .collect::<Result<_, ColumnError>>()?;
     let cells = db
         .query(
-            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value
+            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value,
+            to_char(v.date_value,'YYYY-MM-DD'),to_char(v.time_value,'HH24:MI:SS')
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
@@ -205,7 +228,7 @@ pub fn create_column(
         || i32::try_from(input.position).is_err()
         || !matches!(
             input.kind,
-            ColumnKind::Text | ColumnKind::Number | ColumnKind::Checkbox
+            ColumnKind::Text | ColumnKind::Number | ColumnKind::Checkbox | ColumnKind::Date
         )
         || input.column_revision < 0
     {
@@ -269,6 +292,10 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
         ColumnKind::Text => CellValue::Text(row.get(4)),
         ColumnKind::Number => CellValue::Number(row.get(6)),
         ColumnKind::Checkbox => CellValue::Checkbox(row.get(8)),
+        ColumnKind::Date => CellValue::Date(
+            row.get::<_, Option<String>>(9)
+                .map(|date| DateValue::new(date, row.get(10))),
+        ),
         ColumnKind::Status => CellValue::Status(row.get(5)),
     };
     let stored_revision = if value.kind() == ColumnKind::Number {
@@ -294,7 +321,8 @@ pub fn current_cell(
 ) -> Result<TypedCell, ColumnError> {
     let row = db
         .query_opt(
-            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value
+            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value,
+            to_char(v.date_value,'YYYY-MM-DD'),to_char(v.time_value,'HH24:MI:SS')
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
@@ -346,6 +374,13 @@ pub fn save_cell(
         ));
     }
     let kind = value.kind();
+    let time = match &value {
+        CellValue::Date(Some(value)) => {
+            validate_date(db, value)?;
+            value.time.clone()
+        }
+        _ => None,
+    };
     let checked = match &value {
         CellValue::Checkbox(checked) => *checked,
         _ => None,
@@ -372,6 +407,7 @@ pub fn save_cell(
             })
             .transpose()?,
         CellValue::Checkbox(value) => value.map(|checked| checked.to_string()),
+        CellValue::Date(value) => value.map(|value| value.date),
         CellValue::Status(_) => unreachable!(),
     };
     let revision: i64 = db.query_opt("SELECT i.revision FROM board_items i JOIN board_groups g
@@ -387,14 +423,22 @@ pub fn save_cell(
     };
     let stored = db
         .query_opt(
-            "SELECT CASE kind WHEN 'number' THEN number_value::text WHEN 'checkbox' THEN checked_value::text ELSE text_value END,revision,
-            number_value IS NOT DISTINCT FROM $3::text::numeric,checked_value FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            "SELECT CASE kind WHEN 'number' THEN number_value::text WHEN 'checkbox' THEN checked_value::text
+            WHEN 'date' THEN to_char(date_value,'YYYY-MM-DD') ELSE text_value END,revision,
+            number_value IS NOT DISTINCT FROM $3::text::numeric,checked_value,to_char(time_value,'HH24:MI:SS')
+            FROM item_cells WHERE column_id=$1 AND item_id=$2",
             &[&column, &item.as_uuid(), &number],
         )?;
     let previous = stored
         .as_ref()
         .and_then(|row| row.get::<_, Option<String>>(0));
-    let (revision, stored_revision) = if stored.is_none() || previous != value {
+    let previous_time = stored
+        .as_ref()
+        .and_then(|row| row.get::<_, Option<String>>(4));
+    let (revision, stored_revision) = if stored.is_none()
+        || previous != value
+        || previous_time != time
+    {
         let next: i64 = db.query_one("UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2 RETURNING revision",
             &[&board.as_uuid(),&item.as_uuid()])?.get(0);
         let stored_revision: i64 = if kind == ColumnKind::Number
@@ -404,11 +448,13 @@ pub fn save_cell(
             // does not issue a durable cell write or fire its row triggers.
             stored.get(1)
         } else {
-            db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,revision)
-                VALUES($1,$2,$3,$6,CASE WHEN $6='text' THEN $4::text END,CASE WHEN $6='number' THEN $4::text::numeric END,$7,$5)
-                ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,number_value=excluded.number_value,checked_value=excluded.checked_value,revision=excluded.revision
+            db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,revision,date_value,time_value)
+                VALUES($1,$2,$3,$6,CASE WHEN $6='text' THEN $4::text END,CASE WHEN $6='number' THEN $4::text::numeric END,$7,$5,
+                CASE WHEN $6='date' THEN $4::text::date END,$8::text::time)
+                ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,number_value=excluded.number_value,
+                checked_value=excluded.checked_value,date_value=excluded.date_value,time_value=excluded.time_value,revision=excluded.revision
                 RETURNING revision",
-                &[&board.as_uuid(),&column,&item.as_uuid(),&value,&next,&kind.as_str(),&checked])?.get(0)
+                &[&board.as_uuid(),&column,&item.as_uuid(),&value,&next,&kind.as_str(),&checked,&time])?.get(0)
         };
         db.execute(
             "INSERT INTO item_field_revisions(board_id,item_id,field,revision) VALUES($1,$2,$3,$4)
@@ -429,7 +475,7 @@ pub fn save_cell(
             column_id: column,
             item_id: item.as_uuid(),
             revision,
-            value: scalar_value(kind, value, checked),
+            value: scalar_value(kind, value, checked, time),
             stored_revision: if kind == ColumnKind::Number {
                 stored_revision
             } else {
@@ -437,17 +483,122 @@ pub fn save_cell(
             },
             created: stored.is_none(),
         },
-        scalar_value(kind, previous, stored.as_ref().and_then(|row| row.get(3))),
+        scalar_value(
+            kind,
+            previous,
+            stored.as_ref().and_then(|row| row.get(3)),
+            previous_time,
+        ),
     ))
 }
 
-fn scalar_value(kind: ColumnKind, value: Option<String>, checked: Option<bool>) -> CellValue {
+fn scalar_value(
+    kind: ColumnKind,
+    value: Option<String>,
+    checked: Option<bool>,
+    time: Option<String>,
+) -> CellValue {
     match kind {
         ColumnKind::Text => CellValue::Text(value),
         ColumnKind::Number => CellValue::Number(value),
         ColumnKind::Checkbox => CellValue::Checkbox(checked),
+        ColumnKind::Date => CellValue::Date(value.map(|date| DateValue::new(date, time))),
         ColumnKind::Status => CellValue::Status(value),
     }
+}
+
+fn validate_date(db: &mut impl GenericClient, value: &DateValue) -> Result<(), ColumnError> {
+    if !valid_date(&value.date) || value.time.as_deref().is_some_and(|time| !valid_time(time)) {
+        return Err(ColumnError::Invalid);
+    }
+    let error: Option<String> = db
+        .query_one(
+            "SELECT boardcraft_date_time_error($1::text::date,$2::text::time)",
+            &[&value.date, &value.time],
+        )?
+        .get(0);
+    match error.as_deref() {
+        Some("clock") => Err(ColumnError::DateClock),
+        Some("range") => Err(ColumnError::DateRange),
+        Some(_) => Err(ColumnError::Invalid),
+        None => Ok(()),
+    }
+}
+
+/// Automatic effects use the enclosing accepted item revision and transaction.
+pub(crate) fn set_date_automatic(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    column: Uuid,
+    item: ItemId,
+    revision: i64,
+    value: &DateValue,
+) -> Result<bool, ColumnError> {
+    validate_date(db, value)?;
+    db.query_opt("SELECT id FROM board_columns WHERE board_id=$1 AND id=$2 AND kind='date' AND state=0 FOR SHARE",
+        &[&board.as_uuid(),&column])?.ok_or(ColumnError::Missing)?;
+    let created = db
+        .query_opt(
+            "SELECT 1 FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            &[&column, &item.as_uuid()],
+        )?
+        .is_none();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,date_value,time_value,revision)
+        VALUES($1,$2,$3,'date',$4::text::date,$5::text::time,$6)
+        ON CONFLICT(column_id,item_id) DO UPDATE SET date_value=excluded.date_value,time_value=excluded.time_value,revision=excluded.revision",
+        &[&board.as_uuid(),&column,&item.as_uuid(),&value.date,&value.time,&revision])?;
+    db.execute(
+        "INSERT INTO item_field_revisions(board_id,item_id,field,revision) VALUES($1,$2,$3,$4)
+        ON CONFLICT(item_id,field) DO UPDATE SET revision=excluded.revision",
+        &[
+            &board.as_uuid(),
+            &item.as_uuid(),
+            &format!("cell:{column}"),
+            &revision,
+        ],
+    )?;
+    Ok(created)
+}
+
+fn valid_date(value: &str) -> bool {
+    if value.len() != 10
+        || !value.bytes().enumerate().all(|(ix, b)| {
+            if ix == 4 || ix == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+    {
+        return false;
+    }
+    let year: u32 = value[..4].parse().unwrap();
+    let month: u32 = value[5..7].parse().unwrap();
+    let day: u32 = value[8..].parse().unwrap();
+    let maximum = match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => 0,
+    };
+    year > 0 && day > 0 && day <= maximum
+}
+
+fn valid_time(value: &str) -> bool {
+    value.len() == 8
+        && value.bytes().enumerate().all(|(ix, b)| {
+            if ix == 2 || ix == 5 {
+                b == b':'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+        && value[..2].parse::<u32>().unwrap() < 24
+        && value[3..5].parse::<u32>().unwrap() < 60
+        && value[6..].parse::<u32>().unwrap() < 60
 }
 
 /// Tuesday's decimal has a 96-bit coefficient and a scale from zero through 28.

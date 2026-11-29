@@ -11,6 +11,22 @@ pub enum ColumnKind {
     Status,
     Number,
     Checkbox,
+    Date,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DateValue {
+    pub date: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub time: Option<String>,
+}
+
+impl DateValue {
+    pub fn new(date: String, time: Option<String>) -> Self {
+        Self { date, time }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,25 +47,39 @@ pub enum CellValue {
     Status(Option<String>),
     Number(Option<String>),
     Checkbox(Option<bool>),
+    Date(Option<DateValue>),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Payload {
+            Text(String),
+            Checkbox(bool),
+            Date(DateValue),
+            Null(()),
+        }
+        #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
             kind: ColumnKind,
-            #[serde(deserialize_with = "Deserialize::deserialize")]
-            value: serde_json::Value,
+            value: Payload,
         }
         let value = Wire::deserialize(deserializer)?;
-        match value.kind {
-            ColumnKind::Text => serde_json::from_value(value.value).map(Self::Text),
-            ColumnKind::Status => serde_json::from_value(value.value).map(Self::Status),
-            ColumnKind::Number => serde_json::from_value(value.value).map(Self::Number),
-            ColumnKind::Checkbox => serde_json::from_value(value.value).map(Self::Checkbox),
+        match (value.kind, value.value) {
+            (ColumnKind::Text, Payload::Text(value)) => Ok(Self::Text(Some(value))),
+            (ColumnKind::Status, Payload::Text(value)) => Ok(Self::Status(Some(value))),
+            (ColumnKind::Number, Payload::Text(value)) => Ok(Self::Number(Some(value))),
+            (ColumnKind::Checkbox, Payload::Checkbox(value)) => Ok(Self::Checkbox(Some(value))),
+            (ColumnKind::Date, Payload::Date(value)) => Ok(Self::Date(Some(value))),
+            (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
+            (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
+            (ColumnKind::Number, Payload::Null(())) => Ok(Self::Number(None)),
+            (ColumnKind::Checkbox, Payload::Null(())) => Ok(Self::Checkbox(None)),
+            (ColumnKind::Date, Payload::Null(())) => Ok(Self::Date(None)),
+            _ => Err(serde::de::Error::custom("value does not match column kind")),
         }
-        .map_err(serde::de::Error::custom)
     }
 }
 
@@ -60,12 +90,14 @@ impl CellValue {
             Self::Status(_) => ColumnKind::Status,
             Self::Number(_) => ColumnKind::Number,
             Self::Checkbox(_) => ColumnKind::Checkbox,
+            Self::Date(_) => ColumnKind::Date,
         }
     }
     pub fn content(&self) -> Option<&str> {
         match self {
             Self::Text(value) | Self::Status(value) | Self::Number(value) => value.as_deref(),
             Self::Checkbox(value) => value.map(|checked| if checked { "true" } else { "false" }),
+            Self::Date(value) => value.as_ref().map(|value| value.date.as_str()),
         }
     }
 }
@@ -175,9 +207,52 @@ impl TypedCell {
             && self.revision > 0
             && match &self.value {
                 CellValue::Number(Some(value)) => valid_number_text(value),
+                CellValue::Date(Some(value)) => valid_date_value(value),
                 _ => true,
             }
     }
+}
+
+fn valid_date_value(value: &DateValue) -> bool {
+    let date = value.date.as_bytes();
+    if date.len() != 10
+        || date[4] != b'-'
+        || date[7] != b'-'
+        || !date
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let year: u16 = value.date[..4].parse().unwrap_or(0);
+    let month: u8 = value.date[5..7].parse().unwrap_or(0);
+    let day: u8 = value.date[8..].parse().unwrap_or(0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        _ => 0,
+    };
+    year > 0
+        && day > 0
+        && day <= days
+        && value.time.as_ref().is_none_or(|time| {
+            let bytes = time.as_bytes();
+            bytes.len() == 8
+                && bytes[2] == b':'
+                && bytes[5] == b':'
+                && bytes
+                    .iter()
+                    .enumerate()
+                    .all(|(index, byte)| matches!(index, 2 | 5) || byte.is_ascii_digit())
+                && time[..2].parse::<u8>().is_ok_and(|hour| hour < 24)
+                && time[3..5].parse::<u8>().is_ok_and(|minute| minute < 60)
+                && time[6..].parse::<u8>().is_ok_and(|second| second < 60)
+        })
 }
 
 fn valid_number_text(value: &str) -> bool {
@@ -351,20 +426,26 @@ mod tests {
     #[cfg(not(target_family = "wasm"))]
     #[test]
     fn native_validation_read_accepts_exact_limit_and_rejects_an_extra_byte() {
-        let frame = r#"{"code":"number_inexact"}"#;
-        let exact = format!("{frame}{}", " ".repeat(128 - frame.len()));
-        assert_eq!(
-            read_validation_error(&mut ureq::Body::builder().data(exact.clone())),
-            EditError::NumberInexact
-        );
-        assert_eq!(
-            read_validation_error(&mut ureq::Body::builder().data(format!("{exact} "))),
-            EditError::InvalidDraft
-        );
+        for (code, expected) in [
+            ("number_inexact", EditError::NumberInexact),
+            ("date_clock", EditError::DateClock),
+            ("date_range", EditError::DateRange),
+        ] {
+            let frame = format!(r#"{{"code":"{code}"}}"#);
+            let exact = format!("{frame}{}", " ".repeat(128 - frame.len()));
+            assert_eq!(
+                read_validation_error(&mut ureq::Body::builder().data(exact.clone())),
+                expected
+            );
+            assert_eq!(
+                read_validation_error(&mut ureq::Body::builder().data(format!("{exact} "))),
+                EditError::InvalidDraft
+            );
+        }
     }
 
     #[test]
-    fn only_exact_bounded_validation_frames_receive_number_feedback() {
+    fn only_exact_bounded_validation_frames_receive_typed_feedback() {
         assert_eq!(
             EditError::from_validation_body(r#"{"code":"number_format"}"#),
             EditError::NumberFormat
@@ -372,6 +453,14 @@ mod tests {
         assert_eq!(
             EditError::from_validation_body(" { \"code\": \"number_inexact\" } "),
             EditError::NumberInexact
+        );
+        assert_eq!(
+            EditError::from_validation_body(r#"{"code":"date_clock"}"#),
+            EditError::DateClock
+        );
+        assert_eq!(
+            EditError::from_validation_body(r#"{"code":"date_range"}"#),
+            EditError::DateRange
         );
         for body in [
             "",
@@ -383,6 +472,8 @@ mod tests {
             r#"{"code":422}"#,
             r#"{"code":"number_format","message":"ignored"}"#,
             r#"{"code":"number_format","code":"number_inexact"}"#,
+            r#"{"code":"date_clock","message":"ignored"}"#,
+            r#"{"code":"date_clock","code":"date_range"}"#,
         ] {
             assert_eq!(
                 EditError::from_validation_body(body),
@@ -398,7 +489,7 @@ mod tests {
     }
     #[test]
     fn typed_clear_requires_an_explicit_value_and_keeps_exact_text() {
-        for kind in ["text", "status", "number", "checkbox"] {
+        for kind in ["text", "status", "number", "checkbox", "date"] {
             let clear = json!({"revision":1,"value":{"kind":kind,"value":null}});
             let edit: CellEdit = from_value(clear.clone()).unwrap();
             assert_eq!(to_value(edit).unwrap(), clear);
@@ -463,6 +554,116 @@ mod tests {
             assert_eq!(to_value(number).unwrap(), wire);
         }
         assert!(from_value::<CellValue>(json!({"kind":"number","value":1.5})).is_err());
+    }
+
+    #[test]
+    fn date_payload_requires_both_fields_without_coercion_or_duplicate_keys() {
+        for (date, time) in [
+            ("0001-01-01", None),
+            ("2024-02-29", Some("00:00:00")),
+            ("9999-12-31", Some("23:59:59")),
+        ] {
+            let expected = DateValue::new(date.into(), time.map(str::to_owned));
+            let wire = json!({"kind":"date","value":{"date":date,"time":time}});
+            let cell: CellValue = from_value(wire.clone()).unwrap();
+            assert_eq!(cell, CellValue::Date(Some(expected)));
+            assert_eq!(cell.kind(), ColumnKind::Date);
+            assert_eq!(cell.content(), Some(date));
+            assert_eq!(to_value(cell).unwrap(), wire);
+        }
+        for value in [
+            json!("2024-02-29"),
+            json!(true),
+            json!(0),
+            json!([]),
+            json!({}),
+            json!({"date":"2024-02-29"}),
+            json!({"time":null}),
+            json!({"date":null,"time":null}),
+            json!({"date":"2024-02-29","time":0}),
+            json!({"date":"2024-02-29","time":null,"text":"mixed"}),
+        ] {
+            assert!(from_value::<CellValue>(json!({"kind":"date","value":value})).is_err());
+        }
+        for wire in [
+            r#"{"kind":"date","value":{"date":"2024-02-29","date":"2024-03-01","time":null}}"#,
+            r#"{"kind":"date","value":{"date":"2024-02-29","time":null,"time":"12:00:00"}}"#,
+        ] {
+            assert!(serde_json::from_str::<CellValue>(wire).is_err());
+        }
+    }
+
+    #[test]
+    fn date_snapshots_and_acknowledgements_reject_noncanonical_or_impossible_values() {
+        let cell = TypedCell {
+            column_id: Uuid::from_u128(1),
+            item_id: Uuid::from_u128(2),
+            revision: 1,
+            value: CellValue::Date(None),
+        };
+        let table = |cell: TypedCell| ColumnTable {
+            actor_id: Uuid::from_u128(3),
+            board_revision: 1,
+            can_manage: false,
+            columns: vec![BoardColumn {
+                id: cell.column_id,
+                title: "Date".into(),
+                kind: ColumnKind::Date,
+                position: 1,
+                width: 160,
+                revision: 1,
+            }],
+            cells: vec![cell],
+        };
+        assert!(table(cell.clone()).checked().is_ok());
+        for (date, time) in [
+            ("0001-01-01", None),
+            ("2000-02-29", Some("00:00:00")),
+            ("2024-02-29", Some("12:34:56")),
+            ("9999-12-31", Some("23:59:59")),
+        ] {
+            let value = TypedCell {
+                value: CellValue::Date(Some(DateValue::new(date.into(), time.map(str::to_owned)))),
+                ..cell.clone()
+            };
+            assert!(value.clone().checked().is_ok());
+            assert!(table(value).checked().is_ok());
+        }
+        for (date, time) in [
+            ("0000-01-01", None),
+            ("10000-01-01", None),
+            ("1900-02-29", None),
+            ("2023-02-29", None),
+            ("2024-04-31", None),
+            ("2024-00-01", None),
+            ("2024-01-00", None),
+            ("2024-1-01", None),
+            (" 2024-01-01", None),
+            ("2024-01-01T00:00:00", None),
+            ("２０２４-01-01", None),
+            ("2024-01-01", Some("12:34")),
+            ("2024-01-01", Some("24:00:00")),
+            ("2024-01-01", Some("12:60:00")),
+            ("2024-01-01", Some("12:34:60")),
+            ("2024-01-01", Some("12:34:56.1")),
+            ("2024-01-01", Some("12:34:56Z")),
+            ("2024-01-01", Some("１２:34:56")),
+        ] {
+            let value = TypedCell {
+                value: CellValue::Date(Some(DateValue::new(date.into(), time.map(str::to_owned)))),
+                ..cell.clone()
+            };
+            assert_eq!(
+                value.clone().checked(),
+                Err(EditError::Transport),
+                "{date} {time:?}"
+            );
+            assert_eq!(
+                table(value).checked(),
+                Err(EditError::Transport),
+                "{date} {time:?}"
+            );
+        }
     }
 
     #[test]

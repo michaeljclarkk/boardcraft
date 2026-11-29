@@ -1146,6 +1146,232 @@ fn typed_checkbox_columns_keep_false_null_history_and_atomic_effects_after_reope
     );
 }
 
+#[test]
+fn typed_date_columns_preserve_optional_seconds_history_effects_and_recovery() {
+    use boardcraft_mobile_edit_client::{
+        AutomationAction, AutomationActionKind, AutomationCondition, AutomationConditionOperator,
+        AutomationDefinition, AutomationTrigger, AutomationTriggerKind, CellEdit, CellValue,
+        ColumnKind, CreateColumn, DateValue, EditClient, EditError, NameEdit, SaveAutomationRule,
+    };
+    use selection::{SELECTED, SIBLING, Selection};
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let initial = c.read_columns(SELECTED).unwrap();
+    let column = uuid::Uuid::new_v4();
+    let item = uuid::Uuid::from_u128(61);
+    let input = CreateColumn {
+        id: column,
+        board_revision: initial.board_revision,
+        column_revision: 0,
+        title: "  Date  ".into(),
+        kind: ColumnKind::Date,
+        position: 1,
+        width: 160,
+    };
+    assert_eq!(
+        c.create_column(SELECTED, &input),
+        Err(EditError::PermissionDenied)
+    );
+    f.connect()
+        .execute(
+            "UPDATE accounts SET role='owner' WHERE username='reader'",
+            &[],
+        )
+        .unwrap();
+    let created = c.create_column(SELECTED, &input).unwrap();
+    assert_eq!(c.create_column(SELECTED, &input).unwrap(), created);
+    assert!(
+        created
+            .columns
+            .iter()
+            .any(|definition| definition.id == column
+                && definition.title == "Date"
+                && definition.kind == ColumnKind::Date
+                && definition.width == 160)
+    );
+    let value = |date: &str, time: Option<&str>| {
+        CellValue::Date(Some(DateValue::new(date.into(), time.map(str::to_owned))))
+    };
+    let save = |revision, value| c.save_cell(SELECTED, column, item, &CellEdit { revision, value });
+    assert_eq!(save(1, CellValue::Date(None)).unwrap().revision, 2);
+    assert_eq!(save(1, CellValue::Date(None)).unwrap().revision, 2);
+    let clear_history = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(clear_history.len(), 2);
+    assert!(
+        clear_history
+            .iter()
+            .all(|entry| entry.before.is_empty() && entry.after == "[]" && entry.revision == 2)
+    );
+    let day = save(1, value("2024-02-29", None)).unwrap();
+    assert_eq!(
+        (day.revision, day.value.clone()),
+        (3, value("2024-02-29", None))
+    );
+    assert_eq!(save(1, value("2024-02-29", None)).unwrap(), day);
+    let timed = save(1, value("2024-02-29", Some("07:15:06"))).unwrap();
+    assert_eq!(
+        (timed.revision, timed.value),
+        (4, value("2024-02-29", Some("07:15:06")))
+    );
+    assert_eq!(
+        c.rename_main_table_item(
+            SELECTED,
+            item,
+            &NameEdit {
+                title: "Ink dated".into(),
+                revision: 4
+            }
+        )
+        .unwrap()
+        .revision,
+        5
+    );
+    let seconds = save(1, value("2024-02-29", Some("07:15:07"))).unwrap();
+    assert_eq!(
+        (seconds.revision, seconds.value.clone()),
+        (6, value("2024-02-29", Some("07:15:07")))
+    );
+    assert_eq!(
+        save(5, value("2024-02-29", Some("07:15:07"))).unwrap(),
+        seconds
+    );
+    let accepted = c.read_columns(SELECTED).unwrap();
+    for (date, time, error) in [
+        ("2023-02-29", None, EditError::InvalidDraft),
+        ("0000-01-01", None, EditError::InvalidDraft),
+        ("2024-02-29", Some("07:15"), EditError::InvalidDraft),
+        ("2024-02-29", Some("07:15:07.1"), EditError::InvalidDraft),
+        ("2024-02-29", Some("24:00:00"), EditError::InvalidDraft),
+        ("1992-03-01", Some("02:30:00"), EditError::DateClock),
+        ("0001-01-01", Some("00:00:00"), EditError::DateRange),
+    ] {
+        assert_eq!(save(1, value(date, time)), Err(error), "{date} {time:?}");
+    }
+    assert_eq!(save(0, CellValue::Date(None)), Err(EditError::Conflict));
+    assert_eq!(save(7, CellValue::Date(None)), Err(EditError::Conflict));
+    assert_eq!(save(1, CellValue::Text(None)), Err(EditError::InvalidDraft));
+    assert_eq!(
+        c.save_cell(
+            SIBLING,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Date(None)
+            }
+        ),
+        Err(EditError::Missing)
+    );
+    assert_eq!(c.read_columns(SELECTED).unwrap(), accepted);
+    let entries = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(entries.len(), 6);
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.before == "07:15:06" && entry.after == "07:15:07")
+    );
+    let other = uuid::Uuid::from_u128(73);
+    c.save_cell(
+        SELECTED,
+        column,
+        other,
+        &CellEdit {
+            revision: 1,
+            value: value("2023-06-14", Some("00:00:00")),
+        },
+    )
+    .unwrap();
+    let added = c.item_activity(SELECTED, other).unwrap();
+    assert_eq!(added.len(), 4);
+    assert_eq!(added.iter().filter(|entry| entry.after == "[]").count(), 2);
+    assert!(added.iter().any(|entry| entry.after == "2023-06-14"));
+    assert!(added.iter().any(|entry| entry.after == "00:00:00"));
+    let rule = SaveAutomationRule {
+        id: format!("custom-{}", uuid::Uuid::new_v4().simple()),
+        expected_revision: 0,
+        name: "Push selected date once".into(),
+        enabled: true,
+        definition: AutomationDefinition {
+            trigger: AutomationTrigger {
+                kind: AutomationTriggerKind::ColumnChanged,
+                column_id: Some(column.to_string()),
+                value: Some("2024-03-01".into()),
+                previous_value: None,
+            },
+            conditions: vec![AutomationCondition {
+                column_id: column.to_string(),
+                operator: AutomationConditionOperator::Is,
+                value: Some("2024-03-01".into()),
+            }],
+            conditions_mode: Default::default(),
+            action_groups: Vec::new(),
+            actions: vec![AutomationAction {
+                kind: AutomationActionKind::PushDate,
+                column_id: Some(column.to_string()),
+                value: None,
+                person_ids: Vec::new(),
+                days: 1,
+                recipient: None,
+                title: None,
+                message: None,
+                date_basis: None,
+            }],
+        },
+    };
+    c.save_automation_rule(SELECTED, &rule).unwrap();
+    let final_cell = save(1, value("2024-03-01", Some("07:15:08"))).unwrap();
+    assert_eq!(
+        (final_cell.revision, final_cell.value.clone()),
+        (7, value("2024-03-02", Some("07:15:08")))
+    );
+    let accepted = c.read_columns(SELECTED).unwrap();
+    assert!(accepted.cells.contains(&final_cell));
+    let entries = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(entries.len(), 8);
+    assert!(entries.iter().any(|entry| entry.revision == 7
+        && entry.before == "2024-02-29"
+        && entry.after == "2024-03-02"));
+    assert!(
+        !entries
+            .iter()
+            .any(|entry| entry.revision == 7 && entry.after == "2024-03-01")
+    );
+    assert_eq!(
+        c.automation_history(SELECTED, None, 0).unwrap().runs.len(),
+        1
+    );
+    f.connect().batch_execute("ALTER TABLE item_activity ADD CONSTRAINT date_history_failure CHECK(after_value <> '09:10:11') NOT VALID").unwrap();
+    assert!(save(7, value("2024-03-01", Some("09:10:11"))).is_err());
+    assert_eq!(c.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), entries);
+    assert_eq!(
+        c.automation_history(SELECTED, None, 0).unwrap().runs.len(),
+        1
+    );
+    let reopened = boardcraft_mobile_edit_host::Host::start_with_navigation(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let fresh = EditClient::with_bearer(reopened.port, s.token.encoded()).unwrap();
+    assert_eq!(fresh.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(fresh.item_activity(SELECTED, item).unwrap(), entries);
+    s.membership(&f, false);
+    assert_eq!(
+        fresh.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision: 7,
+                value: CellValue::Date(None)
+            }
+        ),
+        Err(EditError::PermissionDenied)
+    );
+}
+
 #[path = "fixture/create.rs"]
 mod create;
 #[path = "fixture/fold_checks.rs"]

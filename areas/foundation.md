@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 58
+percent: 60
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -20,10 +20,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Persist nullable Checkbox values, shared revisions and first-created scalar activity
 - [x] Retain the original cell failure reason across client restarts
 - [x] Show a failed Retry read separately without changing the retained save failure
+- [x] Persist Date/optional Brisbane Time pairs, paired clears and retained failure recovery
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-29: migration 26 adds Date and optional whole-second Brisbane Time to the existing typed cells, shared item revision and transaction. Date/Time activity, first-created arrays and settled SetDate/PushDate effects are atomic; net-unchanged effects preserve durable row/stamp/history. Initial viewer 62852 observed Windows paired save, Chrome date-only save/Escape retention, Android touch change preserving seconds, paired Clear/keyboard dismissal and Activity. Final corrected viewer 52061 used a copied Date baseline at revisions 7/3/history 10. Windows cold-recovered its precise historical-clock failure and both fields; Chrome/Android cold-recovered rejected Date drafts, and Cancel/rejected Retry did not recreate discarded drafts. Failures wrote nothing. Removing the owned rejection constraint sent no write; explicit Chrome/Android Retry saved Ink4/Sketch8. Final clients/SQL agreed on both November 22, Time null, Date clocks 8/4, twelve activity entries and unchanged other cells/clocks/total 10.25. PostgreSQL 10, client 10, typed HTTP 10 plus final Date 2, final Date GPUI 10 and all three builds passed. Foundation 58→60% credits only this milestone. Native calendar/time appearance, segmented/clock input, personal regional preferences, Android Back delivery in the handwriting-IME state and native-reference touch remain open. Continue Date presentation, then remaining typed storage, lifecycle, imports/history/derived storage to verified 100%.
 
 2026-11-29: deliberate Retry now publishes a separate shared read warning above the unchanged failed-save banner. It remains through Dismiss, successful Retry and accepted-data reload, and clears on a new board visit or actor. On final common board `bce77e1b-ab80-48f0-828f-bf8e4e99296e`, viewer 51368, Windows and Chrome showed 41px warnings with a 12px gap after an isolated read lock timed out; Android showed the exact connection warning in a 56px wrapped alert after only its reverse connection was removed. Reconnecting sent no write. Chrome explicit Retry checked Sketch at 5; Android explicit Retry unchecked Ink at 4, with one True→False entry. Michael positioned Android's Checkbox; that interaction also created Ink's first check at 3 and its retained rejected uncheck, which became the Android test baseline. Final cross-client rereads and SQL agreed: Sketch true/5, Ink false/4, five activity entries, preserved Text/Status/Numbers and total 10.25. Shared TextCell 19 plus final geometry 1 and all three builds passed. Foundation 57→58% credits only this recovery milestone. Source raw non-network read messages, global connection modal/offline state and existing platform/UI/store gaps remain open. Continue with Date storage and the shared editor.
 

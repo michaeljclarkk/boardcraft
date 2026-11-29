@@ -4,9 +4,10 @@ use postgres::{Client, Error};
 use crate::{Board, BoardId, Item, ItemId, RenameError, interactive_title};
 
 mod columns;
+pub(crate) use columns::set_date_automatic;
 pub use columns::{
-    BoardColumn, CellValue, ColumnError, ColumnKind, ColumnTable, CreateColumn, TypedCell,
-    create_column, current_cell, read_columns, save_cell,
+    BoardColumn, CellValue, ColumnError, ColumnKind, ColumnTable, CreateColumn, DateValue,
+    TypedCell, create_column, current_cell, read_columns, save_cell,
 };
 mod group_fields;
 pub use group_fields::{create_group, edit_group};
@@ -282,6 +283,16 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
     {
         tx.batch_execute(include_str!("../migrations/0025_checkbox_cells.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (25)", &[])?;
+    }
+    if tx
+        .query_opt(
+            "SELECT version FROM rustday_migrations WHERE version=26",
+            &[],
+        )?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0026_date_cells.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (26)", &[])?;
     }
     tx.commit()
 }

@@ -33,9 +33,11 @@ fn reason(error: &EditError) -> &'static str {
         EditError::PermissionDenied => "Editing is no longer allowed.",
         EditError::SessionRejected => "Your session has ended.",
         EditError::AccessUnavailable => "Access could not be checked. Try again.",
-        EditError::HostFault | EditError::NumberFormat | EditError::NumberInexact => {
-            "The server could not complete the request."
-        }
+        EditError::HostFault
+        | EditError::NumberFormat
+        | EditError::NumberInexact
+        | EditError::DateClock
+        | EditError::DateRange => "The server could not complete the request.",
         EditError::Transport => {
             "The server response could not be confirmed. Check your connection and try again."
         }

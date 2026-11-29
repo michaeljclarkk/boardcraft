@@ -51,11 +51,28 @@ impl Event {
         after: Option<String>,
         source: Option<String>,
     ) -> Self {
+        Self::column_values_changed(
+            actor,
+            column,
+            before.into_iter().collect(),
+            after.into_iter().collect(),
+            source,
+        )
+    }
+
+    /// Structured scalar events preserve both Date and optional Time values.
+    pub fn column_values_changed(
+        actor: Uuid,
+        column: &str,
+        before: Vec<String>,
+        after: Vec<String>,
+        source: Option<String>,
+    ) -> Self {
         Self {
             kind: TriggerKind::ColumnChanged,
             column_id: Some(column.into()),
-            before: before.into_iter().collect(),
-            after: after.into_iter().collect(),
+            before,
+            after,
             recipients: Vec::new(),
             actor,
             source,
@@ -93,6 +110,7 @@ struct ItemState {
     created_by: Option<Uuid>,
     statuses: HashMap<String, String>,
     texts: HashMap<String, String>,
+    dates: HashMap<String, crate::store::DateValue>,
 }
 
 fn load_item(
@@ -129,6 +147,12 @@ fn load_item(
         .into_iter()
         .map(|row| (row.get::<_, Uuid>(0).to_string(), row.get::<_, String>(1)))
         .collect();
+    let dates = db.query(
+        "SELECT c.column_id,to_char(c.date_value,'YYYY-MM-DD'),to_char(c.time_value,'HH24:MI:SS') FROM item_cells c
+        JOIN board_columns s ON s.id=c.column_id WHERE c.board_id=$1 AND c.item_id=$2
+        AND s.kind='date' AND s.state=0 AND c.date_value IS NOT NULL",
+        &[&board.as_uuid(),&item.as_uuid()],
+    )?.into_iter().map(|row| (row.get::<_,Uuid>(0).to_string(),crate::store::DateValue::new(row.get(1),row.get(2)))).collect();
     Ok(ItemState {
         id: item.as_uuid().to_string(),
         title: row.get(0),
@@ -137,6 +161,7 @@ fn load_item(
         created_by: row.get(3),
         statuses,
         texts,
+        dates,
     })
 }
 
@@ -149,6 +174,14 @@ fn item_values(item: &ItemState) -> HashMap<String, Vec<String>> {
     }
     for (column, value) in &item.texts {
         values.insert(column.clone(), vec![value.clone()]);
+    }
+    for (column, value) in &item.dates {
+        values.insert(
+            column.clone(),
+            std::iter::once(value.date.clone())
+                .chain(value.time.clone())
+                .collect(),
+        );
     }
     values
 }
@@ -209,6 +242,7 @@ pub fn apply(
         }
     }
     let original_statuses = state.statuses.clone();
+    let original_dates = state.dates.clone();
     let trigger_column = event.column_id.clone();
     let actor = event.actor;
     let mut queue = VecDeque::from([event]);
@@ -315,6 +349,7 @@ pub fn apply(
                 "assigneeIds": rule.assignee_ids,
                 "groupId": state.group,
                 "statuses": state.statuses,
+                "dates": state.dates.iter().map(|(column,value)| (column, serde_json::json!({"date":value.date,"time":value.time}))).collect::<HashMap<_,_>>(),
                 "configuredActions": definition.actions,
                 "configuredActionGroups": definition.action_groups,
                 "matchedActionGroups": branches,
@@ -362,6 +397,48 @@ pub fn apply(
         .map_err(|error| match error {
             crate::columns::Error::Store(error) => Error::Database(error),
             _ => Error::Rejected("The status activity could not be recorded.".into()),
+        })?;
+    }
+    let mut changed_dates: Vec<_> = original_dates.keys().chain(state.dates.keys()).collect();
+    changed_dates.sort();
+    changed_dates.dedup();
+    for column in changed_dates {
+        let before = crate::store::CellValue::Date(original_dates.get(column).cloned());
+        let after = crate::store::CellValue::Date(state.dates.get(column).cloned());
+        if before == after {
+            continue;
+        }
+        let id = Uuid::parse_str(column)
+            .map_err(|_| Error::Rejected("Invalid date column identity".into()))?;
+        // Persist only the settled effect, matching tracked original-to-final properties.
+        let created = crate::store::set_date_automatic(
+            db,
+            board,
+            id,
+            item,
+            state.revision,
+            state.dates.get(column).unwrap(),
+        )
+        .map_err(date_error)?;
+        // The caller owns activity for the user's triggering cell, using its pre-write value.
+        if trigger_column.as_ref() == Some(column) {
+            continue;
+        }
+        crate::history::record_cell_change(
+            db,
+            board,
+            id,
+            item,
+            state.revision,
+            created,
+            &before,
+            &after,
+            actor,
+            actor_name,
+        )
+        .map_err(|error| match error {
+            crate::store::ColumnError::Database(error) => Error::Database(error),
+            _ => Error::Rejected("The date activity could not be recorded.".into()),
         })?;
     }
     Ok(runs)
@@ -528,12 +605,53 @@ fn execute(
             }
             let _ = index;
         }
+        ActionKind::SetDate | ActionKind::PushDate => {
+            let column = action.column_id.as_deref().unwrap_or("");
+            let id = Uuid::parse_str(column)
+                .map_err(|_| Error::Rejected("Invalid date column identity".into()))?;
+            let previous = state.dates.get(column);
+            if action.kind == ActionKind::PushDate && previous.is_none() {
+                return Ok(());
+            }
+            let row = if action.kind == ActionKind::PushDate {
+                let date = &previous.unwrap().date;
+                db.query_one(
+                    "SELECT to_char($1::text::date+$2::int,'YYYY-MM-DD'),
+                    ($1::text::date+$2::int) BETWEEN DATE '0001-01-01' AND DATE '9999-12-31'",
+                    &[date, &action.days],
+                )?
+            } else {
+                db.query_one("SELECT to_char(base+$2::int,'YYYY-MM-DD'),
+                    (base+$2::int) BETWEEN DATE '0001-01-01' AND DATE '9999-12-31'
+                    FROM (SELECT CASE WHEN $3 THEN (created_at AT TIME ZONE 'Australia/Brisbane')::date
+                    ELSE (current_timestamp AT TIME ZONE 'Australia/Brisbane')::date END AS base
+                    FROM board_items WHERE id=$1) source",
+                    &[&item.as_uuid(),&action.days,&(action.date_basis()==DateBasis::ItemCreation)])?
+            };
+            if row.get::<_, Option<bool>>(1) != Some(true) {
+                return Err(Error::Rejected(if action.kind == ActionKind::PushDate {
+                    "An automation would push a date outside the supported calendar. Correct its day offset and retry."
+                } else {
+                    "An automation would set a date outside the supported calendar. Correct its date basis or day offset and retry."
+                }.into()));
+            }
+            let value = crate::store::DateValue::new(
+                row.get(0),
+                if action.kind == ActionKind::PushDate {
+                    previous.and_then(|value| value.time.clone())
+                } else {
+                    None
+                },
+            );
+            if previous == Some(&value) {
+                return Ok(());
+            }
+            state.dates.insert(id.to_string(), value);
+        }
         ActionKind::AssignPeople
         | ActionKind::ReplacePeople
         | ActionKind::ClearPeople
-        | ActionKind::AssignCreator
-        | ActionKind::SetDate
-        | ActionKind::PushDate => {
+        | ActionKind::AssignCreator => {
             return Err(Error::Rejected(format!(
                 "Automation '{}' needs a column this board does not have. Update the recipe, then retry.",
                 rule.name
@@ -541,6 +659,15 @@ fn execute(
         }
     }
     Ok(())
+}
+
+fn date_error(error: crate::store::ColumnError) -> Error {
+    match error {
+        crate::store::ColumnError::Database(error) => Error::Database(error),
+        crate::store::ColumnError::DateClock => Error::Rejected("Choose an unambiguous Brisbane time. This historical clock transition is not supported.".into()),
+        crate::store::ColumnError::DateRange => Error::Rejected("The Brisbane time falls outside the source UTC calendar.".into()),
+        _ => Error::Rejected("The automation date is unavailable. Update the recipe, then retry.".into()),
+    }
 }
 
 fn expand(message: &str, state: &ItemState, event: &Event, catalog: &Catalog) -> String {

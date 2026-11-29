@@ -1059,6 +1059,177 @@ fn browser_typed_checkbox_columns_reject_coercion_and_share_nullable_boolean_val
 }
 
 #[test]
+fn browser_typed_date_columns_require_complete_civil_pairs_and_bound_writes() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, DateValue, EditError, TypedCell,
+    };
+    use selection::SELECTED;
+    use serde_json::json;
+    use uuid::Uuid;
+    let f = Fixture::start();
+    let password = Uuid::new_v4().to_string();
+    let owner = f.seed_account("date-owner", &password, Role::Owner);
+    let _catalog = selection::Catalog::new(&f, owner);
+    let host = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let authority = format!("127.0.0.1:{}", host.port);
+    let origin = format!("http://{authority}");
+    let login = send(
+        host.port,
+        "POST",
+        "/web/api/session",
+        &authority,
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"date-owner","password":password}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let pair = [("Cookie", cookie), ("Boardcraft-Web", binding.as_str())];
+    let headers = [pair[0], pair[1], ("Origin", origin.as_str())];
+    let path = format!("/web/api/navigation/columns/{SELECTED}");
+    let initial: ColumnTable =
+        serde_json::from_str(&send(host.port, "GET", &path, &authority, &pair, "").body).unwrap();
+    let column = Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: initial.board_revision,
+        column_revision: 0,
+        title: "Date".into(),
+        kind: ColumnKind::Date,
+        position: 1,
+        width: 160,
+    };
+    let response = send(
+        host.port,
+        "POST",
+        &path,
+        &authority,
+        &headers,
+        &serde_json::to_string(&input).unwrap(),
+    );
+    assert_eq!(response.status, 200);
+    let created = serde_json::from_str::<ColumnTable>(&response.body)
+        .unwrap()
+        .checked()
+        .unwrap();
+    assert!(
+        created
+            .columns
+            .iter()
+            .any(|definition| definition.id == column && definition.kind == ColumnKind::Date)
+    );
+    let item = Uuid::from_u128(61);
+    let cell_path = format!("{path}/{column}/{item}");
+    let write = |body: &str| send(host.port, "PUT", &cell_path, &authority, &headers, body);
+    for body in [
+        r#"{"revision":1,"value":{"kind":"date"}}"#,
+        r#"{"revision":1,"value":{"kind":"date","value":"2024-02-29"}}"#,
+        r#"{"revision":1,"value":{"kind":"date","value":{"date":"2024-02-29"}}}"#,
+        r#"{"revision":1,"value":{"kind":"date","value":{"date":null,"time":null}}}"#,
+        r#"{"revision":1,"value":{"kind":"date","value":{"date":"2024-02-29","time":null,"checked":false}}}"#,
+        r#"{"revision":1,"value":{"kind":"date","value":{"date":"2024-02-29","time":null,"time":"00:00:00"}}}"#,
+    ] {
+        assert_eq!(write(body).status, 400);
+    }
+    let edit = CellEdit {
+        revision: 1,
+        value: CellValue::Date(Some(DateValue::new(
+            "2024-02-29".into(),
+            Some("00:00:00".into()),
+        ))),
+    };
+    let body = serde_json::to_string(&edit).unwrap();
+    assert_eq!(
+        send(host.port, "PUT", &cell_path, &authority, &pair, &body).status,
+        403
+    );
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair[..1], "").status,
+        401
+    );
+    let response = write(&body);
+    assert_eq!(response.status, 200);
+    let saved: TypedCell = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(
+        (saved.revision, saved.value.clone()),
+        (2, edit.value.clone())
+    );
+    let token = boardcraft_account::sign_in(&f.schema.config, "date-owner", &password).unwrap();
+    let native = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    assert!(
+        native
+            .read_columns(SELECTED)
+            .unwrap()
+            .cells
+            .contains(&saved)
+    );
+    assert_eq!(
+        native.save_cell(SELECTED, column, item, &edit).unwrap(),
+        saved
+    );
+    let entries = native.item_activity(SELECTED, item).unwrap();
+    assert_eq!(entries.len(), 4);
+    assert_eq!(
+        entries.iter().filter(|entry| entry.after == "[]").count(),
+        2
+    );
+    for (date, time, code, expected) in [
+        ("1992-03-01", "02:30:00", "date_clock", EditError::DateClock),
+        ("0001-01-01", "00:00:00", "date_range", EditError::DateRange),
+    ] {
+        let response = write(
+            &json!({"revision":1,"value":{"kind":"date","value":{"date":date,"time":time}}})
+                .to_string(),
+        );
+        assert_eq!(response.status, 422);
+        assert!(response.body.len() <= 128);
+        assert_eq!(response.body, json!({"code":code}).to_string());
+        assert_eq!(EditError::from_validation_body(&response.body), expected);
+    }
+    for body in [
+        r#"{"revision":1,"value":{"kind":"date","value":{"date":"2023-02-29","time":null}}}"#,
+        r#"{"revision":1,"value":{"kind":"date","value":{"date":"2024-02-29","time":"12:30"}}}"#,
+        r#"{"revision":1,"value":{"kind":"text","value":"2024-02-29"}}"#,
+    ] {
+        let response = write(body);
+        assert_eq!(response.status, 422);
+        assert!(response.body.is_empty());
+    }
+    assert_eq!(
+        write(r#"{"revision":3,"value":{"kind":"date","value":null}}"#).status,
+        409
+    );
+    assert_eq!(native.item_activity(SELECTED, item).unwrap(), entries);
+    let response = write(r#"{"revision":1,"value":{"kind":"date","value":null}}"#);
+    assert_eq!(response.status, 200);
+    let cleared: TypedCell = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(
+        (cleared.revision, cleared.value.clone()),
+        (3, CellValue::Date(None))
+    );
+    assert_eq!(
+        native
+            .save_cell(
+                SELECTED,
+                column,
+                item,
+                &CellEdit {
+                    revision: 1,
+                    value: CellValue::Date(None)
+                }
+            )
+            .unwrap(),
+        cleared
+    );
+    let read = send(host.port, "GET", &path, &authority, &pair, "");
+    assert_eq!(
+        serde_json::from_str::<ColumnTable>(&read.body).unwrap(),
+        native.read_columns(SELECTED).unwrap()
+    );
+    assert_eq!(native.item_activity(SELECTED, item).unwrap().len(), 6);
+}
+
+#[test]
 fn saved_quick_filters_reopen_across_clients_and_keep_personal_names_private() {
     use boardcraft_mobile_edit_client::{SavedView, ViewFilters};
     use selection::SELECTED;
