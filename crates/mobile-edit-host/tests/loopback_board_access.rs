@@ -619,6 +619,233 @@ fn typed_number_columns_keep_exact_values_history_effects_and_clear_after_reopen
     );
 }
 
+#[test]
+fn typed_number_scale_only_ack_differs_from_durable_read_and_drives_effects_once_per_revision() {
+    use boardcraft_mobile_edit_client::{
+        AutomationAction, AutomationActionKind, AutomationCondition, AutomationConditionOperator,
+        AutomationDefinition, AutomationTrigger, AutomationTriggerKind, CellEdit, CellValue,
+        ColumnKind, CreateColumn, EditClient, EditError, SaveAutomationRule,
+    };
+    use selection::{SELECTED, SIBLING, Selection};
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    f.connect()
+        .execute(
+            "UPDATE accounts SET role='owner' WHERE username='reader'",
+            &[],
+        )
+        .unwrap();
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let initial = c.read_columns(SELECTED).unwrap();
+    let status = initial.columns[0].id;
+    let column = uuid::Uuid::new_v4();
+    let item = uuid::Uuid::from_u128(61);
+    c.create_column(
+        SELECTED,
+        &CreateColumn {
+            id: column,
+            board_revision: initial.board_revision,
+            column_revision: 0,
+            title: "Budget".into(),
+            kind: ColumnKind::Number,
+            position: 1,
+            width: 160,
+        },
+    )
+    .unwrap();
+    let save = |revision, value: &str| {
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision,
+                value: CellValue::Number(Some(value.into())),
+            },
+        )
+    };
+    let clocks =
+        || {
+            let row = f.connect().query_one(
+            "SELECT i.revision,c.revision,f.revision,c.number_value::text FROM board_items i
+             JOIN item_cells c ON c.item_id=i.id AND c.column_id=$2
+             JOIN item_field_revisions f ON f.item_id=i.id AND f.field=$3
+             WHERE i.board_id=$1 AND i.id=$4",
+            &[&SELECTED, &column, &format!("cell:{column}"), &item],
+        ).unwrap();
+            (
+                row.get::<_, i64>(0),
+                row.get::<_, i64>(1),
+                row.get::<_, i64>(2),
+                row.get::<_, String>(3),
+            )
+        };
+    let stored = save(1, "12.50").unwrap();
+    assert_eq!(
+        (stored.revision, stored.value),
+        (2, CellValue::Number(Some("12.50".into())))
+    );
+    let history = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(clocks(), (2, 2, 2, "12.50".into()));
+    let scaled = save(1, "12.500").unwrap();
+    assert_eq!(
+        (scaled.revision, scaled.value),
+        (3, CellValue::Number(Some("12.500".into())))
+    );
+    assert_eq!(clocks(), (3, 2, 3, "12.50".into()));
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
+    let durable = c.read_columns(SELECTED).unwrap();
+    assert!(durable.cells.iter().any(|cell| cell.column_id == column
+        && cell.item_id == item
+        && cell.revision == 3
+        && cell.value == CellValue::Number(Some("12.50".into()))));
+    let repeated = save(1, "12.500").unwrap();
+    assert_eq!(
+        (repeated.revision, repeated.value),
+        (4, CellValue::Number(Some("12.500".into())))
+    );
+    assert_eq!(clocks(), (4, 2, 4, "12.50".into()));
+    let noop = save(1, "12.50").unwrap();
+    assert_eq!(
+        (noop.revision, noop.value),
+        (4, CellValue::Number(Some("12.50".into())))
+    );
+    assert_eq!(clocks(), (4, 2, 4, "12.50".into()));
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
+    assert_eq!(save(5, "12.500"), Err(EditError::Conflict));
+    assert_eq!(
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Text(Some("12.500".into())),
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(
+        c.save_cell(
+            SIBLING,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Number(Some("12.500".into())),
+            }
+        ),
+        Err(EditError::Missing)
+    );
+
+    let rule =
+        |trigger_column: uuid::Uuid, trigger_value: &str, status_value: &str| SaveAutomationRule {
+            id: format!("custom-{}", uuid::Uuid::new_v4().simple()),
+            expected_revision: 0,
+            name: format!("Scale {status_value}"),
+            enabled: true,
+            definition: AutomationDefinition {
+                trigger: AutomationTrigger {
+                    kind: AutomationTriggerKind::ColumnChanged,
+                    column_id: Some(trigger_column.to_string()),
+                    value: Some(trigger_value.into()),
+                    previous_value: None,
+                },
+                conditions: vec![AutomationCondition {
+                    column_id: column.to_string(),
+                    operator: AutomationConditionOperator::Is,
+                    value: Some("12.5000".into()),
+                }],
+                conditions_mode: Default::default(),
+                action_groups: Vec::new(),
+                actions: vec![AutomationAction {
+                    kind: AutomationActionKind::ChangeStatus,
+                    column_id: Some(status.to_string()),
+                    value: Some(status_value.into()),
+                    person_ids: Vec::new(),
+                    days: 0,
+                    recipient: None,
+                    title: None,
+                    message: None,
+                    date_basis: None,
+                }],
+            },
+        };
+    c.save_automation_rule(SELECTED, &rule(column, "12.5000", "done"))
+        .unwrap();
+    c.save_automation_rule(SELECTED, &rule(status, "done", "working"))
+        .unwrap();
+    let automatic = save(1, "12.5000").unwrap();
+    assert_eq!(
+        (automatic.revision, automatic.value),
+        (5, CellValue::Number(Some("12.5000".into())))
+    );
+    assert_eq!(clocks(), (5, 2, 5, "12.50".into()));
+    assert!(
+        c.read_status(SELECTED)
+            .unwrap()
+            .cells
+            .iter()
+            .any(|cell| cell.item_id == item
+                && cell.revision == 5
+                && cell.value.as_deref() == Some("working"))
+    );
+    let entries = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry.field == "Budget")
+            .count(),
+        1
+    );
+    assert!(entries.iter().any(|entry| entry.field == "Status"
+        && entry.revision == 5
+        && entry.after == "Working on it"));
+    let runs = c.automation_history(SELECTED, None, 0).unwrap().runs;
+    assert_eq!(runs.len(), 2);
+    assert!(runs.iter().all(|run| run.item_revision == 5
+        && run.outcome == boardcraft_mobile_edit_client::AutomationOutcome::Succeeded));
+    assert_eq!(save(1, "12.50").unwrap().revision, 5);
+    assert_eq!(
+        c.automation_history(SELECTED, None, 0).unwrap().runs.len(),
+        2
+    );
+    let reopened = boardcraft_mobile_edit_host::Host::start_with_navigation(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let fresh = EditClient::with_bearer(reopened.port, s.token.encoded()).unwrap();
+    assert!(
+        fresh
+            .read_columns(SELECTED)
+            .unwrap()
+            .cells
+            .iter()
+            .any(|cell| cell.column_id == column
+                && cell.item_id == item
+                && cell.revision == 5
+                && cell.value == CellValue::Number(Some("12.50".into())))
+    );
+    assert_eq!(fresh.item_activity(SELECTED, item).unwrap(), entries);
+    s.membership(&f, false);
+    assert_eq!(
+        fresh.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision: 5,
+                value: CellValue::Number(Some("12.500".into())),
+            }
+        ),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(clocks(), (5, 2, 5, "12.50".into()));
+}
+
 #[path = "fixture/create.rs"]
 mod create;
 #[path = "fixture/fold_checks.rs"]

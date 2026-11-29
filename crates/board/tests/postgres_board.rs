@@ -171,6 +171,116 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
         let (noop, _) = store::save_cell(&mut tx, board, number, item, 1, saved.value).unwrap();
         assert_eq!(noop.revision, revision);
         tx.commit().unwrap();
+        if expected == "1.2300" {
+            let durable_revision = revision;
+            let durable_version: String = db
+                .query_one(
+                    "SELECT xmin::text FROM item_cells WHERE column_id=$1 AND item_id=$2",
+                    &[&number, &item.as_uuid()],
+                )
+                .unwrap()
+                .get(0);
+            // The source accepts each different scale against the durable
+            // spelling, but numeric property tracking leaves that spelling intact.
+            for _ in 0..2 {
+                let mut tx = db.transaction().unwrap();
+                let (accepted, before) = store::save_cell(
+                    &mut tx,
+                    board,
+                    number,
+                    item,
+                    1,
+                    CellValue::Number(Some("1.23000".into())),
+                )
+                .unwrap();
+                revision += 1;
+                assert_eq!(accepted.revision, revision);
+                assert_eq!(accepted.value, CellValue::Number(Some("1.23000".into())));
+                let durable = store::current_cell(&mut tx, board, number, item).unwrap();
+                assert_eq!(durable.value, CellValue::Number(Some("1.2300".into())));
+                assert_eq!(durable.revision, revision);
+                history::record_cell_change(
+                    &mut tx,
+                    board,
+                    number,
+                    item,
+                    durable.revision,
+                    &before,
+                    &durable.value,
+                    actor,
+                    "Owner",
+                )
+                .unwrap();
+                assert_eq!(
+                    durable.with_accepted_scale(&accepted).value,
+                    CellValue::Number(Some("1.23000".into()))
+                );
+                tx.commit().unwrap();
+                drop(db);
+                db = reconnect(&config, &schema);
+                let stored = db.query_one("SELECT c.number_value::text,c.revision,f.revision,c.xmin::text FROM item_cells c JOIN item_field_revisions f ON f.item_id=c.item_id AND f.field='cell:'||c.column_id WHERE c.column_id=$1 AND c.item_id=$2", &[&number,&item.as_uuid()]).unwrap();
+                assert_eq!(stored.get::<_, String>(0), "1.2300");
+                assert_eq!(stored.get::<_, i64>(1), durable_revision);
+                assert_eq!(stored.get::<_, i64>(2), revision);
+                assert_eq!(stored.get::<_, String>(3), durable_version);
+                assert_eq!(
+                    history::entries(&mut db.transaction().unwrap(), board, item)
+                        .unwrap()
+                        .len(),
+                    3
+                );
+            }
+            let mut tx = db.transaction().unwrap();
+            let (noop, _) = store::save_cell(
+                &mut tx,
+                board,
+                number,
+                item,
+                1,
+                CellValue::Number(Some("1.2300".into())),
+            )
+            .unwrap();
+            assert_eq!(noop.revision, revision);
+            let (accepted, _) = store::save_cell(
+                &mut tx,
+                board,
+                number,
+                item,
+                1,
+                CellValue::Number(Some("1.230000".into())),
+            )
+            .unwrap();
+            assert_eq!(accepted.revision, revision + 1);
+            store::save_cell(
+                &mut tx,
+                board,
+                number,
+                item,
+                1,
+                CellValue::Number(Some("2.50".into())),
+            )
+            .unwrap();
+            assert_eq!(
+                store::current_cell(&mut tx, board, number, item)
+                    .unwrap()
+                    .with_accepted_scale(&accepted)
+                    .value,
+                CellValue::Number(Some("2.50".into()))
+            );
+            tx.rollback().unwrap();
+            let durable = store::current_cell(&mut db, board, number, item).unwrap();
+            assert_eq!(durable.revision, revision);
+            assert_eq!(durable.value, CellValue::Number(Some("1.2300".into())));
+            assert_eq!(
+                db.query_one(
+                    "SELECT revision FROM item_field_revisions WHERE item_id=$1 AND field=$2",
+                    &[&item.as_uuid(), &format!("cell:{number}")]
+                )
+                .unwrap()
+                .get::<_, i64>(0),
+                revision
+            );
+        }
     }
     let mut tx = db.transaction().unwrap();
     for invalid in [

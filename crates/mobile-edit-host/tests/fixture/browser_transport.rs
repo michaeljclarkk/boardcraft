@@ -788,8 +788,23 @@ fn browser_typed_number_columns_preserve_digits_and_require_bound_typed_writes()
         (large.revision, large.value),
         (3, CellValue::Number(Some("9007199254740993".into())))
     );
+    let scaled = write(r#"{"revision":1,"value":{"kind":"number","value":"9007199254740993.0"}}"#);
+    assert_eq!(scaled.status, 200);
+    let scaled: TypedCell = serde_json::from_str(&scaled.body).unwrap();
     assert_eq!(
-        write(r#"{"revision":4,"value":{"kind":"number","value":null}}"#).status,
+        (scaled.revision, scaled.value),
+        (4, CellValue::Number(Some("9007199254740993.0".into())))
+    );
+    let durable = send(host.port, "GET", &path, &authority, &pair, "");
+    assert_eq!(durable.status, 200);
+    let durable: ColumnTable = serde_json::from_str(&durable.body).unwrap();
+    assert!(durable.cells.iter().any(|cell| cell.column_id == column
+        && cell.item_id == item
+        && cell.revision == 4
+        && cell.value == CellValue::Number(Some("9007199254740993".into()))));
+    assert_eq!(native.item_activity(SELECTED, item).unwrap().len(), 2);
+    assert_eq!(
+        write(r#"{"revision":5,"value":{"kind":"number","value":null}}"#).status,
         409
     );
     assert_eq!(
@@ -825,7 +840,7 @@ fn browser_typed_number_columns_preserve_digits_and_require_bound_typed_writes()
                 .iter()
                 .any(|cell| cell.column_id == column
                     && cell.item_id == item
-                    && cell.revision == 3
+                    && cell.revision == 4
                     && cell.value == CellValue::Number(Some("9007199254740993".into())))
         );
     }
@@ -834,7 +849,7 @@ fn browser_typed_number_columns_preserve_digits_and_require_bound_typed_writes()
     let cleared: TypedCell = serde_json::from_str(&response.body).unwrap();
     assert_eq!(
         (cleared.revision, cleared.value.clone()),
-        (4, CellValue::Number(None))
+        (5, CellValue::Number(None))
     );
     let read = send(host.port, "GET", &path, &authority, &pair, "");
     assert_eq!(read.status, 200);

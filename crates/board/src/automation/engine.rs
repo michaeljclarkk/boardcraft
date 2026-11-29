@@ -193,6 +193,21 @@ pub fn apply(
     let catalog = super::store::catalog(db, board.as_uuid())
         .map_err(|_| Error::Rejected("The automation catalog could not be read.".to_owned()))?;
     let mut state = load_item(db, board, item)?;
+    // Numeric persistence can retain the old scale for a numerically equal
+    // accepted edit. Every condition and subsequent event in this operation
+    // observes the accepted in-memory spelling, just as its trigger does.
+    if event.kind == TriggerKind::ColumnChanged
+        && let Some(column) = event.column_id.as_ref()
+        && catalog
+            .column(column)
+            .is_some_and(|column| column.kind == "number")
+    {
+        if let Some(value) = event.after.first() {
+            state.texts.insert(column.clone(), value.clone());
+        } else {
+            state.texts.remove(column);
+        }
+    }
     let original_statuses = state.statuses.clone();
     let trigger_column = event.column_id.clone();
     let actor = event.actor;

@@ -67,6 +67,27 @@ pub struct TypedCell {
     pub item_id: Uuid,
     pub revision: i64,
     pub value: CellValue,
+    stored_revision: Option<i64>,
+}
+
+impl TypedCell {
+    /// A scale-only decimal edit is accepted in memory even when the numeric
+    /// property remains unchanged durably. A later cell write takes precedence.
+    /// Ordinary reads and captured history continue to use the durable value.
+    pub fn with_accepted_scale(mut self, accepted: &Self) -> Self {
+        if self.column_id == accepted.column_id
+            && self.item_id == accepted.item_id
+            && self.revision >= accepted.revision
+            && self
+                .stored_revision
+                .is_some_and(|revision| revision < accepted.revision)
+            && matches!(self.value, CellValue::Number(Some(_)))
+            && matches!(accepted.value, CellValue::Number(Some(_)))
+        {
+            self.value = accepted.value.clone();
+        }
+        self
+    }
 }
 
 pub struct ColumnTable {
@@ -137,7 +158,7 @@ pub fn read_columns(
         .collect::<Result<_, ColumnError>>()?;
     let cells = db
         .query(
-            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text
+            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
@@ -231,11 +252,17 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
         ColumnKind::Number => CellValue::Number(row.get(6)),
         ColumnKind::Status => CellValue::Status(row.get(5)),
     };
+    let stored_revision = if value.kind() == ColumnKind::Number {
+        row.get(7)
+    } else {
+        None
+    };
     Ok(TypedCell {
         column_id: row.get(0),
         item_id: row.get(1),
         revision: row.get(2),
         value,
+        stored_revision,
     })
 }
 
@@ -247,7 +274,7 @@ pub fn current_cell(
 ) -> Result<TypedCell, ColumnError> {
     let row = db
         .query_opt(
-            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text
+            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
@@ -292,6 +319,7 @@ pub fn save_cell(
                 item_id: saved.item,
                 revision: saved.revision,
                 value: CellValue::Status(saved.value),
+                stored_revision: None,
             },
             CellValue::Status(previous),
         ));
@@ -326,21 +354,36 @@ pub fn save_cell(
     if !(1..=revision).contains(&expected) {
         return Err(ColumnError::Conflict);
     }
+    let number = if kind == ColumnKind::Number {
+        value.as_deref()
+    } else {
+        None
+    };
     let stored = db
         .query_opt(
-            "SELECT CASE kind WHEN 'number' THEN number_value::text ELSE text_value END FROM item_cells WHERE column_id=$1 AND item_id=$2",
-            &[&column, &item.as_uuid()],
+            "SELECT CASE kind WHEN 'number' THEN number_value::text ELSE text_value END,revision,
+            number_value IS NOT DISTINCT FROM $3::text::numeric FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            &[&column, &item.as_uuid(), &number],
         )?;
     let previous = stored
         .as_ref()
         .and_then(|row| row.get::<_, Option<String>>(0));
-    let revision = if stored.is_none() || previous != value {
+    let (revision, stored_revision) = if stored.is_none() || previous != value {
         let next: i64 = db.query_one("UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2 RETURNING revision",
             &[&board.as_uuid(),&item.as_uuid()])?.get(0);
-        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,revision)
-            VALUES($1,$2,$3,$6,CASE WHEN $6='text' THEN $4::text END,CASE WHEN $6='number' THEN $4::text::numeric END,$5)
-            ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,number_value=excluded.number_value,revision=excluded.revision",
-            &[&board.as_uuid(),&column,&item.as_uuid(),&value,&next,&kind.as_str()])?;
+        let stored_revision: i64 = if kind == ColumnKind::Number
+            && let Some(stored) = stored.as_ref().filter(|stored| stored.get::<_, bool>(2))
+        {
+            // Match numeric property tracking: a spelling-only accepted change
+            // does not issue a durable cell write or fire its row triggers.
+            stored.get(1)
+        } else {
+            db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,revision)
+                VALUES($1,$2,$3,$6,CASE WHEN $6='text' THEN $4::text END,CASE WHEN $6='number' THEN $4::text::numeric END,$5)
+                ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,number_value=excluded.number_value,revision=excluded.revision
+                RETURNING revision",
+                &[&board.as_uuid(),&column,&item.as_uuid(),&value,&next,&kind.as_str()])?.get(0)
+        };
         db.execute(
             "INSERT INTO item_field_revisions(board_id,item_id,field,revision) VALUES($1,$2,$3,$4)
             ON CONFLICT(item_id,field) DO UPDATE SET revision=excluded.revision",
@@ -351,9 +394,9 @@ pub fn save_cell(
                 &next,
             ],
         )?;
-        next
+        (next, Some(stored_revision))
     } else {
-        revision
+        (revision, stored.as_ref().map(|row| row.get(1)))
     };
     Ok((
         TypedCell {
@@ -361,6 +404,11 @@ pub fn save_cell(
             item_id: item.as_uuid(),
             revision,
             value: scalar_value(kind, value),
+            stored_revision: if kind == ColumnKind::Number {
+                stored_revision
+            } else {
+                None
+            },
         },
         scalar_value(kind, previous),
     ))
