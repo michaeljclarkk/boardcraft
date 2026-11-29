@@ -12,6 +12,13 @@ use gpui_kit::{
     },
     rems,
 };
+fn kind_name(kind: ColumnKind) -> &'static str {
+    match kind {
+        ColumnKind::Text => "Text",
+        ColumnKind::Number => "Numbers",
+        ColumnKind::Status => "Status",
+    }
+}
 
 pub(super) struct Columns {
     pub(super) accepted: Option<ColumnTable>,
@@ -103,7 +110,7 @@ impl Table {
             self.columns.subscriptions.clear();
         }
         read.cells
-            .retain(|cell| matches!(cell.value, CellValue::Text(_)));
+            .retain(|cell| matches!(cell.value, CellValue::Text(_) | CellValue::Number(_)));
         for (id, cell) in &self.columns.text {
             if !read
                 .cells
@@ -114,11 +121,10 @@ impl Table {
             }
         }
         for accepted in &read.cells {
-            let Some(column) = read
-                .columns
-                .iter()
-                .find(|column| column.id == accepted.column_id && column.kind == ColumnKind::Text)
-            else {
+            let Some(column) = read.columns.iter().find(|column| {
+                column.id == accepted.column_id
+                    && matches!(column.kind, ColumnKind::Text | ColumnKind::Number)
+            }) else {
                 continue;
             };
             let name = self.rows.get(&accepted.item_id).map_or_else(
@@ -297,10 +303,12 @@ impl Table {
         for column in columns {
             let cell = match column.kind {
                 ColumnKind::Status => self.status_cell(item, name, cx),
-                ColumnKind::Text => self.columns.text.get(&(column.id, item)).map_or_else(
-                    || div().child("Loading…").into_any_element(),
-                    |cell| cell.clone().into_any_element(),
-                ),
+                ColumnKind::Text | ColumnKind::Number => {
+                    self.columns.text.get(&(column.id, item)).map_or_else(
+                        || div().child("Loading…").into_any_element(),
+                        |cell| cell.clone().into_any_element(),
+                    )
+                }
             };
             row = row.cell_with_width(cell, column.width);
         }
@@ -341,6 +349,61 @@ impl Table {
         }
         row.trailing(div())
     }
+    pub(super) fn column_summary(
+        &self,
+        group: &str,
+        horizontal_offset: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let columns = self.ordered_columns();
+        if !columns
+            .iter()
+            .any(|column| column.kind == ColumnKind::Number)
+        {
+            return None;
+        }
+        let group_read = self.read.groups().iter().find(|read| read.id() == group)?;
+        let mut row = crate::BoardRow::new(div())
+            .presentation(self.presentation)
+            .viewport_width(self.board_viewport.unwrap_or(window.viewport_size().width))
+            .horizontal_offset(horizontal_offset);
+        for column in columns {
+            let mut cell = div()
+                .id(key(format!("number-total-{group}-{}", column.id)))
+                .role(Role::Cell)
+                .test_support()
+                .w_full()
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm();
+            if column.kind == ColumnKind::Number {
+                let values = group_read
+                    .items()
+                    .iter()
+                    .filter(|item| self.matches_search(item.id, cx))
+                    .filter_map(|item| self.columns.text.get(&(column.id, item.id)))
+                    .filter_map(|cell| cell.read(cx).accepted_number().map(str::to_owned))
+                    .collect::<Vec<_>>();
+                let total = boardcraft_mobile_edit_client::sum_number_texts(
+                    values.iter().map(String::as_str),
+                );
+                cell = cell.aria_label(total.clone()).child(total);
+            }
+            row = row.cell_with_width(cell, column.width);
+        }
+        Some(
+            div()
+                .id(key(format!("column-summary-{group}")))
+                .role(Role::Row)
+                .aria_label("Group summary")
+                .test_support()
+                .child(row.trailing(div()))
+                .into_any_element(),
+        )
+    }
     pub(super) fn column_notices(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut notices = Vec::new();
         if self.columns.error {
@@ -362,7 +425,7 @@ impl Table {
             );
         }
         if self.columns.draft_error {
-            notices.push(div().id("cell-draft-recovery-error").role(Role::Status).flex().items_center().gap_2().child("Some saved Text changes could not be read. Their saved contents have been kept.")
+            notices.push(div().id("cell-draft-recovery-error").role(Role::Status).flex().items_center().gap_2().child("Some saved cell changes could not be read. Their saved contents have been kept.")
                 .child(Button::new("retry-cell-draft-recovery").label("Retry saved changes").on_click(cx.listener(|table,_,w,cx|table.discover_cell_drafts(w,cx)))).into_any_element());
         }
         for cell in self.columns.text.values() {
@@ -429,6 +492,8 @@ impl Table {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let owner = cx.weak_entity();
+        let number_owner = owner.clone();
+        let number_popup = popup.clone();
         let query = self.columns.search.read(cx).value().trim().to_lowercase();
         div()
             .id("column-type-picker")
@@ -455,9 +520,28 @@ impl Table {
                         }),
                 )
             })
-            .when(!"text".contains(&query), |picker| {
-                picker.child("No matching column types")
+            .when("numbers".contains(&query), |picker| {
+                picker.child(
+                    Button::new("choose-number-column")
+                        .label("Numbers")
+                        .w_full()
+                        .on_click(move |_, w, cx| {
+                            let _ = number_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                            let _ = number_owner.update(cx, |table, cx| {
+                                table.open_column_form(w, cx);
+                                if let Some(editor) = &table.columns.editor {
+                                    editor.update(cx, |editor, cx| {
+                                        editor.choose_kind(ColumnKind::Number, w, cx)
+                                    });
+                                }
+                            });
+                        }),
+                )
             })
+            .when(
+                !"text".contains(&query) && !"numbers".contains(&query),
+                |picker| picker.child("No matching column types"),
+            )
             .into_any_element()
     }
     pub(super) fn open_column_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -571,6 +655,7 @@ pub(super) struct ColumnEditor {
     snapshot: ColumnTable,
     id: Uuid,
     column_revision: i64,
+    kind: ColumnKind,
     name: Entity<InputState>,
     width: Entity<InputState>,
     search: Entity<InputState>,
@@ -616,6 +701,7 @@ impl ColumnEditor {
             snapshot,
             id: Uuid::new_v4(),
             column_revision: 0,
+            kind: ColumnKind::Text,
             name,
             width,
             search,
@@ -635,6 +721,26 @@ impl ColumnEditor {
                 .owner
                 .update(cx, |table, cx| table.finish_column_form(w, cx));
         }
+    }
+    fn choose_kind(&mut self, kind: ColumnKind, w: &mut Window, cx: &mut Context<Self>) {
+        let name = self.name.read(cx).value();
+        if name.as_str() == "Text" || name.as_str() == "Numbers" {
+            self.name.update(cx, |input, cx| {
+                input.set_value(
+                    if kind == ColumnKind::Number {
+                        "Numbers"
+                    } else {
+                        "Text"
+                    },
+                    w,
+                    cx,
+                )
+            });
+        }
+        self.kind = kind;
+        self.choosing = false;
+        self.name.update(cx, |input, cx| input.focus(w, cx));
+        cx.notify();
     }
     fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy || self.uncertain || self.name.read(cx).value().trim().is_empty() {
@@ -657,7 +763,7 @@ impl ColumnEditor {
             column_revision: self.column_revision,
             board_revision: self.snapshot.board_revision,
             title,
-            kind: ColumnKind::Text,
+            kind: self.kind,
             position: self
                 .snapshot
                 .columns
@@ -729,7 +835,7 @@ impl ColumnEditor {
     }
     fn accept_review(&mut self, read: ColumnTable, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(column) = read.columns.iter().find(|column| column.id == self.id) {
-            if column.kind == ColumnKind::Text
+            if column.kind == self.kind
                 && column.title == self.name.read(cx).value().trim()
                 && Some(column.width) == self.width.read(cx).value().parse::<i64>().ok()
             {
@@ -741,7 +847,15 @@ impl ColumnEditor {
                 });
                 return;
             }
-            self.error=Some("The column was saved with earlier settings. Your newer draft is retained. Review the accepted settings before applying it.".into());
+            self.error = Some(if column.kind != self.kind {
+                format!(
+                    "This column was saved as {} and its type cannot be changed. Your draft is retained. Cancel and add a new {} column to use this type.",
+                    kind_name(column.kind),
+                    kind_name(self.kind)
+                )
+            } else {
+                "The column was saved with earlier settings. Your newer draft is retained. Review the accepted settings before applying it.".into()
+            });
             self.uncertain = true;
         }
         self.latest = Some(read);
@@ -775,18 +889,23 @@ impl Render for ColumnEditor {
                         Button::new("choose-text-column")
                             .label("Text")
                             .on_click(cx.listener(|editor, _, w, cx| {
-                                editor.choosing = false;
-                                editor.name.update(cx, |input, cx| {
-                                    input.set_value("Text", w, cx);
-                                    input.focus(w, cx);
-                                });
-                                cx.notify();
+                                editor.choose_kind(ColumnKind::Text, w, cx);
                             })),
                     )
                 })
-                .when(!"text".contains(&query), |picker| {
-                    picker.child("No matching column types")
-                });
+                .when("numbers".contains(&query), |picker| {
+                    picker.child(
+                        Button::new("choose-number-column")
+                            .label("Numbers")
+                            .on_click(cx.listener(|editor, _, w, cx| {
+                                editor.choose_kind(ColumnKind::Number, w, cx)
+                            })),
+                    )
+                })
+                .when(
+                    !"text".contains(&query) && !"numbers".contains(&query),
+                    |picker| picker.child("No matching column types"),
+                );
         }
         let input = |input: &Entity<InputState>, id, label| {
             Input::new(input)
@@ -812,7 +931,11 @@ impl Render for ColumnEditor {
             .child(input(&self.name, "column-name", "Column name"))
             .child(
                 Button::new("column-change-type")
-                    .label("Text · Change type")
+                    .label(if self.kind == ColumnKind::Number {
+                        "Numbers · Change type"
+                    } else {
+                        "Text · Change type"
+                    })
                     .self_start()
                     .disabled(self.busy)
                     .on_click(cx.listener(|editor, _, w, cx| {
@@ -843,11 +966,16 @@ impl Render for ColumnEditor {
                 );
         }
         if let Some(latest) = &self.latest {
+            let incompatible = latest
+                .columns
+                .iter()
+                .find(|column| column.id == self.id)
+                .is_some_and(|column| column.kind != self.kind);
             body=body.child(div().id("column-latest").flex().flex_col().gap_2()
                 .child(format!("Latest board revision: {}. Review the accepted names below before applying your retained draft.",latest.board_revision))
                 .child(latest.columns.iter().map(|column|column.title.as_str()).collect::<Vec<_>>().join(" · "))
-                .children(latest.columns.iter().find(|column|column.id==self.id).map(|column|format!("Accepted column: {} · Width {} pixels · Revision {}",column.title,column.width,column.revision)))
-                .child(Button::new("column-use-revision").label("Keep my draft and use this revision").disabled(self.busy).on_click(cx.listener(|editor,_,_,cx|{if let Some(read)=editor.latest.take(){editor.column_revision=read.columns.iter().find(|column|column.id==editor.id).map_or(0,|column|column.revision);editor.snapshot=read;editor.uncertain=false;editor.error=None;cx.notify();}}))));
+                .children(latest.columns.iter().find(|column|column.id==self.id).map(|column|format!("Accepted column: {} · {} · Width {} pixels · Revision {}",column.title,kind_name(column.kind),column.width,column.revision)))
+                .child(Button::new("column-use-revision").label("Keep my draft and use this revision").disabled(self.busy || incompatible).on_click(cx.listener(|editor,_,_,cx|{if editor.latest.as_ref().is_some_and(|read|read.columns.iter().any(|column|column.id==editor.id && column.kind!=editor.kind)){return;}if let Some(read)=editor.latest.take(){editor.column_revision=read.columns.iter().find(|column|column.id==editor.id).map_or(0,|column|column.revision);editor.snapshot=read;editor.uncertain=false;editor.error=None;cx.notify();}}))));
         }
         div()
             .id("column-form-content")
@@ -925,6 +1053,176 @@ pub(super) mod tests {
                 })
                 .collect(),
         }
+    }
+    pub(in crate::groups) fn number_snapshot(width: i64) -> ColumnTable {
+        let mut read = snapshot(width);
+        read.columns[1].kind = ColumnKind::Number;
+        read.columns[1].title = "Numbers".into();
+        for cell in &mut read.cells {
+            cell.value = CellValue::Number(None);
+        }
+        read
+    }
+    #[gpui_kit::test]
+    fn number_column_picker_defaults_and_type_switch_keep_the_form_draft(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            w.input("numbers", cx);
+            assert!(w.try_find("choose-text-column").is_none());
+            w.click("choose-number-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Numbers"));
+            assert_eq!(w.find("column-width").value(), Some("160"));
+            assert_eq!(
+                table
+                    .read(cx)
+                    .columns
+                    .editor
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .kind,
+                ColumnKind::Number
+            );
+            w.press("secondary-a", cx);
+            w.input("Effort", cx);
+            w.click("column-change-type", cx);
+            w.click("choose-text-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Effort"));
+            w.click("column-change-type", cx);
+            w.click("choose-number-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Effort"));
+            assert_eq!(
+                w.find("column-change-type").label(),
+                Some("Numbers · Change type")
+            );
+            let editor = table.read(cx).columns.editor.clone().unwrap();
+            let mut found = snapshot(160);
+            found.columns[1].id = editor.read(cx).id;
+            for cell in &mut found.cells {
+                cell.column_id = editor.read(cx).id;
+            }
+            editor.update(cx, |editor, cx| editor.accept_review(found, w, cx));
+            w.render_frame(cx);
+            assert_eq!(w.find("column-use-revision").disabled(), Some(true));
+            assert!(
+                editor
+                    .read(cx)
+                    .error
+                    .as_ref()
+                    .unwrap()
+                    .contains("type cannot be changed")
+            );
+            assert_eq!(w.find("column-name").value(), Some("Effort"));
+            w.click("column-change-type", cx);
+            w.click("choose-text-column", cx);
+            w.click("column-use-revision", cx);
+            assert_eq!(editor.read(cx).column_revision, 1);
+            assert!(!editor.read(cx).uncertain);
+            assert_eq!(w.find("column-name").value(), Some("Effort"));
+            w.click("column-cancel", cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn number_group_totals_use_exact_accepted_matching_values_and_clear_to_zero(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = visit(cx);
+        let number = Uuid::from_u128(501);
+        let total = format!("number-total-g-a-{number}");
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let groups = serde_json::from_value(serde_json::json!([{"id":"g-a","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":[{"id":Uuid::from_u128(59),"title":"Ink","revision":1},{"id":Uuid::from_u128(61),"title":"Sketch","revision":1}]}])).unwrap();
+                table.read = MainTableRead::from_response(groups,7,1,true,true).unwrap();
+                table.mount(w,cx);
+                let mut read = number_snapshot(160);
+                read.cells[0].value = CellValue::Number(Some("9007199254740993.2300".into()));
+                read.cells[1].value = CellValue::Number(Some("-9007199254740993.0000".into()));
+                table.accept_columns(read,w,cx);
+                table.status.accept(boardcraft_mobile_edit_client::StatusTable { column_id:Uuid::from_u128(500), title:"Status".into(),choices:vec![],cells:vec![boardcraft_mobile_edit_client::StatusCell{item_id:Uuid::from_u128(59),revision:1,value:Some("done".into())},boardcraft_mobile_edit_client::StatusCell{item_id:Uuid::from_u128(61),revision:1,value:None}]},cx);
+            });
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find(total.clone()).label(), Some("0.2300"));
+            let add = w.find("add-input-g-a").bounds();
+            let summary = w.find("column-summary-g-a").bounds();
+            assert!(summary.top() >= add.bottom());
+            w.click(format!("text-cell-{number}-{}", Uuid::from_u128(59)), cx);
+            w.press("secondary-a", cx);
+            w.input("999", cx);
+            assert_eq!(w.find(total.clone()).label(), Some("0.2300"));
+            w.press("escape", cx);
+            table.update(cx, |table, cx| {
+                table.result_search = "sketch".into();
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(total.clone()).label(),
+                Some("-9007199254740993.0000")
+            );
+            table.update(cx, |table, cx| {
+                table.result_search.clear();
+                table.view_filters.status_values = vec!["done".into()];
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(total.clone()).label(), Some("9007199254740993.2300"));
+            table.update(cx, |table, cx| {
+                table.view_filters = ViewFilters::default();
+                table.accept_columns(number_snapshot(160), w, cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(total.clone()).label(), Some("0"));
+            table.update(cx, |table, cx| {
+                table.view_filters.group_ids = vec!["other".into()];
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.try_find(total.clone()).is_none());
+        })
+        .unwrap();
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(673.), gpui_kit::px(888.)),
+        );
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.view_filters = ViewFilters::default();
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.render_frame(cx);
+            let name = w
+                .find(format!("name-cell-{}", Uuid::from_u128(59)))
+                .bounds()
+                .left();
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(-650.),
+                    gpui_kit::px(0.),
+                )),
+                cx,
+            );
+            assert_eq!(
+                w.find(format!("name-cell-{}", Uuid::from_u128(59)))
+                    .bounds()
+                    .left(),
+                name
+            );
+            assert_eq!(
+                w.find(total).bounds().left(),
+                w.find(format!("text-cell-{number}-{}", Uuid::from_u128(59)))
+                    .bounds()
+                    .left()
+            );
+        })
+        .unwrap();
     }
     pub(in crate::groups) fn visit(
         cx: &mut TestAppContext,

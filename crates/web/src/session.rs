@@ -220,6 +220,7 @@ pub(super) async fn save_cell(
         executor,
     )
     .await?;
+    let cell = cell.checked()?;
     if cell.column_id != column
         || cell.item_id != item
         || cell.revision < 1

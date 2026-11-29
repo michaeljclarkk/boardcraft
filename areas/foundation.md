@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 50
+percent: 52
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -16,6 +16,7 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Archive and restore a root or group
 - [x] Share item revisions across Status/name writes and atomically retain final Status activity
 - [x] Create Text definitions and save/clear/reopen typed Text cells through the shared clients
+- [x] Persist exact Numbers values, typed clears and captured activity across the shared clients
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
@@ -27,4 +28,6 @@ Board, group, item, order, selection and lifecycle tables exist. Status columns/
 
 2026-11-29: migration 23 extends the existing Status records into one column/cell store, preserving populated IDs, labels and values. Text definitions retain stable create identity, ordering, width and revisions; reviewed metadata updates preserve cells/history. Text writes preserve spaces, normalize empty to null, enforce Tuesday's 100,000 UTF-16-unit limit, share the item revision and atomically record final activity. Windows saved the reference value, Chrome cleared it, Android Enter saved ink at revision 4 and displayed Text activity 4/3/2; Windows and Chrome reread ink. Cold Windows unsubmitted/failed recovery and deliberate Retry were observed. Scoped draft discovery, missing-column Retry without writes, independent fresh drafts, ordered item writes and uncertain-create review pass focused tests. This earns 45→50%, with remaining UI differences recorded in the workflow register.
 
-Other typed payloads and validation, complete column lifecycle/settings, system/imported column identity, atomic multi-column saves, import/provenance/checkpoint storage, broader history and derived/relationship storage remain unported. Text picker coverage, dialog placement, table chrome/density, realtime delivery and native-reference touch/rotation coverage remain incomplete. Continue the owner's foundation-to-100% task with the shared Numbers-column journey.
+2026-11-29: migration 24 adds exact numeric payloads to the same column/cell identities, preserving populated Text and Status. Rust accepts only exactly representable 96-bit decimal coefficients and scale 0–28, without floating point or rounding. PostgreSQL enforces typed payloads, finite values and the same bounds. Numbers share item revisions, field stamps, automatic effects and captured history. First explicit null creates its cell; repeated null is a no-op, matching Tuesday. Windows created Numbers/160 and saved +001.2300 as 1.2300; Chrome rejected a grouped draft without writing, saved -2.25 on Ink and cleared Sketch; Android Enter saved 12.50 at Sketch revision 4 and dismissed the keyboard. All clients reread the values and exact total 10.25; independent SQL confirmed history and preserved Text/Status. Final rebuilt clients reopened a copied review fixture, and Android displayed Numbers activity 4/3/2. Store 7, core decimal 2, typed host 5, client 5 and shared UI 92 plus one example passed. This earns only 50→52%, not complete Numbers or foundation parity.
+
+Numbers still uses the general Android keyboard; source decimal-keyboard presentation, precise server rejection feedback, scale-only persistence behavior and native-reference touch/rotation need resolution. Tuesday acknowledged 1.23000 over 1.2300 but reloaded 1.2300; Rust currently stores the new scale durably. Other typed payloads and validation, complete column lifecycle/settings, system/imported column identity, atomic multi-column saves, import/provenance/checkpoint storage, broader history and derived/relationship storage remain unported. Picker coverage, dialog placement, table chrome/density, realtime delivery and native-reference observations remain incomplete. Continue the owner's foundation-to-100% task, finishing the remaining Numbers input/recovery parity before the next type.

@@ -23,6 +23,312 @@ fn reconnect(config: &Config, schema: &str) -> Client {
 }
 
 #[test]
+fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() {
+    use boardcraft_board::{
+        history,
+        store::{CellValue, ColumnError, ColumnKind, CreateColumn},
+    };
+    let config = test_config();
+    let schema = format!("number_cells_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")).unwrap();
+    for (index, migration) in [
+        include_str!("../migrations/0001_boards.sql"),
+        include_str!("../migrations/0002_item_revision.sql"),
+        include_str!("../migrations/0003_board_groups.sql"),
+        include_str!("../migrations/0004_item_creation.sql"),
+        include_str!("../migrations/0005_item_group_move.sql"),
+        include_str!("../migrations/0006_group_reorder.sql"),
+        include_str!("../migrations/0007_selection_move.sql"),
+        include_str!("../migrations/0008_root_lifecycle.sql"),
+        include_str!("../migrations/0009_group_lifecycle.sql"),
+        include_str!("../migrations/0010_group_colour.sql"),
+        include_str!("../migrations/0011_main_table.sql"),
+        include_str!("../migrations/0012_selected_root_archive.sql"),
+        include_str!("../migrations/0013_root_trash.sql"),
+        include_str!("../migrations/0014_saved_views.sql"),
+        include_str!("../migrations/0015_automations.sql"),
+        include_str!("../migrations/0016_inbox_notifications.sql"),
+        include_str!("../migrations/0017_status_cells.sql"),
+        include_str!("../migrations/0018_item_activity.sql"),
+        include_str!("../migrations/0019_automation_engine.sql"),
+        include_str!("../migrations/0020_saved_view_filters.sql"),
+        include_str!("../migrations/0021_status_labels.sql"),
+        include_str!("../migrations/0022_shared_cell_revision.sql"),
+        include_str!("../migrations/0023_columns_and_cells.sql"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        db.batch_execute(migration).unwrap();
+        db.execute(
+            "INSERT INTO rustday_migrations VALUES($1)",
+            &[&(index as i32 + 1)],
+        )
+        .unwrap();
+    }
+    let board = BoardId::new(Uuid::from_u128(80)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(81)).unwrap();
+    let text = Uuid::from_u128(82);
+    let number = Uuid::from_u128(83);
+    let actor = Uuid::from_u128(84);
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Sketch").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1",
+            &[&board.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    db.execute("INSERT INTO board_columns(board_id,id,title,kind,position,width) VALUES($1,$2,'Text','text',1,160)", &[&board.as_uuid(),&text]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,revision) VALUES($1,$2,$3,'text','  retained  ',1)", &[&board.as_uuid(),&text,&item.as_uuid()]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,value,revision) VALUES($1,$2,$3,'status','done',1)", &[&board.as_uuid(),&status,&item.as_uuid()]).unwrap();
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    assert_eq!(
+        store::current_cell(&mut db, board, text, item)
+            .unwrap()
+            .value,
+        CellValue::Text(Some("  retained  ".into()))
+    );
+    assert_eq!(
+        store::current_cell(&mut db, board, status, item)
+            .unwrap()
+            .value,
+        CellValue::Status(Some("done".into()))
+    );
+    let input = CreateColumn {
+        id: number,
+        board_revision: 1,
+        column_revision: 0,
+        title: "Numbers".into(),
+        kind: ColumnKind::Number,
+        position: 2,
+        width: 160,
+    };
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &input).unwrap();
+    store::create_column(&mut tx, board, &input).unwrap();
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let (first_clear, _) =
+        store::save_cell(&mut tx, board, number, item, 1, CellValue::Number(None)).unwrap();
+    assert_eq!(first_clear.revision, 2);
+    let (repeat_clear, _) =
+        store::save_cell(&mut tx, board, number, item, 1, CellValue::Number(None)).unwrap();
+    assert_eq!(repeat_clear.revision, 2);
+    tx.commit().unwrap();
+    let mut revision = 2;
+    for (source, expected) in [
+        ("9007199254740993", "9007199254740993"),
+        (
+            "0.1234567890123456789012345678",
+            "0.1234567890123456789012345678",
+        ),
+        ("+001.2300", "1.2300"),
+        (
+            "-79228162514264337593543950335",
+            "-79228162514264337593543950335",
+        ),
+    ] {
+        let mut tx = db.transaction().unwrap();
+        let (saved, before) = store::save_cell(
+            &mut tx,
+            board,
+            number,
+            item,
+            1,
+            CellValue::Number(Some(source.into())),
+        )
+        .unwrap();
+        revision += 1;
+        assert_eq!(saved.revision, revision);
+        assert_eq!(saved.value, CellValue::Number(Some(expected.into())));
+        history::record_cell_change(
+            &mut tx,
+            board,
+            number,
+            item,
+            saved.revision,
+            &before,
+            &saved.value,
+            actor,
+            "Owner",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+        db = reconnect(&config, &schema);
+        assert_eq!(
+            store::current_cell(&mut db, board, number, item)
+                .unwrap()
+                .value,
+            saved.value
+        );
+        let mut tx = db.transaction().unwrap();
+        let (noop, _) = store::save_cell(&mut tx, board, number, item, 1, saved.value).unwrap();
+        assert_eq!(noop.revision, revision);
+        tx.commit().unwrap();
+    }
+    let mut tx = db.transaction().unwrap();
+    for invalid in [
+        "1e3",
+        "1,234",
+        "",
+        "79228162514264337593543950336",
+        "0.00000000000000000000000000001",
+    ] {
+        assert!(matches!(
+            store::save_cell(
+                &mut tx,
+                board,
+                number,
+                item,
+                revision,
+                CellValue::Number(Some(invalid.into()))
+            ),
+            Err(ColumnError::Invalid)
+        ));
+    }
+    assert!(matches!(
+        store::save_cell(
+            &mut tx,
+            board,
+            number,
+            item,
+            revision + 1,
+            CellValue::Number(None)
+        ),
+        Err(ColumnError::Conflict)
+    ));
+    assert!(matches!(
+        store::save_cell(
+            &mut tx,
+            board,
+            text,
+            item,
+            revision,
+            CellValue::Number(None)
+        ),
+        Err(ColumnError::Invalid)
+    ));
+    let (cleared, before) =
+        store::save_cell(&mut tx, board, number, item, 1, CellValue::Number(None)).unwrap();
+    history::record_cell_change(
+        &mut tx,
+        board,
+        number,
+        item,
+        cleared.revision,
+        &before,
+        &cleared.value,
+        actor,
+        "Owner",
+    )
+    .unwrap();
+    tx.rollback().unwrap();
+    assert_eq!(
+        store::current_cell(&mut db, board, number, item)
+            .unwrap()
+            .revision,
+        revision
+    );
+    assert_eq!(
+        history::entries(&mut db.transaction().unwrap(), board, item)
+            .unwrap()
+            .len(),
+        4
+    );
+    // A storage rejection aborts the cell and its shared item revision together.
+    db.batch_execute("ALTER TABLE item_cells ADD CONSTRAINT reject_number_test CHECK(number_value IS NULL OR number_value<>42)").unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::save_cell(
+            &mut tx,
+            board,
+            number,
+            item,
+            1,
+            CellValue::Number(Some("42".into()))
+        ),
+        Err(ColumnError::Database(_))
+    ));
+    tx.rollback().unwrap();
+    db.batch_execute("ALTER TABLE item_cells DROP CONSTRAINT reject_number_test")
+        .unwrap();
+    assert_eq!(
+        store::current_cell(&mut db, board, number, item)
+            .unwrap()
+            .revision,
+        revision
+    );
+    let mut tx = db.transaction().unwrap();
+    let (cleared, before) =
+        store::save_cell(&mut tx, board, number, item, 1, CellValue::Number(None)).unwrap();
+    history::record_cell_change(
+        &mut tx,
+        board,
+        number,
+        item,
+        cleared.revision,
+        &before,
+        &cleared.value,
+        actor,
+        "Owner",
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+    let mut db = reconnect(&config, &schema);
+    let cleared = store::current_cell(&mut db, board, number, item).unwrap();
+    assert_eq!(
+        (cleared.revision, cleared.value),
+        (revision + 1, CellValue::Number(None))
+    );
+    let stamp: i64 = db
+        .query_one(
+            "SELECT revision FROM item_field_revisions WHERE item_id=$1 AND field=$2",
+            &[&item.as_uuid(), &format!("cell:{number}")],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(stamp, revision + 1);
+    assert_eq!(
+        history::entries(&mut db.transaction().unwrap(), board, item)
+            .unwrap()
+            .len(),
+        5
+    );
+    assert_eq!(
+        store::read_columns(&mut db, board)
+            .unwrap()
+            .columns
+            .iter()
+            .filter(|column| column.kind == ColumnKind::Number)
+            .count(),
+        1
+    );
+    // The typed storage boundary rejects malformed payloads, even outside the Rust writer.
+    for expression in [
+        "1e100::numeric",
+        "0.00000000000000000000000000001",
+        "'NaN'::numeric",
+    ] {
+        assert!(
+            db.batch_execute(&format!(
+                "UPDATE item_cells SET number_value={expression} WHERE column_id='{number}'"
+            ))
+            .is_err(),
+            "accepted {expression}"
+        );
+    }
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
     use boardcraft_board::{
         history,

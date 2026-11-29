@@ -242,9 +242,11 @@ fn typed_text_column_create_edit_clear_reopen_and_atomic_failures() {
             },
         )
     };
-    assert_eq!(save(1, None).unwrap().revision, 1);
+    assert_eq!(save(1, None).unwrap().revision, 2);
+    assert_eq!(save(1, None).unwrap().revision, 2);
+    assert!(c.item_activity(SELECTED, item).unwrap().is_empty());
     assert_eq!(save(0, Some("bad")), Err(EditError::Conflict));
-    assert_eq!(save(2, Some("future")), Err(EditError::Conflict));
+    assert_eq!(save(3, Some("future")), Err(EditError::Conflict));
     assert_eq!(
         c.save_cell(
             SELECTED,
@@ -273,10 +275,10 @@ fn typed_text_column_create_edit_clear_reopen_and_atomic_failures() {
     let saved = save(1, Some(exact)).unwrap();
     assert_eq!(
         (saved.revision, saved.value.clone()),
-        (2, CellValue::Text(Some(exact.into())))
+        (3, CellValue::Text(Some(exact.into())))
     );
     assert_eq!(save(1, Some(exact)).unwrap(), saved);
-    assert_eq!(c.read_main_table_item(SELECTED, item).unwrap().revision, 2);
+    assert_eq!(c.read_main_table_item(SELECTED, item).unwrap().revision, 3);
     let entries = c.item_activity(SELECTED, item).unwrap();
     assert_eq!(entries.len(), 1);
     assert!(!entries[0].id.is_nil());
@@ -286,13 +288,13 @@ fn typed_text_column_create_edit_clear_reopen_and_atomic_failures() {
     );
     // A valid source-sized Text value exceeds the old request-body limit.
     let large = "x".repeat(100_000);
-    assert_eq!(save(1, Some(&large)).unwrap().revision, 3);
+    assert_eq!(save(1, Some(&large)).unwrap().revision, 4);
     assert_eq!(
-        save(3, Some(&format!("{large}x"))),
+        save(4, Some(&format!("{large}x"))),
         Err(EditError::InvalidDraft)
     );
-    assert_eq!(save(1, None).unwrap().revision, 4);
-    assert_eq!(save(1, Some("")).unwrap().revision, 4);
+    assert_eq!(save(1, None).unwrap().revision, 5);
+    assert_eq!(save(1, Some("")).unwrap().revision, 5);
     let accepted = c.read_columns(SELECTED).unwrap();
     let history = c.item_activity(SELECTED, item).unwrap();
     assert_eq!(history.len(), 3);
@@ -300,11 +302,11 @@ fn typed_text_column_create_edit_clear_reopen_and_atomic_failures() {
     f.connect()
         .batch_execute("ALTER TABLE item_activity ADD CHECK (after_value <> 'rollback')")
         .unwrap();
-    assert!(save(4, Some("rollback")).is_err());
+    assert!(save(5, Some("rollback")).is_err());
     assert_eq!(c.read_columns(SELECTED).unwrap(), accepted);
     assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
     f.connect().batch_execute("ALTER TABLE item_cells ADD CONSTRAINT text_commit_failure UNIQUE(column_id,text_value) DEFERRABLE INITIALLY DEFERRED").unwrap();
-    assert_eq!(save(4, Some("duplicate")).unwrap().revision, 5);
+    assert_eq!(save(5, Some("duplicate")).unwrap().revision, 6);
     let sibling_item = uuid::Uuid::from_u128(73);
     assert!(
         c.save_cell(
@@ -370,13 +372,255 @@ fn typed_text_column_create_edit_clear_reopen_and_atomic_failures() {
         )
         .unwrap();
     assert!(fresh.read_columns(SELECTED).is_ok());
-    assert_eq!(save(5, None), Err(EditError::PermissionDenied));
+    assert_eq!(save(6, None), Err(EditError::PermissionDenied));
     s.membership(&f, false);
     assert_eq!(
         fresh.read_columns(SELECTED),
         Err(EditError::PermissionDenied)
     );
 }
+#[test]
+fn typed_number_columns_keep_exact_values_history_effects_and_clear_after_reopen() {
+    use boardcraft_mobile_edit_client::{
+        AutomationAction, AutomationActionKind, AutomationDefinition, AutomationTrigger,
+        AutomationTriggerKind, CellEdit, CellValue, ColumnKind, CreateColumn, EditClient,
+        EditError, SaveAutomationRule,
+    };
+    use selection::{SELECTED, SIBLING, Selection};
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    f.connect()
+        .execute(
+            "UPDATE accounts SET role='owner' WHERE username='reader'",
+            &[],
+        )
+        .unwrap();
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let initial = c.read_columns(SELECTED).unwrap();
+    let status = initial.columns[0].id;
+    let column = uuid::Uuid::new_v4();
+    let item = uuid::Uuid::from_u128(61);
+    let input = CreateColumn {
+        id: column,
+        board_revision: initial.board_revision,
+        column_revision: 0,
+        title: "Budget".into(),
+        kind: ColumnKind::Number,
+        position: 2,
+        width: 160,
+    };
+    let created = c.create_column(SELECTED, &input).unwrap();
+    assert_eq!(c.create_column(SELECTED, &input).unwrap(), created);
+    assert!(
+        created
+            .columns
+            .iter()
+            .any(|definition| { definition.id == column && definition.kind == ColumnKind::Number })
+    );
+    assert!(
+        created
+            .cells
+            .iter()
+            .filter(|cell| cell.column_id == column)
+            .all(|cell| cell.value == CellValue::Number(None) && cell.revision == 1)
+    );
+    let save = |revision, value: Option<&str>| {
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision,
+                value: CellValue::Number(value.map(str::to_owned)),
+            },
+        )
+    };
+    assert_eq!(save(1, None).unwrap().revision, 2);
+    assert_eq!(save(1, None).unwrap().revision, 2);
+    let initialized = c.read_columns(SELECTED).unwrap();
+    assert_eq!(save(0, Some("1")), Err(EditError::Conflict));
+    assert_eq!(save(3, Some("1")), Err(EditError::Conflict));
+    for value in [
+        "",
+        " ",
+        "1e3",
+        "1,234",
+        "NaN",
+        "1.2.3",
+        "79228162514264337593543950336",
+        "0.00000000000000000000000000001",
+    ] {
+        assert_eq!(
+            save(1, Some(value)),
+            Err(EditError::InvalidDraft),
+            "{value}"
+        );
+    }
+    assert_eq!(
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Text(Some("1".into())),
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(
+        c.save_cell(
+            SIBLING,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Number(None),
+            }
+        ),
+        Err(EditError::Missing)
+    );
+    assert_eq!(c.read_columns(SELECTED).unwrap(), initialized);
+    assert!(c.item_activity(SELECTED, item).unwrap().is_empty());
+
+    let exact = "9007199254740993";
+    c.save_automation_rule(
+        SELECTED,
+        &SaveAutomationRule {
+            id: format!("custom-{}", uuid::Uuid::new_v4().simple()),
+            expected_revision: 0,
+            name: "Budget completes item".into(),
+            enabled: true,
+            definition: AutomationDefinition {
+                trigger: AutomationTrigger {
+                    kind: AutomationTriggerKind::ColumnChanged,
+                    column_id: Some(column.to_string()),
+                    value: Some(exact.into()),
+                    previous_value: None,
+                },
+                conditions: Vec::new(),
+                conditions_mode: Default::default(),
+                action_groups: Vec::new(),
+                actions: vec![AutomationAction {
+                    kind: AutomationActionKind::ChangeStatus,
+                    column_id: Some(status.to_string()),
+                    value: Some("done".into()),
+                    person_ids: Vec::new(),
+                    days: 0,
+                    recipient: None,
+                    title: None,
+                    message: None,
+                    date_basis: None,
+                }],
+            },
+        },
+    )
+    .unwrap();
+    let saved = save(1, Some("+0009007199254740993")).unwrap();
+    assert_eq!(
+        (saved.revision, saved.value.clone()),
+        (3, CellValue::Number(Some(exact.into())))
+    );
+    assert!(
+        c.read_status(SELECTED)
+            .unwrap()
+            .cells
+            .iter()
+            .any(|cell| cell.item_id == item
+                && cell.revision == 3
+                && cell.value.as_deref() == Some("done"))
+    );
+    let entries = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.revision == 3 && !entry.id.is_nil())
+    );
+    assert!(
+        entries.iter().any(|entry| entry.field == "Budget"
+            && entry.before.is_empty()
+            && entry.after == exact)
+    );
+    assert_eq!(
+        c.automation_history(SELECTED, None, 0).unwrap().runs.len(),
+        1
+    );
+    assert_eq!(save(1, Some(exact)).unwrap(), saved);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), entries);
+    assert_eq!(
+        c.automation_history(SELECTED, None, 0).unwrap().runs.len(),
+        1
+    );
+
+    let fraction = "0.1234567890123456789012345678";
+    let fractional = save(1, Some(fraction)).unwrap();
+    assert_eq!(
+        (fractional.revision, fractional.value),
+        (4, CellValue::Number(Some(fraction.into())))
+    );
+    let stored: String = f
+        .connect()
+        .query_one(
+            "SELECT number_value::text FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            &[&column, &item],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(stored, fraction);
+    let zero = save(1, Some("-0.00")).unwrap();
+    assert_eq!(
+        (zero.revision, zero.value),
+        (5, CellValue::Number(Some("0.00".into())))
+    );
+    let cleared = save(1, None).unwrap();
+    assert_eq!(
+        (cleared.revision, cleared.value.clone()),
+        (6, CellValue::Number(None))
+    );
+    assert_eq!(save(1, None).unwrap(), cleared);
+    let accepted = c.read_columns(SELECTED).unwrap();
+    let entries = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(entries.len(), 5);
+    assert!(
+        entries.iter().any(|entry| entry.field == "Budget"
+            && entry.before == fraction
+            && entry.after == "0.00")
+    );
+    assert!(
+        entries.iter().any(|entry| entry.field == "Budget"
+            && entry.before == "0.00"
+            && entry.after.is_empty())
+    );
+    f.connect()
+        .batch_execute("ALTER TABLE item_activity ADD CHECK (after_value <> '42.50')")
+        .unwrap();
+    assert!(save(6, Some("42.50")).is_err());
+    assert_eq!(c.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), entries);
+    let reopened = boardcraft_mobile_edit_host::Host::start_with_navigation(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let fresh = EditClient::with_bearer(reopened.port, s.token.encoded()).unwrap();
+    assert_eq!(fresh.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(fresh.item_activity(SELECTED, item).unwrap(), entries);
+    s.membership(&f, false);
+    assert_eq!(
+        fresh.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision: 6,
+                value: CellValue::Number(Some("2".into())),
+            }
+        ),
+        Err(EditError::PermissionDenied)
+    );
+}
+
 #[path = "fixture/create.rs"]
 mod create;
 #[path = "fixture/fold_checks.rs"]

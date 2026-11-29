@@ -163,31 +163,37 @@ fn cell(cell: store::TypedCell) -> TypedCell {
 }
 fn content(value: &store::CellValue) -> Option<String> {
     match value {
-        store::CellValue::Text(value) | store::CellValue::Status(value) => value.clone(),
+        store::CellValue::Text(value)
+        | store::CellValue::Status(value)
+        | store::CellValue::Number(value) => value.clone(),
     }
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
     match kind {
         ColumnKind::Text => store::ColumnKind::Text,
         ColumnKind::Status => store::ColumnKind::Status,
+        ColumnKind::Number => store::ColumnKind::Number,
     }
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
     match kind {
         store::ColumnKind::Text => ColumnKind::Text,
         store::ColumnKind::Status => ColumnKind::Status,
+        store::ColumnKind::Number => ColumnKind::Number,
     }
 }
 fn to_value(value: CellValue) -> store::CellValue {
     match value {
         CellValue::Text(value) => store::CellValue::Text(value),
         CellValue::Status(value) => store::CellValue::Status(value),
+        CellValue::Number(value) => store::CellValue::Number(value),
     }
 }
 fn from_value(value: store::CellValue) -> CellValue {
     match value {
         store::CellValue::Text(value) => CellValue::Text(value),
         store::CellValue::Status(value) => CellValue::Status(value),
+        store::CellValue::Number(value) => CellValue::Number(value),
     }
 }
 fn error(error: store::ColumnError) -> u16 {

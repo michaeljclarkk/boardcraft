@@ -120,9 +120,10 @@ fn load_item(
         .collect();
     let texts = db
         .query(
-            "SELECT c.column_id,c.text_value FROM item_cells c
+            "SELECT c.column_id,CASE s.kind WHEN 'number' THEN c.number_value::text ELSE c.text_value END FROM item_cells c
         JOIN board_columns s ON s.id=c.column_id WHERE c.board_id=$1 AND c.item_id=$2
-        AND s.kind='text' AND s.state=0 AND c.text_value IS NOT NULL AND c.text_value<>''",
+        AND s.kind IN ('text','number') AND s.state=0
+        AND (c.number_value IS NOT NULL OR (c.text_value IS NOT NULL AND c.text_value<>''))",
             &[&board.as_uuid(), &item.as_uuid()],
         )?
         .into_iter()

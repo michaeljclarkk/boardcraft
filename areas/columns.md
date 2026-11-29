@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 20
+percent: 22
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-29: Numbers extends the shared Text editor and retained journal, including typed orphan recovery, lexical validation, Enter/blur save, Escape cancellation and exact accepted-value group totals. The picker/form offers Text and Numbers, with Numbers/160 defaults; reviewed creation cannot silently convert an already accepted column type. Windows creation/save, Chrome validation/negative/clear, Android visible 12.50 entry/Enter/keyboard dismissal and cross-client rereads were observed on one fixture. The total 10.25 matches Tuesday; final rebuilt clients reopened a copied review fixture and Android displayed Numbers activity 4/3/2. A live clipped/overpainted error panel was corrected to source width 240 and elevated drawing, then checked again in Chrome. Shared GPUI 92 plus one example, exact DTO/sum 5 and typed host 5 pass. Columns 20→22%, Foundation 50→52%; neither Numbers nor the whole area is complete. Decimal keyboard presentation, exact server precision-error copy, Tuesday's scale-only ACK/reload discrepancy, source mobile observations and full column lifecycle/settings remain open.
 
 2026-11-29: shared Text-column creation, whitespace-preserving edit, clear, retained draft/failure recovery and accepted-value history are connected on Windows, browser and Android. The final common fixture observed native revision 2, browser clear 3, Android Enter/keyboard dismissal 4, native/browser rereads and Android Text activity 4/3/2. Stable definition replay/review, scoped orphan recovery and first-frame compact geometry pass focused GPUI checks; the full shared suite passes 87 tests plus one example. The existing Rust Android IME adapter now routes committed Enter/Done through the focused GPUI input instead of silently dropping the newline. Foundation is 50% and Columns is 20%; this does not close every column type or the remaining Status-label checks. Only Text is offered by the new column picker. Exact dialog centering, source table chrome/density, other types/settings/lifecycle, native reference Text observations and rotation remain open.
 

@@ -1,12 +1,14 @@
 //! One retained Text editor, shared by every board presentation.
 use super::*;
-use boardcraft_mobile_edit_client::{CellEdit, CellValue, TypedCell};
-use gpui_kit::{AnyElement, component::button::ButtonVariants, rems};
+use boardcraft_mobile_edit_client::{CellEdit, CellValue, ColumnKind, TypedCell};
+use gpui_kit::{AnyElement, component::button::ButtonVariants, deferred, rems};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Draft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<ColumnKind>,
     value: String,
     revision: i64,
     failed: bool,
@@ -34,6 +36,7 @@ pub(super) struct TextCell {
     board: Uuid,
     key: String,
     column: Uuid,
+    kind: ColumnKind,
     item: Uuid,
     title: String,
     name: String,
@@ -67,9 +70,21 @@ impl EventEmitter<TextEvent> for TextCell {}
 
 fn text(cell: &TypedCell) -> &str {
     match &cell.value {
-        CellValue::Text(value) => value.as_deref().unwrap_or(""),
+        CellValue::Text(value) | CellValue::Number(value) => value.as_deref().unwrap_or(""),
         _ => "",
     }
+}
+const NUMBER_ERROR: &str =
+    "Enter a plain number using a decimal point, without grouping separators.";
+fn plain_number(value: &str) -> bool {
+    let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
+    let (whole, fractional) = unsigned
+        .split_once('.')
+        .map_or((unsigned, None), |(a, b)| (a, Some(b)));
+    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    digits(whole)
+        && fractional.is_none_or(digits)
+        && (!whole.is_empty() || fractional.is_some_and(|part| !part.is_empty()))
 }
 fn access_error(error: &EditError) -> bool {
     matches!(
@@ -119,6 +134,9 @@ impl TextCell {
         Self {
             key: format!("cell:{actor}:{board}:{item}:{column}"),
             column,
+            kind: accepted
+                .as_ref()
+                .map_or(ColumnKind::Text, |cell| cell.value.kind()),
             item,
             baseline: accepted.as_ref().map_or(0, |cell| cell.revision),
             binding,
@@ -180,6 +198,12 @@ impl TextCell {
     fn accepted_text(&self) -> &str {
         self.accepted.as_ref().map_or("", text)
     }
+    pub(super) fn accepted_number(&self) -> Option<&str> {
+        self.accepted.as_ref().and_then(|cell| match &cell.value {
+            CellValue::Number(value) => value.as_deref(),
+            _ => None,
+        })
+    }
     fn accepted_revision(&self) -> i64 {
         self.accepted.as_ref().map_or(0, |cell| cell.revision)
     }
@@ -204,6 +228,7 @@ impl TextCell {
         cx: &mut Context<Self>,
     ) {
         if accepted.revision >= self.accepted_revision() {
+            self.kind = accepted.value.kind();
             self.accepted = Some(accepted.clone());
         }
         self.title = title.into();
@@ -261,7 +286,17 @@ impl TextCell {
                     .map(serde_json::from_str::<Draft>)
                     .transpose();
                 match draft {
-                    Ok(Some(draft)) if draft.revision > 0 => {
+                    Ok(Some(draft))
+                        if draft.revision > 0
+                            && matches!(
+                                draft.kind.unwrap_or(ColumnKind::Text),
+                                ColumnKind::Text | ColumnKind::Number
+                            )
+                            && self.accepted.as_ref().is_none_or(|cell| {
+                                cell.value.kind() == draft.kind.unwrap_or(ColumnKind::Text)
+                            }) =>
+                    {
+                        self.kind = draft.kind.unwrap_or(ColumnKind::Text);
                         self.baseline = draft.revision;
                         self.input
                             .update(cx, |input, cx| input.set_value(draft.value.clone(), w, cx));
@@ -367,6 +402,7 @@ impl TextCell {
         let failure = pending.or_else(|| self.failed_value.clone());
         let journal = if let Some(draft) = &self.unsubmitted {
             Some(Draft {
+                kind: Some(self.kind),
                 value: draft.value.clone(),
                 revision: draft.revision,
                 failed: false,
@@ -376,6 +412,7 @@ impl TextCell {
             })
         } else {
             failure.map(|failure| Draft {
+                kind: Some(self.kind),
                 value: failure.value,
                 revision: failure.revision,
                 failed: true,
@@ -430,6 +467,14 @@ impl TextCell {
             return;
         }
         let value = self.input.read(cx).value().to_string();
+        if self.kind == ColumnKind::Number
+            && !value.trim().is_empty()
+            && !plain_number(value.trim())
+        {
+            self.error = Some(NUMBER_ERROR.into());
+            cx.notify();
+            return;
+        }
         self.editing = false;
         self.unsubmitted = None;
         self.error = None;
@@ -456,7 +501,11 @@ impl TextCell {
         self.baseline = revision;
         self.pending = Some(CellEdit {
             revision,
-            value: CellValue::Text((!value.is_empty()).then_some(value)),
+            value: if self.kind == ColumnKind::Number {
+                CellValue::Number((!value.trim().is_empty()).then(|| value.trim().to_owned()))
+            } else {
+                CellValue::Text((!value.is_empty()).then_some(value))
+            },
         });
         self.retain(w, cx);
         self.send_pending(w, cx);
@@ -510,6 +559,7 @@ impl TextCell {
                     revision: self.baseline,
                 });
                 self.error = Some(match error {
+                    EditError::InvalidDraft if self.kind == ColumnKind::Number => "This number could not be saved. Your draft is retained.",
                     EditError::InvalidDraft => "Text cells support up to 100,000 characters. Your draft is retained.",
                     EditError::Conflict => "This item changed. Review the current value before retrying your retained draft.",
                     EditError::Missing => "This column or item is unavailable. Your draft is retained.",
@@ -617,9 +667,9 @@ impl TextCell {
                 .as_deref()
                 .unwrap_or("This change could not be saved. Your draft is retained.")
         } else if self.unreadable {
-            "A saved Text draft could not be read. Its saved contents have been kept."
+            "A saved cell draft could not be read. Its saved contents have been kept."
         } else if self.storage_failed {
-            "This Text draft could not be retained. Keep the editor open until it is saved."
+            "This cell draft could not be retained. Keep the editor open until it is saved."
         } else {
             self.error
                 .as_deref()
@@ -636,7 +686,7 @@ impl TextCell {
                 .gap_2()
                 .text_sm()
                 .child(format!("{} · {}: {message}", self.name, self.title))
-            .when(self.failed&&self.storage_failed,|notice|notice.child("This Text draft could not be retained. Keep the editor open until it is saved."))
+            .when(self.failed&&self.storage_failed,|notice|notice.child("This cell draft could not be retained. Keep the editor open until it is saved."))
                 .when(self.failed, |notice| {
                     let retry = entity.downgrade();
                     notice
@@ -707,6 +757,32 @@ impl Render for TextCell {
                         .aria_label(format!("Edit {} for {}", self.title, self.name))
                         .when(self.presentation.is_touch(), |input| input.large()),
                 );
+            if let Some(error) = self
+                .error
+                .as_ref()
+                .filter(|error| error.as_str() == NUMBER_ERROR)
+            {
+                lane = lane.child(
+                    deferred(
+                        div()
+                            .id(key(format!("cell-error-{}-{}", self.column, self.item)))
+                            .role(Role::Alert)
+                            .test_support()
+                            .absolute()
+                            .top_full()
+                            .left_0()
+                            .w(rems(15.))
+                            .p_2()
+                            .bg(cx.theme().background)
+                            .text_color(cx.theme().danger)
+                            .text_sm()
+                            .shadow_md()
+                            .occlude()
+                            .child(error.clone()),
+                    )
+                    .with_priority(15),
+                );
+            }
             if self.accepted_text() != self.input.read(cx).value().as_ref()
                 && self.accepted_revision() > self.baseline
             {
@@ -755,7 +831,10 @@ impl Render for TextCell {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
-    use gpui_kit::{TestAppContext, test::TestWindowExt};
+    use gpui_kit::{
+        TestAppContext,
+        test::{TestEventExt, TestWindowExt},
+    };
     fn ids() -> (Uuid, Uuid) {
         (Uuid::from_u128(501), Uuid::from_u128(59))
     }
@@ -780,13 +859,187 @@ mod tests {
                     column_id: cell.column,
                     item_id: cell.item,
                     revision,
-                    value: CellValue::Text(value.map(str::to_owned)),
+                    value: if cell.kind == ColumnKind::Number {
+                        CellValue::Number(value.map(str::to_owned))
+                    } else {
+                        CellValue::Text(value.map(str::to_owned))
+                    },
                 }),
                 None,
                 w,
                 cx,
             );
         });
+    }
+    #[gpui_kit::test]
+    fn number_cell_validates_raw_draft_trims_saves_canonical_ack_and_clears(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(crate::groups::columns::tests::number_snapshot(160), w, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let (column, item) = ids();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&(column, item)].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(item), cx);
+            w.input("1,000", cx);
+            w.press("enter", cx);
+            assert!(cell.read(cx).editing);
+            assert!(!cell.read(cx).pending());
+            assert_eq!(cell.read(cx).error.as_deref(), Some(NUMBER_ERROR));
+            assert!(w.find(format!("cell-error-{column}-{item}")).visible());
+            w.press("secondary-a", cx);
+            w.input(" +001.2300 ", cx);
+            w.press("enter", cx);
+            assert!(cell.read(cx).saving);
+            let journal: Draft =
+                serde_json::from_str(cell.read(cx).wanted.as_ref().unwrap()).unwrap();
+            assert_eq!(journal.kind, Some(ColumnKind::Number));
+            assert_eq!(journal.value, " +001.2300 ");
+            deliver(&cell, Some("1.2300"), 2, w, cx);
+            assert_eq!(cell.read(cx).accepted_number(), Some("1.2300"));
+            w.click(trigger(item), cx);
+            w.press("enter", cx);
+            assert!(!cell.read(cx).pending());
+            assert_eq!(cell.read(cx).accepted_revision(), 2);
+            w.click(trigger(item), cx);
+            w.press("secondary-a", cx);
+            w.input("   ", cx);
+            w.click("board-search-input", cx);
+            assert!(cell.read(cx).saving);
+            deliver(&cell, None, 3, w, cx);
+            assert!(matches!(
+                cell.read(cx).accepted.as_ref().unwrap().value,
+                CellValue::Number(None)
+            ));
+            assert!(!cell.read(cx).failed);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn number_cell_recovery_keeps_kind_raw_failure_and_independent_fresh_draft(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let (_, item) = ids();
+        let orphan = Uuid::from_u128(950);
+        let raw = serde_json::to_string(&Draft {
+            kind: Some(ColumnKind::Number),
+            value: " +.2500 ".into(),
+            revision: 1,
+            failed: false,
+            previous_failure: Some(RetainedValue {
+                value: "79228162514264337593543950336".into(),
+                revision: 1,
+            }),
+            item_name: "Ink".into(),
+            column_title: "Numbers".into(),
+        })
+        .unwrap();
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.recover_stored_cells(
+                    vec![session::StoredCellDraft {
+                        item,
+                        column: orphan,
+                        value: raw,
+                    }],
+                    w,
+                    cx,
+                )
+            });
+            let cell = table.read(cx).columns.text[&(orphan, item)].clone();
+            assert_eq!(cell.read(cx).kind, ColumnKind::Number);
+            assert!(cell.read(cx).accepted.is_none());
+            w.render_frame(cx);
+            w.click(format!("text-dismiss-{orphan}-{item}"), cx);
+            let draft: Draft =
+                serde_json::from_str(cell.read(cx).wanted.as_ref().unwrap()).unwrap();
+            assert_eq!(draft.kind, Some(ColumnKind::Number));
+            assert_eq!(draft.value, " +.2500 ");
+            assert!(draft.previous_failure.is_none());
+            let mut read = crate::groups::columns::tests::number_snapshot(160);
+            read.columns[1].id = orphan;
+            for cell in &mut read.cells {
+                cell.column_id = orphan;
+            }
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.click(format!("text-cell-{orphan}-{item}"), cx);
+            assert_eq!(
+                w.find(format!("text-input-{orphan}-{item}")).value(),
+                Some(" +.2500 ")
+            );
+            w.press("escape", cx);
+            assert_eq!(cell.read(cx).kind, ColumnKind::Number);
+            assert!(!cell.read(cx).failed);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn number_error_panel_wraps_below_the_editor_and_occludes_the_following_cell(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(673.), gpui_kit::px(888.)),
+        );
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let groups = serde_json::from_value(serde_json::json!([{"id":"g-a","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":[{"id":Uuid::from_u128(59),"title":"Ink","revision":1},{"id":Uuid::from_u128(61),"title":"Sketch","revision":1}]}])).unwrap();
+                table.read = MainTableRead::from_response(groups,7,1,true,true).unwrap();
+                table.mount(w,cx);
+                table.accept_columns(crate::groups::columns::tests::number_snapshot(160),w,cx);
+            });
+        }).unwrap();
+        cx.run_until_parked();
+        let (column, item) = ids();
+        let other = Uuid::from_u128(61);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.render_frame(cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(-10_000.),
+                    gpui_kit::px(0.),
+                )),
+                cx,
+            );
+            w.click(trigger(item), cx);
+            w.input("1,234", cx);
+            w.press("enter", cx);
+            let input = w.find(input(item)).bounds();
+            let error = w.find(format!("cell-error-{column}-{item}")).bounds();
+            assert_eq!(error.size.width, gpui_kit::px(240.));
+            assert_eq!(error.left(), input.left());
+            assert!(error.top() >= input.bottom());
+            assert!(error.top() - input.bottom() <= gpui_kit::px(4.));
+            let point = w.find(trigger(other)).bounds().center();
+            assert!(point.x >= error.left() && point.x <= error.right());
+            assert!(point.y >= error.top() && point.y <= error.bottom());
+            w.pointer_down(point, gpui_kit::MouseButton::Left, cx);
+            w.pointer_up(point, gpui_kit::MouseButton::Left, cx);
+            assert!(
+                table.read(cx).columns.text[&(column, item)]
+                    .read(cx)
+                    .editing
+            );
+            assert!(
+                !table.read(cx).columns.text[&(column, other)]
+                    .read(cx)
+                    .editing
+            );
+            assert!(w.try_find(format!("text-input-{column}-{other}")).is_none());
+        })
+        .unwrap();
     }
     #[gpui_kit::test]
     fn text_cell_preserves_whitespace_cancels_and_clears_through_keyboard(cx: &mut TestAppContext) {
@@ -1075,6 +1328,7 @@ mod tests {
         let unsubmitted_column = Uuid::from_u128(901);
         let writes = std::rc::Rc::new(std::cell::Cell::new(0));
         let missing_column_record = serde_json::to_string(&Draft {
+            kind: None,
             value: "Independent unsubmitted text".into(),
             revision: 1,
             failed: false,
@@ -1087,6 +1341,7 @@ mod tests {
         })
         .unwrap();
         let missing_item_record = serde_json::to_string(&Draft {
+            kind: None,
             value: "Another failed value".into(),
             revision: 2,
             failed: true,

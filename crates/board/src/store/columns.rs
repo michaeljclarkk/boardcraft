@@ -5,6 +5,7 @@ use uuid::Uuid;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColumnKind {
     Text,
+    Number,
     Status,
 }
 
@@ -12,6 +13,7 @@ impl ColumnKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Text => "text",
+            Self::Number => "number",
             Self::Status => "status",
         }
     }
@@ -19,6 +21,7 @@ impl ColumnKind {
     fn read(value: &str) -> Result<Self, ColumnError> {
         match value {
             "text" => Ok(Self::Text),
+            "number" => Ok(Self::Number),
             "status" => Ok(Self::Status),
             _ => Err(ColumnError::Invalid),
         }
@@ -28,6 +31,7 @@ impl ColumnKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CellValue {
     Text(Option<String>),
+    Number(Option<String>),
     Status(Option<String>),
 }
 
@@ -35,13 +39,14 @@ impl CellValue {
     pub fn kind(&self) -> ColumnKind {
         match self {
             Self::Text(_) => ColumnKind::Text,
+            Self::Number(_) => ColumnKind::Number,
             Self::Status(_) => ColumnKind::Status,
         }
     }
 
     pub fn content(&self) -> Option<&str> {
         match self {
-            Self::Text(value) | Self::Status(value) => value.as_deref(),
+            Self::Text(value) | Self::Number(value) | Self::Status(value) => value.as_deref(),
         }
     }
 }
@@ -130,7 +135,7 @@ pub fn read_columns(
         .collect::<Result<_, ColumnError>>()?;
     let cells = db
         .query(
-            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value
+            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
@@ -160,7 +165,7 @@ pub fn create_column(
         || title.encode_utf16().count() > 160
         || !(48..=800).contains(&input.width)
         || i32::try_from(input.position).is_err()
-        || input.kind != ColumnKind::Text
+        || !matches!(input.kind, ColumnKind::Text | ColumnKind::Number)
         || input.column_revision < 0
     {
         return Err(ColumnError::Invalid);
@@ -185,7 +190,7 @@ pub fn create_column(
         if input.board_revision != revision || input.column_revision != existing.get::<_, i64>(1) {
             return Err(ColumnError::Conflict);
         }
-        if existing.get::<_, &str>(2) != "text" || existing.get::<_, i16>(3) != 0 {
+        if existing.get::<_, &str>(2) != input.kind.as_str() || existing.get::<_, i16>(3) != 0 {
             return Err(ColumnError::Missing);
         }
         db.execute("UPDATE board_columns SET title=$3,position=$4,width=$5,revision=revision+1 WHERE board_id=$1 AND id=$2",
@@ -221,6 +226,7 @@ pub fn create_column(
 fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
     let value = match ColumnKind::read(row.get(3))? {
         ColumnKind::Text => CellValue::Text(row.get(4)),
+        ColumnKind::Number => CellValue::Number(row.get(6)),
         ColumnKind::Status => CellValue::Status(row.get(5)),
     };
     Ok(TypedCell {
@@ -239,7 +245,7 @@ pub fn current_cell(
 ) -> Result<TypedCell, ColumnError> {
     let row = db
         .query_opt(
-            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value
+            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
@@ -288,34 +294,43 @@ pub fn save_cell(
             CellValue::Status(previous),
         ));
     }
-    let CellValue::Text(value) = value else {
-        unreachable!()
+    let kind = value.kind();
+    let value = match value {
+        CellValue::Text(value) => {
+            if value
+                .as_ref()
+                .is_some_and(|value| value.encode_utf16().count() > 100_000)
+            {
+                return Err(ColumnError::Invalid);
+            }
+            value.filter(|value| !value.is_empty())
+        }
+        CellValue::Number(value) => value
+            .map(|value| exact_number(&value).ok_or(ColumnError::Invalid))
+            .transpose()?,
+        CellValue::Status(_) => unreachable!(),
     };
-    if value
-        .as_ref()
-        .is_some_and(|value| value.encode_utf16().count() > 100_000)
-    {
-        return Err(ColumnError::Invalid);
-    }
-    let value = value.filter(|value| !value.is_empty());
     let revision: i64 = db.query_opt("SELECT i.revision FROM board_items i JOIN board_groups g
         ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0
         FOR UPDATE OF i FOR SHARE OF g", &[&board.as_uuid(),&item.as_uuid()])?.ok_or(ColumnError::Missing)?.get(0);
     if !(1..=revision).contains(&expected) {
         return Err(ColumnError::Conflict);
     }
-    let previous = db
+    let stored = db
         .query_opt(
-            "SELECT text_value FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            "SELECT CASE kind WHEN 'number' THEN number_value::text ELSE text_value END FROM item_cells WHERE column_id=$1 AND item_id=$2",
             &[&column, &item.as_uuid()],
-        )?
+        )?;
+    let previous = stored
+        .as_ref()
         .and_then(|row| row.get::<_, Option<String>>(0));
-    let revision = if previous != value {
+    let revision = if stored.is_none() || previous != value {
         let next: i64 = db.query_one("UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2 RETURNING revision",
             &[&board.as_uuid(),&item.as_uuid()])?.get(0);
-        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,revision) VALUES($1,$2,$3,'text',$4,$5)
-            ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,revision=excluded.revision",
-            &[&board.as_uuid(),&column,&item.as_uuid(),&value,&next])?;
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,revision)
+            VALUES($1,$2,$3,$6,CASE WHEN $6='text' THEN $4::text END,CASE WHEN $6='number' THEN $4::text::numeric END,$5)
+            ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,number_value=excluded.number_value,revision=excluded.revision",
+            &[&board.as_uuid(),&column,&item.as_uuid(),&value,&next,&kind.as_str()])?;
         db.execute(
             "INSERT INTO item_field_revisions(board_id,item_id,field,revision) VALUES($1,$2,$3,$4)
             ON CONFLICT(item_id,field) DO UPDATE SET revision=excluded.revision",
@@ -335,8 +350,139 @@ pub fn save_cell(
             column_id: column,
             item_id: item.as_uuid(),
             revision,
-            value: CellValue::Text(value),
+            value: scalar_value(kind, value),
         },
-        CellValue::Text(previous),
+        scalar_value(kind, previous),
     ))
+}
+
+fn scalar_value(kind: ColumnKind, value: Option<String>) -> CellValue {
+    match kind {
+        ColumnKind::Text => CellValue::Text(value),
+        ColumnKind::Number => CellValue::Number(value),
+        ColumnKind::Status => CellValue::Status(value),
+    }
+}
+
+/// Tuesday's decimal has a 96-bit coefficient and a scale from zero through 28.
+/// Discard only redundant trailing zeroes when that representation requires it.
+/// Parsing through a float or PostgreSQL rounding would silently change accepted digits.
+fn exact_number(source: &str) -> Option<String> {
+    const MAX: u128 = 79_228_162_514_264_337_593_543_950_335;
+    if source.is_empty() || source.len() > 10_000 {
+        return None;
+    }
+    let negative = source.starts_with('-');
+    let unsigned = source.strip_prefix(['+', '-']).unwrap_or(source);
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    if whole.is_empty() && fraction.is_empty()
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let digits = format!("{whole}{fraction}");
+    let mut coefficient = digits.trim_start_matches('0');
+    let mut scale = fraction.len();
+    if coefficient.is_empty() {
+        return Some(if scale == 0 {
+            "0".into()
+        } else {
+            format!("0.{}", "0".repeat(scale.min(28)))
+        });
+    }
+    loop {
+        if scale <= 28 && coefficient.parse::<u128>().is_ok_and(|value| value <= MAX) {
+            break;
+        }
+        if scale == 0 || !coefficient.ends_with('0') {
+            return None;
+        }
+        coefficient = &coefficient[..coefficient.len() - 1];
+        scale -= 1;
+    }
+    let mut value = if scale == 0 {
+        coefficient.to_owned()
+    } else if coefficient.len() <= scale {
+        format!("0.{}{coefficient}", "0".repeat(scale - coefficient.len()))
+    } else {
+        let split = coefficient.len() - scale;
+        format!("{}.{}", &coefficient[..split], &coefficient[split..])
+    };
+    if negative {
+        value.insert(0, '-');
+    }
+    Some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exact_number;
+
+    #[test]
+    fn numbers_keep_every_digit_and_representable_scale() {
+        for (source, expected) in [
+            ("+001.2300", "1.2300"),
+            ("-.50", "-0.50"),
+            ("1.", "1"),
+            ("9007199254740993", "9007199254740993"),
+            (
+                "79228162514264337593543950335",
+                "79228162514264337593543950335",
+            ),
+            (
+                "79228162514264337593543950335.000",
+                "79228162514264337593543950335",
+            ),
+            (
+                "0.1234567890123456789012345678",
+                "0.1234567890123456789012345678",
+            ),
+            (
+                "0.0000000000000000000000000001",
+                "0.0000000000000000000000000001",
+            ),
+            (
+                "1.00000000000000000000000000000",
+                "1.0000000000000000000000000000",
+            ),
+            (
+                "-0.000000000000000000000000000000000",
+                "0.0000000000000000000000000000",
+            ),
+        ] {
+            assert_eq!(exact_number(source).as_deref(), Some(expected), "{source}");
+        }
+        assert_eq!(
+            exact_number(&format!("{}1", "0".repeat(9_999))),
+            Some("1".into())
+        );
+    }
+
+    #[test]
+    fn numbers_reject_rounding_overflow_and_non_decimal_syntax() {
+        for source in [
+            "",
+            ".",
+            "+",
+            "--1",
+            "1.2.3",
+            "1e3",
+            "1,234",
+            " 1",
+            "1 ",
+            "NaN",
+            "Infinity",
+            "١",
+            "79228162514264337593543950336",
+            "0.00000000000000000000000000001",
+            "-1.00000000000000000000000000001",
+            "1.1234567890123456789012345678901",
+        ] {
+            assert_eq!(exact_number(source), None, "{source}");
+        }
+        assert_eq!(exact_number(&format!("{}1", "0".repeat(10_000))), None);
+    }
 }
