@@ -12,6 +12,7 @@ use uuid::Uuid;
 mod activity;
 mod archive;
 mod automation;
+mod columns;
 mod directory;
 mod group_fields;
 #[cfg(not(target_family = "wasm"))]
@@ -32,6 +33,9 @@ pub use automation::{
     AutomationConditionOperator, AutomationDateBasis, AutomationDefinition, AutomationHistory,
     AutomationItem, AutomationOutcome, AutomationPerson, AutomationRecipient, AutomationRule,
     AutomationRun, AutomationTrigger, AutomationTriggerKind, RuleDisposition, SaveAutomationRule,
+};
+pub use columns::{
+    BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, TypedCell,
 };
 pub use directory::DirectoryUser;
 pub use group_fields::GroupFields;

@@ -3,7 +3,7 @@ use crate::{binding, session};
 use boardcraft_mobile_edit_client::*;
 use boardcraft_ui::{
     automation::{AutomationFuture, AutomationTransport},
-    session::{BoardFuture, BoardTransport},
+    session::{BoardFuture, BoardTransport, StoredCellDraft},
 };
 use gpui_kit::BackgroundExecutor;
 use uuid::Uuid;
@@ -87,6 +87,35 @@ impl AutomationTransport for BrowserSessionTransport {
     }
 }
 impl BoardTransport for BrowserSessionTransport {
+    fn stored_cell_drafts(&self, actor: Uuid, board: Uuid) -> BoardFuture<Vec<StoredCellDraft>> {
+        Box::pin(async move {
+            binding::stored_cell_drafts(actor, board)
+                .await
+                .map_err(|_| EditError::Transport)
+        })
+    }
+    fn read_columns(&self, board: Uuid) -> BoardFuture<ColumnTable> {
+        let s = self.clone();
+        Box::pin(async move { session::read_columns(&s.binding, board, &s.executor).await })
+    }
+    fn create_column(&self, board: Uuid, input: CreateColumn) -> BoardFuture<ColumnTable> {
+        let s = self.clone();
+        Box::pin(
+            async move { session::create_column(&s.binding, board, &input, &s.executor).await },
+        )
+    }
+    fn save_cell(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        edit: CellEdit,
+    ) -> BoardFuture<TypedCell> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::save_cell(&s.binding, board, column, item, &edit, &s.executor).await
+        })
+    }
     fn table(&self, board: Uuid) -> BoardFuture<MainTableRead> {
         let s = self.clone();
         Box::pin(async move { session::table(&s.binding, board, &s.executor).await })
@@ -276,7 +305,7 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
             .await?;
             if entries
                 .iter()
-                .any(|entry| entry.board_id != board || entry.item_id != item)
+                .any(|entry| entry.id.is_nil() || entry.board_id != board || entry.item_id != item)
             {
                 return Err(EditError::HostFault);
             }

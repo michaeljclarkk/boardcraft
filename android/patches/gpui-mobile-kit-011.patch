@@ -41,3 +41,70 @@ diff --git a/src/android/window.rs b/src/android/window.rs
 +        gpui_wgpu::WgpuContext::new(instance, &surface, config, None)
      }
  }
+diff --git a/src/android/text_input.rs b/src/android/text_input.rs
+index 9fb7639..39d6930 100644
+--- a/src/android/text_input.rs
++++ b/src/android/text_input.rs
+@@ -50,3 +50,2 @@ pub(super) fn drain(
+-            // The user hid the keyboard (back) but the input keeps focus: unlike 4 this
+-            // is not an Escape, which would close whatever owns the field (a search
+-            // overlay, with its query). See `jni::keyboard_hidden_by_user`.
++            // The user hid the keyboard (back) but the input keeps focus. This is
++            // distinct from the editor's Done action (4).
+@@ -57 +56,5 @@ pub(super) fn drain(
+-        if event.kind == 4 {
++        // The retained InputConnection sends Enter as committed text and Done
++        // as kind 4. Route both through GPUI so the focused input decides whether
++        // Enter submits or inserts a newline; single-line inputs drop raw LF.
++        // Do not reinterpret multiline paste or an unfinished composition.
++        if event.kind == 4 || (event.kind == 1 && matches!(event.text.as_str(), "\n" | "\r\n")) {
+@@ -61 +64 @@ pub(super) fn drain(
+-                    key: "escape".into(),
++                    key: "enter".into(),
+@@ -177 +180,45 @@ mod tests {
+-    use super::{deletion_range, forward_legacy_text};
++    use super::{deletion_range, drain, enqueue, forward_legacy_text, new_session, ImeEvent};
++    use gpui::{DispatchEventResult, PlatformInput};
++    use std::{cell::RefCell, rc::Rc};
++
++    #[test]
++    fn ime_enter_and_done_dispatch_keys_without_consuming_other_text() {
++        let committed = Rc::new(RefCell::new(Vec::new()));
++        crate::set_text_input_callback(Some(Box::new({
++            let committed = committed.clone();
++            move |text| committed.borrow_mut().push(text.to_owned())
++        })));
++        let session = new_session();
++        for (kind, text) in [
++            (1, "\n"),
++            (1, "\r\n"),
++            (4, ""),
++            (1, "ink"),
++            (1, "first\nsecond"),
++            (0, "\n"),
++            (5, ""),
++        ] {
++            enqueue(ImeEvent {
++                session,
++                kind,
++                text: text.into(),
++                start: 0,
++                end: 0,
++            });
++        }
++        let mut keys = Vec::new();
++        drain(&Rc::new(RefCell::new(None)), &mut |event| {
++            let PlatformInput::KeyDown(event) = event else {
++                panic!("IME actions must use the ordinary GPUI key path");
++            };
++            assert!(!event.is_held);
++            assert!(!event.prefer_character_input);
++            assert!(event.keystroke.key_char.is_none());
++            keys.push(event.keystroke.key.to_string());
++            DispatchEventResult::default()
++        });
++        crate::set_text_input_callback(None);
++        assert_eq!(keys, ["enter", "enter", "enter"]);
++        assert_eq!(*committed.borrow(), ["ink", "first\nsecond"]);
++    }
++

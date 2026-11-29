@@ -34,9 +34,9 @@ pub fn rule_id(id: Uuid) -> String {
 
 pub fn catalog(db: &mut impl GenericClient, board: Uuid) -> Result<Catalog, StoreError> {
     let board_name = String::new();
-    let status = db
-        .query_opt(
-            "SELECT id,title FROM status_columns WHERE board_id=$1",
+    let definitions = db
+        .query(
+            "SELECT id,title,kind FROM board_columns WHERE board_id=$1 AND state=0 ORDER BY position,id",
             &[&board],
         )
         .map_err(StoreError::Database)?;
@@ -46,13 +46,15 @@ pub fn catalog(db: &mut impl GenericClient, board: Uuid) -> Result<Catalog, Stor
         kind: "text".into(),
         choices: Vec::new(),
     }];
-    if let Some(status) = status {
-        let id: Uuid = status.get(0);
-        let title: String = status.get(1);
-        let choices = db
+    for definition in definitions {
+        let id: Uuid = definition.get(0);
+        let title: String = definition.get(1);
+        let kind: String = definition.get(2);
+        let choices = if kind == "status" {
+            db
             .query(
-                "SELECT key,label FROM status_choices ORDER BY position",
-                &[],
+                "SELECT key,label FROM status_labels WHERE column_id=$1 AND key<>'empty' ORDER BY position",
+                &[&id],
             )
             .map_err(StoreError::Database)?
             .into_iter()
@@ -60,11 +62,14 @@ pub fn catalog(db: &mut impl GenericClient, board: Uuid) -> Result<Catalog, Stor
                 value: row.get(0),
                 name: row.get(1),
             })
-            .collect();
+            .collect()
+        } else {
+            Vec::new()
+        };
         columns.push(Column {
             id: id.to_string(),
             name: title,
-            kind: "status".into(),
+            kind,
             choices,
         });
     }

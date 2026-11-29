@@ -16,7 +16,7 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, TestSupportExt, WeakEntity, Window,
     assets::IconName,
-    base::Disableable,
+    base::{Disableable, ElementExt},
     component::{
         ActiveTheme, Sizable, WindowExt,
         button::Button,
@@ -29,12 +29,14 @@ use gpui_kit::{
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 use uuid::Uuid;
+mod columns;
 mod editor;
 mod gestures;
 mod rename;
 mod status_column;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests;
+mod text_cell;
 mod views;
 use editor::{Editor, Kind, Phase};
 use rename::FailedRename;
@@ -71,6 +73,7 @@ pub struct Table {
     automation_focus: FocusHandle,
     read: MainTableRead,
     status: StatusColumn,
+    columns: columns::Columns,
     view_filters: ViewFilters,
     filter_dialog: Option<Entity<views::FilterDialog>>,
     saved_views: Option<Entity<views::ViewsDialog>>,
@@ -96,6 +99,7 @@ pub struct Table {
     delete_focus: FocusHandle,
     move_focus: FocusHandle,
     scroll: gpui_kit::ScrollHandle,
+    board_viewport: Option<gpui_kit::Pixels>,
     request: Option<Task<()>>,
     saves: Vec<Task<()>>,
     failed_renames: Vec<FailedRename>,
@@ -131,6 +135,7 @@ impl Table {
         let dock_focus_events = w.on_focus_out(&dock_focus, cx, move |_, _, cx| {
             let _ = owner.update(cx, |_: &mut Table, cx| cx.notify());
         });
+        let columns = columns::Columns::new(w, cx);
         let mut table = Self {
             binding,
             presentation: crate::UiPresentation::default(),
@@ -144,6 +149,7 @@ impl Table {
             automation_focus: cx.focus_handle().tab_stop(true),
             read,
             status: StatusColumn::new(cx),
+            columns,
             view_filters: ViewFilters::default(),
             filter_dialog: None,
             saved_views: None,
@@ -169,6 +175,7 @@ impl Table {
             delete_focus: cx.focus_handle().tab_stop(true),
             move_focus: cx.focus_handle().tab_stop(true),
             scroll,
+            board_viewport: None,
             request: None,
             saves: Vec::new(),
             failed_renames: Vec::new(),
@@ -195,6 +202,7 @@ impl Table {
         for row in self.rows.values() {
             row.update(cx, |row, cx| row.set_presentation(presentation, cx));
         }
+        self.configure_text_cells(cx);
         cx.notify();
     }
 
@@ -207,6 +215,7 @@ impl Table {
         for row in self.rows.values() {
             row.update(cx, |row, cx| row.set_blocked(busy, cx));
         }
+        self.configure_text_cells(cx);
         cx.notify();
     }
 
@@ -317,6 +326,7 @@ impl Table {
         if self.host_busy
             || self.pending
             || self.status.is_saving()
+            || self.text_pending(cx)
             || self.rows.values().any(|row| row.read(cx).has_request())
         {
             return true;
@@ -342,6 +352,9 @@ impl Table {
             self.leave_status_labels(w, cx);
             return true;
         }
+        if self.columns.editor.is_some() {
+            return self.close_column_form(w, cx);
+        }
         if self.filter_dialog.is_some() || self.views_open {
             w.close_dialog(cx);
             return true;
@@ -357,7 +370,12 @@ impl Table {
                 return true;
             }
         }
-        if self.status.picker_open() {
+        for cell in self.columns.text.values() {
+            if cell.update(cx, |cell, cx| cell.cancel(w, cx)) {
+                return true;
+            }
+        }
+        if self.columns.picker.is_some() || self.status.picker_open() {
             w.dispatch_action(Box::new(gpui_kit::base::actions::Cancel), cx);
             return true;
         }
@@ -545,12 +563,22 @@ impl Table {
                         let add = tools.clone();
                         let reload = tools.clone();
                         let recovery = tools.clone();
+                        let column = tools.clone();
                         menu.item(
                             PopupMenuItem::new("Add group")
                                 .disabled(busy || !manageable)
                                 .on_click(move |_, w, cx| {
                                     let _ = add.update(cx, |t, cx| {
                                         t.open_editor(Kind::Group(None), w, cx)
+                                    });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new("Add column")
+                                .disabled(busy || !manageable)
+                                .on_click(move |_, w, cx| {
+                                    let _ = column.update(cx, |table, cx| {
+                                        table.open_column_picker_dialog(w, cx)
                                     });
                                 }),
                         )
@@ -579,7 +607,7 @@ impl Table {
             .archive(
                 Button::new("archive-selected")
                     .track_focus(&self.archive_focus)
-                    .disabled(self.busy() || !self.read.is_manageable())
+                    .disabled(self.exact_commands_blocked(cx) || !self.read.is_manageable())
                     .on_click(cx.listener(|t, _, w, cx| {
                         t.archive_focus.focus(w, cx);
                         t.open_editor(Kind::ArchiveSelection, w, cx)
@@ -588,7 +616,7 @@ impl Table {
             .delete(
                 Button::new("delete-selected")
                     .track_focus(&self.delete_focus)
-                    .disabled(self.busy() || !self.read.is_manageable())
+                    .disabled(self.exact_commands_blocked(cx) || !self.read.is_manageable())
                     .on_click(cx.listener(|t, _, w, cx| {
                         t.delete_focus.focus(w, cx);
                         t.open_editor(Kind::DeleteSelection, w, cx)
@@ -597,7 +625,7 @@ impl Table {
             .move_to(
                 Button::new("move-selected")
                     .track_focus(&self.move_focus)
-                    .disabled(self.busy() || !self.read.is_editable())
+                    .disabled(self.exact_commands_blocked(cx) || !self.read.is_editable())
                     .on_click(cx.listener(|t, _, w, cx| {
                         t.move_focus.focus(w, cx);
                         t.open_editor(Kind::MoveSelection, w, cx)
@@ -702,6 +730,7 @@ impl Table {
         #[cfg(not(test))]
         if !self.read.is_name_only() {
             self.load_status(w, cx);
+            self.load_columns(w, cx);
         }
         cx.notify();
     }
@@ -713,6 +742,7 @@ impl Table {
             || self.filter_dialog.is_some()
             || self.views_open
             || self.status.labels_active()
+            || self.columns.editor.is_some()
     }
     fn has_name_work(&self, cx: &App) -> bool {
         self.rows.values().any(|row| {
@@ -726,7 +756,7 @@ impl Table {
             .any(|entry| !entry.input.read(cx).value().is_empty() || entry.uncertain)
     }
     fn view_actions_blocked(&self, cx: &App) -> bool {
-        self.busy() || self.status.is_saving() || self.has_name_work(cx)
+        self.busy() || self.status.is_saving() || self.has_name_work(cx) || self.text_work(cx)
     }
     pub(crate) fn is_busy(&self, cx: &App) -> bool {
         self.view_actions_blocked(cx)
@@ -817,7 +847,7 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pending || self.reconcile {
+        if self.pending || self.reconcile || self.text_pending(cx) {
             return;
         }
         self.pending = true;
@@ -1202,6 +1232,12 @@ impl Render for Table {
             && self.filter_dialog.is_none()
             && !self.views_open
             && !self.status.labels_active()
+            && self.columns.editor.is_none()
+            && !self
+                .columns
+                .text
+                .values()
+                .any(|cell| cell.read(cx).is_editing())
             && self.automation_panel.is_none()
             && !self.rows.values().any(|row| row.read(cx).is_editing());
         let mut body = div()
@@ -1415,6 +1451,7 @@ impl Render for Table {
             if let Some(notice) = self.status_notice(cx) {
                 body = body.child(notice);
             }
+            body = body.children(self.column_notices(cx));
             if (!self.result_search.is_empty() || self.view_filters != ViewFilters::default())
                 && self.matching_order(cx).is_empty()
             {
@@ -1470,11 +1507,45 @@ impl Render for Table {
                     .test_support()
                     .flex_1()
                     .min_h_0()
+                    .flex()
+                    .items_start()
                     .overflow_x_scroll()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
+                    .on_prepaint({
+                        let table = cx.weak_entity();
+                        let scroll = self.scroll.clone();
+                        let compact = self.presentation.is_touch()
+                            || w.viewport_size().width <= gpui_kit::px(700.);
+                        let rendered_offset = scroll
+                            .offset()
+                            .x
+                            .clamp(-scroll.max_offset().x, gpui_kit::px(0.));
+                        move |bounds, w, cx| {
+                            // A changed extent can reduce the owner's maximum
+                            // during this prepaint. Reconcile the frozen lane
+                            // on a fresh frame without waiting for user input.
+                            let clamped = compact && rendered_offset != scroll.offset().x;
+                            let _ = table.update(cx, |table, cx| {
+                                let resized = table.board_viewport != Some(bounds.size.width);
+                                if resized {
+                                    table.board_viewport = Some(bounds.size.width);
+                                }
+                                if resized {
+                                    cx.notify();
+                                }
+                            });
+                            if clamped {
+                                w.on_next_frame(move |_, cx| {
+                                    let _ = table.update(cx, |_, cx| cx.notify());
+                                });
+                            }
+                        }
+                    })
                     .child(
                         div()
+                            .flex_none()
+                            .min_w_full()
                             .px_6()
                             // Leave the final row reachable above the floating actions
                             // without shrinking the table's scrolling viewport.

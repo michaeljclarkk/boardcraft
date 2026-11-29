@@ -23,6 +23,320 @@ fn reconnect(config: &Config, schema: &str) -> Client {
 }
 
 #[test]
+fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
+    use boardcraft_board::{
+        history,
+        store::{CellValue, ColumnError, ColumnKind, CreateColumn},
+    };
+    let config = test_config();
+    let schema = format!("text_cells_{}", Uuid::new_v4().simple());
+    let mut db = config.connect(NoTls).unwrap();
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(70)).unwrap();
+    let first = ItemId::new(Uuid::from_u128(71)).unwrap();
+    let second = ItemId::new(Uuid::from_u128(72)).unwrap();
+    let actor = Uuid::from_u128(73);
+    let column = Uuid::from_u128(74);
+    let mut seed = Board::new(board);
+    seed.add_item(first, "Sketch").unwrap();
+    seed.add_item(second, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let original_status = boardcraft_board::columns::read_status(&mut db, board)
+        .unwrap()
+        .id;
+    let input = CreateColumn {
+        id: column,
+        board_revision: 1,
+        column_revision: 0,
+        title: " Notes ".into(),
+        kind: ColumnKind::Text,
+        position: 7,
+        width: 240,
+    };
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &input).unwrap();
+    store::create_column(&mut tx, board, &input).unwrap(); // uncertain create replay retains identity
+    let columns = store::read_columns(&mut tx, board).unwrap();
+    assert_eq!(
+        (
+            columns.board_revision,
+            columns.columns.len(),
+            columns.cells.len()
+        ),
+        (2, 2, 4)
+    );
+    assert_eq!(columns.columns[0].id, original_status);
+    assert_eq!(
+        (
+            &*columns.columns[1].title,
+            columns.columns[1].width,
+            columns.columns[1].position
+        ),
+        ("Notes", 240, 7)
+    );
+    assert!(
+        columns
+            .cells
+            .iter()
+            .filter(|cell| cell.column_id == column)
+            .all(|cell| cell.value == CellValue::Text(None) && cell.revision == 1)
+    );
+    let raw = CellValue::Text(Some("  ink wash  ".into()));
+    let (saved, before) = store::save_cell(&mut tx, board, column, first, 1, raw.clone()).unwrap();
+    assert_eq!(saved.revision, 2);
+    history::record_cell_change(
+        &mut tx,
+        board,
+        column,
+        first,
+        saved.revision,
+        &before,
+        &saved.value,
+        actor,
+        "Owner",
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+
+    let mut db = reconnect(&config, &schema);
+    store::migrate(&mut db).unwrap();
+    assert_eq!(
+        store::current_cell(&mut db, board, column, first)
+            .unwrap()
+            .value,
+        raw
+    );
+    assert_eq!(
+        store::rename_item_at_revision(&mut db, board, first, 1, "Sketch review")
+            .unwrap()
+            .revision,
+        3
+    );
+    let mut tx = db.transaction().unwrap();
+    let (noop, _) = store::save_cell(&mut tx, board, column, first, 1, raw.clone()).unwrap();
+    assert_eq!(noop.revision, 3);
+    for invalid in [-1, 0, 4] {
+        assert!(matches!(
+            store::save_cell(
+                &mut tx,
+                board,
+                column,
+                first,
+                invalid,
+                CellValue::Text(None)
+            ),
+            Err(ColumnError::Conflict)
+        ));
+    }
+    assert!(matches!(
+        store::save_cell(&mut tx, board, original_status, first, 1, raw.clone()),
+        Err(ColumnError::Invalid)
+    ));
+    let (clear, before) = store::save_cell(
+        &mut tx,
+        board,
+        column,
+        first,
+        1,
+        CellValue::Text(Some(String::new())),
+    )
+    .unwrap();
+    assert_eq!((clear.revision, &clear.value), (4, &CellValue::Text(None)));
+    history::record_cell_change(
+        &mut tx,
+        board,
+        column,
+        first,
+        clear.revision,
+        &before,
+        &clear.value,
+        actor,
+        "Owner",
+    )
+    .unwrap();
+    let maximum = "🪴".repeat(50_000);
+    assert_eq!(
+        store::save_cell(
+            &mut tx,
+            board,
+            column,
+            second,
+            1,
+            CellValue::Text(Some(maximum.clone()))
+        )
+        .unwrap()
+        .0
+        .revision,
+        2
+    );
+    assert!(matches!(
+        store::save_cell(
+            &mut tx,
+            board,
+            column,
+            second,
+            2,
+            CellValue::Text(Some(format!("{maximum}x")))
+        ),
+        Err(ColumnError::Invalid)
+    ));
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let entries = history::entries(&mut tx, board, first).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_ne!(entries[0].id, entries[1].id);
+    assert_eq!(
+        (&*entries[0].field, &*entries[0].before, &*entries[0].after),
+        ("Notes", "  ink wash  ", "")
+    );
+    tx.commit().unwrap();
+
+    // The schema rejects a payload whose column kind disagrees, even outside the app.
+    let error = db
+        .execute(
+            "INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,revision)
+        VALUES($1,$2,$3,'text','wrong kind',4)",
+            &[&board.as_uuid(), &original_status, &first.as_uuid()],
+        )
+        .unwrap_err();
+    assert_eq!(error.code(), Some(&SqlState::FOREIGN_KEY_VIOLATION));
+    db.execute("UPDATE board_columns SET state=1 WHERE id=$1", &[&column])
+        .unwrap();
+    assert_eq!(
+        store::read_columns(&mut db, board).unwrap().columns.len(),
+        1
+    );
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::save_cell(&mut tx, board, column, first, 4, raw),
+        Err(ColumnError::Missing)
+    ));
+    drop(tx);
+    db.execute("UPDATE board_columns SET state=0 WHERE id=$1", &[&column])
+        .unwrap();
+    assert_eq!(
+        store::current_cell(&mut db, board, column, second)
+            .unwrap()
+            .value,
+        CellValue::Text(Some(maximum))
+    );
+
+    let mut tx = db.transaction().unwrap();
+    store::save_cell(
+        &mut tx,
+        board,
+        column,
+        second,
+        2,
+        CellValue::Text(Some("rollback".into())),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    db.batch_execute(
+        "ALTER TABLE item_cells ADD UNIQUE(column_id,text_value) DEFERRABLE INITIALLY DEFERRED",
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    let (saved, before) = store::save_cell(
+        &mut tx,
+        board,
+        column,
+        first,
+        4,
+        CellValue::Text(Some("rollback".into())),
+    )
+    .unwrap();
+    history::record_cell_change(
+        &mut tx,
+        board,
+        column,
+        first,
+        saved.revision,
+        &before,
+        &saved.value,
+        actor,
+        "Owner",
+    )
+    .unwrap();
+    assert_eq!(
+        tx.commit().unwrap_err().code(),
+        Some(&SqlState::UNIQUE_VIOLATION)
+    );
+    drop(db);
+    let mut db = reconnect(&config, &schema);
+    let final_cell = store::current_cell(&mut db, board, column, first).unwrap();
+    assert_eq!(
+        (final_cell.revision, final_cell.value),
+        (4, CellValue::Text(None))
+    );
+    let stamp: i64 = db
+        .query_one(
+            "SELECT revision FROM item_field_revisions WHERE item_id=$1 AND field=$2",
+            &[&first.as_uuid(), &format!("cell:{column}")],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(stamp, 4);
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(history::entries(&mut tx, board, first).unwrap().len(), 2);
+    tx.commit().unwrap();
+    // Reviewing an uncertain creation may apply newer settings to that same identity.
+    let mut tx = db.transaction().unwrap();
+    let update = CreateColumn {
+        id: column,
+        board_revision: 2,
+        column_revision: 1,
+        title: "Reviewed notes".into(),
+        kind: ColumnKind::Text,
+        position: 7,
+        width: 300,
+    };
+    store::create_column(&mut tx, board, &update).unwrap();
+    store::create_column(&mut tx, board, &input).unwrap(); // old creation never overwrites the update
+    assert!(matches!(
+        store::create_column(&mut tx, board, &update),
+        Err(ColumnError::Conflict)
+    ));
+    let stale_column = CreateColumn {
+        board_revision: 3,
+        ..update
+    };
+    assert!(matches!(
+        store::create_column(&mut tx, board, &stale_column),
+        Err(ColumnError::Conflict)
+    ));
+    let columns = store::read_columns(&mut tx, board).unwrap();
+    assert_eq!(columns.board_revision, 3);
+    assert_eq!(
+        (
+            columns.columns[1].id,
+            &*columns.columns[1].title,
+            columns.columns[1].width,
+            columns.columns[1].revision
+        ),
+        (column, "Reviewed notes", 300, 2)
+    );
+    assert_eq!(
+        store::current_cell(&mut tx, board, column, first)
+            .unwrap()
+            .revision,
+        4
+    );
+    assert_eq!(
+        &*history::entries(&mut tx, board, first).unwrap()[0].field,
+        "Notes"
+    );
+    tx.commit().unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn shared_cell_revision_upgrade_preserves_populated_cells_and_history() {
     let config = test_config();
     let schema = format!("cell_upgrade_{}", Uuid::new_v4().simple());
@@ -66,9 +380,19 @@ fn shared_cell_revision_upgrade_preserves_populated_cells_and_history() {
     }
     let board = BoardId::new(Uuid::from_u128(50)).unwrap();
     let item = ItemId::new(Uuid::from_u128(51)).unwrap();
-    let mut seed = Board::new(board);
-    seed.add_item(item, "Ink").unwrap();
-    store::create_board(&mut db, &seed).unwrap();
+    db.execute("INSERT INTO boards(id) VALUES($1)", &[&board.as_uuid()])
+        .unwrap();
+    db.execute(
+        "INSERT INTO status_columns(board_id) VALUES($1)",
+        &[&board.as_uuid()],
+    )
+    .unwrap();
+    db.execute("INSERT INTO board_groups(board_id,id,name,position,active) VALUES($1,'main','Items',0,true)", &[&board.as_uuid()]).unwrap();
+    db.execute(
+        "INSERT INTO board_items(board_id,id,title,position) VALUES($1,$2,'Ink',0)",
+        &[&board.as_uuid(), &item.as_uuid()],
+    )
+    .unwrap();
     db.execute(
         "UPDATE board_items SET revision=2 WHERE id=$1",
         &[&item.as_uuid()],
@@ -425,7 +749,7 @@ fn automation_rule_selection_and_run_are_transactional() {
 
     // A condition that is not met records the run but applies no action.
     db.execute(
-        "INSERT INTO status_cells(board_id,column_id,item_id,value,revision)
+        "INSERT INTO item_cells(board_id,column_id,item_id,value,revision)
          VALUES($1,$2,$3,'done',1)",
         &[
             &board.as_uuid(),

@@ -1,0 +1,203 @@
+//! Authorized typed column operations for the one shared board screen.
+use crate::{ApiResult, access, read_json, read_json_limit};
+use boardcraft_board::{BoardId, ItemId, automation, history, store};
+use boardcraft_mobile_edit_client::{
+    BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, TypedCell,
+};
+use postgres::Client;
+use tiny_http::{Method, Request};
+use uuid::Uuid;
+
+pub(super) fn route(
+    db: &mut Client,
+    req: &mut Request,
+    path: &str,
+    actor: Result<access::Actor, u16>,
+) -> ApiResult {
+    let actor = actor?;
+    let mut parts = path.trim_start_matches("/navigation/columns/").split('/');
+    let board = parts
+        .next()
+        .and_then(|id| id.parse().ok())
+        .and_then(BoardId::new)
+        .ok_or(404u16)?;
+    enum Action {
+        Read,
+        Create(CreateColumn),
+        Save(Uuid, ItemId, CellEdit),
+    }
+    let action = match (req.method(), parts.next(), parts.next(), parts.next()) {
+        (&Method::Get, None, None, None) => Action::Read,
+        (&Method::Post, None, None, None) => Action::Create(read_json(req)?),
+        (&Method::Put, Some(column), Some(item), None) => Action::Save(
+            column.parse().map_err(|_| 404u16)?,
+            item.parse().ok().and_then(ItemId::new).ok_or(404u16)?,
+            read_json_limit(req, 1_200_000)?,
+        ),
+        _ => return Err(404),
+    };
+    let mut tx = db.transaction().map_err(|_| 503u16)?;
+    let account = actor.resolve(&mut tx)?;
+    access::authorize(
+        &mut tx,
+        &account,
+        board,
+        match &action {
+            Action::Read => access::Operation::SelectedRead,
+            Action::Create(_) => access::Operation::SelectedOwner,
+            Action::Save(..) => access::Operation::SelectedWrite,
+        },
+    )?;
+    let body = match action {
+        Action::Read => table(
+            &mut tx,
+            board,
+            account.id,
+            account.role == boardcraft_account::Role::Owner,
+        ),
+        Action::Create(input) => {
+            let input = store::CreateColumn {
+                id: input.id,
+                board_revision: input.board_revision,
+                column_revision: input.column_revision,
+                title: input.title,
+                kind: to_kind(input.kind),
+                position: input.position,
+                width: input.width,
+            };
+            store::create_column(&mut tx, board, &input).map_err(error)?;
+            table(&mut tx, board, account.id, true)
+        }
+        Action::Save(column, item, input) => {
+            let actor_name: String = tx
+                .query_one("SELECT username FROM accounts WHERE id=$1", &[&account.id])
+                .map_err(|_| 503u16)?
+                .get(0);
+            let (saved, previous) = store::save_cell(
+                &mut tx,
+                board,
+                column,
+                item,
+                input.revision,
+                to_value(input.value),
+            )
+            .map_err(error)?;
+            if saved.value != previous {
+                automation::apply(
+                    &mut tx,
+                    board,
+                    item,
+                    automation::Event::column_changed(
+                        account.id,
+                        &column.to_string(),
+                        content(&previous),
+                        content(&saved.value),
+                        Some(format!("cell:{column}:{}", saved.revision)),
+                    ),
+                )
+                .map_err(|error| match error {
+                    automation::EngineError::Rejected(message) => {
+                        log::warn!("automation rejected: {message}");
+                        422u16
+                    }
+                    automation::EngineError::Database(error) => {
+                        log::error!("cell automation sqlstate={:?}", error.code());
+                        503u16
+                    }
+                })?;
+            }
+            let saved = store::current_cell(&mut tx, board, column, item).map_err(error)?;
+            history::record_cell_change(
+                &mut tx,
+                board,
+                column,
+                item,
+                saved.revision,
+                &previous,
+                &saved.value,
+                account.id,
+                &actor_name,
+            )
+            .map_err(error)?;
+            serde_json::to_vec(&cell(saved)).map_err(|_| 503u16)
+        }
+    }?;
+    tx.commit().map_err(|_| 503u16)?;
+    Ok((body, None))
+}
+
+fn table(
+    tx: &mut postgres::Transaction<'_>,
+    board: BoardId,
+    actor_id: Uuid,
+    can_manage: bool,
+) -> Result<Vec<u8>, u16> {
+    let read = store::read_columns(tx, board).map_err(error)?;
+    serde_json::to_vec(&ColumnTable {
+        actor_id,
+        board_revision: read.board_revision,
+        can_manage,
+        columns: read
+            .columns
+            .into_iter()
+            .map(|column| BoardColumn {
+                id: column.id,
+                title: column.title,
+                kind: from_kind(column.kind),
+                position: column.position,
+                width: column.width,
+                revision: column.revision,
+            })
+            .collect(),
+        cells: read.cells.into_iter().map(cell).collect(),
+    })
+    .map_err(|_| 503u16)
+}
+fn cell(cell: store::TypedCell) -> TypedCell {
+    TypedCell {
+        column_id: cell.column_id,
+        item_id: cell.item_id,
+        revision: cell.revision,
+        value: from_value(cell.value),
+    }
+}
+fn content(value: &store::CellValue) -> Option<String> {
+    match value {
+        store::CellValue::Text(value) | store::CellValue::Status(value) => value.clone(),
+    }
+}
+fn to_kind(kind: ColumnKind) -> store::ColumnKind {
+    match kind {
+        ColumnKind::Text => store::ColumnKind::Text,
+        ColumnKind::Status => store::ColumnKind::Status,
+    }
+}
+fn from_kind(kind: store::ColumnKind) -> ColumnKind {
+    match kind {
+        store::ColumnKind::Text => ColumnKind::Text,
+        store::ColumnKind::Status => ColumnKind::Status,
+    }
+}
+fn to_value(value: CellValue) -> store::CellValue {
+    match value {
+        CellValue::Text(value) => store::CellValue::Text(value),
+        CellValue::Status(value) => store::CellValue::Status(value),
+    }
+}
+fn from_value(value: store::CellValue) -> CellValue {
+    match value {
+        store::CellValue::Text(value) => CellValue::Text(value),
+        store::CellValue::Status(value) => CellValue::Status(value),
+    }
+}
+fn error(error: store::ColumnError) -> u16 {
+    match error {
+        store::ColumnError::Missing => 404,
+        store::ColumnError::Invalid => 422,
+        store::ColumnError::Conflict => 409,
+        store::ColumnError::Database(error) => {
+            log::error!("column storage sqlstate={:?}", error.code());
+            503
+        }
+    }
+}

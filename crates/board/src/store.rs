@@ -3,6 +3,11 @@ use postgres::{Client, Error};
 
 use crate::{Board, BoardId, Item, ItemId, RenameError, interactive_title};
 
+mod columns;
+pub use columns::{
+    BoardColumn, CellValue, ColumnError, ColumnKind, ColumnTable, CreateColumn, TypedCell,
+    create_column, current_cell, read_columns, save_cell,
+};
 mod group_fields;
 pub use group_fields::{create_group, edit_group};
 mod group_lifecycle;
@@ -248,6 +253,16 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         tx.batch_execute(include_str!("../migrations/0022_shared_cell_revision.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (22)", &[])?;
     }
+    if tx
+        .query_opt(
+            "SELECT version FROM rustday_migrations WHERE version=23",
+            &[],
+        )?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0023_columns_and_cells.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (23)", &[])?;
+    }
     tx.commit()
 }
 
@@ -256,7 +271,7 @@ pub fn create_board(client: &mut Client, board: &Board) -> Result<(), Error> {
     let mut tx = client.transaction()?;
     tx.execute("INSERT INTO boards (id) VALUES ($1)", &[&board.id.0])?;
     tx.execute(
-        "INSERT INTO status_columns(board_id) VALUES ($1)",
+        "INSERT INTO board_columns(board_id) VALUES ($1)",
         &[&board.id.0],
     )?;
     tx.execute("INSERT INTO board_groups (board_id,id,name,position,active) VALUES ($1,'main','Items',0,true)", &[&board.id.0])?;
@@ -686,9 +701,6 @@ fn save_title_with_previous(
         ).map_err(fault)?;
         saved.title = updated.try_get(0).map_err(fault)?;
         saved.revision = updated.try_get(1).map_err(fault)?;
-        tx.execute("INSERT INTO item_field_revisions(board_id,item_id,field,revision) VALUES ($1,$2,'name',$3)
-            ON CONFLICT(item_id,field) DO UPDATE SET revision=excluded.revision",
-            &[&board.0,&item.0,&saved.revision]).map_err(fault)?;
     }
     tx.commit().map_err(fault)?;
     Ok((current, saved))

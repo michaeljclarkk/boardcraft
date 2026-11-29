@@ -1,8 +1,9 @@
 //! Same-origin transport; the host alone holds the account bearer.
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BOARD_ACCESS_HEADER,
-    EditError, MainTableGroup, MainTableRead, NameEdit, SaveAutomationRule, SavedItem, SavedView,
-    StatusCell, StatusEdit, StatusTable, TableCommand, ViewFilters,
+    CellEdit, ColumnTable, CreateColumn, EditError, MainTableGroup, MainTableRead, NameEdit,
+    SaveAutomationRule, SavedItem, SavedView, StatusCell, StatusEdit, StatusTable, TableCommand,
+    TypedCell, ViewFilters,
 };
 use futures::{FutureExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
@@ -167,6 +168,67 @@ pub(super) async fn read_status(
         return Err(EditError::Transport);
     }
     Ok(table)
+}
+pub(super) async fn read_columns(
+    binding: &str,
+    board: Uuid,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ColumnTable, EditError> {
+    let (table, _) = request::<ColumnTable>(
+        binding,
+        "GET",
+        &format!("/navigation/columns/{board}"),
+        None,
+        executor,
+    )
+    .await?;
+    table.checked()
+}
+pub(super) async fn create_column(
+    binding: &str,
+    board: Uuid,
+    input: &CreateColumn,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ColumnTable, EditError> {
+    let (table, _) = request::<ColumnTable>(
+        binding,
+        "POST",
+        &format!("/navigation/columns/{board}"),
+        body(input)?,
+        executor,
+    )
+    .await?;
+    let table = table.checked()?;
+    if !table.columns.iter().any(|column| column.id == input.id) {
+        return Err(EditError::Transport);
+    }
+    Ok(table)
+}
+pub(super) async fn save_cell(
+    binding: &str,
+    board: Uuid,
+    column: Uuid,
+    item: Uuid,
+    edit: &CellEdit,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<TypedCell, EditError> {
+    let (cell, _) = request::<TypedCell>(
+        binding,
+        "PUT",
+        &format!("/navigation/columns/{board}/{column}/{item}"),
+        body(edit)?,
+        executor,
+    )
+    .await?;
+    if cell.column_id != column
+        || cell.item_id != item
+        || cell.revision < 1
+        || cell.revision < edit.revision
+        || cell.value.kind() != edit.value.kind()
+    {
+        return Err(EditError::Transport);
+    }
+    Ok(cell)
 }
 
 pub(super) async fn read_status_labels(

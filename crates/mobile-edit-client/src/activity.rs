@@ -5,6 +5,7 @@ use uuid::Uuid;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActivityEntry {
+    pub id: Uuid,
     pub board_id: Uuid,
     pub item_id: Uuid,
     pub actor_id: Uuid,
@@ -28,7 +29,7 @@ impl super::EditClient {
         let entries: Vec<ActivityEntry> = super::decode(self.authorize(self.http.get(url)).call())?;
         if entries
             .iter()
-            .any(|entry| entry.board_id != board || entry.item_id != item)
+            .any(|entry| entry.id.is_nil() || entry.board_id != board || entry.item_id != item)
         {
             return Err(super::EditError::HostFault);
         }

@@ -173,6 +173,210 @@ fn status_cell_known_revision_clear_history_and_recovery() {
 }
 #[path = "fixture/caller.rs"]
 mod caller;
+
+#[test]
+fn typed_text_column_create_edit_clear_reopen_and_atomic_failures() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, CreateColumn, EditClient, EditError,
+    };
+    use selection::{SELECTED, SIBLING, Selection};
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    let client = || EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let c = client();
+    let initial = c.read_columns(SELECTED).unwrap();
+    assert!(!initial.can_manage);
+    assert_eq!(initial.columns.len(), 1);
+    assert_eq!(initial.columns[0].kind, ColumnKind::Status);
+    let column = uuid::Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: initial.board_revision,
+        column_revision: 0,
+        title: "  Notes  ".into(),
+        kind: ColumnKind::Text,
+        position: 1,
+        width: 180,
+    };
+    assert_eq!(
+        c.create_column(SELECTED, &input),
+        Err(EditError::PermissionDenied)
+    );
+    f.connect()
+        .execute(
+            "UPDATE accounts SET role='owner' WHERE username='reader'",
+            &[],
+        )
+        .unwrap();
+    let created = c.create_column(SELECTED, &input).unwrap();
+    assert!(created.can_manage);
+    assert_eq!(created.actor_id, initial.actor_id);
+    assert_eq!(created.board_revision, initial.board_revision + 1);
+    let definition = created.columns.iter().find(|c| c.id == column).unwrap();
+    assert_eq!(
+        (
+            &*definition.title,
+            definition.position,
+            definition.width,
+            definition.revision
+        ),
+        ("Notes", 1, 180, 1)
+    );
+    assert_eq!(c.create_column(SELECTED, &input).unwrap(), created);
+    assert!(
+        created
+            .cells
+            .iter()
+            .filter(|cell| cell.column_id == column)
+            .all(|cell| cell.value == CellValue::Text(None) && cell.revision == 1)
+    );
+    let item = uuid::Uuid::from_u128(61);
+    let save = |revision, text: Option<&str>| {
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision,
+                value: CellValue::Text(text.map(str::to_owned)),
+            },
+        )
+    };
+    assert_eq!(save(1, None).unwrap().revision, 1);
+    assert_eq!(save(0, Some("bad")), Err(EditError::Conflict));
+    assert_eq!(save(2, Some("future")), Err(EditError::Conflict));
+    assert_eq!(
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Status(Some("done".into()))
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(
+        c.save_cell(
+            SIBLING,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Text(None)
+            }
+        ),
+        Err(EditError::Missing)
+    );
+    let exact = "  Keep spaces\n🪴 notes  ";
+    let saved = save(1, Some(exact)).unwrap();
+    assert_eq!(
+        (saved.revision, saved.value.clone()),
+        (2, CellValue::Text(Some(exact.into())))
+    );
+    assert_eq!(save(1, Some(exact)).unwrap(), saved);
+    assert_eq!(c.read_main_table_item(SELECTED, item).unwrap().revision, 2);
+    let entries = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(!entries[0].id.is_nil());
+    assert_eq!(
+        (&*entries[0].field, &*entries[0].before, &*entries[0].after),
+        ("Notes", "", exact)
+    );
+    // A valid source-sized Text value exceeds the old request-body limit.
+    let large = "x".repeat(100_000);
+    assert_eq!(save(1, Some(&large)).unwrap().revision, 3);
+    assert_eq!(
+        save(3, Some(&format!("{large}x"))),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(save(1, None).unwrap().revision, 4);
+    assert_eq!(save(1, Some("")).unwrap().revision, 4);
+    let accepted = c.read_columns(SELECTED).unwrap();
+    let history = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(history.len(), 3);
+    // History and deferred COMMIT faults cannot leave a value or revision behind.
+    f.connect()
+        .batch_execute("ALTER TABLE item_activity ADD CHECK (after_value <> 'rollback')")
+        .unwrap();
+    assert!(save(4, Some("rollback")).is_err());
+    assert_eq!(c.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
+    f.connect().batch_execute("ALTER TABLE item_cells ADD CONSTRAINT text_commit_failure UNIQUE(column_id,text_value) DEFERRABLE INITIALLY DEFERRED").unwrap();
+    assert_eq!(save(4, Some("duplicate")).unwrap().revision, 5);
+    let sibling_item = uuid::Uuid::from_u128(73);
+    assert!(
+        c.save_cell(
+            SELECTED,
+            column,
+            sibling_item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Text(Some("duplicate".into()))
+            }
+        )
+        .is_err()
+    );
+    assert!(c.item_activity(SELECTED, sibling_item).unwrap().is_empty());
+    let reopened = boardcraft_mobile_edit_host::Host::start_with_navigation(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let fresh = EditClient::with_bearer(reopened.port, s.token.encoded()).unwrap();
+    assert_eq!(
+        fresh.read_columns(SELECTED).unwrap(),
+        c.read_columns(SELECTED).unwrap()
+    );
+    assert_eq!(
+        fresh.item_activity(SELECTED, item).unwrap(),
+        c.item_activity(SELECTED, item).unwrap()
+    );
+    let before_definition = fresh.read_columns(SELECTED).unwrap();
+    let definition = before_definition
+        .columns
+        .iter()
+        .find(|definition| definition.id == column)
+        .unwrap();
+    let update = CreateColumn {
+        board_revision: before_definition.board_revision,
+        column_revision: definition.revision,
+        title: "Updated Notes".into(),
+        width: 220,
+        ..input.clone()
+    };
+    let updated = fresh.create_column(SELECTED, &update).unwrap();
+    assert_eq!(updated.board_revision, before_definition.board_revision + 1);
+    let definition = updated
+        .columns
+        .iter()
+        .find(|definition| definition.id == column)
+        .unwrap();
+    assert_eq!(
+        (&*definition.title, definition.width, definition.revision),
+        ("Updated Notes", 220, 2)
+    );
+    assert_eq!(updated.cells, before_definition.cells);
+    assert_eq!(
+        fresh.create_column(SELECTED, &update),
+        Err(EditError::Conflict)
+    );
+    assert_eq!(fresh.create_column(SELECTED, &input).unwrap(), updated);
+    f.connect()
+        .execute(
+            "UPDATE accounts SET role='viewer' WHERE username='reader'",
+            &[],
+        )
+        .unwrap();
+    assert!(fresh.read_columns(SELECTED).is_ok());
+    assert_eq!(save(5, None), Err(EditError::PermissionDenied));
+    s.membership(&f, false);
+    assert_eq!(
+        fresh.read_columns(SELECTED),
+        Err(EditError::PermissionDenied)
+    );
+}
 #[path = "fixture/create.rs"]
 mod create;
 #[path = "fixture/fold_checks.rs"]
@@ -1113,7 +1317,7 @@ fn member_edits_within_scope() {
 }
 
 #[test]
-fn automation_routes_save_list_toggle_archive_and_record_runs() {
+fn typed_text_and_automation_routes_save_list_toggle_archive_and_record_runs() {
     use boardcraft_account::Role;
     use boardcraft_board::BoardId;
     use boardcraft_mobile_edit_client::{
@@ -1293,7 +1497,7 @@ fn automation_routes_save_list_toggle_archive_and_record_runs() {
     // A deferred COMMIT failure also leaves no accepted value or history.
     f.connect()
         .batch_execute(
-            "ALTER TABLE status_cells ADD CONSTRAINT status_commit_failure UNIQUE (column_id,value) DEFERRABLE INITIALLY DEFERRED",
+            "ALTER TABLE item_cells ADD CONSTRAINT status_commit_failure UNIQUE (column_id,value) DEFERRABLE INITIALLY DEFERRED",
         )
         .unwrap();
     assert!(
@@ -1315,7 +1519,7 @@ fn automation_routes_save_list_toggle_archive_and_record_runs() {
     );
 
     f.connect()
-        .batch_execute("ALTER TABLE status_cells DROP CONSTRAINT status_commit_failure; ALTER TABLE automation_runs DROP CONSTRAINT status_automation_failure")
+        .batch_execute("ALTER TABLE item_cells DROP CONSTRAINT status_commit_failure; ALTER TABLE automation_runs DROP CONSTRAINT status_automation_failure")
         .unwrap();
     let net_unchanged = c
         .set_status(f.board, column, fixture::FIRST, 1, Some("working".into()))
@@ -1341,11 +1545,24 @@ fn automation_routes_save_list_toggle_archive_and_record_runs() {
     created_rule.definition.actions.push(automated_move);
     f.connect().execute("INSERT INTO board_groups(board_id,id,name,position,active) VALUES($1,'reserve','Reserve',1,true)", &[&f.board]).unwrap();
     c.save_automation_rule(f.board, &created_rule).unwrap();
+    let group_stamp = |item: uuid::Uuid| {
+        let row = f.connect().query_one(
+            "SELECT i.group_revision,s.revision FROM board_items i
+             JOIN item_field_revisions s ON s.board_id=i.board_id AND s.item_id=i.id AND s.field='groupId'
+             WHERE i.board_id=$1 AND i.id=$2",
+            &[&f.board, &item],
+        ).unwrap();
+        (row.get::<_, i64>(0), row.get::<_, i64>(1))
+    };
     let created_id = uuid::Uuid::new_v4();
     let created = c
         .create_main_table_item(f.board, "main", created_id, "New work")
         .unwrap();
     assert_eq!(created.revision, 1);
+    assert_eq!(
+        group_stamp(created_id),
+        (created.revision, created.revision)
+    );
     let created_entries = c.item_activity(f.board, created_id).unwrap();
     assert_eq!(created_entries.len(), 1);
     assert_eq!(
@@ -1404,6 +1621,7 @@ fn automation_routes_save_list_toggle_archive_and_record_runs() {
         .move_main_table_item(f.board, created_id, "main", created.revision)
         .unwrap();
     assert_eq!(moved.revision, 2);
+    assert_eq!(group_stamp(created_id), (moved.revision, moved.revision));
     assert_eq!(c.read_main_table_item(f.board, created_id).unwrap(), moved);
     assert_eq!(
         c.item_activity(f.board, created_id).unwrap(),
@@ -1435,6 +1653,7 @@ fn automation_routes_save_list_toggle_archive_and_record_runs() {
     assert_eq!(acknowledged["group_id"], "reserve");
     assert_eq!(acknowledged["revision"], 2);
     browser_move.acknowledge(f.board, &acknowledged).unwrap();
+    assert_eq!(group_stamp(browser_created_id), (2, 2));
 
     let mut renamed_rule = moved_rule.clone();
     renamed_rule.id = format!("custom-{}", uuid::Uuid::new_v4().simple());
@@ -1468,6 +1687,62 @@ fn automation_routes_save_list_toggle_archive_and_record_runs() {
             &*renamed_entries[0].after
         ),
         ("Status", "", "Stuck")
+    );
+
+    // Captions are not identities: the Text field and its automatic Status
+    // effect can share a title and accepted revision without losing either row.
+    let columns = c.read_columns(f.board).unwrap();
+    let text_column = uuid::Uuid::new_v4();
+    c.create_column(
+        f.board,
+        &boardcraft_mobile_edit_client::CreateColumn {
+            id: text_column,
+            board_revision: columns.board_revision,
+            column_revision: 0,
+            title: "Status".into(),
+            kind: boardcraft_mobile_edit_client::ColumnKind::Text,
+            position: 1,
+            width: 160,
+        },
+    )
+    .unwrap();
+    let mut text_rule = status_rule.clone();
+    text_rule.id = format!("custom-{}", uuid::Uuid::new_v4().simple());
+    text_rule.name = "Text starts work".into();
+    text_rule.definition.trigger.column_id = Some(text_column.to_string());
+    text_rule.definition.trigger.value = Some("Ready".into());
+    text_rule.definition.actions[0].value = Some("working".into());
+    c.save_automation_rule(f.board, &text_rule).unwrap();
+    let text = c
+        .save_cell(
+            f.board,
+            text_column,
+            fixture::SECOND,
+            &boardcraft_mobile_edit_client::CellEdit {
+                revision: 1,
+                value: boardcraft_mobile_edit_client::CellValue::Text(Some("Ready".into())),
+            },
+        )
+        .unwrap();
+    assert_eq!(text.revision, 3);
+    let same_revision: Vec<_> = c
+        .item_activity(f.board, fixture::SECOND)
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.revision == 3)
+        .collect();
+    assert_eq!(same_revision.len(), 2);
+    assert!(same_revision.iter().all(|entry| entry.field == "Status"));
+    assert_ne!(same_revision[0].id, same_revision[1].id);
+    assert!(
+        same_revision
+            .iter()
+            .any(|entry| entry.before.is_empty() && entry.after == "Ready")
+    );
+    assert!(
+        same_revision
+            .iter()
+            .any(|entry| entry.before == "Stuck" && entry.after == "Done")
     );
 
     let disabled = c

@@ -43,6 +43,12 @@ impl Table {
             });
         let name_only = self.read.is_name_only();
         let touch = self.presentation.is_touch();
+        // Wheel input can overshoot before GPUI clamps during prepaint. Use
+        // that same owner limit now so frozen lanes and scrolled data agree
+        // in the first painted frame, without requiring another action.
+        let horizontal_offset = (-self.scroll.offset().x)
+            .clamp(gpui_kit::px(0.), self.scroll.max_offset().x)
+            / window.rem_size();
         // The Android renderer currently leaves asset-path SVGs blank. Keep
         // the same controls and actions visible in the shared touch layout.
         let text_icons = cfg!(target_os = "android") || touch;
@@ -314,8 +320,11 @@ impl Table {
                                 )
                                 .header()
                                 .presentation(self.presentation)
-                                .horizontal_offset(-self.scroll.offset().x / window.rem_size())
-                                .when(!name_only, |row| row.cell(self.status_header()))
+                                .viewport_width(
+                                    self.board_viewport.unwrap_or(window.viewport_size().width),
+                                )
+                                .horizontal_offset(horizontal_offset)
+                                .when(!name_only, |row| self.column_headers(row, &id, cx))
                                 .when(!name_only, |row| {
                                     row.leading(
                                         selection_cell()
@@ -446,6 +455,7 @@ impl Table {
                                 div()
                                     .id(key(format!("name-cell-{item_id}")))
                                     .role(Role::Cell)
+                                    .test_support()
                                     .flex()
                                     .items_center()
                                     .flex_1()
@@ -475,7 +485,7 @@ impl Table {
                                                 "More options for {title}"
                                             ))
                                             .accessibility_id(format!("menu-{item_id}"))
-                                            .disabled(self.busy())
+                                            .disabled(self.exact_commands_blocked(cx))
                                             .dropdown_menu(move |menu, _, _| {
                                                 let moving = weak.clone();
                                                 let archive = weak.clone();
@@ -522,10 +532,12 @@ impl Table {
                                     })),
                             )
                             .presentation(self.presentation)
-                            .horizontal_offset(-self.scroll.offset().x / window.rem_size())
+                            .viewport_width(
+                                self.board_viewport.unwrap_or(window.viewport_size().width),
+                            )
+                            .horizontal_offset(horizontal_offset)
                             .when(!name_only, |row| {
-                                row.leading(leading)
-                                    .cell(self.status_cell(item_id, &title, cx))
+                                self.column_cells(row.leading(leading), item_id, &title, cx)
                             }),
                         );
                         if let Some((target, after)) = drag.borrow().edge()
@@ -598,8 +610,11 @@ impl Table {
                                         ),
                                 )
                                 .presentation(self.presentation)
-                                .horizontal_offset(-self.scroll.offset().x / window.rem_size())
-                                .cell(div().w_40()),
+                                .viewport_width(
+                                    self.board_viewport.unwrap_or(window.viewport_size().width),
+                                )
+                                .horizontal_offset(horizontal_offset)
+                                .map(|row| self.blank_column_cells(row)),
                             ),
                     );
                     if !entry.notice.is_empty() {
@@ -654,7 +669,7 @@ impl Table {
                         return;
                     }
                     let _ = weak.update(cx, |t, cx| {
-                        if t.busy() || t.inventory.is_some() {
+                        if t.exact_commands_blocked(cx) || t.inventory.is_some() {
                             return;
                         }
                         if t.read.is_manageable() && t.view_filters == ViewFilters::default() {
@@ -781,7 +796,7 @@ impl Table {
                 if !t.drag.borrow().is_held() || generation != t.drag.borrow().generation() {
                     return;
                 }
-                if !w.is_window_active() || t.busy() {
+                if !w.is_window_active() || t.exact_commands_blocked(cx) {
                     t.drag.borrow_mut().cancel();
                     cx.notify();
                     return;

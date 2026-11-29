@@ -92,6 +92,7 @@ struct ItemState {
     revision: i64,
     created_by: Option<Uuid>,
     statuses: HashMap<String, String>,
+    texts: HashMap<String, String>,
 }
 
 fn load_item(
@@ -109,9 +110,19 @@ fn load_item(
         .ok_or_else(|| Error::Rejected("The item is no longer available.".into()))?;
     let statuses = db
         .query(
-            "SELECT c.column_id,c.value FROM status_cells c
-             JOIN status_columns s ON s.id=c.column_id
-             WHERE c.board_id=$1 AND c.item_id=$2 AND c.value IS NOT NULL",
+            "SELECT c.column_id,c.value FROM item_cells c
+             JOIN board_columns s ON s.id=c.column_id
+             WHERE c.board_id=$1 AND c.item_id=$2 AND s.kind='status' AND s.state=0 AND c.value IS NOT NULL",
+            &[&board.as_uuid(), &item.as_uuid()],
+        )?
+        .into_iter()
+        .map(|row| (row.get::<_, Uuid>(0).to_string(), row.get::<_, String>(1)))
+        .collect();
+    let texts = db
+        .query(
+            "SELECT c.column_id,c.text_value FROM item_cells c
+        JOIN board_columns s ON s.id=c.column_id WHERE c.board_id=$1 AND c.item_id=$2
+        AND s.kind='text' AND s.state=0 AND c.text_value IS NOT NULL AND c.text_value<>''",
             &[&board.as_uuid(), &item.as_uuid()],
         )?
         .into_iter()
@@ -124,6 +135,7 @@ fn load_item(
         revision: row.get(2),
         created_by: row.get(3),
         statuses,
+        texts,
     })
 }
 
@@ -132,6 +144,9 @@ fn item_values(item: &ItemState) -> HashMap<String, Vec<String>> {
     values.insert("Name".into(), vec![item.title.clone()]);
     values.insert("Group".into(), vec![item.group.clone()]);
     for (column, value) in &item.statuses {
+        values.insert(column.clone(), vec![value.clone()]);
+    }
+    for (column, value) in &item.texts {
         values.insert(column.clone(), vec![value.clone()]);
     }
     values

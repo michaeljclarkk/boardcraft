@@ -2,6 +2,8 @@
 use super::*;
 struct Unavailable {
     table: Option<MainTableRead>,
+    columns: Option<ColumnTable>,
+    writes: Option<Rc<std::cell::Cell<usize>>>,
 }
 fn unavailable<T: 'static>() -> BoardFuture<T> {
     Box::pin(async { Err(EditError::Transport) })
@@ -33,6 +35,16 @@ impl AutomationTransport for Unavailable {
     }
 }
 impl BoardTransport for Unavailable {
+    fn save_cell(&self, _: Uuid, _: Uuid, _: Uuid, _: CellEdit) -> BoardFuture<TypedCell> {
+        if let Some(writes) = &self.writes {
+            writes.set(writes.get() + 1);
+        }
+        unavailable()
+    }
+    fn read_columns(&self, _: Uuid) -> BoardFuture<ColumnTable> {
+        let columns = self.columns.clone();
+        Box::pin(async move { columns.ok_or(EditError::Transport) })
+    }
     fn table(&self, _: Uuid) -> BoardFuture<MainTableRead> {
         let table = self.table.clone();
         Box::pin(async move { table.ok_or(EditError::Transport) })
@@ -94,10 +106,39 @@ impl BoardTransport for Unavailable {
 }
 impl Session {
     pub(crate) fn unavailable() -> Self {
-        Self::new(Rc::new(Unavailable { table: None }))
+        Self::new(Rc::new(Unavailable {
+            table: None,
+            columns: None,
+            writes: None,
+        }))
     }
 
     pub(crate) fn with_snapshot_for_tests(table: MainTableRead) -> Self {
-        Self::new(Rc::new(Unavailable { table: Some(table) }))
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: None,
+            writes: None,
+        }))
+    }
+    pub(crate) fn with_column_snapshot_for_tests(
+        table: MainTableRead,
+        columns: ColumnTable,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: Some(columns),
+            writes: None,
+        }))
+    }
+    pub(crate) fn with_column_snapshot_and_writes_for_tests(
+        table: MainTableRead,
+        columns: ColumnTable,
+        writes: Rc<std::cell::Cell<usize>>,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: Some(columns),
+            writes: Some(writes),
+        }))
     }
 }

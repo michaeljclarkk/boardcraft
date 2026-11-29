@@ -38,7 +38,7 @@ pub fn read_status(tx: &mut impl GenericClient, board: BoardId) -> Result<Table,
     let board = board.as_uuid();
     let column = tx
         .query_opt(
-            "SELECT id,title FROM status_columns WHERE board_id=$1",
+            "SELECT id,title FROM board_columns WHERE board_id=$1 AND kind='status' AND state=0 ORDER BY position,id LIMIT 1",
             &[&board],
         )?
         .ok_or(Error::Missing)?;
@@ -48,7 +48,7 @@ pub fn read_status(tx: &mut impl GenericClient, board: BoardId) -> Result<Table,
         .query(
             "SELECT i.id,i.revision,c.value FROM board_items i
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
-        LEFT JOIN status_cells c ON c.column_id=$2 AND c.item_id=i.id
+        LEFT JOIN item_cells c ON c.column_id=$2 AND c.item_id=i.id
         WHERE i.board_id=$1 AND g.active AND i.state=0
         ORDER BY g.position,g.id,i.position,i.id",
             &[&board, &id],
@@ -120,7 +120,7 @@ fn save_status(
     tx.query_opt("SELECT id FROM boards WHERE id=$1 FOR SHARE", &[&board])?
         .ok_or(Error::Missing)?;
     let revision: i64 = tx.query_opt("SELECT i.revision FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
-        JOIN status_columns s ON s.board_id=i.board_id WHERE i.board_id=$1 AND s.id=$2 AND i.id=$3 AND g.active AND i.state=0
+        JOIN board_columns s ON s.board_id=i.board_id WHERE i.board_id=$1 AND s.id=$2 AND s.kind='status' AND s.state=0 AND i.id=$3 AND g.active AND i.state=0
         FOR UPDATE OF i FOR SHARE OF g,s", &[&board,&column,&item])?.ok_or(Error::Missing)?.get(0);
     if let Some(key) = &value
         && (key == "empty"
@@ -135,7 +135,7 @@ fn save_status(
     }
     let previous = tx
         .query_opt(
-            "SELECT value FROM status_cells WHERE column_id=$1 AND item_id=$2",
+            "SELECT value FROM item_cells WHERE column_id=$1 AND item_id=$2",
             &[&column, &item],
         )?
         .and_then(|r| r.get::<_, Option<String>>(0));
@@ -160,7 +160,7 @@ fn save_status(
     } else {
         revision
     };
-    tx.execute("INSERT INTO status_cells(board_id,column_id,item_id,value,revision) VALUES ($1,$2,$3,$4,$5)
+    tx.execute("INSERT INTO item_cells(board_id,column_id,item_id,value,revision) VALUES ($1,$2,$3,$4,$5)
         ON CONFLICT(column_id,item_id) DO UPDATE SET value=excluded.value,revision=excluded.revision", &[&board,&column,&item,&value,&revision])?;
     tx.execute(
         "INSERT INTO item_field_revisions(board_id,item_id,field,revision) VALUES ($1,$2,$3,$4)
