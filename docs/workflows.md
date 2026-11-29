@@ -1,5 +1,16 @@
 # Workflow and gap register
 
+**2026-11-29 — Staged Mobile Date calendar (partial milestone).** One shared Date owner separates its tentative CalendarState from the retained raw pair. Set/Clear affect Date only; Cancel/outside keep the pair; outer Apply alone writes. Desktop/narrow browser retain their existing text input and immediate calendar selection. Date18/18 and all three locked builds passed; no store/wire/journal/shell/dependency/tooling change.
+
+| Client on final viewer55933 | Live result |
+|---|---|
+| Windows673×888 | Read both full pairs/range, selected28 into draft without saving, cancelled; fresh visits read Android's28 save and final22 restoration. |
+| Chrome673×888 | Read accepted captions/raw pair, cancelled; reloads read28 and final22 with exact Time seconds/ranges. Frozen-name paint loss remains intermittent. |
+| Android360 portrait | Corrected red header/dim/Sunday calendar; tentative day/year, Cancel/reseed, Date-only Clear/validation, empty Today/outside all preserve Time without IME. Set28 survived app-only restart before explicit Apply saved. Calendar Set/Apply restored22. |
+| Latest Tuesday v0.1.5 | Native Set/Apply saved28 and restored22, preserving13:15:07; Chrome captions/ranges matched both states. Original personal settings and fixture values are restored. |
+
+Fresh board `3b685990-2c7c-4abb-b285-008da1138ef8` began at item/cell clocks4/2/history0. Pre-Apply picker trials and cold recovery wrote nothing. Final SQL has Sketch6/Ink2, Date22/13:15:07 and29/00:04:05, exactly two Date changes22→28→22 and unchanged other payloads/clocks/total10.25. Final artifact hashes/fingerprint are in ROADMAP. Broad Clippy is blocked by existing diagnostics; no new calendar diagnostic. Parallel sessions `/root/foundation_ui` and `/root/foundation_platform`, GPT-6.1 Sol xhigh. Estimates remain Foundation61%, Columns31%, UI48%, Android26%. Year row height/initial position, Today accent/selected-day shape, historical weekdays, segmented/Time controls, form geometry and live key/Back/rotation remain open. The AVD has hw.keyboard=false; correct Rust key mappings do not prove actual delivery, and toolbar Back also showed no visible effect with IME hidden. No runtime/compatibility change was made. Continue the active Foundation goal.
+
 **2026-11-29 — Shared Mobile Date opening focus.** One TextCell uses non-text focus through command and deferred Popover opening for explicit Mobile; Desktop keeps Date Input focus. Focus is attached once to the open editor root or closed trigger. No store, Session, wire, journal or shell keyboard API changed. Date GPUI14 and locked Windows8MB/WASM/Androidopt1 builds, signing/alignment/install-r pass.
 
 | Client on final viewer57118 | Live result |
