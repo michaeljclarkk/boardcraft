@@ -1,8 +1,8 @@
 //! One retained Text editor, shared by every board presentation.
 use super::*;
 use boardcraft_mobile_edit_client::{
-    CellEdit, CellValue, ColumnKind, DateValue, EmailValue, LinkValue, PhoneValue, TypedCell,
-    UserDateFormat, UserPresentation, UserTimeFormat,
+    CellEdit, CellValue, ColumnKind, CountryValue, DateValue, EmailValue, LinkValue, PhoneValue,
+    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
 };
 use gpui_kit::{
     AnyElement,
@@ -60,6 +60,12 @@ struct DestinationDraft {
     url: String,
     label: String,
 }
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CountryDraft {
+    code: String,
+    name: String,
+}
 fn destination_kind(kind: ColumnKind) -> bool {
     matches!(
         kind,
@@ -72,6 +78,23 @@ fn destination_prefix(kind: ColumnKind) -> &'static str {
         ColumnKind::Email => "email",
         _ => "link",
     }
+}
+fn country_pair(value: Option<&CellValue>) -> CountryDraft {
+    match value {
+        Some(CellValue::Country(Some(value))) => CountryDraft {
+            code: value.code().to_owned(),
+            name: value.name().to_owned(),
+        },
+        _ => CountryDraft::default(),
+    }
+}
+fn country_raw(value: Option<&CellValue>) -> String {
+    serde_json::to_string(&country_pair(value)).unwrap()
+}
+fn country_summary(value: Option<&CountryValue>) -> String {
+    value.map_or_else(String::new, |value| {
+        format!("{} ({})", value.name(), value.code())
+    })
 }
 fn ecma_trim(value: &str) -> &str {
     value.trim_matches(|ch|matches!(ch,'\u{0009}'..='\u{000d}'|'\u{0020}'|'\u{00a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'|'\u{feff}'))
@@ -821,6 +844,8 @@ pub(super) struct TextCell {
     color_picker: Option<ColorChooser>,
     color_events: Option<Subscription>,
     time_input: Option<Entity<InputState>>,
+    country_name: Option<Entity<InputState>>,
+    country_events: Vec<Subscription>,
     link_label: Option<Entity<InputState>>,
     link_events: Vec<Subscription>,
     link_scope: FocusHandle,
@@ -985,6 +1010,8 @@ const NUMBER_ERROR: &str =
 const NUMBER_FORMAT_ERROR: &str =
     "Use a plain decimal number with a dot separator, or preserve the value in a Text column.";
 const NUMBER_INEXACT_ERROR: &str = "This number cannot be represented exactly without rounding. Preserve it in a Text column to keep every digit.";
+const COUNTRY_FORMAT_ERROR: &str =
+    "A country needs its uppercase two-letter code and name up to 160 characters, or clear both.";
 const RETAINED_FAILURE: &str = "This change could not be confirmed. Your draft is retained.";
 fn plain_number(value: &str) -> bool {
     let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
@@ -1017,6 +1044,7 @@ impl TextCell {
         cell.ensure_date_inputs(w, cx);
         cell.ensure_long_text(w, cx);
         cell.ensure_destination_inputs(w, cx);
+        cell.ensure_country_inputs(w, cx);
         cell.recover(w, cx);
         cell
     }
@@ -1042,6 +1070,7 @@ impl TextCell {
                                 | ColumnKind::Email
                                 | ColumnKind::Phone
                                 | ColumnKind::Hour
+                                | ColumnKind::Country
                         )
                     })
                     .map_or("", text),
@@ -1064,6 +1093,8 @@ impl TextCell {
                     cell.apply_color(false, w, cx);
                 } else if cell.kind == ColumnKind::Hour {
                     cell.apply_hour(false, w, cx);
+                } else if cell.kind == ColumnKind::Country {
+                    cell.apply_country(false, w, cx);
                 } else if cell.kind != ColumnKind::LongText {
                     cell.submit(true, w, cx);
                 }
@@ -1086,6 +1117,7 @@ impl TextCell {
                         | ColumnKind::Email
                         | ColumnKind::Phone
                         | ColumnKind::Hour
+                        | ColumnKind::Country
                 ) =>
             {
                 cell.submit(false, w, cx)
@@ -1105,6 +1137,7 @@ impl TextCell {
                         | ColumnKind::Email
                         | ColumnKind::Phone
                         | ColumnKind::Hour
+                        | ColumnKind::Country
                 ) {
                     cell.submit(false, w, cx);
                 }
@@ -1133,6 +1166,8 @@ impl TextCell {
             color_picker: None,
             color_events: None,
             time_input: None,
+            country_name: None,
+            country_events: Vec::new(),
             link_label: None,
             link_events: Vec::new(),
             link_scope: cx.focus_handle().tab_stop(false),
@@ -1231,6 +1266,14 @@ impl TextCell {
         {
             return Err(());
         }
+        if draft.kind == Some(ColumnKind::Country)
+            && (serde_json::from_str::<CountryDraft>(&draft.value).is_err()
+                || draft.previous_failure.as_ref().is_some_and(|failure| {
+                    serde_json::from_str::<CountryDraft>(&failure.value).is_err()
+                }))
+        {
+            return Err(());
+        }
         if draft.kind.is_some_and(destination_kind)
             && (serde_json::from_str::<DestinationDraft>(&draft.value).is_err()
                 || draft
@@ -1254,6 +1297,8 @@ impl TextCell {
     fn accepted_raw(&self) -> String {
         if destination_kind(self.kind) {
             destination_raw(self.accepted.as_ref().map(|cell| &cell.value))
+        } else if self.kind == ColumnKind::Country {
+            country_raw(self.accepted.as_ref().map(|cell| &cell.value))
         } else if self.kind == ColumnKind::Date {
             let value = self.accepted_date();
             serde_json::to_string(&DateDraft {
@@ -1288,6 +1333,15 @@ impl TextCell {
                 || self.accepted_raw(),
                 |state| state.read(cx).value().to_string(),
             )
+        } else if self.kind == ColumnKind::Country {
+            serde_json::to_string(&CountryDraft {
+                code: self.input.read(cx).value().to_string(),
+                name: self
+                    .country_name
+                    .as_ref()
+                    .map_or_else(String::new, |input| input.read(cx).value().to_string()),
+            })
+            .unwrap()
         } else if self.kind == ColumnKind::Date {
             serde_json::to_string(&DateDraft {
                 date: self.input.read(cx).value().to_string(),
@@ -1376,6 +1430,29 @@ impl TextCell {
                 });
             }));
         self.link_label = Some(label);
+    }
+    fn ensure_country_inputs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Country || self.country_name.is_some() {
+            return;
+        }
+        self.input.update(cx, |input, cx| {
+            input.set_validator(move |raw, _| raw.encode_utf16().count() <= 2, cx)
+        });
+        let name = cx.new(|cx| {
+            InputState::new(w, cx).validate(move |raw, _| raw.encode_utf16().count() <= 160)
+        });
+        self.country_events.push(
+            cx.subscribe_in(&name, w, |cell, _, event, w, cx| match event {
+                InputEvent::Change if cell.editing => cell.retain(w, cx),
+                InputEvent::PressEnter { .. } => {
+                    cell.apply_country(false, w, cx);
+                    cx.stop_propagation();
+                }
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                _ => {}
+            }),
+        );
+        self.country_name = Some(name);
     }
     fn change_destination_field(&mut self, label: bool, w: &mut Window, cx: &mut Context<Self>) {
         if !destination_kind(self.kind) || !self.editing || !self.editable || self.blocked {
@@ -2722,6 +2799,16 @@ impl TextCell {
                     .unwrap()
                     .update(cx, |input, cx| input.set_value(pair.label, w, cx));
             }
+        } else if self.kind == ColumnKind::Country {
+            self.ensure_country_inputs(w, cx);
+            if let Ok(pair) = serde_json::from_str::<CountryDraft>(raw) {
+                self.input
+                    .update(cx, |input, cx| input.set_value(pair.code, w, cx));
+                self.country_name
+                    .as_ref()
+                    .unwrap()
+                    .update(cx, |input, cx| input.set_value(pair.name, w, cx));
+            }
         } else if self.kind == ColumnKind::LongText {
             self.ensure_long_text(w, cx);
             self.long_text
@@ -2892,6 +2979,7 @@ impl TextCell {
                                     | ColumnKind::Email
                                     | ColumnKind::Phone
                                     | ColumnKind::Hour
+                                    | ColumnKind::Country
                                     | ColumnKind::Date
                             )
                             && (draft.kind != Some(ColumnKind::Checkbox)
@@ -2902,6 +2990,15 @@ impl TextCell {
                                 || (draft.failed
                                     && draft.previous_failure.is_none()
                                     && valid_rating_raw(&draft.value)))
+                            && (draft.kind != Some(ColumnKind::Country)
+                                || (serde_json::from_str::<CountryDraft>(&draft.value)
+                                    .is_ok()
+                                    && draft.previous_failure.as_ref().is_none_or(
+                                        |failure| {
+                                            serde_json::from_str::<CountryDraft>(&failure.value)
+                                                .is_ok()
+                                        },
+                                    )))
                             && (draft.kind != Some(ColumnKind::Date)
                                 || (serde_json::from_str::<DateDraft>(&draft.value).is_ok()
                                     && draft.previous_failure.as_ref().is_none_or(
@@ -2953,6 +3050,7 @@ impl TextCell {
                                     | ColumnKind::Email
                                     | ColumnKind::Phone
                                     | ColumnKind::Hour
+                                    | ColumnKind::Country
                             );
                         if self.name.is_empty() || self.accepted.is_none() {
                             self.name = draft.item_name;
@@ -2999,6 +3097,7 @@ impl TextCell {
                         | ColumnKind::Email
                         | ColumnKind::Phone
                         | ColumnKind::Hour
+                        | ColumnKind::Country
                 ))
             || !self.loaded
             || self.accepted.is_none()
@@ -3095,6 +3194,7 @@ impl TextCell {
                     | ColumnKind::Email
                     | ColumnKind::Phone
                     | ColumnKind::Hour
+                    | ColumnKind::Country
             )
         {
             self.error = None;
@@ -3148,6 +3248,7 @@ impl TextCell {
                 | ColumnKind::Email
                 | ColumnKind::Phone
                 | ColumnKind::Hour
+                | ColumnKind::Country
         ) && self.editing
         {
             if self.color_picker.is_some() {
@@ -3739,6 +3840,12 @@ impl TextCell {
             } else {
                 CellValue::Link((!pair.url.is_empty()).then(|| LinkValue::new(pair.url, label)))
             })
+        } else if self.kind == ColumnKind::Country {
+            let pair: CountryDraft = serde_json::from_str(raw).map_err(|_| COUNTRY_FORMAT_ERROR)?;
+            Ok(CellValue::Country(
+                (!pair.code.is_empty() || !pair.name.is_empty())
+                    .then(|| CountryValue::new(pair.code, pair.name)),
+            ))
         } else if self.kind == ColumnKind::LongText {
             Ok(CellValue::LongText(
                 (!raw.is_empty()).then(|| raw.to_owned()),
@@ -3758,6 +3865,15 @@ impl TextCell {
             {
                 let accepted = destination_pair(Some(value));
                 pair.url == accepted.url && pair.label == accepted.label
+            } else {
+                false
+            }
+        } else if self.kind == ColumnKind::Country {
+            if value.kind() == self.kind
+                && let Ok(pair) = serde_json::from_str::<CountryDraft>(raw)
+            {
+                let accepted = country_pair(Some(value));
+                pair.code == accepted.code && pair.name == accepted.name
             } else {
                 false
             }
@@ -3872,6 +3988,45 @@ impl TextCell {
             .as_ref()
             .or(self.accepted.as_ref().map(|cell| &cell.value))
             == Some(&value)
+        {
+            self.retain(w, cx);
+        } else {
+            self.unsubmitted = Some(RetainedValue {
+                value: raw.clone(),
+                revision: self.baseline,
+                reason: None,
+            });
+            self.begin_scalar(raw, value, self.baseline, w, cx);
+        }
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+    fn apply_country(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.editing || !self.editable || self.blocked || self.accepted.is_none() {
+            return;
+        }
+        self.ensure_country_inputs(w, cx);
+        let raw = if clear {
+            serde_json::to_string(&CountryDraft::default()).unwrap()
+        } else {
+            self.current_raw(cx)
+        };
+        let value = match self.scalar_value(&raw) {
+            Ok(value) => value,
+            Err(error) => {
+                self.error = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        self.editing = false;
+        self.unsubmitted = None;
+        self.error = None;
+        if self
+            .intent_preview
+            .as_ref()
+            .or(self.accepted.as_ref().map(|cell| &cell.value))
+            .is_some_and(|value| self.scalar_matches(&raw, value))
         {
             self.retain(w, cx);
         } else {
@@ -4220,6 +4375,22 @@ impl TextCell {
             {
                 self.unsubmitted = None;
             }
+            if self.kind == ColumnKind::Country
+                && result.as_ref().is_ok_and(|saved| {
+                    let effective = self
+                        .accepted
+                        .as_ref()
+                        .filter(|current| current.revision > saved.revision)
+                        .unwrap_or(saved);
+                    self.scalar_matches(&raw, &effective.value)
+                })
+                && self
+                    .unsubmitted
+                    .as_ref()
+                    .is_some_and(|draft| draft.value == raw && draft.revision <= revision)
+            {
+                self.unsubmitted = None;
+            }
             self.finish_captured_save(
                 result,
                 reread,
@@ -4330,6 +4501,7 @@ impl TextCell {
                         | ColumnKind::Email
                         | ColumnKind::Phone
                         | ColumnKind::Hour
+                        | ColumnKind::Country
                 ) && self.editing)
                 {
                     self.error = None;
@@ -4347,6 +4519,7 @@ impl TextCell {
                     EditError::EmailFormat => "Enter an email address.",
                     EditError::PhoneFormat => "Enter a phone number.",
                     EditError::PhoneCountry => "Use an uppercase two-letter country code for the phone number.",
+                    EditError::CountryFormat => COUNTRY_FORMAT_ERROR,
                     EditError::HourFormat => "Use a 24-hour time in HH:mm format.",
                     EditError::TextLimit => "Text cells support up to 100,000 characters.",
                     EditError::LinkFormat => "A link needs a URL up to 8,192 characters and an optional label up to 1,000 characters. Unsupported URLs are stored without an Open action.",
@@ -4379,6 +4552,7 @@ impl TextCell {
                         | ColumnKind::Email
                         | ColumnKind::Phone
                         | ColumnKind::Hour
+                        | ColumnKind::Country
                 ) && self.editing)
                 {
                     self.error = Some(reason);
@@ -4433,6 +4607,7 @@ impl TextCell {
                     | ColumnKind::Email
                     | ColumnKind::Phone
                     | ColumnKind::Hour
+                    | ColumnKind::Country
             ) {
                 self.close_scalar(false, w, cx);
             } else {
@@ -4468,6 +4643,7 @@ impl TextCell {
                         | ColumnKind::Email
                         | ColumnKind::Phone
                         | ColumnKind::Hour
+                        | ColumnKind::Country
                 ) && cell.intent_generation != generation
                 {
                     if let Err(error) = &result
@@ -4500,6 +4676,7 @@ impl TextCell {
                                     | ColumnKind::Email
                                     | ColumnKind::Phone
                                     | ColumnKind::Hour
+                                    | ColumnKind::Country
                             ) {
                                 cell.accepted.as_ref().is_some_and(|accepted| {
                                     cell.scalar_matches(&value, &accepted.value)
@@ -4534,6 +4711,7 @@ impl TextCell {
                                         | ColumnKind::Email
                                         | ColumnKind::Phone
                                         | ColumnKind::Hour
+                                        | ColumnKind::Country
                                 ) {
                                     if let Ok(edit) = cell.scalar_value(&value) {
                                         cell.begin_scalar(
@@ -9261,6 +9439,162 @@ impl TextCell {
         }
         panel.into_any_element()
     }
+    fn country_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.ensure_country_inputs(w, cx);
+        let fields = [
+            (
+                0,
+                self.input.clone(),
+                "Country code (two uppercase letters)",
+            ),
+            (
+                1,
+                self.country_name.as_ref().unwrap().clone(),
+                "Country name",
+            ),
+        ];
+        let touch = self.presentation.is_touch();
+        let mut panel = div()
+            .id(key(format!("country-editor-{}-{}", self.column, self.item)))
+            .role(Role::Dialog)
+            .aria_label(format!("Edit {} for {}", self.title, self.name))
+            .test_support()
+            .when(touch, |panel| panel.track_focus(&self.focus))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .min_w_0()
+            .w((w.viewport_size().width - gpui_kit::px(16.)).min(gpui_kit::px(360.)))
+            .max_h(gpui_kit::px(380.))
+            .overflow_y_scroll()
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Escape, w, cx| {
+                    cell.close_scalar(true, w, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Enter, w, cx| {
+                    cell.apply_country(false, w, cx);
+                    cx.stop_propagation();
+                }),
+            );
+        for (part, input, label) in fields {
+            let focused =
+                self.editable && !self.blocked && input.read(cx).focus_handle(cx).is_focused(w);
+            let focus_color = cx.theme().ring;
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .py(rems(0.375))
+                    .min_w_0()
+                    .child(div().text_sm().line_height(rems(1.)).child(label))
+                    .child(
+                        Input::new(&input)
+                            .small()
+                            .id(key(format!(
+                                "country-input-{part}-{}-{}",
+                                self.column, self.item
+                            )))
+                            .aria_label(format!("{label} for {}", self.title))
+                            .disabled(!self.editable || self.blocked)
+                            .w_full()
+                            .rounded(rems(0.25))
+                            .focus_bordered(false)
+                            .when(focused, |input| input.border_color(focus_color))
+                            .when(touch, |input| input.large())
+                            .map(|input| Styled::h(input, rems(if touch { 2.75 } else { 1.375 }))),
+                    ),
+            );
+        }
+        if self.accepted_revision() > self.baseline {
+            let latest = self
+                .accepted
+                .as_ref()
+                .map(|cell| match &cell.value {
+                    CellValue::Country(value) => country_summary(value.as_ref()),
+                    _ => String::new(),
+                })
+                .unwrap_or_default();
+            let message = format!(
+                "Changed while you were editing. Latest saved: {}. Your draft is unchanged.",
+                if latest.is_empty() { "Empty" } else { &latest }
+            );
+            panel = panel.child(
+                div()
+                    .id(key(format!(
+                        "country-changed-{}-{}",
+                        self.column, self.item
+                    )))
+                    .role(Role::Status)
+                    .test_support()
+                    .text_sm()
+                    .child(message.clone().test_text(message)),
+            );
+        }
+        if let Some(error) = &self.error {
+            panel = panel.child(
+                div()
+                    .id(key(format!("country-error-{}-{}", self.column, self.item)))
+                    .role(Role::Alert)
+                    .test_support()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone()),
+            );
+        }
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        Button::new(key(format!("country-apply-{}-{}", self.column, self.item)))
+                            .label("Apply")
+                            .disabled(!self.editable || self.blocked)
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .when(touch, |button| button.min_h(rems(2.75)))
+                            .on_click(
+                                cx.listener(|cell, _, w, cx| cell.apply_country(false, w, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new(key(format!("country-clear-{}-{}", self.column, self.item)))
+                            .label("Clear value")
+                            .disabled(!self.editable || self.blocked)
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .when(touch, |button| button.min_h(rems(2.75)))
+                            .on_click(
+                                cx.listener(|cell, _, w, cx| cell.apply_country(true, w, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new(key(format!("country-cancel-{}-{}", self.column, self.item)))
+                            .label("Cancel")
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .when(touch, |button| button.min_h(rems(2.75)))
+                            .on_click(cx.listener(|cell, _, w, cx| cell.discard_scalar(w, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
     fn long_text_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.ensure_long_text(w, cx);
         let mut panel = div()
@@ -9693,12 +10027,16 @@ impl Render for TextCell {
                 | ColumnKind::Email
                 | ColumnKind::Phone
                 | ColumnKind::Hour
+                | ColumnKind::Country
         ) {
-            let summary = match self
-                .intent_preview
-                .as_ref()
-                .or(self.accepted.as_ref().map(|cell| &cell.value))
-            {
+            let value = if self.kind == ColumnKind::Country {
+                self.accepted.as_ref().map(|cell| &cell.value)
+            } else {
+                self.intent_preview
+                    .as_ref()
+                    .or(self.accepted.as_ref().map(|cell| &cell.value))
+            };
+            let summary = match value {
                 Some(CellValue::Date(value)) => {
                     date_summary(value.as_ref(), &self.binding.user_presentation())
                 }
@@ -9708,6 +10046,7 @@ impl Render for TextCell {
                     value.as_deref().unwrap_or_default(),
                     &self.binding.user_presentation(),
                 ),
+                Some(CellValue::Country(value)) => country_summary(value.as_ref()),
                 _ => String::new(),
             };
             let shown = if self.kind == ColumnKind::LongText {
@@ -9812,6 +10151,8 @@ impl Render for TextCell {
                                     cell.color_editor(w, cx)
                                 } else if cell.kind == ColumnKind::Hour {
                                     cell.hour_editor(w, cx)
+                                } else if cell.kind == ColumnKind::Country {
+                                    cell.country_editor(w, cx)
                                 } else {
                                     cell.date_editor(w, cx)
                                 }
@@ -9995,6 +10336,283 @@ mod tests {
     }
     fn hour_dial_id(value: u8) -> String {
         format!("hour-dial-value-{}-{}-{value}", ids().0, ids().1)
+    }
+    fn country_snapshot(
+        code: Option<&str>,
+        name: Option<&str>,
+    ) -> boardcraft_mobile_edit_client::ColumnTable {
+        let mut read = crate::groups::columns::tests::snapshot(160);
+        read.columns[1].kind = ColumnKind::Country;
+        read.columns[1].title = "Country".into();
+        for cell in &mut read.cells {
+            cell.value = CellValue::Country(None);
+        }
+        read.cells[0].value =
+            CellValue::Country(code.map(|code| {
+                CountryValue::new(code.to_owned(), name.unwrap_or_default().to_owned())
+            }));
+        read
+    }
+    fn country_id(part: &str) -> String {
+        format!("country-{part}-{}-{}", ids().0, ids().1)
+    }
+    #[test]
+    fn country_pair_and_summary_keep_accepted_code_and_name() {
+        let value = CellValue::Country(Some(CountryValue::new("AU".into(), "Australia".into())));
+        assert_eq!(
+            country_raw(Some(&value)),
+            r#"{"code":"AU","name":"Australia"}"#
+        );
+        assert_eq!(country_raw(None), r#"{"code":"","name":""}"#);
+        assert_eq!(
+            country_summary(Some(&CountryValue::new("AU".into(), "Australia".into()))),
+            "Australia (AU)"
+        );
+        assert_eq!(country_summary(None), "");
+    }
+    #[gpui_kit::test]
+    fn country_editor_two_fields_lowercase_rejection_retry_and_dismiss_keep_the_draft(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        let writes = Rc::new(Cell::new(0));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = country_snapshot(Some("AU"), Some("Australia"));
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(trigger(ids().1)).label(),
+                Some("Country for Ink: Australia (AU)")
+            );
+            w.click(trigger(ids().1), cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(
+                w.find(country_id("editor")).bounds().size.width,
+                gpui_kit::px(360.)
+            );
+            assert_eq!(w.find(country_id("input-0")).value(), Some("AU"));
+            assert_eq!(
+                w.find(country_id("input-0")).label(),
+                Some("Country code (two uppercase letters) for Country")
+            );
+            assert_eq!(
+                w.find(country_id("input-0")).bounds().size.height,
+                gpui_kit::px(22.)
+            );
+            assert_eq!(w.find(country_id("input-1")).value(), Some("Australia"));
+            assert_eq!(
+                w.find(country_id("input-1")).label(),
+                Some("Country name for Country")
+            );
+            assert_eq!(w.find(country_id("apply")).label(), Some("Apply"));
+            assert_eq!(w.find(country_id("clear")).label(), Some("Clear value"));
+            assert_eq!(w.find(country_id("cancel")).label(), Some("Cancel"));
+            w.click(country_id("input-0"), cx);
+            w.press("secondary-a", cx);
+            w.input("AUS", cx);
+            assert_eq!(w.find(country_id("input-0")).value(), Some("AU"));
+            w.press("secondary-a", cx);
+            w.input("au", cx);
+            assert_eq!(w.find(country_id("input-0")).value(), Some("au"));
+            w.click(country_id("input-1"), cx);
+            w.press("secondary-a", cx);
+            w.input("Oz", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 0);
+        cx.update_window(window, |_, w, cx| {
+            w.click(country_id("apply"), cx);
+            assert!(!cell.read(cx).editing);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::Country(Some(CountryValue::new(
+                    "au".into(),
+                    "Oz".into()
+                ))))
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 1);
+        cx.update_window(window, |_, w, cx| {
+            let generation = cell.read(cx).intent_generation;
+            let raw = cell.read(cx).current_raw(cx);
+            let revision = cell.read(cx).baseline;
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    generation,
+                    raw,
+                    revision,
+                    Err(EditError::CountryFormat),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            assert_eq!(
+                cell.read(cx).accepted.as_ref().unwrap().value,
+                CellValue::Country(Some(CountryValue::new("AU".into(), "Australia".into())))
+            );
+            assert_eq!(
+                cell.read(cx)
+                    .failed_value
+                    .as_ref()
+                    .unwrap()
+                    .reason
+                    .as_deref(),
+                Some(COUNTRY_FORMAT_ERROR)
+            );
+            assert!(cell.read(cx).unsubmitted.is_some());
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(format!("text-failure-{}-{}", ids().0, ids().1))
+                    .role(),
+                Some(Role::Alert)
+            );
+            assert_eq!(
+                w.find(format!("text-retry-{}-{}", ids().0, ids().1))
+                    .label(),
+                Some("Retry change")
+            );
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(country_id("input-0")).value(), Some("au"));
+            assert_eq!(w.find(country_id("input-1")).value(), Some("Oz"));
+            w.press("escape", cx);
+            assert!(!cell.read(cx).editing);
+            w.click(format!("text-retry-{}-{}", ids().0, ids().1), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 2);
+        cx.update_window(window, |_, w, cx| {
+            assert!(cell.read(cx).failed_value.is_some());
+            assert!(cell.read(cx).unsubmitted.is_some());
+            w.render_frame(cx);
+            w.click(format!("text-dismiss-{}-{}", ids().0, ids().1), cx);
+            assert!(cell.read(cx).failed_value.is_none());
+            assert_eq!(
+                w.find(trigger(ids().1)).label(),
+                Some("Country for Ink: Australia (AU)")
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn country_editor_no_op_cancel_and_clear_use_one_staged_pair(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        let writes = Rc::new(Cell::new(0));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = country_snapshot(Some("AU"), Some("Australia"));
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.click(country_id("apply"), cx);
+            assert!(!cell.read(cx).editing);
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert!(cell.read(cx).wanted.is_none());
+            w.click(trigger(ids().1), cx);
+            w.click(country_id("input-1"), cx);
+            w.press("secondary-a", cx);
+            w.input("New Zealand", cx);
+            w.click(country_id("cancel"), cx);
+            assert!(!cell.read(cx).editing);
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert!(cell.read(cx).wanted.is_none());
+            assert_eq!(
+                cell.read(cx).accepted.as_ref().unwrap().value,
+                CellValue::Country(Some(CountryValue::new("AU".into(), "Australia".into())))
+            );
+            w.click(trigger(ids().1), cx);
+            w.click(country_id("clear"), cx);
+            assert!(!cell.read(cx).editing);
+            assert_eq!(cell.read(cx).intent_preview, Some(CellValue::Country(None)));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 1);
+    }
+    #[gpui_kit::test]
+    fn country_mobile_touch_uses_the_same_two_field_editor_with_touch_sizes(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::px;
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.simulate_window_resize(window, gpui_kit::size(px(360.), px(640.)));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = country_snapshot(Some("AU"), Some("Australia"));
+                table.columns.text.clear();
+                table.set_presentation(UiPresentation::Mobile, cx);
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(-320.), px(0.))),
+                cx,
+            );
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(w.find(country_id("editor")).bounds().size.width, px(344.));
+            assert_eq!(w.find(country_id("input-0")).focused(), Some(true));
+            assert_eq!(w.find(country_id("input-0")).bounds().size.height, px(44.));
+            assert_eq!(w.find(country_id("input-1")).bounds().size.height, px(44.));
+            assert_eq!(
+                w.find(country_id("input-1")).label(),
+                Some("Country name for Country")
+            );
+            assert_eq!(w.find(country_id("apply")).bounds().size.height, px(44.));
+            assert_eq!(w.find(country_id("clear")).bounds().size.height, px(44.));
+            assert_eq!(w.find(country_id("cancel")).bounds().size.height, px(44.));
+            w.click(country_id("input-1"), cx);
+            w.press("secondary-a", cx);
+            w.input("New Zealand", cx);
+            w.press("enter", cx);
+            assert!(!cell.read(cx).editing);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::Country(Some(CountryValue::new(
+                    "AU".into(),
+                    "New Zealand".into()
+                ))))
+            );
+        })
+        .unwrap();
     }
     #[gpui_kit::test]
     fn hour_desktop_segments_typeahead_partial_warning_reopen_and_cancel_keep_one_raw(

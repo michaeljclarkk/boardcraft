@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+**2026-11-30 — Foundation Country pair persistence and retained editing (partial milestone).** Migration35 stores an uppercase two-letter code and required name in the existing text/label payload. Source validation (2 ASCII uppercase, non-blank name <=160 UTF-16, both-or-neither), null clears/no-ops, first-created arrays plus independent property activity, shared revisions and automatic effects use one transaction. One shared TextCell owns both fields, the source rejection copy, retained failure/draft and the `Name (CODE)` summary.
+
+| Check | Observed result |
+|---|---|
+| Reviewed source | 360px two-field panel: `Country code (two uppercase letters)` maxLength2 and `Country name` maxLength160, Apply/Clear value/Cancel; no input case normalization; summary `name (code)`; rejection "A country needs its uppercase two-letter code and name up to 160 characters, or clear both." |
+| Chrome59222 | Created Country/160 from More columns; editor labels/actions above; saved AU/Australia and reloaded `Australia (AU)`; lowercase `au` produced the source banner with Retry change/Dismiss while the accepted pair stayed; Clear left the cell empty after reload. |
+| Windows browse53049 | Created Country/160 and saved AU/Australia at Review. SQL schema `mobile_test_fe8d6c9e7f6f43cc9ff253d718dfae8f` holds code AU/name Australia, cell revision2, item revision2; a fresh signed-in process read `Australia (AU)`. |
+| Android | Rebuilt APK installed and signed in on the host-GPU emulator; the shared Country editor rendered with both labels, 44px fields and Apply/Clear/Cancel for a fixture column. Injected/IME text did not reach the fields (floating handwriting toolbar) and the picker's lower More columns entries could not be scrolled to, so no Android save/restart read was obtained. |
+| Checks | Country UI5 (full UI192/2 pre-existing picker-name failures), client39, PostgreSQL21, loopback/browser76, board Clippy, formatting, locked Windows/WASM/Android builds and APK. |
+
+Foundation69→70%, Columns39→40% credit only the Windows/Chrome work. Android Country persistence and mobile picker reachability are open gaps. Subagents `ses_dd684e9f4ffejkkz7EEK3fSeq0` (UI) and `ses_dd684d7e1ffewOGtZOLZtuyfWG` (cross-platform) used the built-in default after the account rejected the requested GPT-6.1 Sol xhigh model; further subagents are restricted to deepseek v4.1 flash 1017.
+
 **2026-11-30 — Foundation Hour persistence and retained minute editing (partial milestone).** Migration34 stores exact `HH:mm` text in the existing payload without rewriting earlier kinds or history. Source validation (`TimeOnly.TryParseExact`, `HH:mm`), null clears/no-ops, first-created arrays plus the changed value, clipped activity, shared revisions and automatic effects commit in one transaction. One shared TextCell owns desktop segments (typeahead, arrows, modulo, warning) and the touch clock dialog (dial with five-minute marks, editable centers, AM/PM switcher, Set/Clear/Cancel/outside, keyboard toggle); trigger/summary use the accepted personal clock while the editor follows the device input cycle.
 
 | Check | Observed result |

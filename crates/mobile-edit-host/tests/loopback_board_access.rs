@@ -1410,6 +1410,206 @@ fn typed_hour_preserves_minutes_null_noops_history_effects_and_atomic_reopen() {
 }
 
 #[test]
+fn typed_country_pair_preserves_code_name_events_errors_and_atomic_reopen() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, CountryValue, CreateColumn, EditClient, EditError,
+        SaveAutomationRule,
+    };
+    use selection::{SELECTED, SIBLING, Selection};
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let initial = c.read_columns(SELECTED).unwrap();
+    let column = uuid::Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: initial.board_revision,
+        column_revision: 0,
+        title: "Country".into(),
+        kind: ColumnKind::Country,
+        position: 1,
+        width: 160,
+    };
+    assert_eq!(
+        c.create_column(SELECTED, &input),
+        Err(EditError::PermissionDenied)
+    );
+    f.connect()
+        .execute(
+            "UPDATE accounts SET role='owner' WHERE username='reader'",
+            &[],
+        )
+        .unwrap();
+    assert!(
+        c.create_column(SELECTED, &input)
+            .unwrap()
+            .columns
+            .iter()
+            .any(|v| v.id == column && v.kind == ColumnKind::Country)
+    );
+    let item = uuid::Uuid::from_u128(61);
+    let save = |revision, value: Option<CountryValue>| {
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision,
+                value: CellValue::Country(value),
+            },
+        )
+    };
+    let empty = save(1, None).unwrap();
+    assert_eq!(
+        (empty.revision, empty.value.clone()),
+        (2, CellValue::Country(None))
+    );
+    assert_eq!(save(1, None).unwrap(), empty);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap().len(), 2);
+    let first = save(1, Some(CountryValue::new("AU".into(), "Australia".into()))).unwrap();
+    assert_eq!(
+        (first.revision, first.value.clone()),
+        (
+            3,
+            CellValue::Country(Some(CountryValue::new("AU".into(), "Australia".into())))
+        )
+    );
+    assert_eq!(
+        save(1, Some(CountryValue::new("AU".into(), "Australia".into()))).unwrap(),
+        first
+    );
+    let catalog = c.automation_catalog(SELECTED).unwrap();
+    let definition = catalog
+        .columns
+        .iter()
+        .find(|v| v.id == column.to_string())
+        .unwrap();
+    assert_eq!(definition.kind, "country");
+    assert!(definition.choices.is_empty());
+    let status = initial.columns[0].id;
+    let recipe = SaveAutomationRule { id:format!("custom-{}",uuid::Uuid::new_v4().simple()),expected_revision:0,name:"Country completes item".into(),enabled:true,
+        definition:serde_json::from_value(serde_json::json!({"trigger":{"kind":"column_changed","column_id":column},"conditions":[{"column_id":column,"operator":"is_not_empty"}],"actions":[{"kind":"change_status","column_id":status,"value":"done"}]})).unwrap() };
+    c.save_automation_rule(SELECTED, &recipe).unwrap();
+    let last = save(
+        1,
+        Some(CountryValue::new("GB".into(), "United Kingdom".into())),
+    )
+    .unwrap();
+    assert_eq!(
+        (last.revision, last.value.clone()),
+        (
+            4,
+            CellValue::Country(Some(CountryValue::new(
+                "GB".into(),
+                "United Kingdom".into()
+            )))
+        )
+    );
+    assert!(
+        c.read_status(SELECTED)
+            .unwrap()
+            .cells
+            .iter()
+            .any(|v| v.item_id == item && v.revision == 4 && v.value.as_deref() == Some("done"))
+    );
+    let runs = c.automation_history(SELECTED, None, 0).unwrap();
+    let run = runs.runs.iter().find(|v| v.rule_id == recipe.id).unwrap();
+    let snapshot: serde_json::Value = serde_json::from_str(&run.trigger_snapshot).unwrap();
+    assert_eq!(
+        snapshot["trigger"]["before"],
+        serde_json::json!(["AU", "Australia"])
+    );
+    assert_eq!(
+        snapshot["trigger"]["after"],
+        serde_json::json!(["GB", "United Kingdom"])
+    );
+    assert_eq!(run.item_revision, 4);
+    let accepted = c.read_columns(SELECTED).unwrap();
+    let history = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(history.len(), 7);
+    for value in [
+        CountryValue::new("au".into(), "Australia".into()),
+        CountryValue::new("A".into(), "Australia".into()),
+        CountryValue::new("AUS".into(), "Australia".into()),
+        CountryValue::new("A1".into(), "Australia".into()),
+        CountryValue::new("AU".into(), String::new()),
+        CountryValue::new("AU".into(), "   ".into()),
+        CountryValue::new("AU".into(), "x".repeat(161)),
+    ] {
+        assert_eq!(
+            save(1, Some(value.clone())),
+            Err(EditError::CountryFormat),
+            "{value:?}"
+        );
+    }
+    assert_eq!(save(0, None), Err(EditError::Conflict));
+    assert_eq!(save(5, None), Err(EditError::Conflict));
+    assert_eq!(
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Text(Some("AU".into()))
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(
+        c.save_cell(
+            SIBLING,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Country(None)
+            }
+        ),
+        Err(EditError::Missing)
+    );
+    assert_eq!(c.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
+    let cleared = save(1, None).unwrap();
+    assert_eq!(
+        (cleared.revision, cleared.value.clone()),
+        (5, CellValue::Country(None))
+    );
+    assert_eq!(save(1, None).unwrap(), cleared);
+    let accepted = c.read_columns(SELECTED).unwrap();
+    let history = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(history.len(), 9);
+    assert!(
+        history
+            .iter()
+            .any(|v| v.revision == 5 && v.before == "GB" && v.after.is_empty())
+    );
+    f.connect()
+        .batch_execute("ALTER TABLE item_activity ADD CHECK (after_value <> 'FR')")
+        .unwrap();
+    assert!(save(1, Some(CountryValue::new("FR".into(), "France".into()))).is_err());
+    assert_eq!(c.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
+    let reopened = boardcraft_mobile_edit_host::Host::start_with_navigation(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let fresh = EditClient::with_bearer(reopened.port, s.token.encoded()).unwrap();
+    assert_eq!(fresh.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(fresh.item_activity(SELECTED, item).unwrap(), history);
+    s.membership(&f, false);
+    assert_eq!(
+        fresh.read_columns(SELECTED),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(
+        save(1, Some(CountryValue::new("AU".into(), "Australia".into()))),
+        Err(EditError::PermissionDenied)
+    );
+}
+
+#[test]
 fn typed_phone_pair_preserves_raw_country_events_errors_and_atomic_reopen() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, CreateColumn, EditClient, EditError, PhoneValue,

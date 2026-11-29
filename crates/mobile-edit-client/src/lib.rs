@@ -35,9 +35,9 @@ pub use automation::{
     AutomationRun, AutomationTrigger, AutomationTriggerKind, RuleDisposition, SaveAutomationRule,
 };
 pub use columns::{
-    BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, DateValue, EmailValue,
-    LinkValue, PhoneValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
-    sum_number_texts,
+    BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CountryValue, CreateColumn,
+    DateValue, EmailValue, LinkValue, PhoneValue, TypedCell, UserDateFormat, UserPresentation,
+    UserTimeFormat, sum_number_texts,
 };
 pub use directory::DirectoryUser;
 pub use group_fields::GroupFields;
@@ -108,6 +108,7 @@ pub enum EditError {
     PhoneFormat,
     PhoneCountry,
     HourFormat,
+    CountryFormat,
     TextLimit,
     LinkFormat,
     Conflict,
@@ -136,6 +137,7 @@ impl EditError {
             Ok("phone_format") => Self::PhoneFormat,
             Ok("phone_country") => Self::PhoneCountry,
             Ok("hour_format") => Self::HourFormat,
+            Ok("country_format") => Self::CountryFormat,
             Ok("text_limit") => Self::TextLimit,
             Ok("link_format") => Self::LinkFormat,
             _ => Self::InvalidDraft,

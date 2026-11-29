@@ -25,6 +25,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::Email => "Email",
         ColumnKind::Phone => "Phone",
         ColumnKind::Hour => "Hour",
+        ColumnKind::Country => "Country",
         ColumnKind::Status => "Status",
     }
 }
@@ -136,6 +137,7 @@ impl Table {
                     | CellValue::Email(_)
                     | CellValue::Phone(_)
                     | CellValue::Hour(_)
+                    | CellValue::Country(_)
                     | CellValue::Date(_)
             )
         });
@@ -163,6 +165,7 @@ impl Table {
                             | ColumnKind::Email
                             | ColumnKind::Phone
                             | ColumnKind::Hour
+                            | ColumnKind::Country
                             | ColumnKind::Date
                     )
             }) else {
@@ -357,6 +360,7 @@ impl Table {
                 | ColumnKind::Email
                 | ColumnKind::Phone
                 | ColumnKind::Hour
+                | ColumnKind::Country
                 | ColumnKind::Date => self.columns.text.get(&(column.id, item)).map_or_else(
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
@@ -648,6 +652,8 @@ impl Table {
         let color_popup = popup.clone();
         let link_owner = owner.clone();
         let link_popup = popup.clone();
+        let country_owner = owner.clone();
+        let country_popup = popup.clone();
         let email_owner = owner.clone();
         let email_popup = popup.clone();
         let phone_owner = owner.clone();
@@ -851,12 +857,48 @@ impl Table {
                             }),
                     )
             })
-            .when(!query.is_empty() && "email".contains(&query), |picker| {
+            .when(!query.is_empty() && "country".contains(&query), |picker| {
                 picker
                     .when(
                         !"rating".contains(&query)
                             && !"color picker".contains(&query)
                             && !"link".contains(&query),
+                        |picker| {
+                            picker.child(
+                                div()
+                                    .id("country-column-section")
+                                    .role(Role::Heading)
+                                    .aria_label("More columns")
+                                    .test_support()
+                                    .text_sm()
+                                    .child("More columns"),
+                            )
+                        },
+                    )
+                    .child(
+                        Button::new("choose-country-column")
+                            .label("Country")
+                            .w_full()
+                            .on_click(move |_, w, cx| {
+                                let _ = country_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                                let _ = country_owner.update(cx, |table, cx| {
+                                    table.open_column_form(w, cx);
+                                    if let Some(editor) = &table.columns.editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.choose_kind(ColumnKind::Country, w, cx)
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+            })
+            .when(!query.is_empty() && "email".contains(&query), |picker| {
+                picker
+                    .when(
+                        !"rating".contains(&query)
+                            && !"color picker".contains(&query)
+                            && !"link".contains(&query)
+                            && !"country".contains(&query),
                         |picker| {
                             picker.child(
                                 div()
@@ -892,6 +934,7 @@ impl Table {
                         !"rating".contains(&query)
                             && !"color picker".contains(&query)
                             && !"link".contains(&query)
+                            && !"country".contains(&query)
                             && !"email".contains(&query),
                         |picker| {
                             picker.child(
@@ -928,6 +971,7 @@ impl Table {
                         !"rating".contains(&query)
                             && !"color picker".contains(&query)
                             && !"link".contains(&query)
+                            && !"country".contains(&query)
                             && !"email".contains(&query)
                             && !"phone".contains(&query),
                         |picker| {
@@ -968,6 +1012,7 @@ impl Table {
                     && !"color picker".contains(&query)
                     && !"long text".contains(&query)
                     && !"link".contains(&query)
+                    && !"country".contains(&query)
                     && !"email".contains(&query)
                     && !"phone".contains(&query)
                     && !"hour".contains(&query),
@@ -1407,12 +1452,38 @@ impl Render for ColumnEditor {
                             }),
                         ))
                 })
-                .when(!query.is_empty() && "email".contains(&query), |picker| {
+                .when(!query.is_empty() && "country".contains(&query), |picker| {
                     picker
                         .when(
                             !"rating".contains(&query)
                                 && !"color picker".contains(&query)
                                 && !"link".contains(&query),
+                            |picker| {
+                                picker.child(
+                                    div()
+                                        .id("country-column-section")
+                                        .role(Role::Heading)
+                                        .aria_label("More columns")
+                                        .test_support()
+                                        .child("More columns"),
+                                )
+                            },
+                        )
+                        .child(
+                            Button::new("choose-country-column")
+                                .label("Country")
+                                .on_click(cx.listener(|editor, _, w, cx| {
+                                    editor.choose_kind(ColumnKind::Country, w, cx)
+                                })),
+                        )
+                })
+                .when(!query.is_empty() && "email".contains(&query), |picker| {
+                    picker
+                        .when(
+                            !"rating".contains(&query)
+                                && !"color picker".contains(&query)
+                                && !"link".contains(&query)
+                                && !"country".contains(&query),
                             |picker| {
                                 picker.child(
                                     div()
@@ -1436,6 +1507,7 @@ impl Render for ColumnEditor {
                             !"rating".contains(&query)
                                 && !"color picker".contains(&query)
                                 && !"link".contains(&query)
+                                && !"country".contains(&query)
                                 && !"email".contains(&query),
                             |picker| {
                                 picker.child(
@@ -1460,6 +1532,7 @@ impl Render for ColumnEditor {
                             !"rating".contains(&query)
                                 && !"color picker".contains(&query)
                                 && !"link".contains(&query)
+                                && !"country".contains(&query)
                                 && !"email".contains(&query)
                                 && !"phone".contains(&query),
                             |picker| {
@@ -1488,6 +1561,7 @@ impl Render for ColumnEditor {
                         && !"color picker".contains(&query)
                         && !"long text".contains(&query)
                         && !"link".contains(&query)
+                        && !"country".contains(&query)
                         && !"email".contains(&query)
                         && !"phone".contains(&query)
                         && !"hour".contains(&query),
@@ -1765,6 +1839,51 @@ pub(super) mod tests {
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window,|_,w,cx|{w.render_frame(cx);assert!(w.try_find("number-total-g-a-00000000-0000-0000-0000-0000000001f5").is_none());assert_eq!(w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),Some("Edit Email for Ink: Empty"));}).unwrap();
+    }
+    #[gpui_kit::test]
+    fn country_column_defaults_search_group_and_blank_summary(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            assert!(w.try_find("choose-country-column").is_none());
+            w.input("country", cx);
+            assert_eq!(
+                w.find("country-column-section").label(),
+                Some("More columns")
+            );
+            w.click("choose-country-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Country"));
+            assert_eq!(w.find("column-width").value(), Some("160"));
+            assert_eq!(
+                w.find("column-change-type").label(),
+                Some("Country · Change type")
+            );
+            w.click("column-name", cx);
+            w.press("secondary-a", cx);
+            w.input("Custom", cx);
+            w.click("column-change-type", cx);
+            w.click("column-search", cx);
+            w.press("secondary-a", cx);
+            w.input("country", cx);
+            assert_eq!(
+                w.find("country-column-section").label(),
+                Some("More columns")
+            );
+            w.click("choose-country-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Country"));
+            w.click("column-cancel", cx);
+            let mut read = snapshot(160);
+            read.columns[1].kind = ColumnKind::Country;
+            read.columns[1].title = "Country".into();
+            for cell in &mut read.cells {
+                cell.value = CellValue::Country(None);
+            }
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window,|_,w,cx|{w.render_frame(cx);assert!(w.try_find("number-total-g-a-00000000-0000-0000-0000-0000000001f5").is_none());assert_eq!(w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),Some("Country for Ink: Empty"));}).unwrap();
     }
     #[gpui_kit::test]
     fn link_column_defaults_search_group_change_type_and_blank_summary(cx: &mut TestAppContext) {
