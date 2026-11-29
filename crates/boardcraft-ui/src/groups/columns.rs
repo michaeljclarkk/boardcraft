@@ -404,7 +404,13 @@ impl Table {
                 .into_any_element(),
         )
     }
-    pub(super) fn column_notices(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn column_notices(&self, w: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let (left, right) = crate::board_chrome::board_content_insets(self.presentation);
+        let width = (self.board_viewport.unwrap_or(w.viewport_size().width)
+            - w.rem_size() * (left + right))
+            .max(gpui_kit::px(0.));
+        let horizontal_offset =
+            (-self.scroll.offset().x).clamp(gpui_kit::px(0.), self.scroll.max_offset().x);
         let mut notices = Vec::new();
         if self.columns.error {
             notices.push(
@@ -429,7 +435,7 @@ impl Table {
                 .child(Button::new("retry-cell-draft-recovery").label("Retry saved changes").on_click(cx.listener(|table,_,w,cx|table.discover_cell_drafts(w,cx)))).into_any_element());
         }
         for cell in self.columns.text.values() {
-            if let Some(notice) = cell.read(cx).notice(cell) {
+            if let Some(notice) = cell.read(cx).notice(cell, width, horizontal_offset, cx) {
                 notices.push(notice);
             }
         }
@@ -1479,9 +1485,131 @@ pub(super) mod tests {
     }
 
     #[gpui_kit::test]
+    fn number_values_and_total_are_readable_at_mobile_and_narrow_desktop_pan_positions(
+        cx: &mut TestAppContext,
+    ) {
+        for (width, presentation, left_inset) in [
+            (360., UiPresentation::Mobile, 16.),
+            (673., UiPresentation::Desktop, 24.),
+        ] {
+            let (window, table) = visit(cx);
+            cx.simulate_window_resize(
+                window,
+                gpui_kit::size(gpui_kit::px(width), gpui_kit::px(888.)),
+            );
+            cx.update_window(window, |_, w, cx| {
+                table.update(cx, |table, cx| {
+                    let groups = serde_json::from_value(serde_json::json!([{"id":"g-a","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":[{"id":Uuid::from_u128(59),"title":"Ink","revision":1},{"id":Uuid::from_u128(61),"title":"Sketch","revision":1}]}])).unwrap();
+                    table.read = MainTableRead::from_response(groups,7,1,true,true).unwrap();
+                    table.set_presentation(presentation,cx);
+                    table.mount(w,cx);
+                    let mut read = number_snapshot(160);
+                    read.cells[0].value = CellValue::Number(Some("12.50".into()));
+                    read.cells[1].value = CellValue::Number(Some("-2.25".into()));
+                    table.accept_columns(read,w,cx);
+                });
+            }).unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                w.render_frame(cx);
+                let column = Uuid::from_u128(501);
+                let name = w
+                    .find(format!("name-cell-{}", Uuid::from_u128(59)))
+                    .bounds();
+                assert_eq!(name.left(), gpui_kit::px(left_inset + 44.));
+                w.scroll(
+                    "content-scroll",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(if presentation.is_touch() {
+                            -244.
+                        } else {
+                            -650.
+                        }),
+                        gpui_kit::px(0.),
+                    )),
+                    cx,
+                );
+                let viewport = w.find("content-scroll").bounds();
+                let frozen = w
+                    .find(format!("name-cell-{}", Uuid::from_u128(59)))
+                    .bounds();
+                let header = w.find(format!("column-header-g-a-{column}")).bounds();
+                let total = w.find(format!("number-total-g-a-{column}"));
+                assert_eq!(total.label(), Some("10.25"));
+                assert_eq!(frozen.left(), name.left());
+                assert_eq!(header.left(), total.bounds().left());
+                assert_eq!(w.find("add-input-g-a").bounds().left(), frozen.left());
+                // Shape the actual accepted strings at the root font size,
+                // which is at least the cell's compact text size, to check
+                // that the whole short value fits in the exposed part.
+                let style = w.text_style();
+                let font_size = style.font_size.to_pixels(w.rem_size());
+                for (item, value) in [
+                    (Uuid::from_u128(59), "12.50"),
+                    (Uuid::from_u128(61), "-2.25"),
+                ] {
+                    let cell = w.find(format!("text-cell-{column}-{item}")).bounds();
+                    assert_eq!(cell.left(), header.left());
+                    assert_eq!(cell.size.width, gpui_kit::px(160.));
+                    let text_width = w
+                        .text_system()
+                        .shape_line(
+                            value.to_owned().into(),
+                            font_size,
+                            &[style.to_run(value.len())],
+                            None,
+                        )
+                        .width;
+                    let left = cell.left() + gpui_kit::px(12.);
+                    assert!(left >= frozen.right());
+                    assert!(left + text_width <= viewport.right());
+                    let point = gpui_kit::point(left, cell.center().y);
+                    w.pointer_down(point, gpui_kit::MouseButton::Left, cx);
+                    w.pointer_up(point, gpui_kit::MouseButton::Left, cx);
+                    assert_eq!(
+                        w.find(format!("text-input-{column}-{item}")).value(),
+                        Some(value)
+                    );
+                    w.press("escape", cx);
+                }
+                let total_width = w
+                    .text_system()
+                    .shape_line("10.25".into(), font_size, &[style.to_run(5)], None)
+                    .width;
+                assert!(total.bounds().center().x - total_width / 2. >= frozen.right());
+                assert!(total.bounds().center().x + total_width / 2. <= viewport.right());
+                // The source keeps its 68px tail, so the absolute end is a
+                // separate usable position for Add column.
+                w.scroll(
+                    "content-scroll",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(-10_000.),
+                        gpui_kit::px(0.),
+                    )),
+                    cx,
+                );
+                let add = w.find("add-column-g-a").bounds();
+                assert!(
+                    add.left()
+                        >= w.find(format!("name-cell-{}", Uuid::from_u128(59)))
+                            .bounds()
+                            .right()
+                );
+                assert!(add.right() <= viewport.right());
+                w.click("add-column-g-a", cx);
+                assert!(w.find("choose-number-column").visible());
+                w.press("escape", cx);
+            })
+            .unwrap();
+        }
+    }
+
+    #[gpui_kit::test]
     fn narrow_desktop_pan_keeps_names_beside_navigation_and_text_reachable(
         cx: &mut TestAppContext,
     ) {
+        use gpui_kit::InputEvent as _;
         struct Board {
             navigation: Entity<crate::navigation::Navigation>,
             table: Entity<Table>,
@@ -1541,14 +1669,22 @@ pub(super) mod tests {
             assert_eq!(name.left(), viewport.left() + gpui_kit::px(68.));
             assert!((name.size.width - gpui_kit::px(360.)).abs() <= gpui_kit::px(1.));
             assert!(name.right() < viewport.right());
-            w.scroll(
-                "content-scroll",
-                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
-                    gpui_kit::px(-650.),
-                    gpui_kit::px(0.),
-                )),
+            // Exercise the normal retained frame path. Kit's scroll helper
+            // refreshes the whole window and would hide stale child output.
+            w.dispatch_event(
+                gpui_kit::ScrollEvent {
+                    position: viewport.center(),
+                    delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(-600.),
+                        gpui_kit::px(0.),
+                    )),
+                    modifiers: w.modifiers(),
+                    ..Default::default()
+                }
+                .to_platform_input(),
                 cx,
             );
+            w.draw(cx).clear(cx);
             let frozen = w.find(format!("name-cell-{item}")).bounds();
             let title = w.find(format!("item-{item}")).bounds();
             let text = w.find(format!("text-cell-{column}-{item}")).bounds();
@@ -1557,10 +1693,80 @@ pub(super) mod tests {
             assert!((frozen.size.width - gpui_kit::px(160.)).abs() <= gpui_kit::px(1.));
             assert!(title.left() >= frozen.left());
             assert!(title.right() <= frozen.right());
+            assert!(w.find(format!("item-{item}")).visible());
+            let checkbox = w.find(format!("check-{item}"));
+            assert!(checkbox.visible());
+            assert!(checkbox.bounds().left() >= viewport.left());
             assert_eq!(text.size.width, gpui_kit::px(160.));
             assert!(text.left() >= frozen.right());
             assert!(text.right() <= viewport.right());
             assert!(w.find("add-column-g-b").bounds().right() <= viewport.right());
+            let click = |position, click_count, w: &mut Window, cx: &mut gpui_kit::App| {
+                w.dispatch_event(
+                    gpui_kit::MouseDownEvent {
+                        button: gpui_kit::MouseButton::Left,
+                        position,
+                        modifiers: w.modifiers(),
+                        click_count,
+                        first_mouse: false,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                w.draw(cx).clear(cx);
+                w.dispatch_event(
+                    gpui_kit::MouseUpEvent {
+                        button: gpui_kit::MouseButton::Left,
+                        position,
+                        modifiers: w.modifiers(),
+                        click_count,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                w.draw(cx).clear(cx);
+            };
+            click(text.center(), 1, w, cx);
+            assert_eq!(
+                w.find(format!("text-input-{column}-{item}")).focused(),
+                Some(true)
+            );
+            let select_all =
+                gpui_kit::Keystroke::parse_with_os("secondary-a", cx.platform_info().os).unwrap();
+            w.dispatch_event(
+                gpui_kit::KeyDownEvent {
+                    keystroke: select_all.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            w.draw(cx).clear(cx);
+            w.dispatch_event(
+                gpui_kit::KeyUpEvent {
+                    keystroke: select_all,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            w.draw(cx).clear(cx);
+            assert_eq!(w.find(format!("name-cell-{item}")).bounds(), frozen);
+            assert!(w.find(format!("item-{item}")).visible());
+            assert!(w.find(format!("check-{item}")).visible());
+            click(w.find(format!("check-{item}")).bounds().center(), 1, w, cx);
+            assert!(table.read(cx).selection.contains(&item));
+            click(w.find(format!("item-{item}")).bounds().center(), 2, w, cx);
+            assert!(
+                table
+                    .read(cx)
+                    .rows
+                    .get(&item)
+                    .unwrap()
+                    .read(cx)
+                    .is_editing()
+            );
+            w.press("escape", cx);
             w.click(format!("text-cell-{column}-{item}"), cx);
             assert_eq!(
                 w.find(format!("text-input-{column}-{item}")).focused(),

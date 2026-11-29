@@ -7,7 +7,7 @@ use boardcraft_mobile_edit_client::{DISPOSABLE_VIEWER, VIEWER_BOARD_PATH};
 use tiny_http::{Header, Method, Request};
 use uuid::Uuid;
 
-use crate::{ApiResult, Config, access, login, navigation_boards};
+use crate::{ApiError, ApiResult, Config, access, login, navigation_boards};
 
 pub(super) const PREFIX: &str = "/web/api";
 const BINDING: &str = "Boardcraft-Web";
@@ -55,14 +55,14 @@ impl Sessions {
         board: crate::BoardId,
         cookie_out: &mut Option<Header>,
         hub: &crate::realtime::Hub,
-    ) -> ApiResult {
+    ) -> ApiResult<ApiError> {
         let origin = one(req, "Origin")?;
         if origin.is_some_and(|v| v != self.origin)
             || (*req.method() != Method::Get && origin.is_none())
             || one(req, "Sec-Fetch-Site")?.is_some_and(|v| v != "same-origin")
             || one(req, "Authorization")?.is_some()
         {
-            return Err(403);
+            return Err(403.into());
         }
         let binding = one(req, BINDING)?.ok_or(401u16)?;
         if path == VIEWER_BOARD_PATH {
@@ -72,22 +72,22 @@ impl Sessions {
             {
                 Ok((serde_json::to_vec(&board.as_uuid()).unwrap(), None))
             } else {
-                Err(404)
+                Err(404.into())
             };
         }
         if self.disposable_viewer {
             return if binding == DISPOSABLE_VIEWER {
                 board_request(req, path, db, board, access::Actor::ReviewOwner, hub)
             } else {
-                Err(403)
+                Err(403.into())
             };
         }
         if path == "/session" && *req.method() == Method::Post {
             if binding != "login" {
-                return Err(403);
+                return Err(403.into());
             }
             if self.pairs.len() >= 256 {
-                return Err(503);
+                return Err(503.into());
             }
             let token = login(config, req)?;
             let pair = (Uuid::new_v4(), Uuid::new_v4());
@@ -103,13 +103,13 @@ impl Sessions {
         let parse = |v: &str| Uuid::parse_str(v).map_err(|_| 401u16);
         let pair = (parse(handles.next().ok_or(401u16)?.1)?, parse(binding)?);
         if handles.next().is_some() {
-            return Err(401);
+            return Err(401.into());
         }
         let token = self.pairs.get(&pair).ok_or(401u16)?;
         let result = match (req.method(), path) {
-            (&Method::Get, "/session") => {
-                crate::resolve_session(db, token).map(|body| (body, None))
-            }
+            (&Method::Get, "/session") => crate::resolve_session(db, token)
+                .map(|body| (body, None))
+                .map_err(ApiError::from),
             (&Method::Post, "/session/logout") => {
                 boardcraft_account::revoke(config, token).map_err(access::account_status)?;
                 self.pairs.remove(&pair);
@@ -125,7 +125,7 @@ impl Sessions {
                 hub,
             ),
         };
-        if matches!(result, Err(401)) {
+        if matches!(result, Err(ApiError::Status(401))) {
             self.pairs.remove(&pair);
         }
         result
@@ -150,21 +150,25 @@ fn board_request(
     board: crate::BoardId,
     actor: access::Actor,
     hub: &crate::realtime::Hub,
-) -> ApiResult {
+) -> ApiResult<ApiError> {
     if path == "/navigation/boards" && *req.method() == Method::Get {
-        navigation_boards(db, req, Ok(actor)).map(|body| (body, None))
+        navigation_boards(db, req, Ok(actor))
+            .map(|body| (body, None))
+            .map_err(ApiError::from)
     } else if path.starts_with("/navigation/users") {
-        crate::directory::route(db, req, path, Ok(actor)).expect("directory route")
+        crate::directory::route(db, req, path, Ok(actor))
+            .expect("directory route")
+            .map_err(ApiError::from)
     } else if path.starts_with("/navigation/notifications") {
-        crate::notifications::route(db, req, path, Ok(actor))
+        crate::notifications::route(db, req, path, Ok(actor)).map_err(ApiError::from)
     } else if path.starts_with("/navigation/activity/") {
-        crate::activity::read_as(db, req, path, Ok(actor))
+        crate::activity::read_as(db, req, path, Ok(actor)).map_err(ApiError::from)
     } else if path.starts_with("/navigation/columns/") {
         crate::column_cells::route(db, req, path, Ok(actor))
     } else if path.starts_with("/navigation/status/") {
-        crate::columns::route(db, req, path, Ok(actor))
+        crate::columns::route(db, req, path, Ok(actor)).map_err(ApiError::from)
     } else if path.starts_with("/navigation/boards/") && path.contains("/automation/") {
-        crate::automation_routes::route(db, req, path, Ok(actor))
+        crate::automation_routes::route(db, req, path, Ok(actor)).map_err(ApiError::from)
     } else if path.starts_with("/navigation/boards/") {
         crate::handle(
             db,
@@ -176,7 +180,8 @@ fn board_request(
             crate::ReadShape::Grouped,
             hub,
         )
+        .map_err(ApiError::from)
     } else {
-        Err(404)
+        Err(404.into())
     }
 }

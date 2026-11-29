@@ -99,10 +99,31 @@ pub enum EditError {
     PermissionDenied,
     AccessUnavailable,
     InvalidDraft,
+    NumberFormat,
+    NumberInexact,
     Conflict,
     Missing,
     HostFault,
     Transport,
+}
+
+impl EditError {
+    /// Decode only the bounded Number validation frame carried by a 422 response.
+    pub fn from_validation_body(body: &str) -> Self {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Frame<'a> {
+            code: &'a str,
+        }
+        if body.len() > 128 {
+            return Self::InvalidDraft;
+        }
+        match serde_json::from_str::<Frame<'_>>(body).map(|frame| frame.code) {
+            Ok("number_format") => Self::NumberFormat,
+            Ok("number_inexact") => Self::NumberInexact,
+            _ => Self::InvalidDraft,
+        }
+    }
 }
 
 /// A numeric IPv4 HTTP origin, carried over loopback or a private tailnet.

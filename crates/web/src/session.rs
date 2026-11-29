@@ -42,6 +42,7 @@ async fn request<T: DeserializeOwned>(
 ) -> Result<(T, Metadata), EditError> {
     let controller = web_sys::AbortController::new().map_err(|_| EditError::Transport)?;
     let _abort = AbortOnDrop(controller.clone());
+    let timeout_error = std::cell::Cell::new(EditError::Transport);
     let work = async {
         let options = RequestInit::new();
         options.set_method(method);
@@ -76,7 +77,10 @@ async fn request<T: DeserializeOwned>(
             403 => return Err(EditError::PermissionDenied),
             404 => return Err(EditError::Missing),
             409 => return Err(EditError::Conflict),
-            422 => return Err(EditError::InvalidDraft),
+            422 => {
+                timeout_error.set(EditError::InvalidDraft);
+                return Err(read_validation_error(&response).await);
+            }
             503 => return Err(EditError::AccessUnavailable),
             _ => return Err(EditError::HostFault),
         }
@@ -127,8 +131,40 @@ async fn request<T: DeserializeOwned>(
     .await
     {
         Either::Left((result, _)) => result,
-        Either::Right(_) => Err(EditError::Transport),
+        Either::Right(_) => Err(timeout_error.get()),
     }
+}
+
+async fn read_validation_error(response: &Response) -> EditError {
+    let Some(stream) = response.body() else {
+        return EditError::InvalidDraft;
+    };
+    let Ok(reader) = web_sys::ReadableStreamDefaultReader::new(&stream) else {
+        return EditError::InvalidDraft;
+    };
+    let mut body = Vec::new();
+    loop {
+        let Ok(result) = JsFuture::from(reader.read()).await else {
+            return EditError::InvalidDraft;
+        };
+        // A stream read result is a dictionary, not a runtime class.
+        let result: web_sys::ReadableStreamReadResult = result.unchecked_into();
+        if result.get_done() == Some(true) {
+            break;
+        }
+        let Ok(chunk) = result.get_value().dyn_into::<web_sys::js_sys::Uint8Array>() else {
+            return EditError::InvalidDraft;
+        };
+        // Check the browser chunk before copying any bytes into Rust. The existing
+        // request AbortOnDrop cancels the stream on oversize, failure or timeout.
+        if chunk.length() as usize > 128 - body.len() {
+            return EditError::InvalidDraft;
+        }
+        body.extend(chunk.to_vec());
+    }
+    std::str::from_utf8(&body)
+        .map(EditError::from_validation_body)
+        .unwrap_or(EditError::InvalidDraft)
 }
 
 /// Same-origin navigation I/O for shared screens beyond the board table.

@@ -1,5 +1,5 @@
 //! Authorized typed column operations for the one shared board screen.
-use crate::{ApiResult, access, read_json, read_json_limit};
+use crate::{ApiError, ApiResult, access, read_json, read_json_limit};
 use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use boardcraft_mobile_edit_client::{
     BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, TypedCell,
@@ -13,7 +13,7 @@ pub(super) fn route(
     req: &mut Request,
     path: &str,
     actor: Result<access::Actor, u16>,
-) -> ApiResult {
+) -> ApiResult<ApiError> {
     let actor = actor?;
     let mut parts = path.trim_start_matches("/navigation/columns/").split('/');
     let board = parts
@@ -34,7 +34,7 @@ pub(super) fn route(
             item.parse().ok().and_then(ItemId::new).ok_or(404u16)?,
             read_json_limit(req, 1_200_000)?,
         ),
-        _ => return Err(404),
+        _ => return Err(404.into()),
     };
     let mut tx = db.transaction().map_err(|_| 503u16)?;
     let account = actor.resolve(&mut tx)?;
@@ -119,7 +119,7 @@ pub(super) fn route(
                 &actor_name,
             )
             .map_err(error)?;
-            serde_json::to_vec(&cell(saved)).map_err(|_| 503u16)
+            serde_json::to_vec(&cell(saved)).map_err(|_| ApiError::Status(503))
         }
     }?;
     tx.commit().map_err(|_| 503u16)?;
@@ -131,7 +131,7 @@ fn table(
     board: BoardId,
     actor_id: Uuid,
     can_manage: bool,
-) -> Result<Vec<u8>, u16> {
+) -> Result<Vec<u8>, ApiError> {
     let read = store::read_columns(tx, board).map_err(error)?;
     serde_json::to_vec(&ColumnTable {
         actor_id,
@@ -151,7 +151,7 @@ fn table(
             .collect(),
         cells: read.cells.into_iter().map(cell).collect(),
     })
-    .map_err(|_| 503u16)
+    .map_err(|_| ApiError::Status(503))
 }
 fn cell(cell: store::TypedCell) -> TypedCell {
     TypedCell {
@@ -196,14 +196,16 @@ fn from_value(value: store::CellValue) -> CellValue {
         store::CellValue::Number(value) => CellValue::Number(value),
     }
 }
-fn error(error: store::ColumnError) -> u16 {
+fn error(error: store::ColumnError) -> ApiError {
     match error {
-        store::ColumnError::Missing => 404,
-        store::ColumnError::Invalid => 422,
-        store::ColumnError::Conflict => 409,
+        store::ColumnError::Missing => ApiError::Status(404),
+        store::ColumnError::Invalid => ApiError::Status(422),
+        store::ColumnError::NumberFormat => ApiError::NumberFormat,
+        store::ColumnError::NumberInexact => ApiError::NumberInexact,
+        store::ColumnError::Conflict => ApiError::Status(409),
         store::ColumnError::Database(error) => {
             log::error!("column storage sqlstate={:?}", error.code());
-            503
+            ApiError::Status(503)
         }
     }
 }

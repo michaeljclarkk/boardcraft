@@ -593,8 +593,21 @@ impl BoardRow {
 fn compact_board_rows(presentation: UiPresentation, window: &Window) -> bool {
     presentation.is_touch() || window.viewport_size().width <= gpui_kit::px(700.)
 }
-fn compact_board_viewport(width: gpui_kit::Pixels, window: &Window) -> f32 {
-    (width / window.rem_size() - 3.).max(0.)
+/// Horizontal content insets, in rem, for the same board on every client.
+pub(crate) fn board_content_insets(presentation: UiPresentation) -> (f32, f32) {
+    if presentation.is_touch() {
+        (1., 0.)
+    } else {
+        (1.5, 1.5)
+    }
+}
+fn compact_board_viewport(
+    width: gpui_kit::Pixels,
+    presentation: UiPresentation,
+    window: &Window,
+) -> f32 {
+    let (left, right) = board_content_insets(presentation);
+    (width / window.rem_size() - left - right).max(0.)
 }
 fn compact_name_track(viewport: f32) -> f32 {
     (viewport - 4.).clamp(10., 22.5)
@@ -605,10 +618,11 @@ impl RenderOnce for BoardRow {
         if compact_board_rows(self.presentation, window) {
             // Mobile bridge geometry belongs to this shared row. The name lane
             // remains frozen while the same table scroll owner reveals columns.
-            // The shared table content has a 1.5rem inset at each edge. Cap
-            // against that usable viewport, including in a narrow browser.
+            // Match the table's presentation-specific content insets when
+            // capping the name track against its usable viewport.
             let viewport = compact_board_viewport(
                 self.viewport_width.unwrap_or(window.viewport_size().width),
+                self.presentation,
                 window,
             );
             let name_track = compact_name_track(viewport);

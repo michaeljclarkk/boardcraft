@@ -76,6 +76,9 @@ fn text(cell: &TypedCell) -> &str {
 }
 const NUMBER_ERROR: &str =
     "Enter a plain number using a decimal point, without grouping separators.";
+const NUMBER_FORMAT_ERROR: &str =
+    "Use a plain decimal number with a dot separator, or preserve the value in a Text column.";
+const NUMBER_INEXACT_ERROR: &str = "This number cannot be represented exactly without rounding. Preserve it in a Text column to keep every digit.";
 fn plain_number(value: &str) -> bool {
     let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
     let (whole, fractional) = unsigned
@@ -559,6 +562,8 @@ impl TextCell {
                     revision: self.baseline,
                 });
                 self.error = Some(match error {
+                    EditError::NumberFormat => NUMBER_FORMAT_ERROR,
+                    EditError::NumberInexact => NUMBER_INEXACT_ERROR,
                     EditError::InvalidDraft if self.kind == ColumnKind::Number => "This number could not be saved. Your draft is retained.",
                     EditError::InvalidDraft => "Text cells support up to 100,000 characters. Your draft is retained.",
                     EditError::Conflict => "This item changed. Review the current value before retrying your retained draft.",
@@ -657,15 +662,19 @@ impl TextCell {
         cx.notify();
     }
 
-    pub(super) fn notice(&self, entity: &Entity<Self>) -> Option<AnyElement> {
+    pub(super) fn notice(
+        &self,
+        entity: &Entity<Self>,
+        width: gpui_kit::Pixels,
+        horizontal_offset: gpui_kit::Pixels,
+        cx: &App,
+    ) -> Option<AnyElement> {
         if !self.failed && !self.storage_failed && !self.unreadable {
             return None;
         }
         let dismiss = entity.downgrade();
         let message = if self.failed {
-            self.error
-                .as_deref()
-                .unwrap_or("This change could not be saved. Your draft is retained.")
+            self.error.as_deref().unwrap_or("Your draft is retained.")
         } else if self.unreadable {
             "A saved cell draft could not be read. Its saved contents have been kept."
         } else if self.storage_failed {
@@ -675,6 +684,28 @@ impl TextCell {
                 .as_deref()
                 .unwrap_or("This change could not be saved. Your draft is retained.")
         };
+        let name = if self.name.is_empty() {
+            "Unavailable item"
+        } else {
+            &self.name
+        };
+        let context = if self.accepted.is_none() {
+            format!(
+                "{name} · {}",
+                if self.title.is_empty() {
+                    "Unavailable column"
+                } else {
+                    &self.title
+                }
+            )
+        } else {
+            name.to_owned()
+        };
+        let message = if self.failed {
+            format!("{context}: this change could not be saved. {message}")
+        } else {
+            format!("{context}: {message}")
+        };
         Some(
             div()
                 .id(key(format!("text-failure-{}-{}", self.column, self.item)))
@@ -683,9 +714,18 @@ impl TextCell {
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap_2()
-                .text_sm()
-                .child(format!("{} · {}: {message}", self.name, self.title))
+                .relative()
+                .left(horizontal_offset)
+                .w_full()
+                .min_w_0()
+                .max_w(width)
+                .p_3()
+                .mb_3()
+                .border_1()
+                .border_color(cx.theme().danger)
+                .bg(cx.theme().danger.opacity(0.08))
+                .text_size(rems(0.8125))
+                .child(div().min_w_0().child(message))
             .when(self.failed&&self.storage_failed,|notice|notice.child("This cell draft could not be retained. Keep the editor open until it is saved."))
                 .when(self.failed, |notice| {
                     let retry = entity.downgrade();
@@ -693,6 +733,13 @@ impl TextCell {
                         .child(
                             Button::new(key(format!("text-retry-{}-{}", self.column, self.item)))
                                 .label("Retry change")
+                                .link()
+                                .h(rems(1.75))
+                                .px_2()
+                                .py_1()
+                                .text_size(rems(0.8125))
+                                .text_color(cx.theme().foreground)
+                                .when(self.presentation.is_touch(), |button| button.min_h(rems(2.75)))
                                 .disabled(self.pending() || !self.editable || self.blocked)
                                 .on_click(move |_, w, cx| {
                                     let _ = retry.update(cx, |cell, cx| cell.retry(w, cx));
@@ -701,6 +748,13 @@ impl TextCell {
                         .child(
                             Button::new(key(format!("text-dismiss-{}-{}", self.column, self.item)))
                                 .label("Dismiss")
+                                .link()
+                                .h(rems(1.75))
+                                .px_2()
+                                .py_1()
+                                .text_size(rems(0.8125))
+                                .text_color(cx.theme().foreground)
+                                .when(self.presentation.is_touch(), |button| button.min_h(rems(2.75)))
                                 .disabled(self.pending())
                                 .on_click(move |_, w, cx| {
                                     let _ = dismiss.update(cx, |cell, cx| {
@@ -922,6 +976,138 @@ mod tests {
         })
         .unwrap();
     }
+    #[gpui_kit::test]
+    fn number_precision_failures_show_preservation_advice_and_retain_exact_raw_intent(
+        cx: &mut TestAppContext,
+    ) {
+        for (error, raw, message) in [
+            (
+                EditError::NumberFormat,
+                " +79228162514264337593543950336 ",
+                NUMBER_FORMAT_ERROR,
+            ),
+            (
+                EditError::NumberInexact,
+                " 0.00000000000000000000000000001 ",
+                NUMBER_INEXACT_ERROR,
+            ),
+        ] {
+            let (window, table) = crate::groups::columns::tests::visit(cx);
+            cx.update_window(window, |_, w, cx| {
+                table.update(cx, |table, cx| {
+                    table.accept_columns(crate::groups::columns::tests::number_snapshot(160), w, cx)
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let (column, item) = ids();
+            let cell = cx.update(|cx| table.read(cx).columns.text[&(column, item)].clone());
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                w.click(trigger(item), cx);
+                w.input(raw, cx);
+                w.press("enter", cx);
+                assert!(cell.read(cx).saving);
+                cell.update(cx, |cell, cx| {
+                    cell.request = None;
+                    cell.finish_save(Err(error), None, w, cx);
+                });
+                w.render_frame(cx);
+                assert!(w.find(format!("text-failure-{column}-{item}")).visible());
+                let state = cell.read(cx);
+                assert!(state.failed);
+                assert_eq!(state.error.as_deref(), Some(message));
+                assert_eq!(state.accepted_number(), None);
+                let draft: Draft = serde_json::from_str(state.wanted.as_deref().unwrap()).unwrap();
+                assert_eq!(draft.kind, Some(ColumnKind::Number));
+                assert_eq!(draft.value, raw);
+                assert!(draft.failed);
+            })
+            .unwrap();
+        }
+    }
+    #[gpui_kit::test]
+    fn panned_number_failure_banner_keeps_retry_and_dismiss_inside_the_visible_board(
+        cx: &mut TestAppContext,
+    ) {
+        for (width, presentation, inset) in [
+            (360., UiPresentation::Mobile, 16.),
+            (673., UiPresentation::Desktop, 24.),
+        ] {
+            let (window, table) = crate::groups::columns::tests::visit(cx);
+            cx.simulate_window_resize(
+                window,
+                gpui_kit::size(gpui_kit::px(width), gpui_kit::px(888.)),
+            );
+            cx.update_window(window, |_, w, cx| {
+                table.update(cx, |table, cx| {
+                    table.set_presentation(presentation, cx);
+                    table.accept_columns(
+                        crate::groups::columns::tests::number_snapshot(160),
+                        w,
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let (column, item) = ids();
+            let cell = cx.update(|cx| table.read(cx).columns.text[&(column, item)].clone());
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                w.render_frame(cx);
+                w.scroll(
+                    "content-scroll",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(-244.),
+                        gpui_kit::px(0.),
+                    )),
+                    cx,
+                );
+                let bounds = w.find(trigger(item)).bounds();
+                let frozen = w.find(format!("name-cell-{item}")).bounds();
+                let point = gpui_kit::point(
+                    (bounds.left() + gpui_kit::px(12.)).max(frozen.right() + gpui_kit::px(8.)),
+                    bounds.center().y,
+                );
+                w.pointer_down(point, gpui_kit::MouseButton::Left, cx);
+                w.pointer_up(point, gpui_kit::MouseButton::Left, cx);
+                w.input("0.00000000000000000000000000001", cx);
+                w.press("enter", cx);
+                cell.update(cx, |cell, cx| {
+                    cell.request = None;
+                    cell.finish_save(Err(EditError::NumberInexact), None, w, cx);
+                });
+                w.render_frame(cx);
+                let viewport = w.find("content-scroll").bounds();
+                let notice = w.find(format!("text-failure-{column}-{item}")).bounds();
+                assert_eq!(notice.left(), viewport.left() + gpui_kit::px(inset));
+                assert!(notice.right() <= viewport.right());
+                for action in ["text-retry", "text-dismiss"] {
+                    let bounds = w.find(format!("{action}-{column}-{item}")).bounds();
+                    assert!(bounds.left() >= viewport.left());
+                    assert!(bounds.right() <= viewport.right());
+                    if presentation.is_touch() {
+                        assert!(bounds.size.height >= gpui_kit::px(44.));
+                    }
+                }
+                w.click(format!("text-retry-{column}-{item}"), cx);
+                assert!(cell.read(cx).reading);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                assert!(cell.read(cx).failed);
+                assert!(!cell.read(cx).reading);
+                w.click(format!("text-dismiss-{column}-{item}"), cx);
+                assert!(!cell.read(cx).failed);
+                assert!(cell.read(cx).failed_value.is_none());
+            })
+            .unwrap();
+        }
+    }
+
     #[gpui_kit::test]
     fn number_cell_recovery_keeps_kind_raw_failure_and_independent_fresh_draft(
         cx: &mut TestAppContext,

@@ -189,7 +189,7 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
                 revision,
                 CellValue::Number(Some(invalid.into()))
             ),
-            Err(ColumnError::Invalid)
+            Err(ColumnError::NumberFormat | ColumnError::NumberInexact)
         ));
     }
     assert!(matches!(

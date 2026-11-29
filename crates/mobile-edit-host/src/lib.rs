@@ -26,7 +26,20 @@ struct ReadMetadata {
     owner: bool,
     revision: Option<(i64, i64)>,
 }
-type ApiResult = Result<(Vec<u8>, Option<ReadMetadata>), u16>;
+type ApiResult<E = u16> = Result<(Vec<u8>, Option<ReadMetadata>), E>;
+
+#[derive(Clone, Copy)]
+enum ApiError {
+    Status(u16),
+    NumberFormat,
+    NumberInexact,
+}
+
+impl From<u16> for ApiError {
+    fn from(status: u16) -> Self {
+        Self::Status(status)
+    }
+}
 
 pub struct Host {
     server: Arc<Server>,
@@ -124,13 +137,13 @@ impl Host {
                 let path = req.url().to_owned();
                 let mut cookie = None;
                 let result = if wrong_host {
-                    Err(403)
+                    Err(ApiError::Status(403))
                 } else if let Some(route) = path
                     .strip_prefix(web_session::PREFIX)
                     .filter(|route| route.is_empty() || route.starts_with('/'))
                 {
                     if mode != Mode::Web {
-                        Err(404)
+                        Err(ApiError::Status(404))
                     } else {
                         sessions.dispatch(
                             &mut req,
@@ -148,17 +161,22 @@ impl Host {
                         || h.field.equiv("Cookie")
                         || (h.field.equiv("Sec-Fetch-Mode") && path == "/session")
                 }) {
-                    Err(403)
+                    Err(ApiError::Status(403))
                 } else {
                     match path.as_str() {
-                        "/session" => session(&config, &mut db, &mut req).map(|body| (body, None)),
-                        "/session/logout" => logout(&config, &req).map(|body| (body, None)),
+                        "/session" => session(&config, &mut db, &mut req)
+                            .map(|body| (body, None))
+                            .map_err(ApiError::from),
+                        "/session/logout" => logout(&config, &req)
+                            .map(|body| (body, None))
+                            .map_err(ApiError::from),
                         "/navigation/boards" if navigation => navigation_boards(
                             &mut db,
                             &req,
                             access::bearer(&req).map(access::Actor::Session),
                         )
-                        .map(|body| (body, None)),
+                        .map(|body| (body, None))
+                        .map_err(ApiError::from),
                         _ if navigation && path.split('?').next() == Some("/navigation/users") => {
                             directory::route(
                                 &mut db,
@@ -167,9 +185,10 @@ impl Host {
                                 access::bearer(&req).map(access::Actor::Session),
                             )
                             .expect("directory route")
+                            .map_err(ApiError::from)
                         }
                         _ if navigation && path.starts_with("/navigation/activity/") => {
-                            activity::read(&mut db, &req, &path)
+                            activity::read(&mut db, &req, &path).map_err(ApiError::from)
                         }
                         _ if navigation && path.starts_with("/navigation/columns/") => {
                             let actor = access::bearer(&req).map(access::Actor::Session);
@@ -177,7 +196,7 @@ impl Host {
                         }
                         _ if navigation && path.starts_with("/navigation/status/") => {
                             let actor = access::bearer(&req).map(access::Actor::Session);
-                            columns::route(&mut db, &mut req, &path, actor)
+                            columns::route(&mut db, &mut req, &path, actor).map_err(ApiError::from)
                         }
                         _ if navigation
                             && path.starts_with("/navigation/boards/")
@@ -185,6 +204,7 @@ impl Host {
                         {
                             let actor = access::bearer(&req).map(access::Actor::Session);
                             automation_routes::route(&mut db, &mut req, &path, actor)
+                                .map_err(ApiError::from)
                         }
                         _ if navigation && path.starts_with("/navigation/events/items/") => {
                             let actor = access::bearer(&req).map(access::Actor::Session);
@@ -203,6 +223,7 @@ impl Host {
                         {
                             let actor = access::bearer(&req).map(access::Actor::Session);
                             notifications::route(&mut db, &mut req, &path, actor)
+                                .map_err(ApiError::from)
                         }
                         _ => {
                             let token = access::bearer(&req);
@@ -216,6 +237,7 @@ impl Host {
                                 ReadShape::Flat,
                                 &hub,
                             )
+                            .map_err(ApiError::from)
                         }
                     }
                 };
@@ -263,10 +285,19 @@ impl Host {
                         }
                         response
                     }
-                    Err(401) => Response::from_data(Vec::new())
+                    Err(ApiError::Status(401)) => Response::from_data(Vec::new())
                         .with_status_code(401)
                         .with_header(Header::from_bytes("WWW-Authenticate", "Bearer").unwrap()),
-                    Err(status) => Response::from_data(Vec::new()).with_status_code(status),
+                    Err(ApiError::Status(status)) => {
+                        Response::from_data(Vec::new()).with_status_code(status)
+                    }
+                    Err(error) => Response::from_data(match error {
+                        ApiError::NumberFormat => br#"{"code":"number_format"}"#.to_vec(),
+                        ApiError::NumberInexact => br#"{"code":"number_inexact"}"#.to_vec(),
+                        ApiError::Status(_) => unreachable!(),
+                    })
+                    .with_status_code(422)
+                    .with_header(Header::from_bytes("Content-Type", "application/json").unwrap()),
                 }
                 .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap());
                 if let Some(header) = cookie {

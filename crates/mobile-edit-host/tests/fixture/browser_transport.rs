@@ -796,10 +796,39 @@ fn browser_typed_number_columns_preserve_digits_and_require_bound_typed_writes()
         write(r#"{"revision":1,"value":{"kind":"text","value":"2"}}"#).status,
         422
     );
-    assert_eq!(
-        write(r#"{"revision":1,"value":{"kind":"number","value":"1e3"}}"#).status,
-        422
-    );
+    for (value, code, expected) in [
+        (
+            "1e3",
+            "number_format",
+            boardcraft_mobile_edit_client::EditError::NumberFormat,
+        ),
+        (
+            "0.00000000000000000000000000001",
+            "number_inexact",
+            boardcraft_mobile_edit_client::EditError::NumberInexact,
+        ),
+    ] {
+        let response =
+            write(&json!({"revision":1,"value":{"kind":"number","value":value}}).to_string());
+        assert_eq!(response.status, 422);
+        assert!(response.body.len() <= 128);
+        assert_eq!(response.body, json!({"code":code}).to_string());
+        assert_eq!(
+            boardcraft_mobile_edit_client::EditError::from_validation_body(&response.body),
+            expected
+        );
+        assert!(
+            native
+                .read_columns(SELECTED)
+                .unwrap()
+                .cells
+                .iter()
+                .any(|cell| cell.column_id == column
+                    && cell.item_id == item
+                    && cell.revision == 3
+                    && cell.value == CellValue::Number(Some("9007199254740993".into())))
+        );
+    }
     let response = write(r#"{"revision":1,"value":{"kind":"number","value":null}}"#);
     assert_eq!(response.status, 200);
     let cleared: TypedCell = serde_json::from_str(&response.body).unwrap();
