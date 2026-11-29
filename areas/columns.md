@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 30
+percent: 31
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-29: accepted personal Date order/clock format now reaches the one shared Session through authorized column reads. Latest running Tuesday v0.1.5 and Windows/Chrome show matching centered day-first/24-hour and month-first/12-hour captions/ranges. Michael positioned Android to expose both PM/AM periods and the month-first range; caption edges remain clipped. Restored settings preserve an unfinished paired draft and all saved values/clocks/history. The shared Mobile Date editor now opens with non-text focus through both popup paths, keeping IME hidden until an explicit text-field tap; Cancel hides it. Final Windows/Chrome retain desktop Date focus, and Android shows both raw Date/Time pairs. Date GPUI 14 and all three builds pass; final SQL has unchanged rows/clocks 4/2 and zero activity. Columns 30→31%, Foundation 60→61% credit accepted personal presentation only. Native Date/Time chooser staging, Sunday order, segmented/wheel input, field geometry, Back/rotation and full column parity remain open.
 
 2026-11-29: dynamic Date/160 now uses one shared paired Date/optional Brisbane Time editor, retained structured drafts, explicit Apply/Clear/Cancel, calendar selection and accepted range summary on every client. Initial viewer 62852 observed Windows pair save, Chrome date-only save and unsaved Escape/reopen, Android date change preserving seconds and paired Clear/IME dismissal. Live failure testing caught lost structured fields; the corrected final build passed ten Date GPUI checks and cold recovery on Windows, Chrome and Android. Final review viewer 52061 began with copied Date history/cells at 7/3; rejected attempts wrote nothing, and Cancel/rejected Retry kept the editing draft discarded. Explicit Chrome/Android Retry then saved 4/8, with Android Activity eight changes. Fresh client rereads/SQL agreed on November 22, null Time, twelve entries and preserved other cells. Columns 28→30%, Foundation 58→60%; full Date is still open for native calendar/time appearance, clock/segmented input, personal formats and native-reference touch/Back observations.
 

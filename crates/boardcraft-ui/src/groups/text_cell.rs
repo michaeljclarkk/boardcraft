@@ -640,7 +640,11 @@ impl TextCell {
         if !self.failed || self.kind == ColumnKind::Date {
             self.error = None;
         }
-        self.input.update(cx, |input, cx| input.focus(w, cx));
+        if self.kind == ColumnKind::Date && self.presentation.is_touch() {
+            self.focus.focus(w, cx);
+        } else {
+            self.input.update(cx, |input, cx| input.focus(w, cx));
+        }
         cx.notify();
     }
 
@@ -1363,6 +1367,9 @@ impl TextCell {
             .role(Role::Dialog)
             .aria_label(format!("Edit {} for {}", self.title, self.name))
             .test_support()
+            .when(self.presentation.is_touch(), |panel| {
+                panel.track_focus(&self.focus)
+            })
             .flex()
             .flex_col()
             .gap_2()
@@ -1719,7 +1726,11 @@ impl Render for TextCell {
             let shown = summary.clone();
             let owner = cx.weak_entity();
             let content_owner = owner.clone();
-            let focus = self.input.read(cx).focus_handle(cx);
+            let focus = if self.presentation.is_touch() {
+                self.focus.clone()
+            } else {
+                self.input.read(cx).focus_handle(cx)
+            };
             return lane.child(
                 Popover::new(key(format!("date-popup-{}-{}", self.column, self.item)))
                     .open(self.editing)
@@ -1741,7 +1752,9 @@ impl Render for TextCell {
                             .rounded_none()
                             .w_full()
                             .h_full()
-                            .track_focus(&self.focus)
+                            .when(!self.presentation.is_touch() || !self.editing, |button| {
+                                button.track_focus(&self.focus)
+                            })
                             .disabled(!self.editable || self.blocked || !self.loaded)
                             .accessibility_label(format!(
                                 "{} for {}: {}",
@@ -2085,6 +2098,204 @@ mod tests {
     }
     fn date_id(control: &str) -> String {
         format!("date-{control}-{}-{}", ids().0, ids().1)
+    }
+    #[gpui_kit::test]
+    fn date_mobile_open_keeps_nontext_focus_until_explicit_input_and_reopens_retained_pair(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(888.)),
+        );
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                let mut read = date_snapshot();
+                read.cells[0].value = CellValue::Date(Some(DateValue::new(
+                    "2026-11-22".into(),
+                    Some("13:15:07".into()),
+                )));
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            assert!(cell.read(cx).editing);
+            assert!(cell.read(cx).focus.is_focused(w));
+            assert_eq!(w.find(date_id("editor")).focused(), Some(true));
+            assert!(!cell.read(cx).input.read(cx).focus_handle(cx).is_focused(w));
+            assert!(
+                !cell
+                    .read(cx)
+                    .time_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(w)
+            );
+            assert_eq!(w.find(date_id("input")).value(), Some("11/22/2026"));
+            assert_eq!(w.find(date_id("time")).value(), Some("13:15:07"));
+            assert_eq!(cell.read(cx).baseline, 1);
+            assert!(!cell.read(cx).pending());
+        })
+        .unwrap();
+        // Controlled Popover synchronization may move focus after the frame.
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(cell.read(cx).focus.is_focused(w));
+            assert!(!cell.read(cx).input.read(cx).focus_handle(cx).is_focused(w));
+            assert!(
+                !cell
+                    .read(cx)
+                    .time_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(w)
+            );
+            assert!(cell.read(cx).wanted.is_none());
+            w.press("tab", cx);
+            assert!(cell.read(cx).input.read(cx).focus_handle(cx).is_focused(w));
+            w.click(date_id("time"), cx);
+            assert!(
+                cell.read(cx)
+                    .time_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(w)
+            );
+            w.press("secondary-a", cx);
+            w.input("09:15", cx);
+            w.press("escape", cx);
+            assert!(!cell.read(cx).editing);
+            assert!(cell.read(cx).focus.is_focused(w));
+            assert!(!cell.read(cx).pending());
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let journal = cell.read(cx).wanted.clone();
+            assert!(journal.is_some());
+            w.click(trigger(ids().1), cx);
+            assert!(cell.read(cx).focus.is_focused(w));
+            assert!(!cell.read(cx).input.read(cx).focus_handle(cx).is_focused(w));
+            assert!(
+                !cell
+                    .read(cx)
+                    .time_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(w)
+            );
+            assert_eq!(w.find(date_id("input")).value(), Some("11/22/2026"));
+            assert_eq!(w.find(date_id("time")).value(), Some("09:15"));
+            assert_eq!(cell.read(cx).wanted, journal);
+            w.click(date_id("input"), cx);
+            assert!(cell.read(cx).input.read(cx).focus_handle(cx).is_focused(w));
+            w.press("escape", cx);
+            cell.update(cx, |cell, cx| {
+                cell.configure(UiPresentation::Mobile, false, false, cx)
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(trigger(ids().1)).disabled(), Some(true));
+            w.click(trigger(ids().1), cx);
+            assert!(!cell.read(cx).editing);
+            assert!(w.try_find(date_id("editor")).is_none());
+            assert!(!cell.read(cx).input.read(cx).focus_handle(cx).is_focused(w));
+            assert!(
+                !cell
+                    .read(cx)
+                    .time_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(w)
+            );
+            assert_eq!(cell.read(cx).wanted, journal);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn date_open_focus_uses_explicit_presentation_and_keeps_mobile_text_and_number_typing(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(360.), gpui_kit::px(888.)),
+        );
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| table.accept_columns(date_snapshot(), w, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.render_frame(cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(-244.),
+                    gpui_kit::px(0.),
+                )),
+                cx,
+            );
+            let bounds = w.find(trigger(ids().1)).bounds();
+            let frozen = w.find(format!("name-cell-{}", ids().1)).bounds();
+            let point = gpui_kit::point(
+                (bounds.left() + gpui_kit::px(12.)).max(frozen.right() + gpui_kit::px(8.)),
+                bounds.center().y,
+            );
+            w.pointer_down(point, gpui_kit::MouseButton::Left, cx);
+            w.pointer_up(point, gpui_kit::MouseButton::Left, cx);
+            let cell = table.read(cx).columns.text[&ids()].clone();
+            assert!(cell.read(cx).input.read(cx).focus_handle(cx).is_focused(w));
+            w.click(date_id("cancel"), cx);
+        })
+        .unwrap();
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(888.)),
+        );
+        for kind in [ColumnKind::Text, ColumnKind::Number] {
+            cx.update_window(window, |_, w, cx| {
+                table.update(cx, |table, cx| {
+                    table.set_presentation(UiPresentation::Mobile, cx);
+                    table.columns.text.clear();
+                    let read = if kind == ColumnKind::Number {
+                        crate::groups::columns::tests::number_snapshot(160)
+                    } else {
+                        crate::groups::columns::tests::snapshot(160)
+                    };
+                    table.accept_columns(read, w, cx);
+                })
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                w.click(trigger(ids().1), cx);
+                let cell = table.read(cx).columns.text[&ids()].clone();
+                assert!(cell.read(cx).input.read(cx).focus_handle(cx).is_focused(w));
+                w.press("escape", cx);
+                assert!(!cell.read(cx).editing);
+            })
+            .unwrap();
+        }
     }
     #[gpui_kit::test]
     fn date_pair_close_reopen_cancel_and_cold_recovery_never_submit(cx: &mut TestAppContext) {
@@ -2829,6 +3040,11 @@ mod tests {
                     );
                     assert!(panel.size.height <= gpui_kit::px(245.));
                 }
+                assert_eq!(
+                    w.find(date_id("input")).focused(),
+                    Some(!presentation.is_touch())
+                );
+                w.click(date_id("input"), cx);
                 w.input("11/29/2026", cx);
                 w.click(date_id("cancel"), cx);
             })
