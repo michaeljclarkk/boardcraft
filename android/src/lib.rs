@@ -114,7 +114,11 @@ impl BoardView {
         let transport = Rc::new(transport);
         let workspace = cx.new(|cx| {
             Workspace::new(
-                Session::new(transport.clone()).with_local_clock(local_clock),
+                Session::new(transport.clone())
+                    .with_local_clock(local_clock)
+                    .with_external_url_launcher(|url| {
+                        Box::pin(async move { try_open_external_url(&url) })
+                    }),
                 transport,
                 UiPresentation::Mobile,
                 destination,
@@ -254,6 +258,81 @@ impl Render for BoardView {
         }
         div().size_full().children(self.workspace.clone())
     }
+}
+
+fn try_open_external_url(url: &str) -> Result<bool, ()> {
+    use ::jni::{JValue, jni_sig, jni_str};
+    jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        let result: ::jni::errors::Result<bool> = env.with_local_frame(12, |env| {
+            let context = env
+                .call_method(
+                    &activity,
+                    jni_str!("getApplicationContext"),
+                    jni_sig!("()Landroid/content/Context;"),
+                    &[],
+                )?
+                .l()?;
+            let manager = env
+                .call_method(
+                    &context,
+                    jni_str!("getPackageManager"),
+                    jni_sig!("()Landroid/content/pm/PackageManager;"),
+                    &[],
+                )?
+                .l()?;
+            if manager.is_null() {
+                return Ok(false);
+            }
+            let text = env.new_string(url)?;
+            let uri = env
+                .call_static_method(
+                    jni_str!("android/net/Uri"),
+                    jni_str!("parse"),
+                    jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"),
+                    &[JValue::Object(&text)],
+                )?
+                .l()?;
+            let action = env.new_string("android.intent.action.VIEW")?;
+            let intent = env.new_object(
+                jni_str!("android/content/Intent"),
+                jni_sig!("(Ljava/lang/String;Landroid/net/Uri;)V"),
+                &[JValue::Object(&action), JValue::Object(&uri)],
+            )?;
+            // Match MAUI 10.0.20 TryOpenAsync, including package visibility.
+            let handler = env
+                .call_method(
+                    &intent,
+                    jni_str!("resolveActivity"),
+                    jni_sig!(
+                        "(Landroid/content/pm/PackageManager;)Landroid/content/ComponentName;"
+                    ),
+                    &[JValue::Object(&manager)],
+                )?
+                .l()?;
+            if handler.is_null() {
+                return Ok(false);
+            }
+            env.call_method(
+                &intent,
+                jni_str!("setFlags"),
+                jni_sig!("(I)Landroid/content/Intent;"),
+                &[JValue::Int(0x1400_0000)], // CLEAR_TOP | NEW_TASK.
+            )?;
+            env.call_method(
+                &context,
+                jni_str!("startActivity"),
+                jni_sig!("(Landroid/content/Intent;)V"),
+                &[JValue::Object(&intent)],
+            )?;
+            Ok(true)
+        });
+        if result.is_err() {
+            env.exception_clear();
+        }
+        result.map_err(|_| "External application launch failed".to_owned())
+    })
+    .map_err(|_| ())
 }
 
 fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {

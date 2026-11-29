@@ -113,6 +113,7 @@ struct ItemState {
     dates: HashMap<String, crate::store::DateValue>,
     links: HashMap<String, crate::store::LinkValue>,
     emails: HashMap<String, crate::store::EmailValue>,
+    phones: HashMap<String, crate::store::PhoneValue>,
 }
 
 fn load_item(
@@ -185,6 +186,21 @@ fn load_item(
             )
         })
         .collect();
+    let phones = db
+        .query(
+            "SELECT c.column_id,c.text_value,c.link_text FROM item_cells c
+        JOIN board_columns s ON s.id=c.column_id WHERE c.board_id=$1 AND c.item_id=$2
+        AND s.kind='phone' AND s.state=0 AND c.text_value IS NOT NULL",
+            &[&board.as_uuid(), &item.as_uuid()],
+        )?
+        .into_iter()
+        .map(|row| {
+            (
+                row.get::<_, Uuid>(0).to_string(),
+                crate::store::PhoneValue::new(row.get(1), row.get(2)),
+            )
+        })
+        .collect();
     Ok(ItemState {
         id: item.as_uuid().to_string(),
         title: row.get(0),
@@ -196,6 +212,7 @@ fn load_item(
         dates,
         links,
         emails,
+        phones,
     })
 }
 
@@ -231,6 +248,14 @@ fn item_values(item: &ItemState) -> HashMap<String, Vec<String>> {
             column.clone(),
             std::iter::once(value.address().to_owned())
                 .chain(value.label().map(str::to_owned))
+                .collect(),
+        );
+    }
+    for (column, value) in &item.phones {
+        values.insert(
+            column.clone(),
+            std::iter::once(value.number().to_owned())
+                .chain(value.country().map(str::to_owned))
                 .collect(),
         );
     }

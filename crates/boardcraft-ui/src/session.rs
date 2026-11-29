@@ -101,11 +101,13 @@ pub struct Session {
     local_clock: Option<Rc<LocalClock>>,
     screen_color_picker: Option<Rc<ScreenColorPicker>>,
     external_url_opener: Option<Rc<ExternalUrlOpener>>,
+    external_url_launcher: Option<Rc<ExternalUrlLauncher>>,
 }
 
 type LocalClock = dyn Fn() -> Option<(u8, u8, UserTimeFormat)>;
 type ScreenColorPicker = dyn Fn() -> LocalBoxFuture<'static, Option<String>>;
 type ExternalUrlOpener = dyn Fn(&str, ExternalUrlTarget);
+type ExternalUrlLauncher = dyn Fn(String) -> LocalBoxFuture<'static, Result<bool, ()>>;
 
 /// The browser context requested by the shared external-resource control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,6 +200,7 @@ impl Session {
             local_clock: None,
             screen_color_picker: None,
             external_url_opener: None,
+            external_url_launcher: None,
         }
     }
 
@@ -241,6 +244,30 @@ impl Session {
     ) -> Self {
         self.external_url_opener = Some(Rc::new(open));
         self
+    }
+
+    /// Supplies the native OS operation after the shared UI confirms opening.
+    /// A false result means no application is available; an error means launch failed.
+    pub fn with_external_url_launcher(
+        mut self,
+        launch: impl Fn(String) -> LocalBoxFuture<'static, Result<bool, ()>> + 'static,
+    ) -> Self {
+        self.external_url_launcher = Some(Rc::new(launch));
+        self
+    }
+
+    pub(crate) fn has_external_url_opener(&self) -> bool {
+        self.external_url_opener.is_some()
+    }
+
+    pub(crate) fn launch_external_url(
+        &self,
+        url: String,
+    ) -> LocalBoxFuture<'static, Result<bool, ()>> {
+        match &self.external_url_launcher {
+            Some(launch) => launch(url),
+            None => async { Ok(false) }.boxed_local(),
+        }
     }
 
     pub(crate) fn open_external_url(

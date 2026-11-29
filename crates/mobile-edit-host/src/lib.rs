@@ -36,6 +36,8 @@ enum ApiError {
     DateClock,
     DateRange,
     EmailFormat,
+    PhoneFormat,
+    PhoneCountry,
     TextLimit,
     LinkFormat,
 }
@@ -302,6 +304,8 @@ impl Host {
                         ApiError::DateClock => br#"{"code":"date_clock"}"#.to_vec(),
                         ApiError::DateRange => br#"{"code":"date_range"}"#.to_vec(),
                         ApiError::EmailFormat => br#"{"code":"email_format"}"#.to_vec(),
+                        ApiError::PhoneFormat => br#"{"code":"phone_format"}"#.to_vec(),
+                        ApiError::PhoneCountry => br#"{"code":"phone_country"}"#.to_vec(),
                         ApiError::TextLimit => br#"{"code":"text_limit"}"#.to_vec(),
                         ApiError::LinkFormat => br#"{"code":"link_format"}"#.to_vec(),
                         ApiError::Status(_) => unreachable!(),

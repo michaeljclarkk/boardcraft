@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 37
+percent: 38
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: Phone/160 extends the same canonical paired editor with Phone number/Country code (optional), no footer, raw number retention and commit-only trimmed uppercase country normalization. Empty number clears the pair; whitespace-only input still reaches source-format validation. Shared native confirmation, Cancel/Open and distinct no-handler/launch-error feedback consume only an OS launcher adapter; browser tel opening uses the existing current-context opener. Actual Windows creation/save, Android unsent cold recovery/save, all-client rejection/cold-or-reload/Retry, Chrome restoration and Android paired clear passed on52053, ending Sketch32/Ink23/history86. Final58774 fresh reads/no-op closes and Android Activity47/39 agree. Android native Cancel/Open/no-handler/OK and Windows confirmation/Cancel ran. Chrome's public emoji fallback removes flag tofu; Android's installed Flags font reserves space but the pinned renderer skips its color bitmap, so full flag parity remains open. Phone8, Email7/Link8, focused core/client/HTTP checks and all three builds pass. Columns37→38%, Foundation67→68%; full font tint/metrics, input/IME/key/Back/rotation, native Windows launcher/source appearance, browser tel handoff, source failure UI and earlier table/realtime/ownership gaps remain. Continue Hour within the full Foundation task.
 
 2026-11-30: Email/160 now uses the same canonical paired editor as Link, with Email address/Text to display, no footer or Email maxlength gates, HTML sanitation/validation, readable IDN projection and current-context encoded mailto. Separate nullable labels remain real storage changes while untouched editor projections are no-ops. Live comparison corrected warning blur behavior, natural width, source text/icon/arrow composition; final browser body315×63 versus source311×62 and public8px clamp remain recorded differences. Actual creation/saves, all-client rejected pairs, cold/reload retention, explicit Retry and Android paired clear passed on64967. Final63051 copied70 entries; unchanged fresh reads did not write, and actual UI restoration left Sketch28/Ink20/history72. Android Activity shows40/32 changes with separate address/label clear and restoration. Email7/Link8, focused core/HTTP/client checks and all builds pass. Columns36→37%, Foundation66→67%; full IDN display filtering, native opening/IME/key/Back/rotation, source failure observations and prior table/paint/pan/realtime/Windows-entry gaps remain open. Continue Phone within the full Foundation task.
 

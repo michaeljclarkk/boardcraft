@@ -36,7 +36,8 @@ pub use automation::{
 };
 pub use columns::{
     BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, DateValue, EmailValue,
-    LinkValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, sum_number_texts,
+    LinkValue, PhoneValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
+    sum_number_texts,
 };
 pub use directory::DirectoryUser;
 pub use group_fields::GroupFields;
@@ -104,6 +105,8 @@ pub enum EditError {
     DateClock,
     DateRange,
     EmailFormat,
+    PhoneFormat,
+    PhoneCountry,
     TextLimit,
     LinkFormat,
     Conflict,
@@ -129,6 +132,8 @@ impl EditError {
             Ok("date_clock") => Self::DateClock,
             Ok("date_range") => Self::DateRange,
             Ok("email_format") => Self::EmailFormat,
+            Ok("phone_format") => Self::PhoneFormat,
+            Ok("phone_country") => Self::PhoneCountry,
             Ok("text_limit") => Self::TextLimit,
             Ok("link_format") => Self::LinkFormat,
             _ => Self::InvalidDraft,

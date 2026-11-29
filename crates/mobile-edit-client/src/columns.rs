@@ -17,6 +17,7 @@ pub enum ColumnKind {
     Date,
     Link,
     Email,
+    Phone,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +76,29 @@ impl EmailValue {
     }
     pub fn label(&self) -> Option<&str> {
         self.label.as_deref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PhoneValue {
+    number: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    country: Option<String>,
+}
+
+impl PhoneValue {
+    pub fn new(number: String, country: Option<String>) -> Self {
+        Self { number, country }
+    }
+
+    pub fn number(&self) -> &str {
+        &self.number
+    }
+
+    pub fn country(&self) -> Option<&str> {
+        self.country.as_deref()
     }
 }
 
@@ -137,6 +161,7 @@ pub enum CellValue {
     Date(Option<DateValue>),
     Link(Option<LinkValue>),
     Email(Option<EmailValue>),
+    Phone(Option<PhoneValue>),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -149,6 +174,7 @@ impl<'de> Deserialize<'de> for CellValue {
             Date(DateValue),
             Link(LinkValue),
             Email(EmailValue),
+            Phone(PhoneValue),
             Null(()),
         }
         #[derive(Deserialize)]
@@ -169,6 +195,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Date, Payload::Date(value)) => Ok(Self::Date(Some(value))),
             (ColumnKind::Link, Payload::Link(value)) => Ok(Self::Link(Some(value))),
             (ColumnKind::Email, Payload::Email(value)) => Ok(Self::Email(Some(value))),
+            (ColumnKind::Phone, Payload::Phone(value)) => Ok(Self::Phone(Some(value))),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
             (ColumnKind::LongText, Payload::Null(())) => Ok(Self::LongText(None)),
             (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
@@ -179,6 +206,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Date, Payload::Null(())) => Ok(Self::Date(None)),
             (ColumnKind::Link, Payload::Null(())) => Ok(Self::Link(None)),
             (ColumnKind::Email, Payload::Null(())) => Ok(Self::Email(None)),
+            (ColumnKind::Phone, Payload::Null(())) => Ok(Self::Phone(None)),
             _ => Err(serde::de::Error::custom("value does not match column kind")),
         }
     }
@@ -197,6 +225,7 @@ impl CellValue {
             Self::Date(_) => ColumnKind::Date,
             Self::Link(_) => ColumnKind::Link,
             Self::Email(_) => ColumnKind::Email,
+            Self::Phone(_) => ColumnKind::Phone,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -211,6 +240,7 @@ impl CellValue {
             Self::Date(value) => value.as_ref().map(|value| value.date.as_str()),
             Self::Link(value) => value.as_ref().map(LinkValue::url),
             Self::Email(value) => value.as_ref().map(EmailValue::address),
+            Self::Phone(value) => value.as_ref().map(PhoneValue::number),
         }
     }
 
@@ -346,6 +376,12 @@ impl TypedCell {
                         && value
                             .label()
                             .is_none_or(|label| label.encode_utf16().count() <= 1000)
+                }
+                CellValue::Phone(Some(value)) => {
+                    value.number().encode_utf16().count() <= 100_000
+                        && value
+                            .country()
+                            .is_none_or(|country| country.encode_utf16().count() <= 1000)
                 }
                 _ => true,
             }
@@ -610,6 +646,8 @@ mod tests {
             ("date_clock", EditError::DateClock),
             ("date_range", EditError::DateRange),
             ("email_format", EditError::EmailFormat),
+            ("phone_format", EditError::PhoneFormat),
+            ("phone_country", EditError::PhoneCountry),
             ("text_limit", EditError::TextLimit),
             ("link_format", EditError::LinkFormat),
         ] {
@@ -630,6 +668,8 @@ mod tests {
     fn only_exact_bounded_validation_frames_receive_typed_feedback() {
         for (code, error) in [
             ("email_format", EditError::EmailFormat),
+            ("phone_format", EditError::PhoneFormat),
+            ("phone_country", EditError::PhoneCountry),
             ("text_limit", EditError::TextLimit),
             ("link_format", EditError::LinkFormat),
         ] {
@@ -698,6 +738,7 @@ mod tests {
             "date",
             "link",
             "email",
+            "phone",
         ] {
             let clear = json!({"revision":1,"value":{"kind":kind,"value":null}});
             let edit: CellEdit = from_value(clear.clone()).unwrap();
@@ -888,6 +929,86 @@ mod tests {
         };
         assert_eq!(other.value.rating_stars(), None);
         assert_eq!(table(other).checked().unwrap_err(), EditError::Transport);
+    }
+
+    #[test]
+    fn phone_pair_preserves_raw_number_country_and_rejects_malformed_frames() {
+        assert_eq!(to_value(ColumnKind::Phone).unwrap(), json!("phone"));
+        for value in [
+            None,
+            Some(PhoneValue::new(
+                "  +61 (0)7 5550 0100 #*  ".into(),
+                Some("AU".into()),
+            )),
+            Some(PhoneValue::new("1😀".into(), None)),
+            Some(PhoneValue::new(String::new(), Some(String::new()))),
+        ] {
+            let cell = CellValue::Phone(value.clone());
+            assert_eq!(cell.kind(), ColumnKind::Phone);
+            assert_eq!(cell.content(), value.as_ref().map(PhoneValue::number));
+            let wire = to_value(&cell).unwrap();
+            assert_eq!(wire["kind"], json!("phone"));
+            assert_eq!(from_value::<CellValue>(wire).unwrap(), cell);
+        }
+        for wire in [
+            json!({"kind":"phone"}),
+            json!({"kind":"phone","value":"1"}),
+            json!({"kind":"phone","value":1}),
+            json!({"kind":"phone","value":false}),
+            json!({"kind":"phone","value":{"number":"1"}}),
+            json!({"kind":"phone","value":{"country":null}}),
+            json!({"kind":"phone","value":{"number":null,"country":null}}),
+            json!({"kind":"phone","value":{"number":"1","country":1}}),
+            json!({"kind":"phone","value":{"number":"1","country":null,"label":null}}),
+            json!({"kind":"phone","value":null,"text":"mixed"}),
+            json!({"kind":"email","value":{"number":"1","country":null}}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
+        }
+        for wire in [
+            r#"{"kind":"phone","value":{"number":"1","number":"2","country":null}}"#,
+            r#"{"kind":"phone","value":{"number":"1","country":null,"country":"AU"}}"#,
+            r#"{"kind":"phone","value":null,"value":null}"#,
+        ] {
+            assert!(serde_json::from_str::<CellValue>(wire).is_err());
+        }
+    }
+
+    #[test]
+    fn phone_snapshot_bounds_do_not_duplicate_server_number_or_country_grammar() {
+        let cell = TypedCell {
+            column_id: Uuid::from_u128(41),
+            item_id: Uuid::from_u128(42),
+            revision: 1,
+            value: CellValue::Phone(None),
+        };
+        for value in [
+            PhoneValue::new("😀".repeat(50_000), Some("😀".repeat(500))),
+            PhoneValue::new("not server-validated here".into(), Some("raw".into())),
+            PhoneValue::new(String::new(), None),
+        ] {
+            assert!(
+                TypedCell {
+                    value: CellValue::Phone(Some(value)),
+                    ..cell.clone()
+                }
+                .checked()
+                .is_ok()
+            );
+        }
+        for value in [
+            PhoneValue::new("1".repeat(100_001), None),
+            PhoneValue::new("1".into(), Some("x".repeat(1001))),
+        ] {
+            assert_eq!(
+                TypedCell {
+                    value: CellValue::Phone(Some(value)),
+                    ..cell.clone()
+                }
+                .checked(),
+                Err(EditError::Transport)
+            );
+        }
     }
 
     #[test]
