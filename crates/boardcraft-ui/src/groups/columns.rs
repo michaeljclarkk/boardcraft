@@ -24,6 +24,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::Link => "Link",
         ColumnKind::Email => "Email",
         ColumnKind::Phone => "Phone",
+        ColumnKind::Hour => "Hour",
         ColumnKind::Status => "Status",
     }
 }
@@ -134,6 +135,7 @@ impl Table {
                     | CellValue::Link(_)
                     | CellValue::Email(_)
                     | CellValue::Phone(_)
+                    | CellValue::Hour(_)
                     | CellValue::Date(_)
             )
         });
@@ -160,6 +162,7 @@ impl Table {
                             | ColumnKind::Link
                             | ColumnKind::Email
                             | ColumnKind::Phone
+                            | ColumnKind::Hour
                             | ColumnKind::Date
                     )
             }) else {
@@ -353,6 +356,7 @@ impl Table {
                 | ColumnKind::Link
                 | ColumnKind::Email
                 | ColumnKind::Phone
+                | ColumnKind::Hour
                 | ColumnKind::Date => self.columns.text.get(&(column.id, item)).map_or_else(
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
@@ -648,6 +652,8 @@ impl Table {
         let email_popup = popup.clone();
         let phone_owner = owner.clone();
         let phone_popup = popup.clone();
+        let hour_owner = owner.clone();
+        let hour_popup = popup.clone();
         let date_owner = owner.clone();
         let date_popup = popup.clone();
         let long_text_owner = owner.clone();
@@ -916,6 +922,43 @@ impl Table {
                             }),
                     )
             })
+            .when(!query.is_empty() && "hour".contains(&query), |picker| {
+                picker
+                    .when(
+                        !"rating".contains(&query)
+                            && !"color picker".contains(&query)
+                            && !"link".contains(&query)
+                            && !"email".contains(&query)
+                            && !"phone".contains(&query),
+                        |picker| {
+                            picker.child(
+                                div()
+                                    .id("hour-column-section")
+                                    .role(Role::Heading)
+                                    .aria_label("More columns")
+                                    .test_support()
+                                    .text_sm()
+                                    .child("More columns"),
+                            )
+                        },
+                    )
+                    .child(
+                        Button::new("choose-hour-column")
+                            .label("Hour")
+                            .w_full()
+                            .on_click(move |_, w, cx| {
+                                let _ = hour_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                                let _ = hour_owner.update(cx, |table, cx| {
+                                    table.open_column_form(w, cx);
+                                    if let Some(editor) = &table.columns.editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.choose_kind(ColumnKind::Hour, w, cx)
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+            })
             .when(
                 !"text".contains(&query)
                     && !"numbers".contains(&query)
@@ -926,7 +969,8 @@ impl Table {
                     && !"long text".contains(&query)
                     && !"link".contains(&query)
                     && !"email".contains(&query)
-                    && !"phone".contains(&query),
+                    && !"phone".contains(&query)
+                    && !"hour".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
             .into_any_element()
@@ -1110,6 +1154,7 @@ impl ColumnEditor {
         }
     }
     fn choose_kind(&mut self, kind: ColumnKind, w: &mut Window, cx: &mut Context<Self>) {
+        // Source create/change-type catalog always applies the chosen kind's name.
         self.name
             .update(cx, |input, cx| input.set_value(kind_name(kind), w, cx));
         self.kind = kind;
@@ -1409,6 +1454,31 @@ impl Render for ColumnEditor {
                             }),
                         ))
                 })
+                .when(!query.is_empty() && "hour".contains(&query), |picker| {
+                    picker
+                        .when(
+                            !"rating".contains(&query)
+                                && !"color picker".contains(&query)
+                                && !"link".contains(&query)
+                                && !"email".contains(&query)
+                                && !"phone".contains(&query),
+                            |picker| {
+                                picker.child(
+                                    div()
+                                        .id("hour-column-section")
+                                        .role(Role::Heading)
+                                        .aria_label("More columns")
+                                        .test_support()
+                                        .child("More columns"),
+                                )
+                            },
+                        )
+                        .child(Button::new("choose-hour-column").label("Hour").on_click(
+                            cx.listener(|editor, _, w, cx| {
+                                editor.choose_kind(ColumnKind::Hour, w, cx)
+                            }),
+                        ))
+                })
                 .when(
                     !"text".contains(&query)
                         && !"numbers".contains(&query)
@@ -1419,7 +1489,8 @@ impl Render for ColumnEditor {
                         && !"long text".contains(&query)
                         && !"link".contains(&query)
                         && !"email".contains(&query)
-                        && !"phone".contains(&query),
+                        && !"phone".contains(&query)
+                        && !"hour".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
         }
@@ -1575,6 +1646,44 @@ pub(super) mod tests {
             cell.value = CellValue::Number(None);
         }
         read
+    }
+    #[gpui_kit::test]
+    fn hour_column_defaults_search_group_and_blank_summary(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            assert!(w.try_find("choose-hour-column").is_none());
+            w.input("hour", cx);
+            assert_eq!(w.find("hour-column-section").label(), Some("More columns"));
+            w.click("choose-hour-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Hour"));
+            assert_eq!(w.find("column-width").value(), Some("160"));
+            assert_eq!(
+                w.find("column-change-type").label(),
+                Some("Hour · Change type")
+            );
+            w.click("column-name", cx);
+            w.press("secondary-a", cx);
+            w.input("Custom", cx);
+            w.click("column-change-type", cx);
+            w.click("column-search", cx);
+            w.press("secondary-a", cx);
+            w.input("hour", cx);
+            w.click("choose-hour-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Hour"));
+            w.click("column-cancel", cx);
+            let mut read = snapshot(160);
+            read.columns[1].kind = ColumnKind::Hour;
+            read.columns[1].title = "Hour".into();
+            for cell in &mut read.cells {
+                cell.value = CellValue::Hour(None);
+            }
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window,|_,w,cx|{w.render_frame(cx);assert!(w.try_find("number-total-g-a-00000000-0000-0000-0000-0000000001f5").is_none());assert_eq!(w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),Some("Hour for Ink: Empty"));}).unwrap();
     }
     #[gpui_kit::test]
     fn phone_column_defaults_search_group_and_blank_summary(cx: &mut TestAppContext) {

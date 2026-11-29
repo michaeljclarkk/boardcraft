@@ -12,6 +12,7 @@ pub enum ColumnKind {
     Link,
     Email,
     Phone,
+    Hour,
     Number,
     Rating,
     Checkbox,
@@ -28,6 +29,7 @@ impl ColumnKind {
             Self::Link => "link",
             Self::Email => "email",
             Self::Phone => "phone",
+            Self::Hour => "hour",
             Self::Number => "number",
             Self::Rating => "rating",
             Self::Checkbox => "checkbox",
@@ -44,6 +46,7 @@ impl ColumnKind {
             "link" => Ok(Self::Link),
             "email" => Ok(Self::Email),
             "phone" => Ok(Self::Phone),
+            "hour" => Ok(Self::Hour),
             "number" => Ok(Self::Number),
             "rating" => Ok(Self::Rating),
             "checkbox" => Ok(Self::Checkbox),
@@ -62,6 +65,7 @@ pub enum CellValue {
     Link(Option<LinkValue>),
     Email(Option<EmailValue>),
     Phone(Option<PhoneValue>),
+    Hour(Option<String>),
     Number(Option<String>),
     Rating(Option<String>),
     Checkbox(Option<bool>),
@@ -78,6 +82,7 @@ impl CellValue {
             Self::Link(_) => ColumnKind::Link,
             Self::Email(_) => ColumnKind::Email,
             Self::Phone(_) => ColumnKind::Phone,
+            Self::Hour(_) => ColumnKind::Hour,
             Self::Number(_) => ColumnKind::Number,
             Self::Rating(_) => ColumnKind::Rating,
             Self::Checkbox(_) => ColumnKind::Checkbox,
@@ -91,6 +96,7 @@ impl CellValue {
             Self::Text(value)
             | Self::LongText(value)
             | Self::ColorPicker(value)
+            | Self::Hour(value)
             | Self::Number(value)
             | Self::Rating(value)
             | Self::Status(value) => value.as_deref(),
@@ -318,6 +324,7 @@ pub enum ColumnError {
     EmailFormat,
     PhoneFormat,
     PhoneCountry,
+    HourFormat,
     TextLimit,
     DateClock,
     DateRange,
@@ -407,6 +414,7 @@ pub fn create_column(
                 | ColumnKind::Link
                 | ColumnKind::Email
                 | ColumnKind::Phone
+                | ColumnKind::Hour
                 | ColumnKind::Number
                 | ColumnKind::Rating
                 | ColumnKind::Checkbox
@@ -474,6 +482,7 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
         ColumnKind::Text => CellValue::Text(row.get(4)),
         ColumnKind::LongText => CellValue::LongText(row.get(4)),
         ColumnKind::ColorPicker => CellValue::ColorPicker(row.get(4)),
+        ColumnKind::Hour => CellValue::Hour(row.get(4)),
         ColumnKind::Link => CellValue::Link(
             row.get::<_, Option<String>>(11)
                 .map(|url| LinkValue::new(url, row.get(12))),
@@ -669,6 +678,22 @@ pub fn save_cell(
             }
             value
         }
+        CellValue::Hour(value) => {
+            if value.as_ref().is_some_and(|value| {
+                let bytes = value.as_bytes();
+                bytes.len() != 5
+                    || bytes[2] != b':'
+                    || ![0, 1, 3, 4]
+                        .into_iter()
+                        .all(|index| bytes[index].is_ascii_digit())
+                    || bytes[0] > b'2'
+                    || bytes[0] == b'2' && bytes[1] > b'3'
+                    || bytes[3] > b'5'
+            }) {
+                return Err(ColumnError::HourFormat);
+            }
+            value
+        }
         CellValue::Number(value) | CellValue::Rating(value) => value
             .map(|value| {
                 exact_number(&value).ok_or_else(|| {
@@ -755,7 +780,7 @@ pub fn save_cell(
             stored.get(1)
         } else {
             db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,revision,date_value,time_value,link_url,link_text)
-                VALUES($1,$2,$3,$6,CASE WHEN $6 IN ('text','long_text','color_picker','email','phone') THEN $4::text END,CASE WHEN $6 IN ('number','rating') THEN $4::text::numeric END,$7,$5,
+                VALUES($1,$2,$3,$6,CASE WHEN $6 IN ('text','long_text','color_picker','email','phone','hour') THEN $4::text END,CASE WHEN $6 IN ('number','rating') THEN $4::text::numeric END,$7,$5,
                 CASE WHEN $6='date' THEN $4::text::date END,$8::text::time,CASE WHEN $6='link' THEN $4::text END,$9)
                 ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,number_value=excluded.number_value,
                 checked_value=excluded.checked_value,date_value=excluded.date_value,time_value=excluded.time_value,
@@ -811,6 +836,7 @@ fn scalar_value(
         ColumnKind::Text => CellValue::Text(value),
         ColumnKind::LongText => CellValue::LongText(value),
         ColumnKind::ColorPicker => CellValue::ColorPicker(value),
+        ColumnKind::Hour => CellValue::Hour(value),
         ColumnKind::Link => CellValue::Link(value.map(|url| LinkValue::new(url, label))),
         ColumnKind::Email => CellValue::Email(value.map(|address| EmailValue::new(address, label))),
         ColumnKind::Phone => CellValue::Phone(value.map(|number| PhoneValue::new(number, label))),

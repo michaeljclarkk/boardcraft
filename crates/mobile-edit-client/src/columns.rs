@@ -18,6 +18,7 @@ pub enum ColumnKind {
     Link,
     Email,
     Phone,
+    Hour,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +163,7 @@ pub enum CellValue {
     Link(Option<LinkValue>),
     Email(Option<EmailValue>),
     Phone(Option<PhoneValue>),
+    Hour(Option<String>),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -196,6 +198,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Link, Payload::Link(value)) => Ok(Self::Link(Some(value))),
             (ColumnKind::Email, Payload::Email(value)) => Ok(Self::Email(Some(value))),
             (ColumnKind::Phone, Payload::Phone(value)) => Ok(Self::Phone(Some(value))),
+            (ColumnKind::Hour, Payload::Text(value)) => Ok(Self::Hour(Some(value))),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
             (ColumnKind::LongText, Payload::Null(())) => Ok(Self::LongText(None)),
             (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
@@ -207,6 +210,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Link, Payload::Null(())) => Ok(Self::Link(None)),
             (ColumnKind::Email, Payload::Null(())) => Ok(Self::Email(None)),
             (ColumnKind::Phone, Payload::Null(())) => Ok(Self::Phone(None)),
+            (ColumnKind::Hour, Payload::Null(())) => Ok(Self::Hour(None)),
             _ => Err(serde::de::Error::custom("value does not match column kind")),
         }
     }
@@ -226,6 +230,7 @@ impl CellValue {
             Self::Link(_) => ColumnKind::Link,
             Self::Email(_) => ColumnKind::Email,
             Self::Phone(_) => ColumnKind::Phone,
+            Self::Hour(_) => ColumnKind::Hour,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -235,6 +240,7 @@ impl CellValue {
             | Self::Status(value)
             | Self::Number(value)
             | Self::Rating(value)
+            | Self::Hour(value)
             | Self::ColorPicker(value) => value.as_deref(),
             Self::Checkbox(value) => value.map(|checked| if checked { "true" } else { "false" }),
             Self::Date(value) => value.as_ref().map(|value| value.date.as_str()),
@@ -369,6 +375,7 @@ impl TypedCell {
                 CellValue::Rating(Some(value)) => valid_rating_stars(value).is_some(),
                 CellValue::ColorPicker(Some(value)) => valid_color_hex(value),
                 CellValue::Date(Some(value)) => valid_date_value(value),
+                CellValue::Hour(Some(value)) => valid_hour(value),
                 CellValue::Link(Some(value)) => valid_link_value(value),
                 CellValue::Email(Some(value)) => {
                     !value.address().is_empty()
@@ -386,6 +393,18 @@ impl TypedCell {
                 _ => true,
             }
     }
+}
+
+fn valid_hour(value: &str) -> bool {
+    let value = value.as_bytes();
+    value.len() == 5
+        && value[2] == b':'
+        && value[0].is_ascii_digit()
+        && value[1].is_ascii_digit()
+        && value[3].is_ascii_digit()
+        && value[4].is_ascii_digit()
+        && (value[0] - b'0') * 10 + value[1] - b'0' < 24
+        && (value[3] - b'0') * 10 + value[4] - b'0' < 60
 }
 
 fn valid_link_value(value: &LinkValue) -> bool {
@@ -648,6 +667,7 @@ mod tests {
             ("email_format", EditError::EmailFormat),
             ("phone_format", EditError::PhoneFormat),
             ("phone_country", EditError::PhoneCountry),
+            ("hour_format", EditError::HourFormat),
             ("text_limit", EditError::TextLimit),
             ("link_format", EditError::LinkFormat),
         ] {
@@ -670,6 +690,7 @@ mod tests {
             ("email_format", EditError::EmailFormat),
             ("phone_format", EditError::PhoneFormat),
             ("phone_country", EditError::PhoneCountry),
+            ("hour_format", EditError::HourFormat),
             ("text_limit", EditError::TextLimit),
             ("link_format", EditError::LinkFormat),
         ] {
@@ -739,6 +760,7 @@ mod tests {
             "link",
             "email",
             "phone",
+            "hour",
         ] {
             let clear = json!({"revision":1,"value":{"kind":kind,"value":null}});
             let edit: CellEdit = from_value(clear.clone()).unwrap();
@@ -929,6 +951,70 @@ mod tests {
         };
         assert_eq!(other.value.rating_stars(), None);
         assert_eq!(table(other).checked().unwrap_err(), EditError::Transport);
+    }
+
+    #[test]
+    fn hour_payload_requires_explicit_text_and_validates_accepted_ascii_minutes() {
+        assert_eq!(to_value(ColumnKind::Hour).unwrap(), json!("hour"));
+        let cell = TypedCell {
+            column_id: Uuid::from_u128(41),
+            item_id: Uuid::from_u128(42),
+            revision: 1,
+            value: CellValue::Hour(None),
+        };
+        for value in [None, Some("00:00"), Some("13:15"), Some("23:59")] {
+            let wire = json!({"kind":"hour","value":value});
+            let value = from_value::<CellValue>(wire.clone()).unwrap();
+            assert_eq!(value.kind(), ColumnKind::Hour);
+            assert_eq!(value.content(), wire["value"].as_str());
+            assert_eq!(to_value(&value).unwrap(), wire);
+            assert!(
+                TypedCell {
+                    value,
+                    ..cell.clone()
+                }
+                .checked()
+                .is_ok()
+            );
+        }
+        for raw in [
+            "",
+            "0:00",
+            "24:00",
+            "23:60",
+            "-1:00",
+            "12:00:00",
+            " 12:00",
+            "12:00 ",
+            "１２:００",
+            "1a:00",
+            "00:0a",
+        ] {
+            let value = from_value::<CellValue>(json!({"kind":"hour","value":raw})).unwrap();
+            assert_eq!(
+                TypedCell {
+                    value,
+                    ..cell.clone()
+                }
+                .checked(),
+                Err(EditError::Transport),
+                "{raw:?}"
+            );
+        }
+        for wire in [
+            json!({"kind":"hour"}),
+            json!({"kind":"hour","value":12}),
+            json!({"kind":"hour","value":false}),
+            json!({"kind":"hour","value":{"time":"12:00"}}),
+            json!({"kind":"hour","value":"12:00","text":"mixed"}),
+            json!({"kind":"time","value":"12:00"}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
+        }
+        assert!(
+            serde_json::from_str::<CellValue>(r#"{"kind":"hour","value":"12:00","value":null}"#)
+                .is_err()
+        );
     }
 
     #[test]

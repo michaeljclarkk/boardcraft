@@ -569,6 +569,64 @@ fn date_summary(value: Option<&DateValue>, presentation: &UserPresentation) -> S
     }
     summary
 }
+fn hour_parts(raw: &str) -> Option<(u8, u8)> {
+    if raw.len() != 5
+        || raw.as_bytes()[2] != b':'
+        || !raw
+            .bytes()
+            .enumerate()
+            .all(|(i, c)| i == 2 || c.is_ascii_digit())
+    {
+        return None;
+    }
+    let hour = raw[..2].parse::<u8>().ok()?;
+    let minute = raw[3..].parse::<u8>().ok()?;
+    (hour < 24 && minute < 60).then_some((hour, minute))
+}
+fn hour_caption(raw: &str, presentation: &UserPresentation) -> String {
+    match (hour_parts(raw), presentation.time_format) {
+        (Some((hour, minute)), UserTimeFormat::TwelveHour) => format!(
+            "{:02}:{minute:02} {}",
+            (hour + 11) % 12 + 1,
+            if hour < 12 { "AM" } else { "PM" }
+        ),
+        _ => raw.to_owned(),
+    }
+}
+fn hour_trigger_caption(raw: &str, cycle: Option<UserTimeFormat>) -> String {
+    // Hour keeps minute precision; the device clock's seconds never appear.
+    match (hour_parts(raw), cycle) {
+        (Some((hour, minute)), Some(UserTimeFormat::TwelveHour)) => format!(
+            "{:02}:{minute:02} {}",
+            (hour + 11) % 12 + 1,
+            if hour < 12 { "AM" } else { "PM" }
+        ),
+        _ => raw.to_owned(),
+    }
+}
+fn hour_dial_minute(degrees: u16) -> u8 {
+    // Android RadialTimePickerView prefers the visible five-minute marks.
+    let (mut snapped, mut count, mut expected) = (0_u16, 1_u16, 8_u16);
+    for degree in 0..=360 {
+        if degree == degrees.min(360) {
+            return (snapped % 360 / 6) as u8;
+        }
+        if count == expected {
+            snapped += 6;
+            expected = if snapped == 360 {
+                7
+            } else if snapped % 30 == 0 {
+                14
+            } else {
+                4
+            };
+            count = 1;
+        } else {
+            count += 1;
+        }
+    }
+    0
+}
 
 fn mobile_date_accent() -> gpui_kit::Hsla {
     // Reference Android colorPrimary/colorAccent, local to its shared chooser.
@@ -672,6 +730,32 @@ struct TimeChooser {
     first_pointer_center: Option<usize>,
     _events: Vec<Subscription>,
 }
+struct HourChooser {
+    id: u64,
+    opening_raw: String,
+    opening_time: (u8, u8),
+    columns: Vec<VirtualListScrollHandle>,
+    active_column: usize,
+    candidate: Entity<TimeFieldState>,
+    cycle: UserTimeFormat,
+    minute_view: bool,
+    keyboard: bool,
+    typed: bool,
+    hints: [String; 2],
+    period_open: bool,
+    inputs: Vec<Entity<InputState>>,
+    focus: FocusHandle,
+    error: bool,
+    drag_start: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+    _events: Vec<Subscription>,
+}
+struct HourSegments {
+    visit: u64,
+    cycle: UserTimeFormat,
+    inputs: Vec<Entity<InputState>>,
+    prefix: [String; 2],
+    _events: Vec<Subscription>,
+}
 impl TimeChooser {
     fn value(&self, part: usize, cx: &App) -> u32 {
         let time = self.candidate.read(cx).time();
@@ -742,7 +826,7 @@ pub(super) struct TextCell {
     link_scope: FocusHandle,
     link_focused: bool,
     link_visit: u64,
-    email_validation: Option<String>,
+    native_validation: Option<String>,
     phone_launch: Option<PhoneLaunch>,
     phone_launch_id: u64,
     phone_focus: FocusHandle,
@@ -752,6 +836,11 @@ pub(super) struct TextCell {
     calendar_focus: FocusHandle,
     calendar_years: Option<DateYears>,
     time_picker: Option<TimeChooser>,
+    hour_picker: Option<HourChooser>,
+    hour_picker_id: u64,
+    hour_open_value: Option<CellValue>,
+    hour_segments: Option<HourSegments>,
+    hour_visit: u64,
     time_picker_id: u64,
     time_trigger_cycle: Option<UserTimeFormat>,
     time_text_fallback: bool,
@@ -952,6 +1041,7 @@ impl TextCell {
                                 | ColumnKind::Link
                                 | ColumnKind::Email
                                 | ColumnKind::Phone
+                                | ColumnKind::Hour
                         )
                     })
                     .map_or("", text),
@@ -972,6 +1062,8 @@ impl TextCell {
                     cell.apply_date(false, w, cx);
                 } else if cell.kind == ColumnKind::ColorPicker {
                     cell.apply_color(false, w, cx);
+                } else if cell.kind == ColumnKind::Hour {
+                    cell.apply_hour(false, w, cx);
                 } else if cell.kind != ColumnKind::LongText {
                     cell.submit(true, w, cx);
                 }
@@ -979,7 +1071,7 @@ impl TextCell {
             }
             InputEvent::Blur if cell.kind == ColumnKind::Email => {
                 if !cell.input.read(cx).focus_handle(cx).is_focused(w) {
-                    cell.email_validation = None;
+                    cell.native_validation = None;
                 }
                 cx.notify();
             }
@@ -993,6 +1085,7 @@ impl TextCell {
                         | ColumnKind::Link
                         | ColumnKind::Email
                         | ColumnKind::Phone
+                        | ColumnKind::Hour
                 ) =>
             {
                 cell.submit(false, w, cx)
@@ -1011,6 +1104,7 @@ impl TextCell {
                         | ColumnKind::Link
                         | ColumnKind::Email
                         | ColumnKind::Phone
+                        | ColumnKind::Hour
                 ) {
                     cell.submit(false, w, cx);
                 }
@@ -1044,7 +1138,7 @@ impl TextCell {
             link_scope: cx.focus_handle().tab_stop(false),
             link_focused: false,
             link_visit: 0,
-            email_validation: None,
+            native_validation: None,
             phone_launch: None,
             phone_launch_id: 0,
             phone_focus: cx.focus_handle(),
@@ -1054,6 +1148,11 @@ impl TextCell {
             calendar_focus: cx.focus_handle(),
             calendar_years: None,
             time_picker: None,
+            hour_picker: None,
+            hour_picker_id: 0,
+            hour_open_value: None,
+            hour_segments: None,
+            hour_visit: 0,
             time_picker_id: 0,
             time_trigger_cycle: None,
             time_text_fallback: false,
@@ -1308,7 +1407,7 @@ impl TextCell {
                 }
             }
         }
-        self.email_validation = None;
+        self.native_validation = None;
         self.unsubmitted = Some(RetainedValue {
             value: serde_json::to_string(&pair).unwrap(),
             revision: self.baseline,
@@ -1335,7 +1434,7 @@ impl TextCell {
         if self.kind == ColumnKind::Email
             && let Some(message) = email_validation(&email_sanitize(&pair.url))
         {
-            self.email_validation = Some(message);
+            self.native_validation = Some(message);
             self.input.update(cx, |input, cx| input.focus(w, cx));
             cx.notify();
             return false;
@@ -1368,7 +1467,7 @@ impl TextCell {
         self.editing = false;
         self.link_visit += 1;
         self.error = None;
-        self.email_validation = None;
+        self.native_validation = None;
         if same {
             self.unsubmitted = None;
             self.retain(w, cx);
@@ -1450,6 +1549,748 @@ impl TextCell {
         });
         self.calendar_open = true;
         self.calendar_focus.focus(w, cx);
+        cx.notify();
+    }
+    fn begin_hour_segments(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.hour_visit += 1;
+        let visit = self.hour_visit;
+        let cycle = self
+            .time_trigger_cycle
+            .unwrap_or(self.binding.user_presentation().time_format);
+        let parts = hour_parts(&self.current_raw(cx));
+        let values = if let Some((hour, minute)) = parts {
+            let mut values = vec![
+                format!(
+                    "{:02}",
+                    if cycle == UserTimeFormat::TwelveHour {
+                        (hour + 11) % 12 + 1
+                    } else {
+                        hour
+                    }
+                ),
+                format!("{minute:02}"),
+            ];
+            if cycle == UserTimeFormat::TwelveHour {
+                values.push(if hour < 12 { "AM" } else { "PM" }.into());
+            }
+            values
+        } else {
+            vec![
+                String::new();
+                if cycle == UserTimeFormat::TwelveHour {
+                    3
+                } else {
+                    2
+                }
+            ]
+        };
+        let mut segments = HourSegments {
+            visit,
+            cycle,
+            inputs: Vec::new(),
+            prefix: [String::new(), String::new()],
+            _events: Vec::new(),
+        };
+        for (part, value) in values.into_iter().enumerate() {
+            let input = cx.new(|cx| {
+                InputState::new(w, cx)
+                    .default_value(value)
+                    .placeholder("--")
+                    .validate(move |raw, _| {
+                        if part == 2 {
+                            raw.is_empty()
+                                || ["am", "pm"]
+                                    .iter()
+                                    .any(|period| period.starts_with(&raw.to_ascii_lowercase()))
+                        } else {
+                            raw.len() <= 2 && raw.bytes().all(|b| b.is_ascii_digit())
+                        }
+                    })
+            });
+            let current = input.clone();
+            segments
+                ._events
+                .push(cx.subscribe_in(&input, w, move |cell, _, event, w, cx| {
+                    if !cell
+                        .hour_segments
+                        .as_ref()
+                        .is_some_and(|s| s.visit == visit)
+                    {
+                        return;
+                    }
+                    match event {
+                        InputEvent::Change => cell.change_hour_segment(visit, part, w, cx),
+                        InputEvent::Focus => {
+                            if part < 2 {
+                                cell.hour_segments.as_mut().unwrap().prefix[part].clear();
+                            }
+                            current.update(cx, |input, cx| input.select_all(w, cx));
+                        }
+                        InputEvent::Blur => {
+                            cell.commit_hour_segment_prefix(visit, part, w, cx);
+                            if cell.hour_segments.as_ref().is_some_and(|s| {
+                                !s.inputs
+                                    .iter()
+                                    .any(|input| input.read(cx).focus_handle(cx).is_focused(w))
+                            }) {
+                                cell.native_validation = None;
+                                cx.notify();
+                            }
+                        }
+                        InputEvent::PressEnter { .. } => {
+                            cell.apply_hour(false, w, cx);
+                            cx.stop_propagation();
+                        }
+                    }
+                }));
+            segments.inputs.push(input);
+        }
+        self.hour_segments = Some(segments);
+        self.native_validation = None;
+    }
+    fn hour_segments_raw(&self, cx: &App) -> Option<String> {
+        let segments = self.hour_segments.as_ref()?;
+        let values: Vec<_> = segments
+            .inputs
+            .iter()
+            .map(|input| input.read(cx).value().to_string())
+            .collect();
+        if values.iter().all(String::is_empty) {
+            return Some(String::new());
+        }
+        let hour = values[0].parse::<u8>().ok()?;
+        let minute = values[1].parse::<u8>().ok()?.min(59);
+        let hour = if segments.cycle == UserTimeFormat::TwelveHour {
+            if hour == 0 {
+                return None;
+            }
+            let hour = (hour.min(24) + 11) % 12 + 1;
+            match values[2].to_ascii_uppercase().as_str() {
+                "AM" => hour % 12,
+                "PM" => hour % 12 + 12,
+                _ => return None,
+            }
+        } else {
+            hour.min(23)
+        };
+        Some(format!("{hour:02}:{minute:02}"))
+    }
+    fn change_hour_segment(
+        &mut self,
+        visit: u64,
+        part: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.kind != ColumnKind::Hour || !self.editing || !self.editable || self.blocked {
+            return;
+        }
+        let Some(segments) = self.hour_segments.as_mut().filter(|s| s.visit == visit) else {
+            return;
+        };
+        let mut advance = false;
+        if part == 2 {
+            let input = segments.inputs[part].clone();
+            let value = input.read(cx).value().to_ascii_lowercase();
+            if value.starts_with('a') || value.starts_with('p') {
+                input.update(cx, |input, cx| {
+                    input.set_value(if value.starts_with('a') { "AM" } else { "PM" }, w, cx);
+                    input.select_all(w, cx);
+                });
+            }
+        } else {
+            let input = segments.inputs[part].clone();
+            let incoming = input.read(cx).value().to_string();
+            if incoming.is_empty() {
+                segments.prefix[part].clear();
+            } else {
+                if incoming.len() > 1 {
+                    segments.prefix[part] = incoming;
+                } else {
+                    if segments.prefix[part].len() >= 2 {
+                        segments.prefix[part].remove(0);
+                    }
+                    segments.prefix[part].push_str(&incoming);
+                }
+                if let Ok(value) = segments.prefix[part].parse::<u8>() {
+                    if part == 0 && segments.cycle == UserTimeFormat::TwelveHour && value > 12 {
+                        segments.inputs[2].update(cx, |input, cx| input.set_value("PM", w, cx));
+                    }
+                    input.update(cx, |input, cx| {
+                        input.set_value(format!("{value:02}"), w, cx);
+                        input.select_all(w, cx);
+                    });
+                    let max = if part == 1 {
+                        59
+                    } else if segments.cycle == UserTimeFormat::TwelveHour {
+                        12
+                    } else {
+                        23
+                    };
+                    advance = segments.prefix[part].len() >= 2 || u16::from(value) * 10 > max;
+                }
+            }
+        }
+        let raw = self.hour_segments_raw(cx).unwrap_or_default();
+        self.input
+            .update(cx, |input, cx| input.set_value(raw, w, cx));
+        self.native_validation = None;
+        self.retain(w, cx);
+        cx.notify();
+        if advance {
+            if let Some(next) = self
+                .hour_segments
+                .as_ref()
+                .and_then(|s| s.inputs.get(part + 1))
+                .cloned()
+            {
+                next.update(cx, |input, cx| {
+                    input.focus(w, cx);
+                    input.select_all(w, cx);
+                });
+            }
+        }
+    }
+    fn commit_hour_segment_prefix(
+        &mut self,
+        visit: u64,
+        part: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if part > 1 || !self.editing || !self.editable || self.blocked {
+            return;
+        }
+        let Some(segments) = self.hour_segments.as_mut().filter(|s| s.visit == visit) else {
+            return;
+        };
+        let prefix = std::mem::take(&mut segments.prefix[part]);
+        let Ok(value) = prefix.parse::<u8>() else {
+            return;
+        };
+        let value = if part == 1 {
+            value.min(59)
+        } else if segments.cycle == UserTimeFormat::TwelveHour {
+            (value.min(24) + 11) % 12 + 1
+        } else {
+            value.min(23)
+        };
+        segments.inputs[part].update(cx, |input, cx| {
+            input.set_value(format!("{value:02}"), w, cx)
+        });
+        let raw = self.hour_segments_raw(cx).unwrap_or_default();
+        if raw != self.current_raw(cx) {
+            self.input
+                .update(cx, |input, cx| input.set_value(raw, w, cx));
+            self.native_validation = None;
+            self.retain(w, cx);
+        }
+        cx.notify();
+    }
+    fn step_hour_segment(
+        &mut self,
+        visit: u64,
+        part: usize,
+        delta: i32,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(segments) = self.hour_segments.as_ref().filter(|s| s.visit == visit) else {
+            return;
+        };
+        if !self.editing || !self.editable || self.blocked {
+            return;
+        }
+        let input = segments.inputs[part].clone();
+        let (min, max, current) = if part == 2 {
+            (
+                0,
+                1,
+                match input.read(cx).value().to_ascii_uppercase().as_str() {
+                    "AM" => Some(0),
+                    "PM" => Some(1),
+                    _ => None,
+                },
+            )
+        } else {
+            let (min, max) = if part == 1 {
+                (0, 59)
+            } else if segments.cycle == UserTimeFormat::TwelveHour {
+                (1, 12)
+            } else {
+                (0, 23)
+            };
+            let value = input
+                .read(cx)
+                .value()
+                .parse::<i32>()
+                .ok()
+                .and_then(|value| {
+                    if part == 0 && segments.cycle == UserTimeFormat::TwelveHour {
+                        (value > 0).then_some((value.min(24) + 11) % 12 + 1)
+                    } else {
+                        Some(value.min(max))
+                    }
+                });
+            (min, max, value)
+        };
+        if part < 2 {
+            self.hour_segments.as_mut().unwrap().prefix[part].clear();
+        }
+        if part == 0
+            && self.hour_segments.as_ref().unwrap().cycle == UserTimeFormat::TwelveHour
+            && (current == Some(11) && delta > 0 || current == Some(12) && delta < 0)
+        {
+            let period = self.hour_segments.as_ref().unwrap().inputs[2].clone();
+            let old = period.read(cx).value().to_ascii_uppercase();
+            period.update(cx, |input, cx| {
+                input.set_value(
+                    match old.as_str() {
+                        "AM" => "PM",
+                        "PM" => "AM",
+                        _ => {
+                            if delta > 0 {
+                                "AM"
+                            } else {
+                                "PM"
+                            }
+                        }
+                    },
+                    w,
+                    cx,
+                )
+            });
+        }
+        let next = current.map_or(if delta > 0 { min } else { max }, |current| {
+            (current + delta - min).rem_euclid(max - min + 1) + min
+        });
+        input.update(cx, |input, cx| {
+            input.set_value(
+                if part == 2 {
+                    if next == 0 { "AM".into() } else { "PM".into() }
+                } else {
+                    format!("{next:02}")
+                },
+                w,
+                cx,
+            );
+            input.select_all(w, cx);
+        });
+        let raw = self.hour_segments_raw(cx).unwrap_or_default();
+        self.input
+            .update(cx, |input, cx| input.set_value(raw, w, cx));
+        self.native_validation = None;
+        self.retain(w, cx);
+        cx.notify();
+    }
+    fn open_hour_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Hour
+            || !self.editing
+            || !self.editable
+            || self.blocked
+            || self.accepted.is_none()
+            || self.hour_picker.is_some()
+        {
+            return;
+        }
+        let clock = self.binding.local_clock();
+        let Some((hour, minute)) =
+            hour_parts(&self.current_raw(cx)).or_else(|| clock.map(|(h, m, _)| (h, m)))
+        else {
+            self.time_text_fallback = true;
+            let input = self
+                .hour_segments
+                .as_ref()
+                .and_then(|s| s.inputs.first())
+                .cloned()
+                .unwrap_or_else(|| self.input.clone());
+            input.update(cx, |input, cx| {
+                input.focus(w, cx);
+                input.select_all(w, cx);
+            });
+            cx.notify();
+            return;
+        };
+        let cycle = clock
+            .map(|(_, _, cycle)| cycle)
+            .unwrap_or(self.binding.user_presentation().time_format);
+        self.time_trigger_cycle = Some(cycle);
+        self.hour_picker_id += 1;
+        let id = self.hour_picker_id;
+        let candidate = cx.new(|cx| {
+            let mut state = TimeFieldState::new(w, cx)
+                .precision(TimePrecision::Minute)
+                .hour_cycle(if cycle == UserTimeFormat::TwelveHour {
+                    HourCycle::H12
+                } else {
+                    HourCycle::H23
+                });
+            state.set_time(format!("{hour:02}:{minute:02}:00").parse().unwrap(), w, cx);
+            state
+        });
+        let hints = [
+            if cycle == UserTimeFormat::TwelveHour {
+                ((hour + 11) % 12 + 1).to_string()
+            } else {
+                hour.to_string()
+            },
+            format!("{minute:02}"),
+        ];
+        let mut picker = HourChooser {
+            id,
+            opening_raw: hour_parts(&self.current_raw(cx))
+                .map_or_else(String::new, |_| self.current_raw(cx)),
+            opening_time: (hour, minute),
+            columns: Vec::new(),
+            active_column: 0,
+            candidate,
+            cycle,
+            minute_view: false,
+            keyboard: false,
+            typed: false,
+            hints: hints.clone(),
+            period_open: false,
+            inputs: Vec::new(),
+            focus: cx.focus_handle(),
+            error: false,
+            drag_start: None,
+            _events: Vec::new(),
+        };
+        if !self.presentation.is_touch() {
+            for row in [
+                if cycle == UserTimeFormat::TwelveHour {
+                    usize::from((hour + 11) % 12)
+                } else {
+                    usize::from(hour)
+                },
+                usize::from(minute),
+                usize::from(hour / 12),
+            ]
+            .into_iter()
+            .take(if cycle == UserTimeFormat::TwelveHour {
+                3
+            } else {
+                2
+            }) {
+                let scroll = VirtualListScrollHandle::new();
+                scroll.scroll_to_item(row, gpui_kit::ScrollStrategy::Center);
+                picker.columns.push(scroll);
+            }
+        }
+        for (part, hint) in hints.into_iter().enumerate() {
+            let input = cx.new(|cx| {
+                InputState::new(w, cx)
+                    .placeholder(hint)
+                    .validate(|raw, _| raw.len() <= 2 && raw.bytes().all(|b| b.is_ascii_digit()))
+            });
+            picker._events.push(cx.subscribe_in(
+                &input,
+                w,
+                move |cell, _, event, w, cx| match event {
+                    InputEvent::Change => {
+                        cell.change_hour_input(id, part, w, cx);
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if cell.hour_picker.as_ref().is_some_and(|p| p.id == id) {
+                            cell.set_hour_picker(false, w, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                },
+            ));
+            picker.inputs.push(input);
+        }
+        picker.focus.focus(w, cx);
+        self.hour_picker = Some(picker);
+        cx.notify();
+    }
+    fn close_hour_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.hour_picker.take().is_some() {
+            if !self.presentation.is_touch() {
+                if let Some(input) = self.hour_segments.as_ref().and_then(|s| s.inputs.first()) {
+                    input.update(cx, |input, cx| {
+                        input.focus(w, cx);
+                        input.select_all(w, cx);
+                    });
+                }
+            } else {
+                self.color_focus.focus(w, cx);
+            }
+            cx.notify();
+        }
+    }
+    fn choose_hour_value(
+        &mut self,
+        id: u64,
+        part: usize,
+        value: u8,
+        advance: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editing || !self.editable || self.blocked {
+            return;
+        }
+        let Some(picker) = self.hour_picker.as_mut().filter(|p| p.id == id) else {
+            return;
+        };
+        let old = picker.candidate.read(cx).time();
+        let mut hour = old.hour() as u8;
+        let mut minute = old.minute() as u8;
+        match part {
+            0 if picker.cycle == UserTimeFormat::TwelveHour => hour = value % 12 + hour / 12 * 12,
+            0 => hour = value.min(23),
+            1 => minute = value.min(59),
+            _ => hour = hour % 12 + value.min(1) * 12,
+        }
+        picker.candidate.update(cx, |state, cx| {
+            state.set_time(format!("{hour:02}:{minute:02}:00").parse().unwrap(), w, cx)
+        });
+        if advance && part == 0 {
+            picker.minute_view = true;
+        }
+        if !self.presentation.is_touch() {
+            self.commit_hour_candidate(w, cx);
+        }
+        cx.notify();
+    }
+    fn write_hour_raw(&mut self, raw: String, w: &mut Window, cx: &mut Context<Self>) {
+        let changed = raw != self.current_raw(cx);
+        self.input
+            .update(cx, |input, cx| input.set_value(raw.clone(), w, cx));
+        if let Some(s) = &mut self.hour_segments {
+            let parts = hour_parts(&raw);
+            s.prefix = [String::new(), String::new()];
+            for (part, input) in s.inputs.iter().enumerate() {
+                let value = parts.map_or_else(String::new, |(hour, minute)| match part {
+                    0 => format!(
+                        "{:02}",
+                        if s.cycle == UserTimeFormat::TwelveHour {
+                            (hour + 11) % 12 + 1
+                        } else {
+                            hour
+                        }
+                    ),
+                    1 => format!("{minute:02}"),
+                    _ => {
+                        if hour < 12 {
+                            "AM".into()
+                        } else {
+                            "PM".into()
+                        }
+                    }
+                });
+                input.update(cx, |input, cx| input.set_value(value, w, cx));
+            }
+        }
+        self.native_validation = None;
+        if changed {
+            self.retain(w, cx);
+        }
+        cx.notify();
+    }
+    fn commit_hour_candidate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.hour_picker.as_ref() else {
+            return;
+        };
+        let time = p.candidate.read(cx).time();
+        self.write_hour_raw(format!("{:02}:{:02}", time.hour(), time.minute()), w, cx);
+    }
+    fn escape_desktop_hour_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.hour_picker.as_ref() else {
+            return;
+        };
+        let time = p.candidate.read(cx).time();
+        if (time.hour() as u8, time.minute() as u8) != p.opening_time {
+            let raw = p.opening_raw.clone();
+            let (hour, minute) = p.opening_time;
+            p.candidate.update(cx, |candidate, cx| {
+                candidate.set_time(format!("{hour:02}:{minute:02}:00").parse().unwrap(), w, cx)
+            });
+            for (part, row) in [
+                if p.cycle == UserTimeFormat::TwelveHour {
+                    usize::from((hour + 11) % 12)
+                } else {
+                    usize::from(hour)
+                },
+                usize::from(minute),
+                usize::from(hour / 12),
+            ]
+            .into_iter()
+            .take(p.columns.len())
+            .enumerate()
+            {
+                p.columns[part].scroll_to_item(row, gpui_kit::ScrollStrategy::Center);
+            }
+            self.write_hour_raw(raw, w, cx);
+        } else {
+            self.close_hour_picker(w, cx);
+        }
+    }
+    fn change_hour_input(
+        &mut self,
+        id: u64,
+        part: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.editing || !self.editable || self.blocked {
+            return false;
+        }
+        let Some(picker) = self.hour_picker.as_ref().filter(|p| p.id == id) else {
+            return false;
+        };
+        let raw = picker.inputs[part].read(cx).value().to_string();
+        let Ok(value) = raw.parse::<u8>() else {
+            return false;
+        };
+        let (min, max) = if part == 1 {
+            (0, 59)
+        } else if picker.cycle == UserTimeFormat::TwelveHour {
+            (1, 12)
+        } else {
+            (0, 23)
+        };
+        let valid = (min..=max).contains(&value);
+        let next = picker.inputs[1].clone();
+        self.choose_hour_value(id, part, value.clamp(min, max), false, w, cx);
+        if valid {
+            self.hour_picker.as_mut().unwrap().typed = true;
+        }
+        if valid && part == 0 && raw.len() > 1 {
+            next.update(cx, |input, cx| input.focus(w, cx));
+        }
+        valid
+    }
+    fn toggle_hour_keyboard(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.hour_picker.as_mut().filter(|p| p.id == id) else {
+            return;
+        };
+        picker.keyboard = !picker.keyboard;
+        picker.period_open = false;
+        picker.drag_start = None;
+        if picker.keyboard {
+            let time = picker.candidate.read(cx).time();
+            picker.hints = [
+                if picker.cycle == UserTimeFormat::TwelveHour {
+                    ((time.hour() as u8 + 11) % 12 + 1).to_string()
+                } else {
+                    time.hour().to_string()
+                },
+                format!("{:02}", time.minute()),
+            ];
+            for (part, input) in picker.inputs.iter().enumerate() {
+                input.update(cx, |input, cx| {
+                    input.set_placeholder(picker.hints[part].clone(), w, cx);
+                    input.set_value(
+                        if picker.typed {
+                            picker.hints[part].clone()
+                        } else {
+                            String::new()
+                        },
+                        w,
+                        cx,
+                    );
+                });
+            }
+        }
+        picker.focus.focus(w, cx);
+        cx.notify();
+    }
+    fn set_hour_picker(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Hour
+            || !self.editing
+            || !self.editable
+            || self.blocked
+            || self.accepted.is_none()
+        {
+            return;
+        }
+        let Some(picker) = self.hour_picker.as_ref() else {
+            return;
+        };
+        let id = picker.id;
+        if !clear && picker.keyboard {
+            let inputs = picker.inputs.clone();
+            let hints = picker.hints.clone();
+            let mut valid = true;
+            for part in 0..2 {
+                if inputs[part].read(cx).value().is_empty() {
+                    inputs[part]
+                        .update(cx, |input, cx| input.set_value(hints[part].clone(), w, cx));
+                }
+                valid = self.change_hour_input(id, part, w, cx) && valid;
+            }
+            self.hour_picker.as_mut().unwrap().error = !valid;
+            if !valid {
+                cx.notify();
+                return;
+            }
+        }
+        let time = self.hour_picker.as_ref().unwrap().candidate.read(cx).time();
+        let raw = if clear {
+            String::new()
+        } else {
+            format!("{:02}:{:02}", time.hour(), time.minute())
+        };
+        self.write_hour_raw(raw, w, cx);
+        self.close_hour_picker(w, cx);
+    }
+    fn apply_hour(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Hour
+            || !self.editing
+            || !self.editable
+            || self.blocked
+            || self.accepted.is_none()
+            || self.hour_picker.is_some()
+        {
+            return;
+        }
+        let raw = if clear {
+            String::new()
+        } else if !self.presentation.is_touch() || self.time_text_fallback {
+            let Some(raw) = self.hour_segments_raw(cx) else {
+                self.native_validation = Some(
+                    "Please enter a valid value. The field is incomplete or has an invalid date."
+                        .into(),
+                );
+                if let Some(segments) = &self.hour_segments {
+                    segments.inputs[0].update(cx, |input, cx| {
+                        input.focus(w, cx);
+                        input.select_all(w, cx);
+                    });
+                }
+                cx.notify();
+                return;
+            };
+            raw
+        } else {
+            self.current_raw(cx)
+        };
+        let value = self.scalar_value(&raw).unwrap();
+        self.editing = false;
+        self.hour_segments = None;
+        self.native_validation = None;
+        self.unsubmitted = None;
+        self.error = None;
+        if !raw.is_empty()
+            && self
+                .intent_preview
+                .as_ref()
+                .or(self.accepted.as_ref().map(|c| &c.value))
+                == Some(&value)
+        {
+            self.retain(w, cx);
+        } else {
+            self.unsubmitted = Some(RetainedValue {
+                value: raw.clone(),
+                revision: self.baseline,
+                reason: None,
+            });
+            self.begin_scalar(raw, value, self.baseline, w, cx);
+        }
+        self.focus.focus(w, cx);
         cx.notify();
     }
     fn open_time_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -1912,6 +2753,7 @@ impl TextCell {
         self.accepted.as_ref().map_or(0, |cell| cell.revision)
     }
     pub(super) fn unavailable(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.hour_picker = None;
         self.phone_launch = None;
         self.drop_color_picker();
         if self.kind == ColumnKind::LongText {
@@ -1969,6 +2811,9 @@ impl TextCell {
         if blocked {
             self.phone_launch = None;
         }
+        if !editable || blocked || !presentation.is_touch() {
+            self.hour_picker = None;
+        }
         if self.kind == ColumnKind::LongText && (!editable || blocked) {
             self.long_text_visit += 1;
             self.long_text_resize_start.set(None);
@@ -2018,6 +2863,11 @@ impl TextCell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.kind == ColumnKind::Hour {
+            self.hour_segments = None;
+            self.hour_picker = None;
+            self.native_validation = None;
+        }
         self.loaded = true;
         match result {
             Ok(raw) => {
@@ -2041,6 +2891,7 @@ impl TextCell {
                                     | ColumnKind::Link
                                     | ColumnKind::Email
                                     | ColumnKind::Phone
+                                    | ColumnKind::Hour
                                     | ColumnKind::Date
                             )
                             && (draft.kind != Some(ColumnKind::Checkbox)
@@ -2101,6 +2952,7 @@ impl TextCell {
                                     | ColumnKind::Link
                                     | ColumnKind::Email
                                     | ColumnKind::Phone
+                                    | ColumnKind::Hour
                             );
                         if self.name.is_empty() || self.accepted.is_none() {
                             self.name = draft.item_name;
@@ -2146,6 +2998,7 @@ impl TextCell {
                         | ColumnKind::Link
                         | ColumnKind::Email
                         | ColumnKind::Phone
+                        | ColumnKind::Hour
                 ))
             || !self.loaded
             || self.accepted.is_none()
@@ -2154,15 +3007,22 @@ impl TextCell {
         }
         self.drop_time_picker();
         self.drop_color_picker();
+        self.hour_picker = None;
         self.phone_launch = None;
+        if self.kind == ColumnKind::Hour {
+            self.hour_open_value = self
+                .intent_preview
+                .clone()
+                .or_else(|| self.accepted.as_ref().map(|c| c.value.clone()));
+        }
         if self.kind == ColumnKind::LongText {
             self.long_text_height = 6.75;
             self.long_text_visit += 1;
             self.long_text_resize_start = Rc::new(std::cell::Cell::new(None));
         }
         self.time_text_fallback = false;
-        self.time_trigger_cycle = if self.kind == ColumnKind::Date
-            && self.presentation.is_touch()
+        self.time_trigger_cycle = if (self.kind == ColumnKind::Hour
+            || self.kind == ColumnKind::Date && self.presentation.is_touch())
             && self.binding.has_local_clock()
         {
             self.binding.local_clock().map(|(_, _, cycle)| cycle)
@@ -2197,7 +3057,10 @@ impl TextCell {
                     self.intent_preview
                         .as_ref()
                         .filter(|value| {
-                            matches!(value.kind(), ColumnKind::LongText | ColumnKind::ColorPicker)
+                            matches!(
+                                value.kind(),
+                                ColumnKind::LongText | ColumnKind::ColorPicker | ColumnKind::Hour
+                            )
                         })
                         .map_or_else(
                             || self.accepted_raw(),
@@ -2208,9 +3071,12 @@ impl TextCell {
             |draft| draft.value.clone(),
         );
         self.set_raw(&value, w, cx);
+        if self.kind == ColumnKind::Hour {
+            self.begin_hour_segments(w, cx);
+        }
         if destination_kind(self.kind) {
             self.link_visit += 1;
-            self.email_validation = None;
+            self.native_validation = None;
             // The single canonical pair retains bytes the single-line controls
             // cannot display. Opening does not write a recovery journal.
             self.unsubmitted = Some(RetainedValue {
@@ -2228,11 +3094,17 @@ impl TextCell {
                     | ColumnKind::Link
                     | ColumnKind::Email
                     | ColumnKind::Phone
+                    | ColumnKind::Hour
             )
         {
             self.error = None;
         }
-        if self.kind == ColumnKind::LongText {
+        if self.kind == ColumnKind::Hour && !self.presentation.is_touch() {
+            self.hour_segments.as_ref().unwrap().inputs[0].update(cx, |input, cx| {
+                input.focus(w, cx);
+                input.select_all(w, cx);
+            });
+        } else if matches!(self.kind, ColumnKind::LongText | ColumnKind::Hour) {
             self.scalar_apply.focus(w, cx);
         } else if self.kind == ColumnKind::ColorPicker {
             self.color_focus.focus(w, cx);
@@ -2245,6 +3117,10 @@ impl TextCell {
     }
 
     pub(super) fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.hour_picker.is_some() {
+            self.close_hour_picker(w, cx);
+            return true;
+        }
         if self.phone_launch.is_some() {
             self.close_phone_launch(w, cx);
             return true;
@@ -2271,6 +3147,7 @@ impl TextCell {
                 | ColumnKind::Link
                 | ColumnKind::Email
                 | ColumnKind::Phone
+                | ColumnKind::Hour
         ) && self.editing
         {
             if self.color_picker.is_some() {
@@ -2320,6 +3197,11 @@ impl TextCell {
         }
         self.editing = false;
         self.calendar_open = false;
+        self.hour_picker = None;
+        if self.kind == ColumnKind::Hour {
+            self.hour_segments = None;
+            self.native_validation = None;
+        }
         self.drop_time_picker();
         self.drop_color_picker();
         if return_focus {
@@ -2333,8 +3215,12 @@ impl TextCell {
             self.long_text_resize_start.set(None);
         }
         self.editing = false;
-        self.email_validation = None;
+        self.native_validation = None;
         self.calendar_open = false;
+        self.hour_picker = None;
+        if self.kind == ColumnKind::Hour {
+            self.hour_segments = None;
+        }
         self.drop_time_picker();
         self.drop_color_picker();
         self.unsubmitted = None;
@@ -2840,7 +3726,9 @@ impl TextCell {
         ))
     }
     fn scalar_value(&self, raw: &str) -> Result<CellValue, &'static str> {
-        if destination_kind(self.kind) {
+        if self.kind == ColumnKind::Hour {
+            Ok(CellValue::Hour((!raw.is_empty()).then(|| raw.to_owned())))
+        } else if destination_kind(self.kind) {
             let pair: DestinationDraft = serde_json::from_str(raw)
                 .map_err(|_| "Enter a destination for this display text.")?;
             let label = (!pair.label.is_empty()).then_some(pair.label);
@@ -2873,7 +3761,10 @@ impl TextCell {
             } else {
                 false
             }
-        } else if matches!(self.kind, ColumnKind::LongText | ColumnKind::ColorPicker) {
+        } else if matches!(
+            self.kind,
+            ColumnKind::LongText | ColumnKind::ColorPicker | ColumnKind::Hour
+        ) {
             value.kind() == self.kind && raw == value.content().unwrap_or_default()
         } else {
             self.scalar_value(raw).ok().as_ref() == Some(value)
@@ -3312,6 +4203,7 @@ impl TextCell {
                         | ColumnKind::Link
                         | ColumnKind::Email
                         | ColumnKind::Phone
+                        | ColumnKind::Hour
                 ) || self.kind == ColumnKind::Date
                     && result.as_ref().is_ok_and(|saved| {
                         let effective = self
@@ -3437,6 +4329,7 @@ impl TextCell {
                         | ColumnKind::Link
                         | ColumnKind::Email
                         | ColumnKind::Phone
+                        | ColumnKind::Hour
                 ) && self.editing)
                 {
                     self.error = None;
@@ -3454,6 +4347,7 @@ impl TextCell {
                     EditError::EmailFormat => "Enter an email address.",
                     EditError::PhoneFormat => "Enter a phone number.",
                     EditError::PhoneCountry => "Use an uppercase two-letter country code for the phone number.",
+                    EditError::HourFormat => "Use a 24-hour time in HH:mm format.",
                     EditError::TextLimit => "Text cells support up to 100,000 characters.",
                     EditError::LinkFormat => "A link needs a URL up to 8,192 characters and an optional label up to 1,000 characters. Unsupported URLs are stored without an Open action.",
                     EditError::InvalidDraft if self.kind == ColumnKind::Date => "This date could not be saved. Your draft is retained.",
@@ -3484,6 +4378,7 @@ impl TextCell {
                         | ColumnKind::Link
                         | ColumnKind::Email
                         | ColumnKind::Phone
+                        | ColumnKind::Hour
                 ) && self.editing)
                 {
                     self.error = Some(reason);
@@ -3537,6 +4432,7 @@ impl TextCell {
                     | ColumnKind::Link
                     | ColumnKind::Email
                     | ColumnKind::Phone
+                    | ColumnKind::Hour
             ) {
                 self.close_scalar(false, w, cx);
             } else {
@@ -3571,6 +4467,7 @@ impl TextCell {
                         | ColumnKind::Link
                         | ColumnKind::Email
                         | ColumnKind::Phone
+                        | ColumnKind::Hour
                 ) && cell.intent_generation != generation
                 {
                     if let Err(error) = &result
@@ -3602,6 +4499,7 @@ impl TextCell {
                                     | ColumnKind::Link
                                     | ColumnKind::Email
                                     | ColumnKind::Phone
+                                    | ColumnKind::Hour
                             ) {
                                 cell.accepted.as_ref().is_some_and(|accepted| {
                                     cell.scalar_matches(&value, &accepted.value)
@@ -3635,6 +4533,7 @@ impl TextCell {
                                         | ColumnKind::Link
                                         | ColumnKind::Email
                                         | ColumnKind::Phone
+                                        | ColumnKind::Hour
                                 ) {
                                     if let Ok(edit) = cell.scalar_value(&value) {
                                         cell.begin_scalar(
@@ -6190,7 +7089,7 @@ impl TextCell {
             return;
         }
         self.commit_destination(false, w, cx);
-        if self.email_validation.is_some() {
+        if self.native_validation.is_some() {
             return;
         }
         // The document outside pointer handler does not refocus a rejected
@@ -6203,6 +7102,216 @@ impl TextCell {
         {
             w.blur(cx);
         }
+    }
+    fn input_feedback(
+        &self,
+        field: impl IntoElement,
+        prefix: &str,
+        part: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut feedback = gpui_kit::base::Popup::new(
+            key(format!(
+                "{prefix}-feedback-{part}-{}-{}",
+                self.column, self.item
+            )),
+            field,
+        )
+        .w_full()
+        .anchor(gpui_kit::Anchor::TopCenter);
+        if let Some(message) = &self.native_validation {
+            let (main, sub) =
+                if let Some(sub) = message.strip_prefix("Please enter a valid value. ") {
+                    (
+                        "Please enter a valid value.".to_owned(),
+                        Some(sub.to_owned()),
+                    )
+                } else {
+                    message.split_once(". '").map_or_else(
+                        || (message.clone(), None),
+                        |(main, sub)| (format!("{main}."), Some(format!("'{sub}"))),
+                    )
+                };
+            let dark = cx.theme().is_dark();
+            let background: gpui_kit::Hsla =
+                gpui_kit::rgb(if dark { 0x3b3b3b } else { 0xffffff }).into();
+            let border: gpui_kit::Hsla =
+                gpui_kit::rgb(if dark { 0x858585 } else { 0x808080 }).into();
+            let foreground: gpui_kit::Hsla = gpui_kit::rgb(if dark { 0xffffff } else { 0 }).into();
+            let sub_color: gpui_kit::Hsla =
+                gpui_kit::rgb(if dark { 0xefefef } else { 0x444444 }).into();
+            let arrow_trigger = Rc::new(std::cell::Cell::new(
+                gpui_kit::Bounds::<gpui_kit::Pixels>::default(),
+            ));
+            let positioned_trigger = arrow_trigger.clone();
+            feedback = feedback.on_position(move |_, trigger| {
+                positioned_trigger.set(trigger);
+            });
+            feedback = feedback.content(
+                div()
+                    .id(key(format!(
+                        "{prefix}-validation-{}-{}",
+                        self.column, self.item
+                    )))
+                    .role(Role::Alert)
+                    .aria_label(message.clone())
+                    .test_support()
+                    .relative()
+                    .max_w(w.viewport_size().width / 2.)
+                    .pt(rems(0.5))
+                    .child(
+                        div()
+                            .id(key(format!(
+                                "{prefix}-validation-body-{}-{}",
+                                self.column, self.item
+                            )))
+                            .test_support()
+                            .p_2()
+                            .flex()
+                            .items_start()
+                            .gap_2()
+                            .bg(background)
+                            .text_color(foreground)
+                            .border_1()
+                            .border_color(border)
+                            .rounded(rems(0.25))
+                            .shadow(vec![
+                                gpui_kit::BoxShadow::new(
+                                    rems(0.25).to_pixels(w.rem_size()),
+                                    rems(0.25).to_pixels(w.rem_size()),
+                                    gpui_kit::rgba(0x00000033).into(),
+                                )
+                                .blur_radius(rems(0.25).to_pixels(w.rem_size())),
+                            ])
+                            .child(
+                                div()
+                                    .id(key(format!(
+                                        "{prefix}-validation-icon-{}-{}",
+                                        self.column, self.item
+                                    )))
+                                    .test_support()
+                                    .flex_none()
+                                    .w(rems(1.4375))
+                                    .h(rems(1.4375))
+                                    .rounded(rems(0.125))
+                                    .relative()
+                                    .bg(gpui_kit::rgb(0xed5d00))
+                                    // Chromium158 input_alert.svg is a 23px
+                                    // passive icon with a 47-unit view box.
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(gpui_kit::relative(19. / 47.))
+                                            .top(gpui_kit::relative(10. / 47.))
+                                            .w(gpui_kit::relative(9. / 47.))
+                                            .h(gpui_kit::relative(15. / 47.))
+                                            .bg(gpui_kit::rgb(0xdf7900)),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(gpui_kit::relative(20. / 47.))
+                                            .top(gpui_kit::relative(10. / 47.))
+                                            .w(gpui_kit::relative(7. / 47.))
+                                            .h(gpui_kit::relative(15. / 47.))
+                                            .bg(gpui_kit::rgb(0xffffff)),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(gpui_kit::relative(20. / 47.))
+                                            .top(gpui_kit::relative(29.5 / 47.))
+                                            .w(gpui_kit::relative(7. / 47.))
+                                            .h(gpui_kit::relative(7. / 47.))
+                                            .rounded_full()
+                                            .bg(gpui_kit::rgb(0xffffff)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(
+                                        div()
+                                            .id(key(format!(
+                                                "{prefix}-validation-main-{}-{}",
+                                                self.column, self.item
+                                            )))
+                                            .test_support()
+                                            .aria_label(main.clone())
+                                            .mt(rems(0.1875))
+                                            .mb(rems(0.25))
+                                            .text_size(rems(0.875))
+                                            .line_height(rems(1.25))
+                                            .child(main),
+                                    )
+                                    .when_some(sub, |text, sub| {
+                                        text.child(
+                                            div()
+                                                .id(key(format!(
+                                                    "{prefix}-validation-sub-{}-{}",
+                                                    self.column, self.item
+                                                )))
+                                                .test_support()
+                                                .aria_label(sub.clone())
+                                                .text_size(rems(0.8125))
+                                                .line_height(rems(1.0625))
+                                                .text_color(sub_color)
+                                                .child(sub),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(key(format!(
+                                "{prefix}-validation-arrow-{}-{}",
+                                self.column, self.item
+                            )))
+                            .test_support()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w_full()
+                            .h(rems(0.5))
+                            .child(
+                                gpui_kit::canvas(
+                                    |_, _, _| (),
+                                    move |bounds, _, w, _| {
+                                        // Passive Chromium bubble arrow; the
+                                        // existing Popup owns placement.
+                                        let unit = w.rem_size() / 16.;
+                                        let tip = (arrow_trigger.get().left() + unit * 8.)
+                                            .max(bounds.left() + unit * 18.)
+                                            .min(bounds.right() - unit * 18.);
+                                        for (inset, color) in [(0., border), (1., background)] {
+                                            let mut triangle = gpui_kit::PathBuilder::fill();
+                                            triangle.move_to(gpui_kit::point(
+                                                tip,
+                                                bounds.top() + unit * inset,
+                                            ));
+                                            triangle.line_to(gpui_kit::point(
+                                                tip + unit * 8.,
+                                                bounds.bottom() + unit * inset,
+                                            ));
+                                            triangle.line_to(gpui_kit::point(
+                                                tip - unit * 8.,
+                                                bounds.bottom() + unit * inset,
+                                            ));
+                                            triangle.close();
+                                            if let Ok(path) = triangle.build() {
+                                                w.paint_path(path, color);
+                                            }
+                                        }
+                                    },
+                                )
+                                .size_full(),
+                            ),
+                    ),
+            );
+        }
+        feedback.into_any_element()
     }
     fn destination_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let visit = self.link_visit;
@@ -6317,215 +7426,15 @@ impl TextCell {
                                 )
                             })
                             .when(self.kind == ColumnKind::Phone && part == 0, |input| {
-                                input.content_type(gpui_kit::component::input::InputContentType::TelephoneNumber)
+                                input.content_type(
+                                    gpui_kit::component::input::InputContentType::TelephoneNumber,
+                                )
                             })
                             .disabled(!self.editable || self.blocked);
                         if self.kind != ColumnKind::Email || part != 0 {
                             field.into_any_element()
                         } else {
-                            let mut feedback = gpui_kit::base::Popup::new(
-                                key(format!(
-                                    "{prefix}-feedback-{part}-{}-{}",
-                                    self.column, self.item
-                                )),
-                                field,
-                            )
-                            .w_full()
-                            .anchor(gpui_kit::Anchor::TopCenter);
-                            if part == 0
-                                && let Some(message) = &self.email_validation
-                            {
-                                let (main, sub) = message.split_once(". '").map_or_else(
-                                    || (message.clone(), None),
-                                    |(main, sub)| (format!("{main}."), Some(format!("'{sub}"))),
-                                );
-                                let dark = cx.theme().is_dark();
-                                let background: gpui_kit::Hsla =
-                                    gpui_kit::rgb(if dark { 0x3b3b3b } else { 0xffffff }).into();
-                                let border: gpui_kit::Hsla =
-                                    gpui_kit::rgb(if dark { 0x858585 } else { 0x808080 }).into();
-                                let foreground: gpui_kit::Hsla =
-                                    gpui_kit::rgb(if dark { 0xffffff } else { 0 }).into();
-                                let sub_color: gpui_kit::Hsla =
-                                    gpui_kit::rgb(if dark { 0xefefef } else { 0x444444 }).into();
-                                let arrow_trigger = Rc::new(std::cell::Cell::new(
-                                    gpui_kit::Bounds::<gpui_kit::Pixels>::default(),
-                                ));
-                                let positioned_trigger = arrow_trigger.clone();
-                                feedback = feedback.on_position(move |_, trigger| {
-                                    positioned_trigger.set(trigger);
-                                });
-                                feedback = feedback.content(
-                                    div()
-                                        .id(key(format!(
-                                            "email-validation-{}-{}",
-                                            self.column, self.item
-                                        )))
-                                        .role(Role::Alert)
-                                        .aria_label(message.clone())
-                                        .test_support()
-                                        .relative()
-                                        .max_w(w.viewport_size().width / 2.)
-                                        .pt(rems(0.5))
-                                        .child(
-                                            div()
-                                                .id(key(format!(
-                                                    "email-validation-body-{}-{}",
-                                                    self.column, self.item
-                                                )))
-                                                .test_support()
-                                                .p_2()
-                                                .flex()
-                                                .items_start()
-                                                .gap_2()
-                                                .bg(background)
-                                                .text_color(foreground)
-                                                .border_1()
-                                                .border_color(border)
-                                                .rounded(rems(0.25))
-                                                .shadow(vec![
-                                                    gpui_kit::BoxShadow::new(
-                                                        rems(0.25).to_pixels(w.rem_size()),
-                                                        rems(0.25).to_pixels(w.rem_size()),
-                                                        gpui_kit::rgba(0x00000033).into(),
-                                                    )
-                                                    .blur_radius(
-                                                        rems(0.25).to_pixels(w.rem_size()),
-                                                    ),
-                                                ])
-                                                .child(
-                                                    div()
-                                                        .id(key(format!(
-                                                            "email-validation-icon-{}-{}",
-                                                            self.column, self.item
-                                                        )))
-                                                        .test_support()
-                                                        .flex_none()
-                                                        .w(rems(1.4375))
-                                                        .h(rems(1.4375))
-                                                        .rounded(rems(0.125))
-                                                        .relative()
-                                                        .bg(gpui_kit::rgb(0xed5d00))
-                                                        // Chromium158 input_alert.svg is a 23px
-                                                        // passive icon with a 47-unit view box.
-                                                        .child(
-                                                            div()
-                                                                .absolute()
-                                                                .left(gpui_kit::relative(19. / 47.))
-                                                                .top(gpui_kit::relative(10. / 47.))
-                                                                .w(gpui_kit::relative(9. / 47.))
-                                                                .h(gpui_kit::relative(15. / 47.))
-                                                                .bg(gpui_kit::rgb(0xdf7900)),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .absolute()
-                                                                .left(gpui_kit::relative(20. / 47.))
-                                                                .top(gpui_kit::relative(10. / 47.))
-                                                                .w(gpui_kit::relative(7. / 47.))
-                                                                .h(gpui_kit::relative(15. / 47.))
-                                                                .bg(gpui_kit::rgb(0xffffff)),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .absolute()
-                                                                .left(gpui_kit::relative(20. / 47.))
-                                                                .top(gpui_kit::relative(29.5 / 47.))
-                                                                .w(gpui_kit::relative(7. / 47.))
-                                                                .h(gpui_kit::relative(7. / 47.))
-                                                                .rounded_full()
-                                                                .bg(gpui_kit::rgb(0xffffff)),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .flex_1()
-                                                        .child(
-                                                            div()
-                                                                .id(key(format!(
-                                                                    "email-validation-main-{}-{}",
-                                                                    self.column, self.item
-                                                                )))
-                                                                .test_support()
-                                                                .aria_label(main.clone())
-                                                                .mt(rems(0.1875))
-                                                                .mb(rems(0.25))
-                                                                .text_size(rems(0.875))
-                                                                .line_height(rems(1.25))
-                                                                .child(main),
-                                                        )
-                                                        .when_some(sub, |text, sub| {
-                                                            text.child(
-                                                                div()
-                                                                    .id(key(format!(
-                                                                        "email-validation-sub-{}-{}",
-                                                                        self.column, self.item
-                                                                    )))
-                                                                    .test_support()
-                                                                    .aria_label(sub.clone())
-                                                                    .text_size(rems(0.8125))
-                                                                    .line_height(rems(1.0625))
-                                                                    .text_color(sub_color)
-                                                                    .child(sub),
-                                                            )
-                                                        }),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .id(key(format!(
-                                                    "email-validation-arrow-{}-{}",
-                                                    self.column, self.item
-                                                )))
-                                                .test_support()
-                                                .absolute()
-                                                .top_0()
-                                                .left_0()
-                                                .w_full()
-                                                .h(rems(0.5))
-                                                .child(
-                                                    gpui_kit::canvas(
-                                                        |_, _, _| (),
-                                                        move |bounds, _, w, _| {
-                                                            // Passive Chromium bubble arrow; the
-                                                            // existing Popup owns placement.
-                                                            let unit = w.rem_size() / 16.;
-                                                            let tip = (arrow_trigger.get().left()
-                                                                + unit * 8.)
-                                                                .max(bounds.left() + unit * 18.)
-                                                                .min(bounds.right() - unit * 18.);
-                                                            for (inset, color) in [
-                                                                (0., border),
-                                                                (1., background),
-                                                            ] {
-                                                                let mut triangle =
-                                                                    gpui_kit::PathBuilder::fill();
-                                                                triangle.move_to(gpui_kit::point(
-                                                                    tip,
-                                                                    bounds.top() + unit * inset,
-                                                                ));
-                                                                triangle.line_to(gpui_kit::point(
-                                                                    tip + unit * 8.,
-                                                                    bounds.bottom() + unit * inset,
-                                                                ));
-                                                                triangle.line_to(gpui_kit::point(
-                                                                    tip - unit * 8.,
-                                                                    bounds.bottom() + unit * inset,
-                                                                ));
-                                                                triangle.close();
-                                                                if let Ok(path) = triangle.build() {
-                                                                    w.paint_path(path, color);
-                                                                }
-                                                            }
-                                                        },
-                                                    )
-                                                    .size_full(),
-                                                ),
-                                        )
-                                );
-                            }
-                            feedback.into_any_element()
+                            self.input_feedback(field, prefix, 0, w, cx)
                         }
                     }),
             );
@@ -7080,6 +7989,1278 @@ impl TextCell {
             panel.into_any_element()
         }
     }
+    fn hour_dial_pointer(
+        &mut self,
+        id: u64,
+        bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        advance: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(picker) = self.hour_picker.as_ref().filter(|p| p.id == id) else {
+            return false;
+        };
+        if !self.editing || !self.editable || self.blocked {
+            return false;
+        }
+        let dx = f32::from(position.x - bounds.center().x);
+        let dy = f32::from(position.y - bounds.center().y);
+        let unit = f32::from(bounds.size.width) / 224.;
+        let distance = dx.hypot(dy) / unit;
+        let inner = if !picker.minute_view && picker.cycle == UserTimeFormat::TwentyFourHour {
+            34.
+        } else {
+            70.
+        };
+        if distance < inner {
+            return false;
+        }
+        let degrees = ((dy.atan2(dx) + std::f32::consts::FRAC_PI_2).to_degrees() + 0.5) as i32;
+        let degrees = if degrees < 0 { degrees + 360 } else { degrees } as u16;
+        let (part, value) = if picker.minute_view {
+            (1, hour_dial_minute(degrees))
+        } else {
+            let hour = ((degrees as f32 / 30.).round() as u8) % 12;
+            (
+                0,
+                if picker.cycle == UserTimeFormat::TwelveHour {
+                    if hour == 0 { 12 } else { hour }
+                } else if distance <= 72. {
+                    if hour == 0 { 12 } else { hour }
+                } else if hour == 0 {
+                    0
+                } else {
+                    hour + 12
+                },
+            )
+        };
+        self.choose_hour_value(id, part, value, advance, w, cx);
+        true
+    }
+    fn hour_dial(&self, cx: &mut Context<Self>) -> AnyElement {
+        let picker = self.hour_picker.as_ref().unwrap();
+        let id = picker.id;
+        let minute_view = picker.minute_view;
+        let cycle = picker.cycle;
+        let time = picker.candidate.read(cx).time();
+        let hour = time.hour() as u8;
+        let minute = time.minute() as u8;
+        let selected = if minute_view {
+            minute
+        } else if cycle == UserTimeFormat::TwelveHour {
+            (hour + 11) % 12 + 1
+        } else {
+            hour
+        };
+        let inner =
+            !minute_view && cycle == UserTimeFormat::TwentyFourHour && hour > 0 && hour <= 12;
+        let radius = if inner { 54. } else { 90. };
+        let angle = (if minute_view {
+            f32::from(minute) * 6.
+        } else {
+            f32::from(hour % 12) * 30.
+        })
+        .to_radians();
+        let center = (112. + radius * angle.sin(), 112. - radius * angle.cos());
+        let owner = cx.weak_entity();
+        let events = owner.clone();
+        let accent = mobile_date_accent();
+        let mut dial = div()
+            .id(key(format!("hour-dial-{}-{}", self.column, self.item)))
+            .test_support()
+            .role(Role::Slider)
+            .aria_label(if minute_view { "Minutes" } else { "Hours" })
+            .track_focus(&picker.focus)
+            .tab_stop(true)
+            .relative()
+            .size(rems(14.))
+            .rounded_full()
+            .bg(gpui_kit::rgb(0xf5f5f5))
+            .on_key_down(
+                cx.listener(move |cell, event: &gpui_kit::KeyDownEvent, w, cx| {
+                    let Some(p) = cell.hour_picker.as_ref().filter(|p| p.id == id) else {
+                        return;
+                    };
+                    let delta = match event.keystroke.key.as_str() {
+                        "left" | "down" => -1,
+                        "right" | "up" => 1,
+                        _ => return,
+                    };
+                    let time = p.candidate.read(cx).time();
+                    let (part, min, max, current) = if p.minute_view {
+                        (1, 0, 59, i32::from(time.minute()))
+                    } else if p.cycle == UserTimeFormat::TwelveHour {
+                        (0, 1, 12, (i32::from(time.hour()) + 11) % 12 + 1)
+                    } else {
+                        (0, 0, 23, i32::from(time.hour()))
+                    };
+                    let next = (current + delta - min).rem_euclid(max - min + 1) + min;
+                    cell.choose_hour_value(id, part, next as u8, false, w, cx);
+                    w.prevent_default();
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                gpui_kit::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, _| {
+                        let unit = bounds.size.width / 224.;
+                        let mut line = gpui_kit::PathBuilder::stroke(unit * 2.);
+                        line.move_to(bounds.center());
+                        line.line_to(
+                            bounds.origin + gpui_kit::point(unit * center.0, unit * center.1),
+                        );
+                        if let Ok(path) = line.build() {
+                            w.paint_path(path, accent);
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(rems((center.0 - 20.) / 16.))
+                    .top(rems((center.1 - 20.) / 16.))
+                    .size(rems(2.5))
+                    .rounded_full()
+                    .bg(accent),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(rems(109. / 16.))
+                    .top(rems(109. / 16.))
+                    .size(rems(6. / 16.))
+                    .rounded_full()
+                    .bg(accent),
+            );
+        let rings = if !minute_view && cycle == UserTimeFormat::TwentyFourHour {
+            2
+        } else {
+            1
+        };
+        for ring in 0..rings {
+            for step in 0..12_u8 {
+                let value = if minute_view {
+                    step * 5
+                } else if cycle == UserTimeFormat::TwelveHour || ring == 1 {
+                    if step == 0 { 12 } else { step }
+                } else if step == 0 {
+                    0
+                } else {
+                    step + 12
+                };
+                let radius = if ring == 1 { 54. } else { 90. };
+                let angle = (f32::from(step) * 30.).to_radians();
+                let (x, y) = (112. + radius * angle.sin(), 112. - radius * angle.cos());
+                dial = dial.child(
+                    gpui_kit::base::Button::new(key(format!(
+                        "hour-dial-value-{}-{}-{value}",
+                        self.column, self.item
+                    )))
+                    .accessibility_label(if minute_view {
+                        format!("{value:02} minutes")
+                    } else {
+                        format!("{value} hours")
+                    })
+                    .aria_selected(value == selected)
+                    .absolute()
+                    .left(rems((x - 20.) / 16.))
+                    .top(rems((y - 20.) / 16.))
+                    .size(rems(2.5))
+                    .rounded_full()
+                    .tab_stop(false)
+                    .text_color(if value == selected {
+                        gpui_kit::rgb(0xffffff)
+                    } else {
+                        gpui_kit::rgb(0x212121)
+                    })
+                    .child(
+                        div()
+                            .text_size(rems(if ring == 1 { 0.75 } else { 1. }))
+                            .line_height(rems(2.5))
+                            .child(if minute_view {
+                                format!("{value:02}")
+                            } else {
+                                value.to_string()
+                            }),
+                    )
+                    .on_click(cx.listener(move |cell, _, w, cx| {
+                        cell.choose_hour_value(id, usize::from(minute_view), value, true, w, cx)
+                    })),
+                );
+            }
+        }
+        if minute_view && minute % 5 != 0 {
+            dial = dial.child(
+                div()
+                    .absolute()
+                    .left(rems((center.0 - 2.) / 16.))
+                    .top(rems((center.1 - 2.) / 16.))
+                    .size(rems(0.25))
+                    .rounded_full()
+                    .bg(gpui_kit::rgb(0xffffff)),
+            );
+        }
+        dial.child(
+            gpui_kit::canvas(
+                move |bounds, w, _| {
+                    (
+                        bounds,
+                        w.insert_hitbox(bounds, gpui_kit::HitboxBehavior::Normal),
+                    )
+                },
+                move |_, (bounds, _), w, _| {
+                    let down = events.clone();
+                    w.on_mouse_event(move |event: &gpui_kit::MouseDownEvent, phase, w, cx| {
+                        if !phase.capture()
+                            || event.button != gpui_kit::MouseButton::Left
+                            || !bounds.contains(&event.position)
+                        {
+                            return;
+                        }
+                        let mut claimed = false;
+                        let _ = down.update(cx, |cell, cx| {
+                            if cell.hour_dial_pointer(id, bounds, event.position, false, w, cx) {
+                                if let Some(p) = cell.hour_picker.as_mut().filter(|p| p.id == id) {
+                                    p.drag_start = Some(event.position);
+                                    p.focus.focus(w, cx);
+                                }
+                                claimed = true;
+                            }
+                        });
+                        if claimed {
+                            w.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    });
+                    let moved = events.clone();
+                    w.on_mouse_event(move |event: &gpui_kit::MouseMoveEvent, phase, w, cx| {
+                        if !phase.capture() || !event.dragging() {
+                            return;
+                        }
+                        let _ = moved.update(cx, |cell, cx| {
+                            if cell
+                                .hour_picker
+                                .as_ref()
+                                .is_some_and(|p| p.id == id && p.drag_start.is_some())
+                            {
+                                cell.hour_dial_pointer(id, bounds, event.position, false, w, cx);
+                                cx.stop_propagation();
+                            }
+                        });
+                    });
+                    let up = events.clone();
+                    w.on_mouse_event(move |event: &gpui_kit::MouseUpEvent, phase, w, cx| {
+                        if !phase.capture() || event.button != gpui_kit::MouseButton::Left {
+                            return;
+                        }
+                        let _ = up.update(cx, |cell, cx| {
+                            if cell
+                                .hour_picker
+                                .as_ref()
+                                .is_some_and(|p| p.id == id && p.drag_start.is_some())
+                            {
+                                cell.hour_dial_pointer(id, bounds, event.position, true, w, cx);
+                                if let Some(p) = cell.hour_picker.as_mut().filter(|p| p.id == id) {
+                                    p.drag_start = None;
+                                }
+                                cx.stop_propagation();
+                            }
+                        });
+                    });
+                    w.on_mouse_event(move |event: &gpui_kit::TouchDragEvent, phase, w, cx| {
+                        if !phase.capture() {
+                            return;
+                        }
+                        let mut claimed = false;
+                        let _ = owner.update(cx, |cell, cx| {
+                            if event.phase == gpui_kit::TouchPhase::Started {
+                                if w.default_prevented() || !bounds.contains(&event.start_position)
+                                {
+                                    return;
+                                }
+                                if cell.hour_dial_pointer(id, bounds, event.position, false, w, cx)
+                                {
+                                    if let Some(p) =
+                                        cell.hour_picker.as_mut().filter(|p| p.id == id)
+                                    {
+                                        p.drag_start = Some(event.start_position);
+                                        p.focus.focus(w, cx);
+                                    }
+                                    claimed = true;
+                                }
+                            } else if cell.hour_picker.as_ref().is_some_and(|p| {
+                                p.id == id && p.drag_start == Some(event.start_position)
+                            }) {
+                                claimed = true;
+                                if event.phase != gpui_kit::TouchPhase::Cancelled {
+                                    cell.hour_dial_pointer(
+                                        id,
+                                        bounds,
+                                        event.position,
+                                        event.phase == gpui_kit::TouchPhase::Ended,
+                                        w,
+                                        cx,
+                                    );
+                                }
+                                if matches!(
+                                    event.phase,
+                                    gpui_kit::TouchPhase::Ended | gpui_kit::TouchPhase::Cancelled
+                                ) {
+                                    if let Some(p) =
+                                        cell.hour_picker.as_mut().filter(|p| p.id == id)
+                                    {
+                                        p.drag_start = None;
+                                    }
+                                }
+                            }
+                        });
+                        if claimed {
+                            w.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .into_any_element()
+    }
+    fn hour_picker_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let picker = self.hour_picker.as_ref().unwrap();
+        let id = picker.id;
+        let keyboard = picker.keyboard;
+        let minute_view = picker.minute_view;
+        let cycle = picker.cycle;
+        let time = picker.candidate.read(cx).time();
+        let hour = time.hour() as u8;
+        let minute = time.minute() as u8;
+        let focus = picker.focus.clone();
+        let accent = mobile_date_accent();
+        let white: gpui_kit::Hsla = gpui_kit::rgb(0xffffff).into();
+        let mut header = div()
+            .flex_none()
+            .w_full()
+            .h(rems(if keyboard { 5. } else { 6.25 }))
+            .bg(accent)
+            .text_color(white);
+        if keyboard {
+            header = header.flex().items_center().px(rems(1.5)).child(
+                div()
+                    .text_size(rems(2.125))
+                    .line_height(rems(2.5))
+                    .font_medium()
+                    .child("Set time"),
+            );
+        } else {
+            let shown_hour = if cycle == UserTimeFormat::TwelveHour {
+                ((hour + 11) % 12 + 1).to_string()
+            } else {
+                format!("{hour:02}")
+            };
+            header = header
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    gpui_kit::base::Button::new(key(format!(
+                        "hour-picker-hour-{}-{}",
+                        self.column, self.item
+                    )))
+                    .accessibility_label("Select hours")
+                    .text_color(if minute_view { white.alpha(0.6) } else { white })
+                    .h_full()
+                    .child(
+                        div()
+                            .text_size(rems(3.75))
+                            .line_height(rems(4.5))
+                            .child(shown_hour),
+                    )
+                    .on_click(cx.listener(move |cell, _, w, cx| {
+                        if let Some(p) = cell.hour_picker.as_mut().filter(|p| p.id == id) {
+                            p.minute_view = false;
+                            p.focus.focus(w, cx);
+                            cx.notify();
+                        }
+                    })),
+                )
+                .child(
+                    div()
+                        .px(rems(0.125))
+                        .text_size(rems(3.75))
+                        .line_height(rems(4.5))
+                        .child(":"),
+                )
+                .child(
+                    gpui_kit::base::Button::new(key(format!(
+                        "hour-picker-minute-{}-{}",
+                        self.column, self.item
+                    )))
+                    .accessibility_label("Select minutes")
+                    .text_color(if minute_view { white } else { white.alpha(0.6) })
+                    .h_full()
+                    .child(
+                        div()
+                            .text_size(rems(3.75))
+                            .line_height(rems(4.5))
+                            .child(format!("{minute:02}")),
+                    )
+                    .on_click(cx.listener(move |cell, _, w, cx| {
+                        if let Some(p) = cell.hour_picker.as_mut().filter(|p| p.id == id) {
+                            p.minute_view = true;
+                            p.focus.focus(w, cx);
+                            cx.notify();
+                        }
+                    })),
+                );
+            if cycle == UserTimeFormat::TwelveHour {
+                let mut periods = div().flex().flex_col().ml(rems(0.5));
+                for (period, label) in ["AM", "PM"].into_iter().enumerate() {
+                    periods = periods.child(
+                        gpui_kit::base::Button::new(key(format!(
+                            "hour-picker-period-{}-{}-{period}",
+                            self.column, self.item
+                        )))
+                        .accessibility_label(label)
+                        .h(rems(2.))
+                        .text_color(if hour / 12 == period as u8 {
+                            white
+                        } else {
+                            white.alpha(0.6)
+                        })
+                        .child(
+                            div()
+                                .text_size(rems(1.))
+                                .line_height(rems(1.25))
+                                .font_medium()
+                                .child(label),
+                        )
+                        .on_click(cx.listener(move |cell, _, w, cx| {
+                            cell.choose_hour_value(id, 2, period as u8, false, w, cx)
+                        })),
+                    );
+                }
+                header = header.child(periods);
+            }
+        }
+        let mut body =
+            div()
+                .relative()
+                .flex_none()
+                .w_full()
+                .h(rems(if keyboard { 8. } else { 15. }));
+        if keyboard {
+            let picker = self.hour_picker.as_ref().unwrap();
+            let error = picker.error;
+            let inputs = picker.inputs.clone();
+            let period_open = picker.period_open;
+            let mut row = div().flex().items_start().w_full();
+            for (part, input) in inputs.iter().enumerate() {
+                if part == 1 {
+                    row = row.child(
+                        div()
+                            .text_size(rems(1.5))
+                            .line_height(rems(2.625))
+                            .child(":"),
+                    );
+                }
+                row = row.child(
+                    div()
+                        .w(rems(3.125))
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(
+                            Input::new(input)
+                                .id(key(format!(
+                                    "hour-picker-input-{part}-{}-{}",
+                                    self.column, self.item
+                                )))
+                                .aria_label(if part == 0 { "hour" } else { "minute" })
+                                .small()
+                                .w_full()
+                                .map(|input| gpui_kit::Styled::h(input, rems(2.625)))
+                                .px(rems(0.1875))
+                                .py_0()
+                                .bg(gpui_kit::rgb(0xffffff))
+                                .text_color(gpui_kit::rgb(0x212121))
+                                .text_size(rems(1.5))
+                                .line_height(rems(1.875))
+                                .focus_bordered(false)
+                                .border_0()
+                                .border_b_1()
+                                .border_color(if error {
+                                    cx.theme().danger
+                                } else {
+                                    gpui_kit::rgb(0x777777).into()
+                                })
+                                .rounded_none(),
+                        )
+                        .when(!error, |column| {
+                            column.child(
+                                div()
+                                    .text_size(rems(0.875))
+                                    .line_height(rems(1.0625))
+                                    .child(if part == 0 { "hour" } else { "minute" }),
+                            )
+                        }),
+                );
+            }
+            row = row.child(div().flex_1());
+            if cycle == UserTimeFormat::TwelveHour {
+                let changed = cx.weak_entity();
+                let menu = changed.clone();
+                row = row.child(
+                    Popover::new(key(format!(
+                        "hour-period-popup-{}-{}",
+                        self.column, self.item
+                    )))
+                    .open(period_open)
+                    .p_0()
+                    .on_open_change(move |open, _, cx| {
+                        let _ = changed.update(cx, |cell, cx| {
+                            if let Some(p) = cell.hour_picker.as_mut().filter(|p| p.id == id) {
+                                p.period_open = *open;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .trigger(
+                        Button::new(key(format!(
+                            "hour-picker-period-select-{}-{}",
+                            self.column, self.item
+                        )))
+                        .ghost()
+                        .w(rems(5.))
+                        .h(rems(2.625))
+                        .px(rems(0.625))
+                        .justify_between()
+                        .label(if hour < 12 { "AM" } else { "PM" })
+                        .child(
+                            gpui_kit::component::Icon::new(gpui_kit::assets::IconName::ChevronDown)
+                                .size(rems(1.)),
+                        ),
+                    )
+                    .content(move |_, _, cx| {
+                        menu.update(cx, |cell, cx| {
+                            let mut choices = div()
+                                .w(rems(5.))
+                                .bg(gpui_kit::rgb(0xffffff))
+                                .text_color(gpui_kit::rgb(0x212121))
+                                .flex()
+                                .flex_col();
+                            for (period, label) in ["AM", "PM"].into_iter().enumerate() {
+                                choices = choices.child(
+                                    Button::new(key(format!(
+                                        "hour-period-choice-{}-{}-{period}",
+                                        cell.column, cell.item
+                                    )))
+                                    .ghost()
+                                    .w_full()
+                                    .h(rems(2.5))
+                                    .label(label)
+                                    .on_click(cx.listener(move |cell, _, w, cx| {
+                                        cell.choose_hour_value(id, 2, period as u8, false, w, cx);
+                                        if let Some(p) =
+                                            cell.hour_picker.as_mut().filter(|p| p.id == id)
+                                        {
+                                            p.period_open = false;
+                                        }
+                                        cx.notify();
+                                    })),
+                                );
+                            }
+                            choices.into_any_element()
+                        })
+                        .unwrap_or_else(|_| div().into_any_element())
+                    }),
+                );
+            }
+            body = body
+                .px(rems(1.5))
+                .pt(rems(1.625))
+                .child(
+                    div()
+                        .text_size(rems(0.875))
+                        .line_height(rems(1.0625))
+                        .font_medium()
+                        .mb(rems(0.5))
+                        .child("Type in time"),
+                )
+                .child(row);
+            if error {
+                body = body.child(
+                    div()
+                        .id(key(format!(
+                            "hour-picker-error-{}-{}",
+                            self.column, self.item
+                        )))
+                        .test_support()
+                        .role(Role::Alert)
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .child("Enter a valid time"),
+                );
+            }
+        } else {
+            body = body
+                .flex()
+                .justify_center()
+                .pt(rems(1.))
+                .child(self.hour_dial(cx));
+        }
+        let mut footer = div()
+            .relative()
+            .flex_none()
+            .h(rems(9.625))
+            .w_full()
+            .pr(rems(1.5))
+            .py(rems(0.3125))
+            .flex()
+            .flex_col()
+            .items_end();
+        for (action, label) in ["Set", "Cancel", "Clear"].into_iter().enumerate() {
+            footer = footer.child(
+                Button::new(key(format!(
+                    "hour-picker-{}-{}-{}",
+                    label.to_lowercase(),
+                    self.column,
+                    self.item
+                )))
+                .ghost()
+                .w(rems(4.))
+                .h(rems(3.))
+                .p_0()
+                .text_sm()
+                .text_color(accent)
+                .label(label)
+                .on_click(cx.listener(move |cell, _, w, cx| {
+                    if cell.hour_picker.as_ref().is_some_and(|p| p.id == id) {
+                        match action {
+                            0 => cell.set_hour_picker(false, w, cx),
+                            1 => cell.close_hour_picker(w, cx),
+                            _ => cell.set_hour_picker(true, w, cx),
+                        }
+                    }
+                })),
+            );
+        }
+        footer = footer.child(
+            Button::new(key(format!(
+                "hour-picker-mode-{}-{}",
+                self.column, self.item
+            )))
+            .ghost()
+            .absolute()
+            .left(rems(0.75))
+            .top(rems(3.3125))
+            .w(rems(3.))
+            .h(rems(3.))
+            .p_0()
+            .accessibility_label(if keyboard {
+                "Switch to clock mode for the time input."
+            } else {
+                "Switch to text input mode for the time input."
+            })
+            .child(
+                gpui_kit::component::Icon::new(if keyboard {
+                    gpui_kit::assets::IconName::Clock
+                } else {
+                    gpui_kit::assets::IconName::Keyboard
+                })
+                .size(rems(1.5)),
+            )
+            .on_click(cx.listener(move |cell, _, w, cx| cell.toggle_hour_keyboard(id, w, cx))),
+        );
+        let panel = div()
+            .id(key(format!("hour-picker-{}-{}", self.column, self.item)))
+            .test_support()
+            .occlude()
+            .flex()
+            .flex_col()
+            .w(rems(18.125)
+                .to_pixels(w.rem_size())
+                .min(w.viewport_size().width - gpui_kit::px(16.)))
+            .max_h(w.viewport_size().height - gpui_kit::px(16.))
+            .overflow_y_scroll()
+            .bg(gpui_kit::rgb(0xffffff))
+            .text_color(gpui_kit::rgb(0x212121))
+            .child(header)
+            .child(body)
+            .child(footer);
+        let closed = cx.weak_entity();
+        let accepted = closed.clone();
+        gpui_kit::base::Dialog::new(cx)
+            .layer(gpui_kit::base::POPUP_PRIORITY, true)
+            .focus_handle(focus)
+            .accessibility_label("Set time")
+            .open(true)
+            .on_open_change(move |shown, _, w, cx| {
+                if !shown {
+                    let _ = closed.update(cx, |cell, cx| {
+                        if cell.hour_picker.as_ref().is_some_and(|p| p.id == id) {
+                            cell.close_hour_picker(w, cx);
+                        }
+                    });
+                }
+            })
+            .on_ok(move |_, w, cx| {
+                let mut close = true;
+                let _ = accepted.update(cx, |cell, cx| {
+                    if cell.hour_picker.as_ref().is_some_and(|p| p.id == id) {
+                        cell.set_hour_picker(false, w, cx);
+                        close = cell.hour_picker.is_none();
+                    }
+                });
+                close
+            })
+            .backdrop(div().size_full().bg(gpui_kit::rgba(0x00000099)))
+            .popup(panel)
+            .into_any_element()
+    }
+    fn desktop_hour_picker(&self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.hour_picker.as_ref().unwrap();
+        let id = p.id;
+        let cycle = p.cycle;
+        let time = p.candidate.read(cx).time();
+        let hour = time.hour() as u8;
+        let minute = time.minute() as u8;
+        let parts = if cycle == UserTimeFormat::TwelveHour {
+            3
+        } else {
+            2
+        };
+        let mut panel = div()
+            .id(key(format!(
+                "hour-desktop-picker-{}-{}",
+                self.column, self.item
+            )))
+            .test_support()
+            .role(Role::Dialog)
+            .aria_label("Choose time")
+            .track_focus(&p.focus)
+            .tab_stop(true)
+            .flex()
+            .w(rems(if parts == 3 { 10.75 } else { 7.25 }))
+            .h(rems(16.25))
+            .max_h(w.viewport_size().height - gpui_kit::px(16.))
+            .border_2()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().foreground)
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::base::actions::Cancel, w, cx| {
+                    cell.escape_desktop_hour_picker(w, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::base::actions::Confirm, w, cx| {
+                    cell.set_hour_picker(false, w, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .capture_key_down(
+                cx.listener(move |cell, event: &gpui_kit::KeyDownEvent, w, cx| {
+                    let Some(p) = cell.hour_picker.as_mut().filter(|p| p.id == id) else {
+                        return;
+                    };
+                    let part = p.active_column;
+                    let cycle = p.cycle;
+                    let time = p.candidate.read(cx).time();
+                    let (min, max, current) = match part {
+                        0 if cycle == UserTimeFormat::TwelveHour => {
+                            (1, 12, (i32::from(time.hour()) + 11) % 12 + 1)
+                        }
+                        0 => (0, 23, i32::from(time.hour())),
+                        1 => (0, 59, i32::from(time.minute())),
+                        _ => (0, 1, i32::from(time.hour()) / 12),
+                    };
+                    match event.keystroke.key.as_str() {
+                        "left" => {
+                            p.active_column = part.saturating_sub(1);
+                            cx.notify();
+                        }
+                        "right" => {
+                            p.active_column = (part + 1).min(p.columns.len() - 1);
+                            cx.notify();
+                        }
+                        "up" | "down" | "home" | "end" => {
+                            let next = match event.keystroke.key.as_str() {
+                                "home" => min,
+                                "end" => max,
+                                "up" => (current - 1 - min).rem_euclid(max - min + 1) + min,
+                                _ => (current + 1 - min).rem_euclid(max - min + 1) + min,
+                            };
+                            cell.choose_hour_value(id, part, next as u8, false, w, cx);
+                            if let Some(p) = &cell.hour_picker {
+                                p.columns[part].scroll_to_item(
+                                    (next - min) as usize,
+                                    gpui_kit::ScrollStrategy::Nearest,
+                                );
+                            }
+                        }
+                        "escape" => cell.escape_desktop_hour_picker(w, cx),
+                        "enter" => cell.set_hour_picker(false, w, cx),
+                        _ => return,
+                    }
+                    w.prevent_default();
+                    cx.stop_propagation();
+                }),
+            );
+        for part in 0..parts {
+            let count = match part {
+                0 if cycle == UserTimeFormat::TwelveHour => 12,
+                0 => 24,
+                1 => 60,
+                _ => 2,
+            };
+            let selected = match part {
+                0 if cycle == UserTimeFormat::TwelveHour => (hour + 11) % 12 + 1,
+                0 => hour,
+                1 => minute,
+                _ => hour / 12,
+            };
+            let sizes = Rc::new(vec![
+                gpui_kit::size(
+                    rems(3.5).to_pixels(w.rem_size()),
+                    rems(2.25).to_pixels(w.rem_size())
+                );
+                count
+            ]);
+            let scroll = p.columns[part].clone();
+            panel = panel.child(
+                div()
+                    .id(key(format!(
+                        "hour-column-{part}-{}-{}",
+                        self.column, self.item
+                    )))
+                    .test_support()
+                    .role(Role::List)
+                    .aria_label(match part {
+                        0 => "Hours",
+                        1 => "Minutes",
+                        _ => "AM/PM",
+                    })
+                    .w(rems(3.5))
+                    .h_full()
+                    .min_h_0()
+                    .child(
+                        gpui_kit::component::v_virtual_list(
+                            cx.entity(),
+                            key(format!(
+                                "hour-column-scroll-{part}-{}-{}",
+                                self.column, self.item
+                            )),
+                            sizes,
+                            move |cell, range, _, cx| {
+                                range
+                                    .map(|row| {
+                                        let value =
+                                            if part == 0 && cycle == UserTimeFormat::TwelveHour {
+                                                row as u8 + 1
+                                            } else {
+                                                row as u8
+                                            };
+                                        let label = if part == 2 {
+                                            if value == 0 { "AM".into() } else { "PM".into() }
+                                        } else {
+                                            format!("{value:02}")
+                                        };
+                                        gpui_kit::base::Button::new(key(format!(
+                                            "hour-column-value-{part}-{value}-{}-{}",
+                                            cell.column, cell.item
+                                        )))
+                                        .accessibility_label(label.clone())
+                                        .aria_selected(value == selected)
+                                        .tab_stop(false)
+                                        .w_full()
+                                        .h(rems(2.25))
+                                        .text_size(rems(0.875))
+                                        .line_height(rems(2.25))
+                                        .when(value == selected, |button| {
+                                            button
+                                                .bg(gpui_kit::rgb(0x0078d7))
+                                                .text_color(gpui_kit::rgb(0xffffff))
+                                        })
+                                        .child(label)
+                                        .on_click(cx.listener(move |cell, _, w, cx| {
+                                            if let Some(p) =
+                                                cell.hour_picker.as_mut().filter(|p| p.id == id)
+                                            {
+                                                p.active_column = part;
+                                                p.focus.focus(w, cx);
+                                            }
+                                            cell.choose_hour_value(id, part, value, false, w, cx);
+                                        }))
+                                        .into_any_element()
+                                    })
+                                    .collect()
+                            },
+                        )
+                        .track_scroll(&scroll),
+                    ),
+            );
+        }
+        panel.into_any_element()
+    }
+    fn hour_segments_field(&self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let segments = self.hour_segments.as_ref().unwrap();
+        let visit = segments.visit;
+        let inputs = segments.inputs.clone();
+        let focused = inputs
+            .iter()
+            .any(|input| input.read(cx).focus_handle(cx).is_focused(w));
+        let mut field = div()
+            .id(key(format!("hour-input-{}-{}", self.column, self.item)))
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .h(rems(1.375))
+            .flex()
+            .items_center()
+            .px(rems(0.125))
+            .border_1()
+            .rounded(rems(0.125))
+            .bg(cx.theme().popover)
+            .border_color(if focused {
+                cx.theme().ring
+            } else {
+                cx.theme().input
+            });
+        for (part, input) in inputs.into_iter().enumerate() {
+            if part == 1 {
+                field = field.child(
+                    div()
+                        .flex_none()
+                        .text_size(rems(0.875))
+                        .line_height(rems(1.0625))
+                        .child(":"),
+                );
+            }
+            if part == 2 {
+                field = field.child(div().w(rems(0.3125)).flex_none());
+            }
+            field = field.child(
+                Input::new(&input)
+                    .id(key(format!(
+                        "hour-segment-{part}-{}-{}",
+                        self.column, self.item
+                    )))
+                    .aria_label(match part {
+                        0 => "Hours",
+                        1 => "Minutes",
+                        _ => "AM/PM",
+                    })
+                    .small()
+                    .w(rems(1.3125))
+                    .min_w_0()
+                    .flex_none()
+                    .map(|input| gpui_kit::Styled::h(input, rems(1.25)))
+                    .px_0()
+                    .py_0()
+                    .border_0()
+                    .focus_bordered(false)
+                    .rounded_none()
+                    .bg(cx.theme().popover)
+                    .text_size(rems(0.875))
+                    .line_height(rems(1.0625))
+                    .disabled(!self.editable || self.blocked)
+                    .map(|input| div().flex_none().child(input))
+                    .capture_key_down(cx.listener(
+                        move |cell, event: &gpui_kit::KeyDownEvent, w, cx| {
+                            if !cell
+                                .hour_segments
+                                .as_ref()
+                                .is_some_and(|s| s.visit == visit)
+                            {
+                                return;
+                            }
+                            if event.keystroke.key == "a"
+                                && (event.keystroke.modifiers.control
+                                    || event.keystroke.modifiers.platform)
+                            {
+                                if part < 2 {
+                                    cell.hour_segments.as_mut().unwrap().prefix[part].clear();
+                                }
+                                return;
+                            }
+                            match event.keystroke.key.as_str() {
+                                "up" | "down" => cell.step_hour_segment(
+                                    visit,
+                                    part,
+                                    if event.keystroke.key == "up" { 1 } else { -1 },
+                                    w,
+                                    cx,
+                                ),
+                                "left" | "right" | "tab" => {
+                                    let s = cell.hour_segments.as_ref().unwrap();
+                                    let forward = event.keystroke.key == "right"
+                                        || event.keystroke.key == "tab"
+                                            && !event.keystroke.modifiers.shift;
+                                    let next = if forward {
+                                        part.checked_add(1).filter(|next| *next < s.inputs.len())
+                                    } else {
+                                        part.checked_sub(1)
+                                    };
+                                    let Some(next) = next else {
+                                        return;
+                                    };
+                                    s.inputs[next].update(cx, |input, cx| {
+                                        input.focus(w, cx);
+                                        input.select_all(w, cx);
+                                    });
+                                }
+                                _ => return,
+                            }
+                            w.prevent_default();
+                            cx.stop_propagation();
+                        },
+                    ))
+                    .on_mouse_up(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(move |cell, _, w, cx| {
+                            if let Some(s) =
+                                cell.hour_segments.as_mut().filter(|s| s.visit == visit)
+                            {
+                                if part < 2 {
+                                    s.prefix[part].clear();
+                                }
+                                let input = s.inputs[part].clone();
+                                input.update(cx, |input, cx| {
+                                    if input.focus_handle(cx).is_focused(w) {
+                                        input.select_all(w, cx);
+                                    }
+                                });
+                            }
+                        }),
+                    ),
+            );
+        }
+        let opening = cx.weak_entity();
+        let content = opening.clone();
+        let picker_focus = self
+            .hour_picker
+            .as_ref()
+            .map_or_else(|| self.color_focus.clone(), |p| p.focus.clone());
+        field = field.child(div().flex_1()).child(
+            Popover::new(key(format!(
+                "hour-clock-popup-{}-{}",
+                self.column, self.item
+            )))
+            .open(self.hour_picker.is_some())
+            .p_0()
+            .track_focus(&picker_focus)
+            .on_open_change(move |shown, w, cx| {
+                let _ = opening.update(cx, |cell, cx| {
+                    if *shown {
+                        cell.open_hour_picker(w, cx);
+                    } else {
+                        cell.close_hour_picker(w, cx);
+                    }
+                });
+            })
+            .trigger(
+                Button::new(key(format!("hour-clock-{}-{}", self.column, self.item)))
+                    .ghost()
+                    .w(rems(1.375))
+                    .h(rems(1.25))
+                    .p_0()
+                    .track_focus(&self.color_focus)
+                    .accessibility_label("Choose time")
+                    .disabled(!self.editable || self.blocked)
+                    .child(
+                        gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Clock)
+                            .size(rems(0.875)),
+                    ),
+            )
+            .content(move |_, w, cx| {
+                content
+                    .update(cx, |cell, cx| {
+                        if cell.hour_picker.is_some() {
+                            cell.desktop_hour_picker(w, cx)
+                        } else {
+                            div().into_any_element()
+                        }
+                    })
+                    .unwrap_or_else(|_| div().into_any_element())
+            }),
+        );
+        self.input_feedback(field, "hour", 0, w, cx)
+    }
+    fn hour_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let raw = self.current_raw(cx);
+        let mut panel = div()
+            .id(key(format!("hour-editor-{}-{}", self.column, self.item)))
+            .test_support()
+            .role(Role::Dialog)
+            .aria_label(format!("Edit {} for {}", self.title, self.name))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .min_w_0()
+            .w(rems(22.5)
+                .to_pixels(w.rem_size())
+                .min(w.viewport_size().width - gpui_kit::px(16.)))
+            .max_h(w.viewport_size().height - gpui_kit::px(16.))
+            .overflow_y_scroll()
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Escape, w, cx| {
+                    if cell.hour_picker.is_some() {
+                        if cell.presentation.is_touch() {
+                            cell.close_hour_picker(w, cx);
+                        } else {
+                            cell.escape_desktop_hour_picker(w, cx);
+                        }
+                    } else {
+                        cell.close_scalar(true, w, cx);
+                    }
+                    cx.stop_propagation();
+                }),
+            )
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Enter, w, cx| {
+                    if cell.hour_picker.is_some() {
+                        cell.set_hour_picker(false, w, cx);
+                    } else {
+                        cell.apply_hour(false, w, cx);
+                    }
+                    cx.stop_propagation();
+                }),
+            );
+        if self.accepted.as_ref().map(|c| &c.value) != self.hour_open_value.as_ref() {
+            let accepted = self.accepted_text();
+            let message = format!(
+                "Changed while you were editing. Latest saved: {}. Your draft is unchanged.",
+                if accepted.is_empty() {
+                    "Empty"
+                } else {
+                    accepted
+                }
+            );
+            for index in 0..2 {
+                panel = panel.child(
+                    div()
+                        .id(key(format!(
+                            "hour-changed-{}-{}-{index}",
+                            self.column, self.item
+                        )))
+                        .test_support()
+                        .role(Role::Status)
+                        .text_size(rems(0.75))
+                        .line_height(rems(1.0625))
+                        .py(rems(0.4375))
+                        .px(rems(0.5625))
+                        .border_1()
+                        .rounded(rems(0.25))
+                        .bg(gpui_kit::rgb(0xfff6d5))
+                        .border_color(gpui_kit::rgb(0xd9bc62))
+                        .text_color(gpui_kit::rgb(0x725200))
+                        .child(message.clone().test_text(message.clone())),
+                );
+            }
+        }
+        let field = if self.presentation.is_touch()
+            && !self.time_text_fallback
+            && (self.binding.has_local_clock() || hour_parts(&raw).is_some())
+        {
+            let shown = if raw.is_empty() {
+                String::new()
+            } else {
+                hour_trigger_caption(&raw, self.time_trigger_cycle)
+            };
+            gpui_kit::base::Button::new(key(format!("hour-input-{}-{}", self.column, self.item)))
+                .accessibility_label(format!(
+                    "Hour for {}: {}",
+                    self.title,
+                    if shown.is_empty() { "Empty" } else { &shown }
+                ))
+                .track_focus(&self.color_focus)
+                .disabled(!self.editable || self.blocked)
+                .w_full()
+                .h(rems(1.375))
+                .px(rems(0.125))
+                .border_1()
+                .border_color(cx.theme().input)
+                .rounded(rems(0.125))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(div().min_w_0().truncate().child(shown))
+                .child(
+                    gpui_kit::component::Icon::new(gpui_kit::assets::IconName::ChevronDown)
+                        .size(rems(0.875)),
+                )
+                .on_click(cx.listener(|cell, _, w, cx| cell.open_hour_picker(w, cx)))
+                .into_any_element()
+        } else {
+            self.hour_segments_field(w, cx)
+        };
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .py(rems(0.375))
+                .child(div().text_sm().line_height(rems(1.)).child("Hour"))
+                .child(field),
+        );
+        if let Some(error) = &self.error {
+            panel = panel.child(
+                div()
+                    .id(key(format!("hour-error-{}-{}", self.column, self.item)))
+                    .role(Role::Alert)
+                    .test_support()
+                    .text_sm()
+                    .child(error.clone()),
+            );
+        }
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_col()
+                .items_stretch()
+                .gap_0()
+                .child(
+                    Button::new(key(format!("hour-apply-{}-{}", self.column, self.item)))
+                        .ghost()
+                        .track_focus(&self.scalar_apply)
+                        .h(rems(1.625))
+                        .text_sm()
+                        .label("Apply")
+                        .disabled(!self.editable || self.blocked)
+                        .on_click(cx.listener(|cell, _, w, cx| cell.apply_hour(false, w, cx))),
+                )
+                .child(
+                    Button::new(key(format!("hour-clear-{}-{}", self.column, self.item)))
+                        .ghost()
+                        .h(rems(1.625))
+                        .text_sm()
+                        .label("Clear value")
+                        .disabled(!self.editable || self.blocked)
+                        .on_click(cx.listener(|cell, _, w, cx| cell.apply_hour(true, w, cx))),
+                )
+                .child(
+                    Button::new(key(format!("hour-cancel-{}-{}", self.column, self.item)))
+                        .ghost()
+                        .h(rems(1.625))
+                        .text_sm()
+                        .label("Cancel")
+                        .on_click(cx.listener(|cell, _, w, cx| cell.discard_scalar(w, cx))),
+                ),
+        );
+        if self.hour_picker.is_some() && self.presentation.is_touch() {
+            panel = panel.child(self.hour_picker_dialog(w, cx));
+        }
+        panel.into_any_element()
+    }
     fn long_text_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.ensure_long_text(w, cx);
         let mut panel = div()
@@ -7511,6 +9692,7 @@ impl Render for TextCell {
                 | ColumnKind::Link
                 | ColumnKind::Email
                 | ColumnKind::Phone
+                | ColumnKind::Hour
         ) {
             let summary = match self
                 .intent_preview
@@ -7522,6 +9704,10 @@ impl Render for TextCell {
                 }
                 Some(CellValue::LongText(value)) => value.clone().unwrap_or_default(),
                 Some(CellValue::ColorPicker(value)) => value.clone().unwrap_or_default(),
+                Some(CellValue::Hour(value)) => hour_caption(
+                    value.as_deref().unwrap_or_default(),
+                    &self.binding.user_presentation(),
+                ),
                 _ => String::new(),
             };
             let shown = if self.kind == ColumnKind::LongText {
@@ -7531,7 +9717,15 @@ impl Render for TextCell {
             };
             let owner = cx.weak_entity();
             let content_owner = owner.clone();
-            let focus = if self.kind == ColumnKind::LongText {
+            let focus = if self.kind == ColumnKind::Hour && !self.presentation.is_touch() {
+                self.hour_segments
+                    .as_ref()
+                    .and_then(|s| s.inputs.first())
+                    .map_or_else(
+                        || self.input.read(cx).focus_handle(cx),
+                        |input| input.read(cx).focus_handle(cx),
+                    )
+            } else if matches!(self.kind, ColumnKind::LongText | ColumnKind::Hour) {
                 self.scalar_apply.clone()
             } else if self.kind == ColumnKind::ColorPicker {
                 self.color_focus.clone()
@@ -7545,6 +9739,7 @@ impl Render for TextCell {
                     .open(self.editing)
                     .overlay_closable(
                         self.color_picker.is_none()
+                            && self.hour_picker.is_none()
                             && !(self.presentation.is_touch()
                                 && (self.calendar_open || self.time_picker.is_some())),
                     )
@@ -7615,6 +9810,8 @@ impl Render for TextCell {
                                     cell.long_text_editor(w, cx)
                                 } else if cell.kind == ColumnKind::ColorPicker {
                                     cell.color_editor(w, cx)
+                                } else if cell.kind == ColumnKind::Hour {
+                                    cell.hour_editor(w, cx)
                                 } else {
                                     cell.date_editor(w, cx)
                                 }
@@ -7782,6 +9979,847 @@ mod tests {
     }
     fn email_id(part: &str) -> String {
         format!("email-{part}-{}-{}", ids().0, ids().1)
+    }
+    fn hour_snapshot(value: Option<&str>) -> boardcraft_mobile_edit_client::ColumnTable {
+        let mut read = crate::groups::columns::tests::snapshot(160);
+        read.columns[1].kind = ColumnKind::Hour;
+        read.columns[1].title = "Hour".into();
+        for cell in &mut read.cells {
+            cell.value = CellValue::Hour(None);
+        }
+        read.cells[0].value = CellValue::Hour(value.map(str::to_owned));
+        read
+    }
+    fn hour_id(part: &str) -> String {
+        format!("hour-{part}-{}-{}", ids().0, ids().1)
+    }
+    fn hour_dial_id(value: u8) -> String {
+        format!("hour-dial-value-{}-{}-{value}", ids().0, ids().1)
+    }
+    #[gpui_kit::test]
+    fn hour_desktop_segments_typeahead_partial_warning_reopen_and_cancel_keep_one_raw(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        let writes = Rc::new(Cell::new(0));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = hour_snapshot(Some("13:35"));
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                )
+                .with_local_clock(|| Some((6, 33, UserTimeFormat::TwelveHour)));
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(hour_id("segment-0")).value(), Some("01"));
+            assert_eq!(w.find(hour_id("segment-1")).value(), Some("35"));
+            assert_eq!(w.find(hour_id("segment-2")).value(), Some("PM"));
+            assert_eq!(w.find(hour_id("segment-0")).focused(), Some(true));
+            w.press("up", cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "14:35");
+            w.press("escape", cx);
+            assert!(!cell.read(cx).editing);
+            assert_eq!(writes.get(), 0);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(hour_id("segment-0")).value(), Some("02"));
+            w.press("backspace", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let height = w.find(hour_id("editor")).bounds().size.height;
+            assert!(cell.read(cx).current_raw(cx).is_empty());
+            assert_eq!(w.find(hour_id("segment-1")).value(), Some("35"));
+            w.click(hour_id("apply"), cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(cell.read(cx).intent_generation, 0);
+            assert_eq!(
+                w.find(hour_id("validation")).label(),
+                Some("Please enter a valid value. The field is incomplete or has an invalid date.")
+            );
+            assert_eq!(w.find(hour_id("editor")).bounds().size.height, height);
+            assert_eq!(writes.get(), 0);
+            w.press("escape", cx);
+            assert!(!cell.read(cx).editing);
+            w.click(trigger(ids().1), cx);
+            for part in 0..3 {
+                assert_eq!(
+                    w.find(hour_id(&format!("segment-{part}"))).value(),
+                    Some("")
+                );
+            }
+            w.click(hour_id("cancel"), cx);
+            assert!(cell.read(cx).wanted.is_none());
+            w.click(trigger(ids().1), cx);
+            w.input("2", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(w.find(hour_id("segment-0")).value(), Some("02"));
+            assert_eq!(w.find(hour_id("segment-1")).focused(), Some(true));
+            w.input("5", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(w.find(hour_id("segment-1")).value(), Some("05"));
+            assert_eq!(w.find(hour_id("segment-1")).focused(), Some(true));
+            w.input("9", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(w.find(hour_id("segment-1")).value(), Some("59"));
+            assert_eq!(w.find(hour_id("segment-2")).focused(), Some(true));
+            assert_eq!(cell.read(cx).current_raw(cx), "14:59");
+            assert_eq!(writes.get(), 0);
+            w.click(hour_id("cancel"), cx);
+            assert_eq!(cell.read(cx).accepted_text(), "13:35");
+            assert!(cell.read(cx).wanted.is_none());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn hour_desktop_zero_blur_modulo_and_last_minute_prefix_follow_native_fields(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        let cycle = Rc::new(Cell::new(UserTimeFormat::TwelveHour));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = hour_snapshot(Some("13:35"));
+                let cycle = cycle.clone();
+                table.binding = session::Session::with_column_snapshot_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                )
+                .with_local_clock(move || Some((6, 33, cycle.get())));
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.click(trigger(ids().1), cx);
+            w.input("0", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(w.find(hour_id("segment-0")).value(), Some("00"));
+            assert!(cell.read(cx).current_raw(cx).is_empty());
+            w.press("enter", cx);
+            assert!(cell.read(cx).editing);
+            assert!(w.try_find(hour_id("validation")).is_some());
+            assert_eq!(cell.read(cx).intent_generation, 0);
+            w.click(hour_id("segment-1"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(w.find(hour_id("segment-0")).value(), Some("12"));
+            assert_eq!(cell.read(cx).current_raw(cx), "12:35");
+            w.click(hour_id("segment-0"), cx);
+            w.input("1", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.input("3", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(w.find(hour_id("segment-0")).value(), Some("01"));
+            assert_eq!(w.find(hour_id("segment-2")).value(), Some("PM"));
+            assert_eq!(cell.read(cx).current_raw(cx), "13:35");
+            w.click(hour_id("cancel"), cx);
+            cycle.set(UserTimeFormat::TwentyFourHour);
+            w.click(trigger(ids().1), cx);
+            assert!(w.try_find(hour_id("segment-2")).is_none());
+            w.input("2", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.input("9", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(w.find(hour_id("segment-0")).value(), Some("23"));
+            assert_eq!(cell.read(cx).current_raw(cx), "23:35");
+            w.input("9", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(w.find(hour_id("segment-1")).value(), Some("09"));
+            w.input("9", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(w.find(hour_id("segment-1")).value(), Some("99"));
+            assert_eq!(cell.read(cx).current_raw(cx), "23:59");
+            w.input("1", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(w.find(hour_id("segment-1")).value(), Some("91"));
+            assert_eq!(cell.read(cx).current_raw(cx), "23:59");
+            w.click(hour_id("segment-0"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(w.find(hour_id("segment-1")).value(), Some("59"));
+            w.click(hour_id("cancel"), cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn hour_desktop_clock_lists_write_draft_restore_escape_and_enter_without_saving(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        let writes = Rc::new(Cell::new(0));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = hour_snapshot(Some("13:35"));
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                )
+                .with_local_clock(|| Some((9, 7, UserTimeFormat::TwelveHour)));
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.click(trigger(ids().1), cx);
+            w.click(hour_id("clock"), cx);
+            assert_eq!(
+                w.find(hour_id("desktop-picker")).bounds().size,
+                gpui_kit::size(gpui_kit::px(172.), gpui_kit::px(260.))
+            );
+            w.click(hour_id("column-value-0-2"), cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "14:35");
+            assert_eq!(w.find(hour_id("segment-0")).value(), Some("02"));
+            assert_eq!(writes.get(), 0);
+            w.press("escape", cx);
+            assert!(cell.read(cx).hour_picker.is_some());
+            assert_eq!(cell.read(cx).current_raw(cx), "13:35");
+            let row = w.find(hour_id("column-value-0-1")).bounds();
+            let column = w.find(hour_id("column-0")).bounds();
+            assert!(row.top() >= column.top());
+            assert!(row.bottom() <= column.bottom());
+            w.press("escape", cx);
+            assert!(cell.read(cx).hour_picker.is_none());
+            assert!(cell.read(cx).editing);
+            w.click(hour_id("clock"), cx);
+            w.press("end", cx);
+            w.press("right", cx);
+            w.press("home", cx);
+            w.press("right", cx);
+            w.press("home", cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "00:00");
+            w.press("enter", cx);
+            assert!(cell.read(cx).hour_picker.is_none());
+            assert!(cell.read(cx).editing);
+            assert_eq!(writes.get(), 0);
+            w.click(hour_id("apply"), cx);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::Hour(Some("00:00".into())))
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 1);
+    }
+    #[gpui_kit::test]
+    fn hour_mobile_clock_keyboard_set_clear_cancel_and_outside_are_staged(cx: &mut TestAppContext) {
+        use gpui_kit::{point, px};
+        use std::{cell::Cell, rc::Rc};
+        let writes = Rc::new(Cell::new(0));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.simulate_window_resize(window, gpui_kit::size(px(360.), px(640.)));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = hour_snapshot(Some("13:35"));
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                )
+                .with_local_clock(|| Some((6, 33, UserTimeFormat::TwelveHour)));
+                table.columns.text.clear();
+                table.set_presentation(UiPresentation::Mobile, cx);
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(point(px(-320.), px(0.))),
+                cx,
+            );
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(hour_id("apply")).focused(), Some(true));
+            w.click(hour_id("input"), cx);
+            assert_eq!(
+                w.find(hour_id("picker")).bounds().size,
+                gpui_kit::size(px(290.), px(494.))
+            );
+            assert!(
+                cell.read(cx)
+                    .hour_picker
+                    .as_ref()
+                    .unwrap()
+                    .focus
+                    .contains_focused(w, cx)
+            );
+            w.click(hour_dial_id(2), cx);
+            assert!(cell.read(cx).hour_picker.as_ref().unwrap().minute_view);
+            w.click(hour_dial_id(35), cx);
+            w.click(hour_id("picker-set"), cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "14:35");
+            assert_eq!(cell.read(cx).accepted_text(), "13:35");
+            assert_eq!(writes.get(), 0);
+            let outside = point(px(4.), px(4.));
+            w.pointer_down(outside, gpui_kit::MouseButton::Left, cx);
+            w.pointer_up(outside, gpui_kit::MouseButton::Left, cx);
+            assert!(!cell.read(cx).editing);
+            w.click(trigger(ids().1), cx);
+            assert!(
+                w.find(hour_id("input"))
+                    .label()
+                    .unwrap()
+                    .contains("2:35 PM")
+            );
+            w.click(hour_id("input"), cx);
+            w.click(hour_dial_id(3), cx);
+            w.click(hour_id("picker-cancel"), cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "14:35");
+            w.click(hour_id("input"), cx);
+            w.click(hour_id("picker-clear"), cx);
+            assert!(cell.read(cx).current_raw(cx).is_empty());
+            assert_eq!(writes.get(), 0);
+            w.click(hour_id("cancel"), cx);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "13:35");
+            w.click(hour_id("input"), cx);
+            w.click(hour_id("picker-mode"), cx);
+            assert_eq!(
+                w.find(hour_id("picker")).bounds().size,
+                gpui_kit::size(px(290.), px(362.))
+            );
+            assert!(
+                cell.read(cx)
+                    .hour_picker
+                    .as_ref()
+                    .unwrap()
+                    .focus
+                    .contains_focused(w, cx)
+            );
+            assert_eq!(w.find(hour_id("picker-input-0")).value(), Some(""));
+            w.click(hour_id("picker-input-0"), cx);
+            w.input("02", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.click(hour_id("picker-input-1"), cx);
+            w.input("42", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.click(hour_id("picker-period-select"), cx);
+            w.click(format!("hour-period-choice-{}-{}-0", ids().0, ids().1), cx);
+            w.click(hour_id("picker-set"), cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "02:42");
+            assert_eq!(writes.get(), 0);
+            assert_eq!(cell.read(cx).intent_generation, 0);
+            w.click(hour_id("apply"), cx);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::Hour(Some("02:42".into())))
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 1);
+    }
+    #[gpui_kit::test]
+    fn hour_mobile_fresh_clock_noops_invalid_keyboard_readonly_and_late_lifetime(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{point, px};
+        use std::{cell::Cell, rc::Rc};
+        let reads = Rc::new(Cell::new(0));
+        let current = Rc::new(Cell::new(Some((6, 33, UserTimeFormat::TwelveHour))));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.simulate_window_resize(window, gpui_kit::size(px(360.), px(640.)));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = hour_snapshot(None);
+                let current = current.clone();
+                let reads = reads.clone();
+                table.binding = session::Session::with_column_snapshot_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                )
+                .with_local_clock(move || {
+                    reads.set(reads.get() + 1);
+                    current.get()
+                });
+                table.columns.text.clear();
+                table.set_presentation(UiPresentation::Mobile, cx);
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(point(px(-320.), px(0.))),
+                cx,
+            );
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(reads.get(), 1);
+            current.set(Some((9, 7, UserTimeFormat::TwelveHour)));
+            w.render_frame(cx);
+            assert_eq!(reads.get(), 1);
+            assert!(cell.read(cx).wanted.is_none());
+            w.click(hour_id("input"), cx);
+            assert_eq!(reads.get(), 2);
+            let old = cell.read(cx).hour_picker.as_ref().unwrap().id;
+            let time = cell
+                .read(cx)
+                .hour_picker
+                .as_ref()
+                .unwrap()
+                .candidate
+                .read(cx)
+                .time();
+            assert_eq!((time.hour(), time.minute(), time.second()), (9, 7, 0));
+            assert!(cell.read(cx).current_raw(cx).is_empty());
+            w.click(hour_id("picker-clear"), cx);
+            assert!(cell.read(cx).wanted.is_none());
+            w.click(hour_id("input"), cx);
+            let new = cell.read(cx).hour_picker.as_ref().unwrap().id;
+            assert_ne!(new, old);
+            cell.update(cx, |cell, cx| {
+                cell.choose_hour_value(old, 0, 1, true, w, cx)
+            });
+            assert_eq!(
+                cell.read(cx)
+                    .hour_picker
+                    .as_ref()
+                    .unwrap()
+                    .candidate
+                    .read(cx)
+                    .time()
+                    .hour(),
+                9
+            );
+            w.click(hour_id("picker-mode"), cx);
+            w.click(hour_id("picker-input-0"), cx);
+            w.input("99", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.click(hour_id("picker-set"), cx);
+            assert!(cell.read(cx).hour_picker.is_some());
+            assert_eq!(w.find(hour_id("picker-error")).role(), Some(Role::Alert));
+            assert!(cell.read(cx).hour_picker.as_ref().unwrap().error);
+            assert!(cell.read(cx).current_raw(cx).is_empty());
+            w.press("escape", cx);
+            assert!(cell.read(cx).hour_picker.is_none());
+            assert!(cell.read(cx).editing);
+            w.click(hour_id("cancel"), cx);
+            table.update(cx, |table, cx| {
+                table.accept_columns(hour_snapshot(Some("13:35")), w, cx)
+            });
+            w.click(trigger(ids().1), cx);
+            w.click(hour_id("input"), cx);
+            w.click(hour_id("picker-set"), cx);
+            assert!(cell.read(cx).wanted.is_none());
+            w.click(hour_id("input"), cx);
+            cell.update(cx, |cell, cx| {
+                cell.configure(UiPresentation::Mobile, false, false, cx)
+            });
+            assert!(cell.read(cx).hour_picker.is_none());
+            assert_eq!(cell.read(cx).current_raw(cx), "13:35");
+            assert_eq!(cell.read(cx).intent_generation, 0);
+            cell.update(cx, |cell, cx| {
+                cell.configure(UiPresentation::Mobile, true, false, cx)
+            });
+            w.click(hour_id("cancel"), cx);
+            table.update(cx, |table, cx| {
+                table.accept_columns(hour_snapshot(None), w, cx)
+            });
+            current.set(None);
+            w.click(trigger(ids().1), cx);
+            w.click(hour_id("input"), cx);
+            assert!(cell.read(cx).hour_picker.is_none());
+            assert!(cell.read(cx).time_text_fallback);
+            assert_eq!(w.find(hour_id("segment-0")).focused(), Some(true));
+            assert!(cell.read(cx).current_raw(cx).is_empty());
+            assert!(cell.read(cx).wanted.is_none());
+            w.click(hour_id("cancel"), cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn hour_empty_apply_and_clear_send_null_while_cancel_does_not(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        let writes = Rc::new(Cell::new(0));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = hour_snapshot(None);
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                )
+                .with_local_clock(|| Some((6, 33, UserTimeFormat::TwelveHour)));
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.click(trigger(ids().1), cx);
+            w.click(hour_id("cancel"), cx);
+            assert_eq!(writes.get(), 0);
+            w.click(trigger(ids().1), cx);
+            w.click(hour_id("apply"), cx);
+            assert_eq!(cell.read(cx).intent_generation, 1);
+            assert_eq!(cell.read(cx).intent_preview, Some(CellValue::Hour(None)));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 1);
+        cx.update_window(window, |_, w, cx| {
+            w.click(trigger(ids().1), cx);
+            w.click(hour_id("clear"), cx);
+            assert_eq!(cell.read(cx).intent_generation, 2);
+            assert_eq!(cell.read(cx).intent_preview, Some(CellValue::Hour(None)));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 2);
+    }
+    #[gpui_kit::test]
+    fn hour_mobile_touch_dial_and_clamped_resize_zoom_keep_raw_until_set(cx: &mut TestAppContext) {
+        use gpui_kit::{PlatformInput, TouchEvent, TouchId, TouchPhase, point, px};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.simulate_window_resize(window, gpui_kit::size(px(360.), px(640.)));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = hour_snapshot(Some("13:35"));
+                table.binding = session::Session::with_column_snapshot_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                )
+                .with_local_clock(|| Some((6, 33, UserTimeFormat::TwentyFourHour)));
+                table.columns.text.clear();
+                table.set_presentation(UiPresentation::Mobile, cx);
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(point(px(-320.), px(0.))),
+                cx,
+            );
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.click(hour_id("input"), cx);
+            let bounds = w.find(hour_id("dial")).bounds();
+            let positions = [
+                bounds.center() + point(px(0.), px(-90.)),
+                bounds.center() + point(px(90.), px(0.)),
+                bounds.center() + point(px(90.), px(0.)),
+            ];
+            for (phase, position) in [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended]
+                .into_iter()
+                .zip(positions)
+            {
+                w.dispatch_event(
+                    PlatformInput::Touch(TouchEvent {
+                        id: TouchId(101),
+                        phase,
+                        position,
+                        predicted_position: None,
+                        force: None,
+                    }),
+                    cx,
+                );
+            }
+            assert!(cell.read(cx).hour_picker.as_ref().unwrap().minute_view);
+            assert_eq!(
+                cell.read(cx)
+                    .hour_picker
+                    .as_ref()
+                    .unwrap()
+                    .candidate
+                    .read(cx)
+                    .time()
+                    .hour(),
+                15
+            );
+            let bounds = w.find(hour_id("dial")).bounds();
+            let angle = 198_f32.to_radians();
+            let position = bounds.center() + point(px(90. * angle.sin()), px(-90. * angle.cos()));
+            for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                w.dispatch_event(
+                    PlatformInput::Touch(TouchEvent {
+                        id: TouchId(102),
+                        phase,
+                        position,
+                        predicted_position: None,
+                        force: None,
+                    }),
+                    cx,
+                );
+            }
+            assert_eq!(
+                cell.read(cx)
+                    .hour_picker
+                    .as_ref()
+                    .unwrap()
+                    .candidate
+                    .read(cx)
+                    .time()
+                    .minute(),
+                33
+            );
+            assert_eq!(cell.read(cx).current_raw(cx), "13:35");
+            w.click(hour_id("picker-set"), cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "15:33");
+            assert_eq!(cell.read(cx).intent_generation, 0);
+            w.click(hour_id("input"), cx);
+        })
+        .unwrap();
+        cx.simulate_window_resize(window, gpui_kit::size(px(360.), px(380.)));
+        cx.update(|cx| gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(20.)));
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let panel = w.find(hour_id("picker")).bounds();
+            assert!(panel.left() >= px(8.));
+            assert!(panel.right() <= px(352.));
+            assert!(panel.top() >= px(8.));
+            assert!(panel.bottom() <= px(372.));
+            w.scroll(
+                hour_id("picker"),
+                gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-500.))),
+                cx,
+            );
+            w.render_frame(cx);
+            let cancel = w.find(hour_id("picker-cancel")).bounds();
+            assert!(cancel.top() >= panel.top());
+            assert!(cancel.bottom() <= panel.bottom());
+            w.click(hour_id("picker-cancel"), cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "15:33");
+        })
+        .unwrap();
+        cx.update(|cx| gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(16.)));
+        cx.simulate_window_resize(window, gpui_kit::size(px(360.), px(640.)));
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.click(hour_id("cancel"), cx);
+            assert_eq!(cell.read(cx).accepted_text(), "13:35");
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn hour_freshness_compares_values_and_keeps_two_raw_latest_notices_above_draft(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let mut read = hour_snapshot(Some("13:35"));
+                read.user_presentation =
+                    UserPresentation::new(1, UserDateFormat::DayFirst, UserTimeFormat::TwelveHour);
+                table.binding = session::Session::with_column_snapshot_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                )
+                .with_local_clock(|| Some((6, 33, UserTimeFormat::TwelveHour)));
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.click(trigger(ids().1), cx);
+            w.press("up", cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "14:35");
+            let mut read = hour_snapshot(Some("13:35"));
+            read.cells[0].revision = 2;
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            assert!(
+                w.try_find(format!("hour-changed-{}-{}-0", ids().0, ids().1))
+                    .is_none()
+            );
+            let mut read = hour_snapshot(Some("16:20"));
+            read.cells[0].revision = 3;
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let field = w.find(hour_id("input")).bounds();
+            let message =
+                "Changed while you were editing. Latest saved: 16:20. Your draft is unchanged.";
+            for index in 0..2 {
+                let node = w.find(format!("hour-changed-{}-{}-{index}", ids().0, ids().1));
+                assert!(node.bounds().bottom() < field.top());
+                assert!(
+                    gpui_kit::base::test_support::texts(w)
+                        .iter()
+                        .any(|painted| painted.path().starts_with(node.path())
+                            && painted.text() == message
+                            && painted.visible())
+                );
+            }
+            assert_eq!(w.find(hour_id("segment-0")).value(), Some("02"));
+            assert_eq!(cell.read(cx).current_raw(cx), "14:35");
+            assert_eq!(cell.read(cx).baseline, 1);
+            w.press("escape", cx);
+            w.click(trigger(ids().1), cx);
+            assert!(
+                w.try_find(format!("hour-changed-{}-{}-0", ids().0, ids().1))
+                    .is_none()
+            );
+            w.click(hour_id("cancel"), cx);
+            assert_eq!(
+                w.find(trigger(ids().1)).label(),
+                Some("Hour for Ink: 04:20 PM")
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn hour_failed_raw_cold_reason_and_independent_fresh_draft_survive_dismiss(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = hour_snapshot(Some("13:35"));
+                table.binding = session::Session::with_column_snapshot_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                )
+                .with_local_clock(|| Some((6, 33, UserTimeFormat::TwelveHour)));
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.click(trigger(ids().1), cx);
+            w.press("up", cx);
+            w.click(hour_id("apply"), cx);
+            let generation = cell.read(cx).intent_generation;
+            let revision = cell.read(cx).baseline;
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    generation,
+                    "14:35".into(),
+                    revision,
+                    Err(EditError::HourFormat),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            assert_eq!(
+                cell.read(cx)
+                    .failed_value
+                    .as_ref()
+                    .unwrap()
+                    .reason
+                    .as_deref(),
+                Some("Use a 24-hour time in HH:mm format.")
+            );
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(hour_id("segment-0")).value(), Some("01"));
+            w.press("up", cx);
+            w.press("up", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(cell.read(cx).current_raw(cx), "15:35");
+            let saved = cell.read(cx).wanted.clone();
+            cell.update(cx, |cell, cx| cell.finish_recovery(Ok(saved), w, cx));
+            assert!(!cell.read(cx).editing);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(hour_id("segment-0")).value(), Some("03"));
+            assert_eq!(cell.read(cx).failed_value.as_ref().unwrap().value, "14:35");
+            w.render_frame(cx);
+            w.click(format!("text-dismiss-{}-{}", ids().0, ids().1), cx);
+            assert!(!cell.read(cx).failed);
+            assert!(!cell.read(cx).editing);
+            assert_eq!(cell.read(cx).current_raw(cx), "15:35");
+            assert!(cell.read(cx).wanted.is_some());
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(hour_id("segment-0")).value(), Some("03"));
+            w.click(hour_id("cancel"), cx);
+            assert!(cell.read(cx).wanted.is_none());
+            assert_eq!(cell.read(cx).accepted_text(), "13:35");
+        })
+        .unwrap();
     }
     fn phone_snapshot(
         number: Option<&str>,

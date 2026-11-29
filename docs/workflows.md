@@ -1,5 +1,18 @@
 # Workflow and gap register
 
+**2026-11-30 — Foundation Hour persistence and retained minute editing (partial milestone).** Migration34 stores exact `HH:mm` text in the existing payload without rewriting earlier kinds or history. Source validation (`TimeOnly.TryParseExact`, `HH:mm`), null clears/no-ops, first-created arrays plus the changed value, clipped activity, shared revisions and automatic effects commit in one transaction. One shared TextCell owns desktop segments (typeahead, arrows, modulo, warning) and the touch clock dialog (dial with five-minute marks, editable centers, AM/PM switcher, Set/Clear/Cancel/outside, keyboard toggle); trigger/summary use the accepted personal clock while the editor follows the device input cycle.
+
+| Check | Observed result |
+|---|---|
+| Reviewed source | Hour/360 panel with label Hour and one `type=time` field; summary uses `formatUserClock` with a two-digit hour and optional seconds only for non-zero seconds; invalid text is rejected with "Use a 24-hour time in HH:mm format." |
+| Chrome58370 creation/save | Picker search "hour" → More columns → Hour; Add a column showed name Hour, change type Hour, width160. Editor label Hour, time field and Apply/Clear value/Cancel. 01:35 PM saved as stored13:35; reload read13:35. |
+| Chrome clear/cancel | Clear wrote null (empty cell, revision3); reload stayed empty. Typing09 then Cancel wrote nothing; reload stayed empty. |
+| Windows browse55673 | Shared entry (single-UUID still opens the older Workbench screen). Created Hour/160, saved01:35 PM; SQL `mobile_test_439557fe...` shows13:35 at revision2 with exactly three revision2 rows (two Empty→[] plus Hour Empty→13:35); a fresh signed-in process read13:35. |
+| Android | Rebuilt APK installed/launched on the host-GPU emulator (SwiftShader cannot create a wgpu device), signed in and showed the shared board list, Review table and column picker. No Hour column existed in that fixture and the sheet/IME interaction did not reach the editor before the viewer expired. Hour editing, touch dial and cold recovery are unverified on Android. |
+| Checks | Hour UI10, client37, PostgreSQL board20, loopback74, board Clippy, formatting, Android lib/APK and locked Windows/WASM builds pass. Two pre-existing column-picker tests fail at HEAD over custom-name retention on a create-form type switch; unrelated and open. |
+
+Foundation68→69%, Columns38→39% credit only the Windows/Chrome storage/editor. No live Tuesday run was made for this screen. Desktop segment/native-input presentation differences, touch dial/keyboard/Back/rotation, 12h summary rendering, cell focus-frame detail and Android evidence remain open.
+
 **2026-11-30 — Foundation Phone pair persistence and retained editing (partial milestone).** Migration33 stores exact number/nullable-country pairs in the existing text/label columns. Source validation order, nullable no-ops, independent clipped property activity, first-created arrays, shared revisions and final automatic effects remain atomic, including statement/deferred-commit rollback. The same TextCell owns both inputs, canonical journal, FIFO, country normalization, paired clear and failure recovery on every client. Native confirmation/failure state also lives there; Windows/Android add only OS launch adapters.
 
 | Check | Observed result |
