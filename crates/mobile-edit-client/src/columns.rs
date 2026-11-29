@@ -19,6 +19,7 @@ pub enum ColumnKind {
     Email,
     Phone,
     Hour,
+    Country,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +104,28 @@ impl PhoneValue {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CountryValue {
+    code: String,
+    name: String,
+}
+
+impl CountryValue {
+    pub fn new(code: String, name: String) -> Self {
+        Self { code, name }
+    }
+
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UserDateFormat {
@@ -164,6 +187,7 @@ pub enum CellValue {
     Email(Option<EmailValue>),
     Phone(Option<PhoneValue>),
     Hour(Option<String>),
+    Country(Option<CountryValue>),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -177,6 +201,7 @@ impl<'de> Deserialize<'de> for CellValue {
             Link(LinkValue),
             Email(EmailValue),
             Phone(PhoneValue),
+            Country(CountryValue),
             Null(()),
         }
         #[derive(Deserialize)]
@@ -198,6 +223,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Link, Payload::Link(value)) => Ok(Self::Link(Some(value))),
             (ColumnKind::Email, Payload::Email(value)) => Ok(Self::Email(Some(value))),
             (ColumnKind::Phone, Payload::Phone(value)) => Ok(Self::Phone(Some(value))),
+            (ColumnKind::Country, Payload::Country(value)) => Ok(Self::Country(Some(value))),
             (ColumnKind::Hour, Payload::Text(value)) => Ok(Self::Hour(Some(value))),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
             (ColumnKind::LongText, Payload::Null(())) => Ok(Self::LongText(None)),
@@ -210,6 +236,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Link, Payload::Null(())) => Ok(Self::Link(None)),
             (ColumnKind::Email, Payload::Null(())) => Ok(Self::Email(None)),
             (ColumnKind::Phone, Payload::Null(())) => Ok(Self::Phone(None)),
+            (ColumnKind::Country, Payload::Null(())) => Ok(Self::Country(None)),
             (ColumnKind::Hour, Payload::Null(())) => Ok(Self::Hour(None)),
             _ => Err(serde::de::Error::custom("value does not match column kind")),
         }
@@ -231,6 +258,7 @@ impl CellValue {
             Self::Email(_) => ColumnKind::Email,
             Self::Phone(_) => ColumnKind::Phone,
             Self::Hour(_) => ColumnKind::Hour,
+            Self::Country(_) => ColumnKind::Country,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -247,6 +275,7 @@ impl CellValue {
             Self::Link(value) => value.as_ref().map(LinkValue::url),
             Self::Email(value) => value.as_ref().map(EmailValue::address),
             Self::Phone(value) => value.as_ref().map(PhoneValue::number),
+            Self::Country(value) => value.as_ref().map(CountryValue::code),
         }
     }
 
@@ -390,6 +419,7 @@ impl TypedCell {
                             .country()
                             .is_none_or(|country| country.encode_utf16().count() <= 1000)
                 }
+                CellValue::Country(Some(value)) => valid_country(value),
                 _ => true,
             }
     }
@@ -405,6 +435,13 @@ fn valid_hour(value: &str) -> bool {
         && value[4].is_ascii_digit()
         && (value[0] - b'0') * 10 + value[1] - b'0' < 24
         && (value[3] - b'0') * 10 + value[4] - b'0' < 60
+}
+
+fn valid_country(value: &CountryValue) -> bool {
+    value.code().len() == 2
+        && value.code().bytes().all(|byte| byte.is_ascii_uppercase())
+        && !value.name().trim().is_empty()
+        && value.name().encode_utf16().count() <= 160
 }
 
 fn valid_link_value(value: &LinkValue) -> bool {
@@ -761,6 +798,7 @@ mod tests {
             "email",
             "phone",
             "hour",
+            "country",
         ] {
             let clear = json!({"revision":1,"value":{"kind":kind,"value":null}});
             let edit: CellEdit = from_value(clear.clone()).unwrap();
@@ -1015,6 +1053,84 @@ mod tests {
             serde_json::from_str::<CellValue>(r#"{"kind":"hour","value":"12:00","value":null}"#)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn country_pair_preserves_exact_code_and_name_and_rejects_malformed_frames() {
+        assert_eq!(to_value(ColumnKind::Country).unwrap(), json!("country"));
+        for value in [
+            None,
+            Some(CountryValue::new("AU".into(), "Australia".into())),
+            Some(CountryValue::new("NZ".into(), "New Zealand ".into())),
+        ] {
+            let cell = CellValue::Country(value.clone());
+            assert_eq!(cell.kind(), ColumnKind::Country);
+            assert_eq!(cell.content(), value.as_ref().map(CountryValue::code));
+            let wire = to_value(&cell).unwrap();
+            assert_eq!(wire["kind"], json!("country"));
+            assert_eq!(from_value::<CellValue>(wire).unwrap(), cell);
+        }
+        for wire in [
+            json!({"kind":"country"}),
+            json!({"kind":"country","value":"AU"}),
+            json!({"kind":"country","value":{"code":"AU"}}),
+            json!({"kind":"country","value":{"name":"Australia"}}),
+            json!({"kind":"country","value":{"code":null,"name":"Australia"}}),
+            json!({"kind":"country","value":{"code":"AU","name":null}}),
+            json!({"kind":"country","value":{"code":"AU","name":"Australia","x":1}}),
+            json!({"kind":"country","value":null,"text":"mixed"}),
+            json!({"kind":"hour","value":{"code":"AU","name":"Australia"}}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
+        }
+        for wire in [
+            r#"{"kind":"country","value":{"code":"AU","code":"NZ","name":"Australia"}}"#,
+            r#"{"kind":"country","value":{"code":"AU","name":"Australia","name":"NZ"}}"#,
+            r#"{"kind":"country","value":null,"value":null}"#,
+        ] {
+            assert!(serde_json::from_str::<CellValue>(wire).is_err());
+        }
+    }
+
+    #[test]
+    fn country_snapshot_bounds_reject_lowercase_short_and_blank_pairs() {
+        let cell = TypedCell {
+            column_id: Uuid::from_u128(41),
+            item_id: Uuid::from_u128(42),
+            revision: 1,
+            value: CellValue::Country(None),
+        };
+        for value in [
+            CountryValue::new("AU".into(), "A".into()),
+            CountryValue::new("GB".into(), "\u{1f1e6}\u{1f1fa} name".into()),
+        ] {
+            assert!(
+                TypedCell {
+                    value: CellValue::Country(Some(value)),
+                    ..cell.clone()
+                }
+                .checked()
+                .is_ok()
+            );
+        }
+        for value in [
+            CountryValue::new("au".into(), "Australia".into()),
+            CountryValue::new("A".into(), "Australia".into()),
+            CountryValue::new("AUS".into(), "Australia".into()),
+            CountryValue::new("A1".into(), "Australia".into()),
+            CountryValue::new("AU".into(), String::new()),
+            CountryValue::new("AU".into(), "   ".into()),
+            CountryValue::new("AU".into(), "x".repeat(161)),
+        ] {
+            assert_eq!(
+                TypedCell {
+                    value: CellValue::Country(Some(value)),
+                    ..cell.clone()
+                }
+                .checked(),
+                Err(EditError::Transport)
+            );
+        }
     }
 
     #[test]

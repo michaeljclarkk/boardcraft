@@ -33,6 +33,9 @@ fn reason(error: &EditError) -> &'static str {
         EditError::PermissionDenied => "Editing is no longer allowed.",
         EditError::SessionRejected => "Your session has ended.",
         EditError::AccessUnavailable => "Access could not be checked. Try again.",
+        EditError::CountryFormat => {
+            "A country needs its uppercase two-letter code and name up to 160 characters, or clear both."
+        }
         EditError::HostFault
         | EditError::NumberFormat
         | EditError::NumberInexact
