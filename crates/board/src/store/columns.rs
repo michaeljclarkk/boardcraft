@@ -7,6 +7,7 @@ pub enum ColumnKind {
     Text,
     LongText,
     ColorPicker,
+    Link,
     Number,
     Rating,
     Checkbox,
@@ -20,6 +21,7 @@ impl ColumnKind {
             Self::Text => "text",
             Self::LongText => "long_text",
             Self::ColorPicker => "color_picker",
+            Self::Link => "link",
             Self::Number => "number",
             Self::Rating => "rating",
             Self::Checkbox => "checkbox",
@@ -33,6 +35,7 @@ impl ColumnKind {
             "text" => Ok(Self::Text),
             "long_text" => Ok(Self::LongText),
             "color_picker" => Ok(Self::ColorPicker),
+            "link" => Ok(Self::Link),
             "number" => Ok(Self::Number),
             "rating" => Ok(Self::Rating),
             "checkbox" => Ok(Self::Checkbox),
@@ -48,6 +51,7 @@ pub enum CellValue {
     Text(Option<String>),
     LongText(Option<String>),
     ColorPicker(Option<String>),
+    Link(Option<LinkValue>),
     Number(Option<String>),
     Rating(Option<String>),
     Checkbox(Option<bool>),
@@ -61,6 +65,7 @@ impl CellValue {
             Self::Text(_) => ColumnKind::Text,
             Self::LongText(_) => ColumnKind::LongText,
             Self::ColorPicker(_) => ColumnKind::ColorPicker,
+            Self::Link(_) => ColumnKind::Link,
             Self::Number(_) => ColumnKind::Number,
             Self::Rating(_) => ColumnKind::Rating,
             Self::Checkbox(_) => ColumnKind::Checkbox,
@@ -81,7 +86,29 @@ impl CellValue {
             Self::Checkbox(Some(false)) => Some("false"),
             Self::Checkbox(None) => None,
             Self::Date(value) => value.as_ref().map(|value| value.date.as_str()),
+            Self::Link(value) => value.as_ref().map(LinkValue::url),
         }
+    }
+}
+
+/// Exact destination and optional display text. Opening a URL never rewrites this pair.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkValue {
+    url: String,
+    label: Option<String>,
+}
+
+impl LinkValue {
+    pub fn new(url: String, label: Option<String>) -> Self {
+        Self { url, label }
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
     }
 }
 
@@ -231,6 +258,7 @@ pub enum ColumnError {
     NumberInexact,
     RatingRange,
     ColorHex,
+    LinkFormat,
     DateClock,
     DateRange,
     HistoryEncoding,
@@ -281,7 +309,7 @@ pub fn read_columns(
     let cells = db
         .query(
             "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value,
-            to_char(v.date_value,'YYYY-MM-DD'),to_char(v.time_value,'HH24:MI:SS')
+            to_char(v.date_value,'YYYY-MM-DD'),to_char(v.time_value,'HH24:MI:SS'),v.link_url,v.link_text
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
@@ -316,6 +344,7 @@ pub fn create_column(
             ColumnKind::Text
                 | ColumnKind::LongText
                 | ColumnKind::ColorPicker
+                | ColumnKind::Link
                 | ColumnKind::Number
                 | ColumnKind::Rating
                 | ColumnKind::Checkbox
@@ -383,6 +412,10 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
         ColumnKind::Text => CellValue::Text(row.get(4)),
         ColumnKind::LongText => CellValue::LongText(row.get(4)),
         ColumnKind::ColorPicker => CellValue::ColorPicker(row.get(4)),
+        ColumnKind::Link => CellValue::Link(
+            row.get::<_, Option<String>>(11)
+                .map(|url| LinkValue::new(url, row.get(12))),
+        ),
         ColumnKind::Number => CellValue::Number(row.get(6)),
         ColumnKind::Rating => CellValue::Rating(row.get(6)),
         ColumnKind::Checkbox => CellValue::Checkbox(row.get(8)),
@@ -416,7 +449,7 @@ pub fn current_cell(
     let row = db
         .query_opt(
             "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value,
-            to_char(v.date_value,'YYYY-MM-DD'),to_char(v.time_value,'HH24:MI:SS')
+            to_char(v.date_value,'YYYY-MM-DD'),to_char(v.time_value,'HH24:MI:SS'),v.link_url,v.link_text
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
@@ -479,6 +512,20 @@ pub fn save_cell(
         CellValue::Checkbox(checked) => *checked,
         _ => None,
     };
+    let mut label = match &value {
+        CellValue::Link(Some(value)) => {
+            if value.url().chars().all(char::is_whitespace)
+                || value.url().encode_utf16().count() > 8_192
+                || value
+                    .label()
+                    .is_some_and(|label| label.encode_utf16().count() > 1_000)
+            {
+                return Err(ColumnError::LinkFormat);
+            }
+            value.label.clone()
+        }
+        _ => None,
+    };
     let mut value = match value {
         CellValue::Text(value) => {
             if value
@@ -523,6 +570,7 @@ pub fn save_cell(
             .transpose()?,
         CellValue::Checkbox(value) => value.map(|checked| checked.to_string()),
         CellValue::Date(value) => value.map(|value| value.date),
+        CellValue::Link(value) => value.map(|value| value.url),
         CellValue::Status(_) => unreachable!(),
     };
     if kind == ColumnKind::Rating
@@ -549,8 +597,8 @@ pub fn save_cell(
     let stored = db
         .query_opt(
             "SELECT CASE WHEN kind IN ('number','rating') THEN number_value::text WHEN kind='checkbox' THEN checked_value::text
-            WHEN kind='date' THEN to_char(date_value,'YYYY-MM-DD') ELSE text_value END,revision,
-            number_value IS NOT DISTINCT FROM $3::text::numeric,checked_value,to_char(time_value,'HH24:MI:SS')
+            WHEN kind='date' THEN to_char(date_value,'YYYY-MM-DD') WHEN kind='link' THEN link_url ELSE text_value END,revision,
+            number_value IS NOT DISTINCT FROM $3::text::numeric,checked_value,to_char(time_value,'HH24:MI:SS'),link_text
             FROM item_cells WHERE column_id=$1 AND item_id=$2",
             &[&column, &item.as_uuid(), &number],
         )?;
@@ -560,6 +608,18 @@ pub fn save_cell(
     let previous_time = stored
         .as_ref()
         .and_then(|row| row.get::<_, Option<String>>(4));
+    let previous_label = stored
+        .as_ref()
+        .and_then(|row| row.get::<_, Option<String>>(5));
+    if kind == ColumnKind::Link
+        && stored.is_some()
+        && previous == value
+        && previous_label.as_deref().unwrap_or("") == label.as_deref().unwrap_or("")
+    {
+        // Scalar comparison coalesces null/empty labels. Retain the original
+        // physical label so a no-op cannot manufacture history or a row write.
+        label = previous_label.clone();
+    }
     if kind == ColumnKind::LongText
         && stored.is_some()
         && previous.as_deref().unwrap_or("") == value.as_deref().unwrap_or("")
@@ -569,6 +629,7 @@ pub fn save_cell(
     let (revision, stored_revision) = if stored.is_none()
         || previous != value
         || previous_time != time
+        || previous_label != label
     {
         let next: i64 = db.query_one("UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2 RETURNING revision",
             &[&board.as_uuid(),&item.as_uuid()])?.get(0);
@@ -579,13 +640,14 @@ pub fn save_cell(
             // does not issue a durable cell write or fire its row triggers.
             stored.get(1)
         } else {
-            db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,revision,date_value,time_value)
+            db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,revision,date_value,time_value,link_url,link_text)
                 VALUES($1,$2,$3,$6,CASE WHEN $6 IN ('text','long_text','color_picker') THEN $4::text END,CASE WHEN $6 IN ('number','rating') THEN $4::text::numeric END,$7,$5,
-                CASE WHEN $6='date' THEN $4::text::date END,$8::text::time)
+                CASE WHEN $6='date' THEN $4::text::date END,$8::text::time,CASE WHEN $6='link' THEN $4::text END,$9)
                 ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,number_value=excluded.number_value,
-                checked_value=excluded.checked_value,date_value=excluded.date_value,time_value=excluded.time_value,revision=excluded.revision
+                checked_value=excluded.checked_value,date_value=excluded.date_value,time_value=excluded.time_value,
+                link_url=excluded.link_url,link_text=excluded.link_text,revision=excluded.revision
                 RETURNING revision",
-                &[&board.as_uuid(),&column,&item.as_uuid(),&value,&next,&kind.as_str(),&checked,&time])?.get(0)
+                &[&board.as_uuid(),&column,&item.as_uuid(),&value,&next,&kind.as_str(),&checked,&time,&label])?.get(0)
         };
         db.execute(
             "INSERT INTO item_field_revisions(board_id,item_id,field,revision) VALUES($1,$2,$3,$4)
@@ -606,7 +668,7 @@ pub fn save_cell(
             column_id: column,
             item_id: item.as_uuid(),
             revision,
-            value: scalar_value(kind, value, checked, time),
+            value: scalar_value(kind, value, checked, time, label),
             stored_revision: if matches!(kind, ColumnKind::Number | ColumnKind::Rating) {
                 stored_revision
             } else {
@@ -619,6 +681,7 @@ pub fn save_cell(
             previous,
             stored.as_ref().and_then(|row| row.get(3)),
             previous_time,
+            previous_label,
         ),
     ))
 }
@@ -628,11 +691,13 @@ fn scalar_value(
     value: Option<String>,
     checked: Option<bool>,
     time: Option<String>,
+    label: Option<String>,
 ) -> CellValue {
     match kind {
         ColumnKind::Text => CellValue::Text(value),
         ColumnKind::LongText => CellValue::LongText(value),
         ColumnKind::ColorPicker => CellValue::ColorPicker(value),
+        ColumnKind::Link => CellValue::Link(value.map(|url| LinkValue::new(url, label))),
         ColumnKind::Number => CellValue::Number(value),
         ColumnKind::Rating => CellValue::Rating(value),
         ColumnKind::Checkbox => CellValue::Checkbox(checked),

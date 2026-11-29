@@ -15,6 +15,7 @@ pub enum ColumnKind {
     ColorPicker,
     Checkbox,
     Date,
+    Link,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +30,29 @@ pub struct DateValue {
 impl DateValue {
     pub fn new(date: String, time: Option<String>) -> Self {
         Self { date, time }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct LinkValue {
+    url: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    label: Option<String>,
+}
+
+impl LinkValue {
+    pub fn new(url: String, label: Option<String>) -> Self {
+        Self { url, label }
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
     }
 }
 
@@ -89,6 +113,7 @@ pub enum CellValue {
     ColorPicker(Option<String>),
     Checkbox(Option<bool>),
     Date(Option<DateValue>),
+    Link(Option<LinkValue>),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -99,6 +124,7 @@ impl<'de> Deserialize<'de> for CellValue {
             Text(String),
             Checkbox(bool),
             Date(DateValue),
+            Link(LinkValue),
             Null(()),
         }
         #[derive(Deserialize)]
@@ -117,6 +143,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::ColorPicker, Payload::Text(value)) => Ok(Self::ColorPicker(Some(value))),
             (ColumnKind::Checkbox, Payload::Checkbox(value)) => Ok(Self::Checkbox(Some(value))),
             (ColumnKind::Date, Payload::Date(value)) => Ok(Self::Date(Some(value))),
+            (ColumnKind::Link, Payload::Link(value)) => Ok(Self::Link(Some(value))),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
             (ColumnKind::LongText, Payload::Null(())) => Ok(Self::LongText(None)),
             (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
@@ -125,6 +152,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::ColorPicker, Payload::Null(())) => Ok(Self::ColorPicker(None)),
             (ColumnKind::Checkbox, Payload::Null(())) => Ok(Self::Checkbox(None)),
             (ColumnKind::Date, Payload::Null(())) => Ok(Self::Date(None)),
+            (ColumnKind::Link, Payload::Null(())) => Ok(Self::Link(None)),
             _ => Err(serde::de::Error::custom("value does not match column kind")),
         }
     }
@@ -141,6 +169,7 @@ impl CellValue {
             Self::ColorPicker(_) => ColumnKind::ColorPicker,
             Self::Checkbox(_) => ColumnKind::Checkbox,
             Self::Date(_) => ColumnKind::Date,
+            Self::Link(_) => ColumnKind::Link,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -153,6 +182,7 @@ impl CellValue {
             | Self::ColorPicker(value) => value.as_deref(),
             Self::Checkbox(value) => value.map(|checked| if checked { "true" } else { "false" }),
             Self::Date(value) => value.as_ref().map(|value| value.date.as_str()),
+            Self::Link(value) => value.as_ref().map(LinkValue::url),
         }
     }
 
@@ -281,9 +311,33 @@ impl TypedCell {
                 CellValue::Rating(Some(value)) => valid_rating_stars(value).is_some(),
                 CellValue::ColorPicker(Some(value)) => valid_color_hex(value),
                 CellValue::Date(Some(value)) => valid_date_value(value),
+                CellValue::Link(Some(value)) => valid_link_value(value),
                 _ => true,
             }
     }
+}
+
+fn valid_link_value(value: &LinkValue) -> bool {
+    value.url().encode_utf16().count() <= 8192
+        && !value.url().chars().all(|ch| {
+            matches!(
+                ch,
+                '\u{0009}'..='\u{000d}'
+                    | '\u{0020}'
+                    | '\u{0085}'
+                    | '\u{00a0}'
+                    | '\u{1680}'
+                    | '\u{2000}'..='\u{200a}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+                    | '\u{202f}'
+                    | '\u{205f}'
+                    | '\u{3000}'
+            )
+        })
+        && value
+            .label()
+            .is_none_or(|label| label.encode_utf16().count() <= 1000)
 }
 
 fn valid_date_value(value: &DateValue) -> bool {
@@ -588,6 +642,7 @@ mod tests {
             "color_picker",
             "checkbox",
             "date",
+            "link",
         ] {
             let clear = json!({"revision":1,"value":{"kind":kind,"value":null}});
             let edit: CellEdit = from_value(clear.clone()).unwrap();
@@ -778,6 +833,117 @@ mod tests {
         };
         assert_eq!(other.value.rating_stars(), None);
         assert_eq!(table(other).checked().unwrap_err(), EditError::Transport);
+    }
+
+    #[test]
+    fn link_payload_requires_both_typed_fields_and_preserves_raw_strings() {
+        assert_eq!(to_value(ColumnKind::Link).unwrap(), json!("link"));
+        for value in [
+            None,
+            Some(LinkValue::new(
+                "https://Example.invalid/Exact ".into(),
+                None,
+            )),
+            Some(LinkValue::new(
+                "www.example.invalid".into(),
+                Some(String::new()),
+            )),
+            Some(LinkValue::new(
+                " javascript:alert(1)\t".into(),
+                Some(" Label\r\n\t😀 ".into()),
+            )),
+        ] {
+            let cell = CellValue::Link(value.clone());
+            assert_eq!(cell.kind(), ColumnKind::Link);
+            assert_eq!(cell.content(), value.as_ref().map(LinkValue::url));
+            let wire = to_value(&cell).unwrap();
+            assert_eq!(from_value::<CellValue>(wire).unwrap(), cell);
+        }
+        for value in [
+            json!("https://example.invalid"),
+            json!(true),
+            json!(1),
+            json!([]),
+            json!({"url":"https://example.invalid"}),
+            json!({"label":null}),
+            json!({"url":null,"label":null}),
+            json!({"url":"x","label":false}),
+            json!({"url":"x","label":null,"time":null}),
+        ] {
+            assert!(from_value::<CellValue>(json!({"kind":"link","value":value})).is_err());
+        }
+        for wire in [
+            r#"{"kind":"link"}"#,
+            r#"{"kind":"link","value":null,"url":"x"}"#,
+            r#"{"kind":"link","value":{"url":"x","url":"y","label":null}}"#,
+            r#"{"kind":"link","value":{"url":"x","label":null,"label":"y"}}"#,
+            r#"{"kind":"link","value":null,"value":{"url":"x","label":null}}"#,
+            r#"{"kind":"date","value":{"url":"x","label":null}}"#,
+        ] {
+            assert!(serde_json::from_str::<CellValue>(wire).is_err(), "{wire}");
+        }
+    }
+
+    #[test]
+    fn link_snapshots_validate_utf16_and_dotnet_whitespace_without_url_policy() {
+        let cell = TypedCell {
+            column_id: Uuid::from_u128(1),
+            item_id: Uuid::from_u128(2),
+            revision: 1,
+            value: CellValue::Link(None),
+        };
+        for value in [
+            LinkValue::new(format!("{}😀", "x".repeat(8190)), Some("😀".repeat(500))),
+            LinkValue::new(" data:kept\t".into(), Some(String::new())),
+            LinkValue::new("x\0\r\n\ty".into(), None),
+            LinkValue::new("\u{200b}".into(), None),
+        ] {
+            assert!(
+                TypedCell {
+                    value: CellValue::Link(Some(value)),
+                    ..cell.clone()
+                }
+                .checked()
+                .is_ok()
+            );
+        }
+        for value in [
+            LinkValue::new(String::new(), None),
+            LinkValue::new(
+                "\t\r\n \u{0085}\u{00a0}\u{1680}\u{2007}\u{2028}\u{202f}\u{205f}\u{3000}".into(),
+                None,
+            ),
+            LinkValue::new("x".repeat(8193), None),
+            LinkValue::new("x".into(), Some(format!("{}x", "😀".repeat(500)))),
+        ] {
+            assert_eq!(
+                TypedCell {
+                    value: CellValue::Link(Some(value)),
+                    ..cell.clone()
+                }
+                .checked(),
+                Err(EditError::Transport)
+            );
+        }
+        let table = ColumnTable {
+            actor_id: Uuid::from_u128(3),
+            user_presentation: UserPresentation::default(),
+            board_revision: 1,
+            can_manage: false,
+            columns: vec![BoardColumn {
+                id: cell.column_id,
+                title: "Link".into(),
+                kind: ColumnKind::Link,
+                position: 1,
+                width: 160,
+                revision: 1,
+            }],
+            cells: vec![cell],
+        };
+        assert!(table.clone().checked().is_ok());
+        let mut mixed = table;
+        mixed.cells[0].value = CellValue::Text(None);
+        assert_eq!(mixed.checked(), Err(EditError::Transport));
     }
 
     #[test]

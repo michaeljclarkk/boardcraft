@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 65
+percent: 66
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -25,10 +25,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Persist Long text whitespace, typed clears and captured history with shared retained editing
 - [x] Persist nullable one-to-five-star Ratings and recover rejected shared choices
 - [x] Persist exact nullable Color values and recover shared selections and clears
+- [x] Persist raw Link URL/nullable-label pairs with atomic history and retained recovery
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: migration31 adds distinct Link URL/nullable-label payloads without rewriting populated cells or captured history. Exact raw strings, UTF-16 limits, nullable property tracking, existing null/empty-label no-ops, shared revisions and statement/commit rollback use the existing transaction. One shared two-input editor preserves the canonical pair, including untouched bytes its single-line projections cannot display. Initial54248 observed actual Link/160 creation, spaced/cased URL and caption, browser Open, unsupported raw values, Android cold unsent recovery and paired clear. Style-corrected59848 preserved39 entries; all three rejected pairs without writes, cold/reload recovery and explicit Retry were observed, then actual UI restoration left48 entries. A real-control regression caught a pending-reopen failure detaching the visible URL from its canonical pair; the Link-only completion correction passes8 focused checks. Final50812 copied those48 immutable entries. Windows/Chrome reopened a waiting save, retained its URL after failure, edited only Label, cold/reloaded and deliberately retried the complete pair. Android cold-recovered/retried its rejected URL; its pending-reopen tap arrived after failure and does not establish that case. Final actual UI restoration and fresh client reads agree on https://example.com/ and ftp://example.invalid/reference, both labels null, Sketch23/Ink15 and56 entries. Android Activity shows32/24 changes with separate URL/label records; other cells/stamps, physical Number rows and total10.25 remain intact. Core Link1/existing Color1/Date1, client19, HTTP2, final Link8 and all three builds pass. Foundation65→66%, Columns35→36% credit only this milestone. Input normalization/maxlength, native external-opening behavior, Android pending-reopen timing, complete geometry/key/Back/rotation, realtime and earlier Windows-entry/UI gaps remain open. Continue Email and the remaining Foundation scope to verified100%.
 
 2026-11-30: migration30 adds distinct Color picker text/null cells with exact six-digit ASCII hex validation, preserving case, existing data and numeric constraints. Exact string/null no-ops, shared item/field revisions, first-created activity and statement/deferred-commit rollback use the existing transaction. Windows created Color picker/160 and saved #123456; Chrome saved explicit black on Ink. Corrected viewer49471 copied those accepted identities and22 immutable history entries. Android's custom Hue100 saved the source-exact #295712 after Set-only cold draft recovery; Clear saved null, the palette saved cyan and unchanged Apply was a no-op. All three rejected changes without writes, Windows/Android cold restart and Chrome reload restored failures, and removing the review constraint caused no automatic write. Explicit Retry saved green17, Sketch clear18 and Ink clear6. Final SQL has28 entries, including12 Color entries, with all other cells/stamps, prior history and exact total10.25 preserved. Fresh clients read both clears; Android Activity shows20 Sketch changes and recovery18/17. Core1/existing Rating2, client17, HTTP2, Color GPUI8, Date27, Long text8 and Session1 pass; all three builds pass. Live mobile comparison corrected palette spacing, outlines, label collision and switcher color in the shared UI. Foundation64→65%, Columns34→35% credit only this milestone. Desktop reference popup/screen sampling, active HEX display-only uppercase, complete native geometry/focus/Back/rotation, realtime, earlier UI gaps and Windows local-entry ownership remain open. Continue Link and the remaining Foundation scope to verified100%.
 

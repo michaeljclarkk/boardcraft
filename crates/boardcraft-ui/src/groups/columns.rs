@@ -21,6 +21,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::Rating => "Rating",
         ColumnKind::ColorPicker => "Color picker",
         ColumnKind::Date => "Date",
+        ColumnKind::Link => "Link",
         ColumnKind::Status => "Status",
     }
 }
@@ -128,6 +129,7 @@ impl Table {
                     | CellValue::Checkbox(_)
                     | CellValue::Rating(_)
                     | CellValue::ColorPicker(_)
+                    | CellValue::Link(_)
                     | CellValue::Date(_)
             )
         });
@@ -151,6 +153,7 @@ impl Table {
                             | ColumnKind::Checkbox
                             | ColumnKind::Rating
                             | ColumnKind::ColorPicker
+                            | ColumnKind::Link
                             | ColumnKind::Date
                     )
             }) else {
@@ -341,6 +344,7 @@ impl Table {
                 | ColumnKind::Checkbox
                 | ColumnKind::Rating
                 | ColumnKind::ColorPicker
+                | ColumnKind::Link
                 | ColumnKind::Date => self.columns.text.get(&(column.id, item)).map_or_else(
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
@@ -630,6 +634,8 @@ impl Table {
         let rating_popup = popup.clone();
         let color_owner = owner.clone();
         let color_popup = popup.clone();
+        let link_owner = owner.clone();
+        let link_popup = popup.clone();
         let date_owner = owner.clone();
         let date_popup = popup.clone();
         let long_text_owner = owner.clone();
@@ -794,6 +800,39 @@ impl Table {
                         )
                 },
             )
+            .when(!query.is_empty() && "link".contains(&query), |picker| {
+                picker
+                    .when(
+                        !"rating".contains(&query) && !"color picker".contains(&query),
+                        |picker| {
+                            picker.child(
+                                div()
+                                    .id("link-column-section")
+                                    .role(Role::Heading)
+                                    .aria_label("More columns")
+                                    .test_support()
+                                    .text_sm()
+                                    .child("More columns"),
+                            )
+                        },
+                    )
+                    .child(
+                        Button::new("choose-link-column")
+                            .label("Link")
+                            .w_full()
+                            .on_click(move |_, w, cx| {
+                                let _ = link_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                                let _ = link_owner.update(cx, |table, cx| {
+                                    table.open_column_form(w, cx);
+                                    if let Some(editor) = &table.columns.editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.choose_kind(ColumnKind::Link, w, cx)
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+            })
             .when(
                 !"text".contains(&query)
                     && !"numbers".contains(&query)
@@ -801,7 +840,8 @@ impl Table {
                     && !"checkbox".contains(&query)
                     && !"rating".contains(&query)
                     && !"color picker".contains(&query)
-                    && !"long text".contains(&query),
+                    && !"long text".contains(&query)
+                    && !"link".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
             .into_any_element()
@@ -1216,6 +1256,27 @@ impl Render for ColumnEditor {
                             )
                     },
                 )
+                .when(!query.is_empty() && "link".contains(&query), |picker| {
+                    picker
+                        .when(
+                            !"rating".contains(&query) && !"color picker".contains(&query),
+                            |picker| {
+                                picker.child(
+                                    div()
+                                        .id("link-column-section")
+                                        .role(Role::Heading)
+                                        .aria_label("More columns")
+                                        .test_support()
+                                        .child("More columns"),
+                                )
+                            },
+                        )
+                        .child(Button::new("choose-link-column").label("Link").on_click(
+                            cx.listener(|editor, _, w, cx| {
+                                editor.choose_kind(ColumnKind::Link, w, cx)
+                            }),
+                        ))
+                })
                 .when(
                     !"text".contains(&query)
                         && !"numbers".contains(&query)
@@ -1223,7 +1284,8 @@ impl Render for ColumnEditor {
                         && !"checkbox".contains(&query)
                         && !"rating".contains(&query)
                         && !"color picker".contains(&query)
-                        && !"long text".contains(&query),
+                        && !"long text".contains(&query)
+                        && !"link".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
         }
@@ -1379,6 +1441,44 @@ pub(super) mod tests {
             cell.value = CellValue::Number(None);
         }
         read
+    }
+    #[gpui_kit::test]
+    fn link_column_defaults_search_group_change_type_and_blank_summary(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            assert!(w.try_find("choose-link-column").is_none());
+            w.input("link", cx);
+            assert_eq!(w.find("link-column-section").label(), Some("More columns"));
+            w.click("choose-link-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Link"));
+            assert_eq!(w.find("column-width").value(), Some("160"));
+            assert_eq!(
+                w.find("column-change-type").label(),
+                Some("Link · Change type")
+            );
+            w.click("column-name", cx);
+            w.press("secondary-a", cx);
+            w.input("Custom link", cx);
+            w.click("column-change-type", cx);
+            w.click("column-search", cx);
+            w.press("secondary-a", cx);
+            w.input("link", cx);
+            w.click("choose-link-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Link"));
+            w.click("column-cancel", cx);
+            let mut read = snapshot(160);
+            read.columns[1].kind = ColumnKind::Link;
+            read.columns[1].title = "Link".into();
+            for cell in &mut read.cells {
+                cell.value = CellValue::Link(None);
+            }
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window,|_,w,cx|{w.render_frame(cx);assert!(w.try_find("number-total-g-a-00000000-0000-0000-0000-0000000001f5").is_none());assert_eq!(w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),Some("Edit Link for Ink: Empty"));}).unwrap();
     }
     #[gpui_kit::test]
     fn color_picker_column_defaults_search_group_and_blank_summary(cx: &mut TestAppContext) {
