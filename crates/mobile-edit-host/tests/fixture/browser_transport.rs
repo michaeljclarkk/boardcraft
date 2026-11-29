@@ -802,7 +802,7 @@ fn browser_typed_number_columns_preserve_digits_and_require_bound_typed_writes()
         && cell.item_id == item
         && cell.revision == 4
         && cell.value == CellValue::Number(Some("9007199254740993".into()))));
-    assert_eq!(native.item_activity(SELECTED, item).unwrap().len(), 2);
+    assert_eq!(native.item_activity(SELECTED, item).unwrap().len(), 4);
     assert_eq!(
         write(r#"{"revision":5,"value":{"kind":"number","value":null}}"#).status,
         409
@@ -858,7 +858,7 @@ fn browser_typed_number_columns_preserve_digits_and_require_bound_typed_writes()
         native.read_columns(SELECTED).unwrap()
     );
     let entries = native.item_activity(SELECTED, item).unwrap();
-    assert_eq!(entries.len(), 3);
+    assert_eq!(entries.len(), 5);
     assert!(
         entries
             .iter()
@@ -869,6 +869,193 @@ fn browser_typed_number_columns_preserve_digits_and_require_bound_typed_writes()
             .iter()
             .any(|entry| entry.before == "9007199254740993" && entry.after.is_empty())
     );
+}
+
+#[test]
+fn browser_typed_checkbox_columns_reject_coercion_and_share_nullable_boolean_values() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, NameEdit, TypedCell,
+    };
+    use selection::SELECTED;
+    use serde_json::json;
+    use uuid::Uuid;
+    let f = Fixture::start();
+    let password = Uuid::new_v4().to_string();
+    let owner = f.seed_account("checkbox-owner", &password, Role::Owner);
+    let _catalog = selection::Catalog::new(&f, owner);
+    let host = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let authority = format!("127.0.0.1:{}", host.port);
+    let origin = format!("http://{authority}");
+    let login = send(
+        host.port,
+        "POST",
+        "/web/api/session",
+        &authority,
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"checkbox-owner","password":password}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let pair = [("Cookie", cookie), ("Boardcraft-Web", binding.as_str())];
+    let headers = [pair[0], pair[1], ("Origin", origin.as_str())];
+    let path = format!("/web/api/navigation/columns/{SELECTED}");
+    let response = send(host.port, "GET", &path, &authority, &pair, "");
+    assert_eq!(response.status, 200);
+    let initial: ColumnTable = serde_json::from_str(&response.body).unwrap();
+    let column = Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: initial.board_revision,
+        column_revision: 0,
+        title: "Checkbox".into(),
+        kind: ColumnKind::Checkbox,
+        position: 1,
+        width: 160,
+    };
+    let response = send(
+        host.port,
+        "POST",
+        &path,
+        &authority,
+        &headers,
+        &serde_json::to_string(&input).unwrap(),
+    );
+    assert_eq!(response.status, 200);
+    let created = serde_json::from_str::<ColumnTable>(&response.body)
+        .unwrap()
+        .checked()
+        .unwrap();
+    assert!(
+        created
+            .columns
+            .iter()
+            .any(|definition| definition.id == column && definition.kind == ColumnKind::Checkbox)
+    );
+    let item = Uuid::from_u128(61);
+    let cell_path = format!("{path}/{column}/{item}");
+    let write = |body: &str| send(host.port, "PUT", &cell_path, &authority, &headers, body);
+    for body in [
+        r#"{"revision":1,"value":{"kind":"checkbox"}}"#,
+        r#"{"revision":1,"value":{"kind":"checkbox","value":"false"}}"#,
+        r#"{"revision":1,"value":{"kind":"checkbox","value":0}}"#,
+        r#"{"revision":1,"value":{"kind":"checkbox","value":1}}"#,
+        r#"{"revision":1,"value":{"kind":"checkbox","value":false,"text":"mixed"}}"#,
+    ] {
+        assert_eq!(write(body).status, 400);
+    }
+    let edit = CellEdit {
+        revision: 1,
+        value: CellValue::Checkbox(Some(true)),
+    };
+    let body = serde_json::to_string(&edit).unwrap();
+    assert_eq!(
+        send(host.port, "PUT", &cell_path, &authority, &pair, &body).status,
+        403
+    );
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair[..1], "").status,
+        401
+    );
+    let response = write(&body);
+    assert_eq!(response.status, 200);
+    let checked: TypedCell = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(
+        (checked.revision, checked.value.clone()),
+        (2, CellValue::Checkbox(Some(true)))
+    );
+    let token = boardcraft_account::sign_in(&f.schema.config, "checkbox-owner", &password).unwrap();
+    let native = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    assert!(
+        native
+            .read_columns(SELECTED)
+            .unwrap()
+            .cells
+            .contains(&checked)
+    );
+    native
+        .rename_main_table_item(
+            SELECTED,
+            item,
+            &NameEdit {
+                title: "Ink checked".into(),
+                revision: 2,
+            },
+        )
+        .unwrap();
+    let response = write(r#"{"revision":1,"value":{"kind":"checkbox","value":false}}"#);
+    assert_eq!(response.status, 200);
+    let unchecked: TypedCell = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(
+        (unchecked.revision, unchecked.value.clone()),
+        (4, CellValue::Checkbox(Some(false)))
+    );
+    assert_eq!(
+        native
+            .save_cell(
+                SELECTED,
+                column,
+                item,
+                &CellEdit {
+                    revision: 1,
+                    value: CellValue::Checkbox(Some(false))
+                }
+            )
+            .unwrap(),
+        unchecked
+    );
+    assert_eq!(
+        write(r#"{"revision":5,"value":{"kind":"checkbox","value":null}}"#).status,
+        409
+    );
+    let wrong_kind = write(r#"{"revision":1,"value":{"kind":"text","value":"false"}}"#);
+    assert_eq!(wrong_kind.status, 422);
+    assert!(wrong_kind.body.is_empty());
+    let response = write(r#"{"revision":1,"value":{"kind":"checkbox","value":null}}"#);
+    assert_eq!(response.status, 200);
+    let cleared: TypedCell = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(
+        (cleared.revision, cleared.value.clone()),
+        (5, CellValue::Checkbox(None))
+    );
+    assert_eq!(
+        native
+            .save_cell(
+                SELECTED,
+                column,
+                item,
+                &CellEdit {
+                    revision: 1,
+                    value: CellValue::Checkbox(None)
+                }
+            )
+            .unwrap(),
+        cleared
+    );
+    let read = send(host.port, "GET", &path, &authority, &pair, "");
+    assert_eq!(read.status, 200);
+    assert_eq!(
+        serde_json::from_str::<ColumnTable>(&read.body).unwrap(),
+        native.read_columns(SELECTED).unwrap()
+    );
+    let history = native.item_activity(SELECTED, item).unwrap();
+    assert_eq!(history.len(), 6);
+    assert_eq!(
+        history
+            .iter()
+            .filter(|entry| entry.field == "Checkbox" && entry.after == "[]")
+            .count(),
+        2
+    );
+    assert!(history.iter().any(|entry| entry.field == "Checkbox"
+        && entry.before.is_empty()
+        && entry.after == "True"));
+    assert!(history.iter().any(|entry| entry.field == "Checkbox"
+        && entry.before == "True"
+        && entry.after == "False"));
+    assert!(history.iter().any(|entry| entry.field == "Checkbox"
+        && entry.before == "False"
+        && entry.after.is_empty()));
 }
 
 #[test]

@@ -16,6 +16,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
     match kind {
         ColumnKind::Text => "Text",
         ColumnKind::Number => "Numbers",
+        ColumnKind::Checkbox => "Checkbox",
         ColumnKind::Status => "Status",
     }
 }
@@ -109,8 +110,12 @@ impl Table {
             self.columns.text.clear();
             self.columns.subscriptions.clear();
         }
-        read.cells
-            .retain(|cell| matches!(cell.value, CellValue::Text(_) | CellValue::Number(_)));
+        read.cells.retain(|cell| {
+            matches!(
+                cell.value,
+                CellValue::Text(_) | CellValue::Number(_) | CellValue::Checkbox(_)
+            )
+        });
         for (id, cell) in &self.columns.text {
             if !read
                 .cells
@@ -123,7 +128,10 @@ impl Table {
         for accepted in &read.cells {
             let Some(column) = read.columns.iter().find(|column| {
                 column.id == accepted.column_id
-                    && matches!(column.kind, ColumnKind::Text | ColumnKind::Number)
+                    && matches!(
+                        column.kind,
+                        ColumnKind::Text | ColumnKind::Number | ColumnKind::Checkbox
+                    )
             }) else {
                 continue;
             };
@@ -303,7 +311,7 @@ impl Table {
         for column in columns {
             let cell = match column.kind {
                 ColumnKind::Status => self.status_cell(item, name, cx),
-                ColumnKind::Text | ColumnKind::Number => {
+                ColumnKind::Text | ColumnKind::Number | ColumnKind::Checkbox => {
                     self.columns.text.get(&(column.id, item)).map_or_else(
                         || div().child("Loading…").into_any_element(),
                         |cell| cell.clone().into_any_element(),
@@ -500,6 +508,8 @@ impl Table {
         let owner = cx.weak_entity();
         let number_owner = owner.clone();
         let number_popup = popup.clone();
+        let checkbox_owner = owner.clone();
+        let checkbox_popup = popup.clone();
         let query = self.columns.search.read(cx).value().trim().to_lowercase();
         div()
             .id("column-type-picker")
@@ -544,8 +554,28 @@ impl Table {
                         }),
                 )
             })
+            .when("checkbox".contains(&query), |picker| {
+                picker.child(div().text_sm().child("Super useful")).child(
+                    Button::new("choose-checkbox-column")
+                        .label("Checkbox")
+                        .w_full()
+                        .on_click(move |_, w, cx| {
+                            let _ = checkbox_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                            let _ = checkbox_owner.update(cx, |table, cx| {
+                                table.open_column_form(w, cx);
+                                if let Some(editor) = &table.columns.editor {
+                                    editor.update(cx, |editor, cx| {
+                                        editor.choose_kind(ColumnKind::Checkbox, w, cx)
+                                    });
+                                }
+                            });
+                        }),
+                )
+            })
             .when(
-                !"text".contains(&query) && !"numbers".contains(&query),
+                !"text".contains(&query)
+                    && !"numbers".contains(&query)
+                    && !"checkbox".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
             .into_any_element()
@@ -730,18 +760,9 @@ impl ColumnEditor {
     }
     fn choose_kind(&mut self, kind: ColumnKind, w: &mut Window, cx: &mut Context<Self>) {
         let name = self.name.read(cx).value();
-        if name.as_str() == "Text" || name.as_str() == "Numbers" {
-            self.name.update(cx, |input, cx| {
-                input.set_value(
-                    if kind == ColumnKind::Number {
-                        "Numbers"
-                    } else {
-                        "Text"
-                    },
-                    w,
-                    cx,
-                )
-            });
+        if matches!(name.as_str(), "Text" | "Numbers" | "Checkbox") {
+            self.name
+                .update(cx, |input, cx| input.set_value(kind_name(kind), w, cx));
         }
         self.kind = kind;
         self.choosing = false;
@@ -908,8 +929,19 @@ impl Render for ColumnEditor {
                             })),
                     )
                 })
+                .when("checkbox".contains(&query), |picker| {
+                    picker.child("Super useful").child(
+                        Button::new("choose-checkbox-column")
+                            .label("Checkbox")
+                            .on_click(cx.listener(|editor, _, w, cx| {
+                                editor.choose_kind(ColumnKind::Checkbox, w, cx)
+                            })),
+                    )
+                })
                 .when(
-                    !"text".contains(&query) && !"numbers".contains(&query),
+                    !"text".contains(&query)
+                        && !"numbers".contains(&query)
+                        && !"checkbox".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
         }
@@ -937,11 +969,7 @@ impl Render for ColumnEditor {
             .child(input(&self.name, "column-name", "Column name"))
             .child(
                 Button::new("column-change-type")
-                    .label(if self.kind == ColumnKind::Number {
-                        "Numbers · Change type"
-                    } else {
-                        "Text · Change type"
-                    })
+                    .label(format!("{} · Change type", kind_name(self.kind)))
                     .self_start()
                     .disabled(self.busy)
                     .on_click(cx.listener(|editor, _, w, cx| {
@@ -1068,6 +1096,43 @@ pub(super) mod tests {
             cell.value = CellValue::Number(None);
         }
         read
+    }
+    #[gpui_kit::test]
+    fn checkbox_column_picker_uses_existing_form_and_keeps_custom_name(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            w.input("checkbox", cx);
+            assert!(w.try_find("choose-number-column").is_none());
+            w.click("choose-checkbox-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Checkbox"));
+            assert_eq!(w.find("column-width").value(), Some("160"));
+            assert_eq!(
+                w.find("column-change-type").label(),
+                Some("Checkbox · Change type")
+            );
+            assert_eq!(
+                table
+                    .read(cx)
+                    .columns
+                    .editor
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .kind,
+                ColumnKind::Checkbox
+            );
+            w.press("secondary-a", cx);
+            w.input("Approved", cx);
+            w.click("column-change-type", cx);
+            w.click("choose-text-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Approved"));
+            w.click("column-change-type", cx);
+            w.click("choose-checkbox-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Approved"));
+        })
+        .unwrap();
     }
     #[gpui_kit::test]
     fn number_column_picker_defaults_and_type_switch_keep_the_form_draft(cx: &mut TestAppContext) {

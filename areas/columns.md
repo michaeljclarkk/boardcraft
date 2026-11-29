@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 24
+percent: 26
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-29: the shared Checkbox/160 picker and centered control now save strict Boolean/null payloads through the existing cell store, item revision and transaction. Windows checked (5), Chrome unchecked (6), Android checked (7), Chrome Retry unchecked (8) and final Android Retry checked (9) on common viewer 63449. All clients showed rejected choices without a write; Chrome retained the failed intent across reload and Dismiss removed it. Android displayed its corrected tick, no keyboard, and seven activity entries including first-created Empty→True and two Empty→[]. Windows/Chrome reread the final check. Focused tests cover strict wire typing, rapid pending choices, older ACK/failure suppression, Space/pointer focus, read-only touch and orphan Retry/Dismiss. Columns 24→26%; full column parity remains open. Cold failure recovery replaces the specific reason with generic copy; preserve it next. Date/people and remaining types/settings/lifecycle are still missing.
 
 2026-11-29: Windows, Chrome and Android each submitted 12.500 on one fixture and reconciled to stored 12.50, matching Tuesday's visible scale-only behavior. Item revisions/stamps advanced 4→5→6→7 while the Number cell row/clock and history stayed unchanged; total 10.25 and Text/Status were preserved. Android Enter dismissed the keyboards and Activity showed zero changes. The same shared editor accepts a canonical ACK then authoritative same-revision read without replacing an independent fresh draft/journal. Host tests verify accepted-scale automation conditions/cascades and durable history. Columns 23→24%, Foundation 53→54%; full Numbers UI/recovery and native-reference gaps remain recorded. Checkbox is the next shared typed-cell journey.
 

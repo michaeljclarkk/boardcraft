@@ -63,6 +63,17 @@ pub fn catalog(db: &mut impl GenericClient, board: Uuid) -> Result<Catalog, Stor
                 name: row.get(1),
             })
             .collect()
+        } else if kind == "checkbox" {
+            vec![
+                Choice {
+                    value: "true".into(),
+                    name: "checked".into(),
+                },
+                Choice {
+                    value: "false".into(),
+                    name: "unchecked".into(),
+                },
+            ]
         } else {
             Vec::new()
         };

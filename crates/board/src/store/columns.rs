@@ -6,6 +6,7 @@ use uuid::Uuid;
 pub enum ColumnKind {
     Text,
     Number,
+    Checkbox,
     Status,
 }
 
@@ -14,6 +15,7 @@ impl ColumnKind {
         match self {
             Self::Text => "text",
             Self::Number => "number",
+            Self::Checkbox => "checkbox",
             Self::Status => "status",
         }
     }
@@ -22,6 +24,7 @@ impl ColumnKind {
         match value {
             "text" => Ok(Self::Text),
             "number" => Ok(Self::Number),
+            "checkbox" => Ok(Self::Checkbox),
             "status" => Ok(Self::Status),
             _ => Err(ColumnError::Invalid),
         }
@@ -32,6 +35,7 @@ impl ColumnKind {
 pub enum CellValue {
     Text(Option<String>),
     Number(Option<String>),
+    Checkbox(Option<bool>),
     Status(Option<String>),
 }
 
@@ -40,6 +44,7 @@ impl CellValue {
         match self {
             Self::Text(_) => ColumnKind::Text,
             Self::Number(_) => ColumnKind::Number,
+            Self::Checkbox(_) => ColumnKind::Checkbox,
             Self::Status(_) => ColumnKind::Status,
         }
     }
@@ -47,6 +52,9 @@ impl CellValue {
     pub fn content(&self) -> Option<&str> {
         match self {
             Self::Text(value) | Self::Number(value) | Self::Status(value) => value.as_deref(),
+            Self::Checkbox(Some(true)) => Some("true"),
+            Self::Checkbox(Some(false)) => Some("false"),
+            Self::Checkbox(None) => None,
         }
     }
 }
@@ -68,9 +76,16 @@ pub struct TypedCell {
     pub revision: i64,
     pub value: CellValue,
     stored_revision: Option<i64>,
+    created: bool,
 }
 
 impl TypedCell {
+    /// Whether this accepted write added the cell under the owning item lock.
+    /// A read of an existing or absent cell is never a creation event.
+    pub fn was_created(&self) -> bool {
+        self.created
+    }
+
     /// A scale-only decimal edit is accepted in memory even when the numeric
     /// property remains unchanged durably. A later cell write takes precedence.
     /// Ordinary reads and captured history continue to use the durable value.
@@ -158,7 +173,7 @@ pub fn read_columns(
         .collect::<Result<_, ColumnError>>()?;
     let cells = db
         .query(
-            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision
+            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
@@ -188,7 +203,10 @@ pub fn create_column(
         || title.encode_utf16().count() > 160
         || !(48..=800).contains(&input.width)
         || i32::try_from(input.position).is_err()
-        || !matches!(input.kind, ColumnKind::Text | ColumnKind::Number)
+        || !matches!(
+            input.kind,
+            ColumnKind::Text | ColumnKind::Number | ColumnKind::Checkbox
+        )
         || input.column_revision < 0
     {
         return Err(ColumnError::Invalid);
@@ -250,6 +268,7 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
     let value = match ColumnKind::read(row.get(3))? {
         ColumnKind::Text => CellValue::Text(row.get(4)),
         ColumnKind::Number => CellValue::Number(row.get(6)),
+        ColumnKind::Checkbox => CellValue::Checkbox(row.get(8)),
         ColumnKind::Status => CellValue::Status(row.get(5)),
     };
     let stored_revision = if value.kind() == ColumnKind::Number {
@@ -263,6 +282,7 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
         revision: row.get(2),
         value,
         stored_revision,
+        created: false,
     })
 }
 
@@ -274,7 +294,7 @@ pub fn current_cell(
 ) -> Result<TypedCell, ColumnError> {
     let row = db
         .query_opt(
-            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision
+            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
@@ -320,11 +340,16 @@ pub fn save_cell(
                 revision: saved.revision,
                 value: CellValue::Status(saved.value),
                 stored_revision: None,
+                created: false,
             },
             CellValue::Status(previous),
         ));
     }
     let kind = value.kind();
+    let checked = match &value {
+        CellValue::Checkbox(checked) => *checked,
+        _ => None,
+    };
     let value = match value {
         CellValue::Text(value) => {
             if value
@@ -346,6 +371,7 @@ pub fn save_cell(
                 })
             })
             .transpose()?,
+        CellValue::Checkbox(value) => value.map(|checked| checked.to_string()),
         CellValue::Status(_) => unreachable!(),
     };
     let revision: i64 = db.query_opt("SELECT i.revision FROM board_items i JOIN board_groups g
@@ -361,8 +387,8 @@ pub fn save_cell(
     };
     let stored = db
         .query_opt(
-            "SELECT CASE kind WHEN 'number' THEN number_value::text ELSE text_value END,revision,
-            number_value IS NOT DISTINCT FROM $3::text::numeric FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            "SELECT CASE kind WHEN 'number' THEN number_value::text WHEN 'checkbox' THEN checked_value::text ELSE text_value END,revision,
+            number_value IS NOT DISTINCT FROM $3::text::numeric,checked_value FROM item_cells WHERE column_id=$1 AND item_id=$2",
             &[&column, &item.as_uuid(), &number],
         )?;
     let previous = stored
@@ -378,11 +404,11 @@ pub fn save_cell(
             // does not issue a durable cell write or fire its row triggers.
             stored.get(1)
         } else {
-            db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,revision)
-                VALUES($1,$2,$3,$6,CASE WHEN $6='text' THEN $4::text END,CASE WHEN $6='number' THEN $4::text::numeric END,$5)
-                ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,number_value=excluded.number_value,revision=excluded.revision
+            db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,revision)
+                VALUES($1,$2,$3,$6,CASE WHEN $6='text' THEN $4::text END,CASE WHEN $6='number' THEN $4::text::numeric END,$7,$5)
+                ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,number_value=excluded.number_value,checked_value=excluded.checked_value,revision=excluded.revision
                 RETURNING revision",
-                &[&board.as_uuid(),&column,&item.as_uuid(),&value,&next,&kind.as_str()])?.get(0)
+                &[&board.as_uuid(),&column,&item.as_uuid(),&value,&next,&kind.as_str(),&checked])?.get(0)
         };
         db.execute(
             "INSERT INTO item_field_revisions(board_id,item_id,field,revision) VALUES($1,$2,$3,$4)
@@ -403,21 +429,23 @@ pub fn save_cell(
             column_id: column,
             item_id: item.as_uuid(),
             revision,
-            value: scalar_value(kind, value),
+            value: scalar_value(kind, value, checked),
             stored_revision: if kind == ColumnKind::Number {
                 stored_revision
             } else {
                 None
             },
+            created: stored.is_none(),
         },
-        scalar_value(kind, previous),
+        scalar_value(kind, previous, stored.as_ref().and_then(|row| row.get(3))),
     ))
 }
 
-fn scalar_value(kind: ColumnKind, value: Option<String>) -> CellValue {
+fn scalar_value(kind: ColumnKind, value: Option<String>, checked: Option<bool>) -> CellValue {
     match kind {
         ColumnKind::Text => CellValue::Text(value),
         ColumnKind::Number => CellValue::Number(value),
+        ColumnKind::Checkbox => CellValue::Checkbox(checked),
         ColumnKind::Status => CellValue::Status(value),
     }
 }

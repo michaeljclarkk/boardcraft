@@ -23,6 +23,27 @@ use login::Login;
 use std::{net::Ipv4Addr, path::PathBuf, rc::Rc};
 use uuid::Uuid;
 
+gpui_kit::assets::icon_assets!(AndroidControlIcons, [Check, Minus]);
+
+struct AndroidAssets;
+
+impl AssetSource for AndroidAssets {
+    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(bytes) = AndroidControlIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(AndroidControlIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
+
 /// Android owns the OS session and activity lifetime. Workspace owns all product UI.
 struct BoardView {
     connection: Option<Connection>,
@@ -267,7 +288,7 @@ fn android_main(app: android_activity::AndroidApp) {
     let _platform = jni::init_platform(&app);
     let platform = jni::shared_platform().expect("Android platform initialized");
     Application::with_platform(platform.into_rc())
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(AndroidAssets)
         .run(|cx| {
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Light, None, cx);

@@ -2,7 +2,7 @@
 id: ui
 name: UI components
 order: 12
-percent: 47
+percent: 48
 code: crates/boardcraft-ui, crates/desktop/src, crates/web/src, android/src
 ---
 # UI components
@@ -19,6 +19,8 @@ GPUI Kit controls, layout, theme, dialogs, keyboard and focus. The entire shared
 - [ ] Empty, loading and error states everywhere
 
 ## Notes
+
+2026-11-29: the existing shared column picker/form and retained cell owner now include Checkbox/160, centered semantic controls, pointer blur and keyboard Space, pending latest-choice preview and deliberate Retry/Dismiss. Windows, Chrome and Android exercised the same board concurrently; accepted values survived rejected choices, browser reload retained failure, and Android touch saved without opening a keyboard. UI 47→48% credits these observed controls, not complete screen composition. Cold failure reason, connection modal/offline state, existing table/dialog/activity density and intermittent frozen-name paint remain gaps.
 
 2026-11-29: existing application screens, retained state and interaction handlers now live once in `boardcraft-ui`; Windows, browser and Android mount that implementation. Old client render trees were deleted. Mobile density, frozen-name geometry, dock visibility and glyph fallbacks are shared presentation conditions; any host may enable the dock. Computer Use ran all three clients concurrently on the same disposable Review board, observed the common table and automation panel, and confirmed Windows disable / Android enable and update / browser and Windows rereads of the same rule revisions. Android also opened history, recipe details, the edit wizard and notification composer. Shared control tests cover focus, recovery, cancellation, targeted realtime updates and presentation conditions. UI 43→47% credits these visible shared journeys, not code movement. Full source theme/density, system Back/IME and every auxiliary route remain unverified; historical observations below describe earlier builds.
 
