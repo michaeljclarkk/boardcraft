@@ -4,7 +4,7 @@ use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, CellEdit, ColumnTable,
     CreateColumn, EditError, MainTableRead, NameEdit, SaveAutomationRule, SavedItem, SavedView,
     StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
-    TypedCell, UserPresentation, ViewFilters,
+    TypedCell, UserPresentation, UserTimeFormat, ViewFilters,
 };
 use futures::{
     FutureExt,
@@ -98,8 +98,10 @@ pub struct Session {
     transport: Rc<dyn BoardTransport>,
     edits: Rc<RefCell<HashMap<Uuid, BoardEdits>>>,
     user_presentation: Rc<RefCell<Option<(Uuid, UserPresentation)>>>,
+    local_clock: Option<Rc<LocalClock>>,
 }
 
+type LocalClock = dyn Fn() -> Option<(u8, u8, UserTimeFormat)>;
 type EditBarrier = Shared<LocalBoxFuture<'static, ()>>;
 #[derive(Default)]
 struct BoardEdits {
@@ -182,7 +184,26 @@ impl Session {
             transport,
             edits: Rc::new(RefCell::new(HashMap::new())),
             user_presentation: Rc::new(RefCell::new(None)),
+            local_clock: None,
         }
+    }
+
+    /// Supplies fresh device time and its input clock format to the shared UI.
+    /// Shells read the clock; the shared chooser owns its tentative value.
+    pub fn with_local_clock(
+        mut self,
+        read: impl Fn() -> Option<(u8, u8, UserTimeFormat)> + 'static,
+    ) -> Self {
+        self.local_clock = Some(Rc::new(read));
+        self
+    }
+
+    pub(crate) fn has_local_clock(&self) -> bool {
+        self.local_clock.is_some()
+    }
+
+    pub(crate) fn local_clock(&self) -> Option<(u8, u8, UserTimeFormat)> {
+        self.local_clock.as_ref()?().filter(|(hour, minute, _)| *hour < 24 && *minute < 60)
     }
 
     /// A personal revision belongs to one actor, independently of board/item revisions.
@@ -499,6 +520,30 @@ mod synthetic;
 mod write_tests {
     use super::*;
     use futures::{channel::oneshot, task::noop_waker_ref};
+
+    #[test]
+    fn local_clock_is_fresh_across_session_clones_and_rejects_invalid_readings() {
+        let session = Session::unavailable();
+        assert!(!session.has_local_clock());
+        assert_eq!(session.local_clock(), None);
+        let reading = Rc::new(Cell::new(Some((23, 59, UserTimeFormat::TwelveHour))));
+        let clock = reading.clone();
+        let session = session.with_local_clock(move || clock.get());
+        let same_session = session.clone();
+        assert!(same_session.has_local_clock());
+        assert_eq!(same_session.local_clock(), reading.get());
+        reading.set(Some((0, 1, UserTimeFormat::TwentyFourHour)));
+        assert_eq!(same_session.local_clock(), reading.get());
+        for invalid in [
+            Some((24, 0, UserTimeFormat::TwelveHour)),
+            Some((0, 60, UserTimeFormat::TwentyFourHour)),
+            None,
+        ] {
+            reading.set(invalid);
+            assert_eq!(same_session.local_clock(), None);
+        }
+        assert!(same_session.has_local_clock());
+    }
 
     #[test]
     fn personal_presentation_keeps_newer_revision_across_clones_and_resets_for_another_actor() {
