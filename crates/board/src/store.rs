@@ -367,6 +367,16 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         tx.batch_execute(include_str!("../migrations/0033_phone_cells.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (33)", &[])?;
     }
+    if tx
+        .query_opt(
+            "SELECT version FROM rustday_migrations WHERE version=34",
+            &[],
+        )?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0034_hour_cells.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (34)", &[])?;
+    }
     tx.commit()
 }
 

@@ -32,6 +32,8 @@ gpui_kit::assets::icon_assets!(
         Minus,
         StarFill,
         Calendar,
+        Clock,
+        Keyboard,
         ChevronLeft,
         ChevronRight,
         ChevronDown,

@@ -40,6 +40,7 @@ fn reason(error: &EditError) -> &'static str {
         | EditError::EmailFormat
         | EditError::PhoneFormat
         | EditError::PhoneCountry
+        | EditError::HourFormat
         | EditError::TextLimit
         | EditError::DateClock
         | EditError::DateRange => "The server could not complete the request.",

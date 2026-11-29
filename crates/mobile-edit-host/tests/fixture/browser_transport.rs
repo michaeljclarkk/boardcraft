@@ -1205,6 +1205,199 @@ fn browser_typed_rating_requires_explicit_typed_values_and_keeps_accepted_scale(
 }
 
 #[test]
+fn browser_typed_hour_preserves_minutes_and_rejects_malformed_or_inexact_frames() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, EditError, TypedCell,
+    };
+    use selection::SELECTED;
+    use serde_json::json;
+    use uuid::Uuid;
+    let f = Fixture::start();
+    let password = Uuid::new_v4().to_string();
+    let owner = f.seed_account("hour-owner", &password, Role::Owner);
+    let catalog = selection::Catalog::new(&f, owner);
+    let host = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let authority = format!("127.0.0.1:{}", host.port);
+    let origin = format!("http://{authority}");
+    let login = send(
+        host.port,
+        "POST",
+        "/web/api/session",
+        &authority,
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"hour-owner","password":password}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let pair = [("Cookie", cookie), ("Boardcraft-Web", binding.as_str())];
+    let headers = [pair[0], pair[1], ("Origin", origin.as_str())];
+    let path = format!("/web/api/navigation/columns/{SELECTED}");
+    let read = || {
+        let response = send(host.port, "GET", &path, &authority, &pair, "");
+        assert_eq!(response.status, 200);
+        serde_json::from_str::<ColumnTable>(&response.body)
+            .unwrap()
+            .checked()
+            .unwrap()
+    };
+    let column = Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: read().board_revision,
+        column_revision: 0,
+        title: "Hour".into(),
+        kind: ColumnKind::Hour,
+        position: 1,
+        width: 160,
+    };
+    assert_eq!(
+        send(
+            host.port,
+            "POST",
+            &path,
+            &authority,
+            &headers,
+            &serde_json::to_string(&input).unwrap()
+        )
+        .status,
+        200
+    );
+    let item = Uuid::from_u128(61);
+    let cell_path = format!("{path}/{column}/{item}");
+    let raw_write = |body: &str| send(host.port, "PUT", &cell_path, &authority, &headers, body);
+    for value in [
+        json!({"kind":"hour"}),
+        json!({"kind":"hour","value":12}),
+        json!({"kind":"hour","value":false}),
+        json!({"kind":"hour","value":{"time":"12:00"}}),
+        json!({"kind":"hour","value":"12:00","text":"mixed"}),
+        json!({"kind":"time","value":"12:00"}),
+    ] {
+        assert_eq!(
+            raw_write(&json!({"revision":1,"value":value}).to_string()).status,
+            400
+        );
+    }
+    assert_eq!(
+        raw_write(r#"{"revision":1,"value":{"kind":"hour","value":"12:00","value":null}}"#).status,
+        400
+    );
+    let write = |revision, value: Option<&str>| {
+        raw_write(
+            &serde_json::to_string(&CellEdit {
+                revision,
+                value: CellValue::Hour(value.map(str::to_owned)),
+            })
+            .unwrap(),
+        )
+    };
+    let clear = write(1, None);
+    assert_eq!(clear.status, 200);
+    let clear = serde_json::from_str::<TypedCell>(&clear.body).unwrap();
+    assert_eq!(
+        (clear.revision, clear.value.clone()),
+        (2, CellValue::Hour(None))
+    );
+    assert_eq!(
+        serde_json::from_str::<TypedCell>(&write(1, None).body).unwrap(),
+        clear
+    );
+    for (value, revision) in [("00:00", 3), ("23:59", 4)] {
+        let accepted = write(1, Some(value));
+        assert_eq!(accepted.status, 200);
+        let accepted = serde_json::from_str::<TypedCell>(&accepted.body)
+            .unwrap()
+            .checked()
+            .unwrap();
+        assert_eq!(
+            (accepted.revision, accepted.value.clone()),
+            (revision, CellValue::Hour(Some(value.into())))
+        );
+        assert_eq!(
+            serde_json::from_str::<TypedCell>(&write(1, Some(value)).body).unwrap(),
+            accepted
+        );
+    }
+    let token = boardcraft_account::sign_in(&f.schema.config, "hour-owner", &password).unwrap();
+    let native = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let history = native.item_activity(SELECTED, item).unwrap();
+    assert_eq!(history.len(), 4);
+    let accepted = read();
+    for value in [
+        "",
+        "0:00",
+        "24:00",
+        "12:60",
+        "12:00:00",
+        " 12:00",
+        "12:00 ",
+        "１２:００",
+    ] {
+        let rejected = write(1, Some(value));
+        assert_eq!(rejected.status, 422);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&rejected.body).unwrap(),
+            json!({"code":"hour_format"})
+        );
+        assert_eq!(
+            EditError::from_validation_body(&rejected.body),
+            EditError::HourFormat
+        );
+    }
+    let oversized_invalid = write(1, Some(&"1".repeat(100_001)));
+    assert_eq!(oversized_invalid.status, 422);
+    assert_eq!(
+        EditError::from_validation_body(&oversized_invalid.body),
+        EditError::HourFormat
+    );
+    assert_eq!(write(0, None).status, 409);
+    assert_eq!(write(5, None).status, 409);
+    assert_eq!(
+        raw_write(&json!({"revision":1,"value":{"kind":"text","value":"12:00"}}).to_string())
+            .status,
+        422
+    );
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair[..1], "").status,
+        401
+    );
+    assert_eq!(
+        send(
+            host.port,
+            "PUT",
+            &cell_path,
+            &authority,
+            &pair,
+            &json!({"revision":1,"value":{"kind":"hour","value":null}}).to_string()
+        )
+        .status,
+        403
+    );
+    assert_eq!(read(), accepted);
+    assert_eq!(native.item_activity(SELECTED, item).unwrap(), history);
+    let cleared = write(1, None);
+    assert_eq!(cleared.status, 200);
+    let cleared = serde_json::from_str::<TypedCell>(&cleared.body).unwrap();
+    assert_eq!(
+        (cleared.revision, cleared.value.clone()),
+        (5, CellValue::Hour(None))
+    );
+    assert_eq!(
+        serde_json::from_str::<TypedCell>(&write(1, None).body).unwrap(),
+        cleared
+    );
+    assert_eq!(native.item_activity(SELECTED, item).unwrap().len(), 5);
+    assert_eq!(read(), native.read_columns(SELECTED).unwrap());
+    catalog.membership(&f, false);
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair, "").status,
+        403
+    );
+    assert_eq!(write(1, Some("12:00")).status, 403);
+}
+
+#[test]
 fn browser_typed_phone_preserves_strict_pairs_country_and_typed_rejections() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, EditError, PhoneValue,

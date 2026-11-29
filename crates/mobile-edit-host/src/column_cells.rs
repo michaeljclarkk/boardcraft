@@ -184,6 +184,7 @@ fn values(value: &store::CellValue) -> Vec<String> {
         | store::CellValue::Status(value)
         | store::CellValue::Number(value)
         | store::CellValue::Rating(value)
+        | store::CellValue::Hour(value)
         | store::CellValue::ColorPicker(value) => value.iter().cloned().collect(),
         store::CellValue::LongText(value) => value
             .iter()
@@ -231,6 +232,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::Link => store::ColumnKind::Link,
         ColumnKind::Email => store::ColumnKind::Email,
         ColumnKind::Phone => store::ColumnKind::Phone,
+        ColumnKind::Hour => store::ColumnKind::Hour,
     }
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
@@ -246,12 +248,14 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::Link => ColumnKind::Link,
         store::ColumnKind::Email => ColumnKind::Email,
         store::ColumnKind::Phone => ColumnKind::Phone,
+        store::ColumnKind::Hour => ColumnKind::Hour,
     }
 }
 fn to_value(value: CellValue) -> store::CellValue {
     match value {
         CellValue::Text(value) => store::CellValue::Text(value),
         CellValue::LongText(value) => store::CellValue::LongText(value),
+        CellValue::Hour(value) => store::CellValue::Hour(value),
         CellValue::Status(value) => store::CellValue::Status(value),
         CellValue::Number(value) => store::CellValue::Number(value),
         CellValue::Rating(value) => store::CellValue::Rating(value),
@@ -278,6 +282,7 @@ fn from_value(value: store::CellValue) -> CellValue {
     match value {
         store::CellValue::Text(value) => CellValue::Text(value),
         store::CellValue::LongText(value) => CellValue::LongText(value),
+        store::CellValue::Hour(value) => CellValue::Hour(value),
         store::CellValue::Status(value) => CellValue::Status(value),
         store::CellValue::Number(value) => CellValue::Number(value),
         store::CellValue::Rating(value) => CellValue::Rating(value),
@@ -316,6 +321,7 @@ fn error(error: store::ColumnError) -> ApiError {
         store::ColumnError::EmailFormat => ApiError::EmailFormat,
         store::ColumnError::PhoneFormat => ApiError::PhoneFormat,
         store::ColumnError::PhoneCountry => ApiError::PhoneCountry,
+        store::ColumnError::HourFormat => ApiError::HourFormat,
         store::ColumnError::TextLimit => ApiError::TextLimit,
         store::ColumnError::HistoryEncoding => ApiError::Status(500),
         store::ColumnError::Conflict => ApiError::Status(409),

@@ -38,6 +38,7 @@ enum ApiError {
     EmailFormat,
     PhoneFormat,
     PhoneCountry,
+    HourFormat,
     TextLimit,
     LinkFormat,
 }
@@ -306,6 +307,7 @@ impl Host {
                         ApiError::EmailFormat => br#"{"code":"email_format"}"#.to_vec(),
                         ApiError::PhoneFormat => br#"{"code":"phone_format"}"#.to_vec(),
                         ApiError::PhoneCountry => br#"{"code":"phone_country"}"#.to_vec(),
+                        ApiError::HourFormat => br#"{"code":"hour_format"}"#.to_vec(),
                         ApiError::TextLimit => br#"{"code":"text_limit"}"#.to_vec(),
                         ApiError::LinkFormat => br#"{"code":"link_format"}"#.to_vec(),
                         ApiError::Status(_) => unreachable!(),
