@@ -73,7 +73,7 @@ pub(super) fn route(
                 .query_one("SELECT username FROM accounts WHERE id=$1", &[&account.id])
                 .map_err(|_| 503u16)?
                 .get(0);
-            let (saved, previous) = store::save_cell(
+            let (accepted, previous) = store::save_cell(
                 &mut tx,
                 board,
                 column,
@@ -82,7 +82,7 @@ pub(super) fn route(
                 to_value(input.value),
             )
             .map_err(error)?;
-            if saved.value != previous {
+            if accepted.value != previous {
                 automation::apply(
                     &mut tx,
                     board,
@@ -91,8 +91,8 @@ pub(super) fn route(
                         account.id,
                         &column.to_string(),
                         content(&previous),
-                        content(&saved.value),
-                        Some(format!("cell:{column}:{}", saved.revision)),
+                        content(&accepted.value),
+                        Some(format!("cell:{column}:{}", accepted.revision)),
                     ),
                 )
                 .map_err(|error| match error {
@@ -106,20 +106,21 @@ pub(super) fn route(
                     }
                 })?;
             }
-            let saved = store::current_cell(&mut tx, board, column, item).map_err(error)?;
+            let durable = store::current_cell(&mut tx, board, column, item).map_err(error)?;
             history::record_cell_change(
                 &mut tx,
                 board,
                 column,
                 item,
-                saved.revision,
+                durable.revision,
                 &previous,
-                &saved.value,
+                &durable.value,
                 account.id,
                 &actor_name,
             )
             .map_err(error)?;
-            serde_json::to_vec(&cell(saved)).map_err(|_| ApiError::Status(503))
+            serde_json::to_vec(&cell(durable.with_accepted_scale(&accepted)))
+                .map_err(|_| ApiError::Status(503))
         }
     }?;
     tx.commit().map_err(|_| 503u16)?;

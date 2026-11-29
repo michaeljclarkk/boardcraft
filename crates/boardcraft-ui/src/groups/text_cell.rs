@@ -977,6 +977,74 @@ mod tests {
         .unwrap();
     }
     #[gpui_kit::test]
+    fn number_scale_ack_then_same_revision_read_refreshes_total_without_replacing_fresh_draft(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let (column, item) = ids();
+        let mut read = crate::groups::columns::tests::number_snapshot(160);
+        read.cells[0].value = CellValue::Number(Some("12.50".into()));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| table.accept_columns(read.clone(), w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&(column, item)].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(format!("number-total-g-a-{column}")).label(),
+                Some("12.50")
+            );
+            w.click(trigger(item), cx);
+            w.press("secondary-a", cx);
+            w.input("12.500", cx);
+            w.press("enter", cx);
+            assert!(cell.read(cx).saving);
+            deliver(&cell, Some("12.500"), 2, w, cx);
+            w.render_frame(cx);
+            assert_eq!(cell.read(cx).accepted_number(), Some("12.500"));
+            assert_eq!(cell.read(cx).accepted_revision(), 2);
+            assert_eq!(
+                w.find(format!("number-total-g-a-{column}")).label(),
+                Some("12.500")
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.click(trigger(item), cx);
+            w.press("secondary-a", cx);
+            w.input(" +0007.0000 ", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let raw = " +0007.0000 ";
+            let journal = cell.read(cx).wanted.clone();
+            assert!(journal.is_some());
+            read.cells[0].revision = 2;
+            table.update(cx, |table, cx| table.accept_columns(read.clone(), w, cx));
+            w.render_frame(cx);
+            let state = cell.read(cx);
+            assert_eq!(state.accepted_number(), Some("12.50"));
+            assert_eq!(state.accepted_revision(), 2);
+            assert!(state.editing);
+            assert_eq!(w.find(input(item)).value(), Some(raw));
+            assert_eq!(state.wanted, journal);
+            let draft: Draft = serde_json::from_str(state.wanted.as_deref().unwrap()).unwrap();
+            assert_eq!(draft.kind, Some(ColumnKind::Number));
+            assert_eq!(draft.value, raw);
+            assert_eq!(draft.revision, 2);
+            assert!(!draft.failed);
+            assert_eq!(
+                w.find(format!("number-total-g-a-{column}")).label(),
+                Some("12.50")
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
     fn number_precision_failures_show_preservation_advice_and_retain_exact_raw_intent(
         cx: &mut TestAppContext,
     ) {

@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 23
+percent: 24
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-29: Windows, Chrome and Android each submitted 12.500 on one fixture and reconciled to stored 12.50, matching Tuesday's visible scale-only behavior. Item revisions/stamps advanced 4→5→6→7 while the Number cell row/clock and history stayed unchanged; total 10.25 and Text/Status were preserved. Android Enter dismissed the keyboards and Activity showed zero changes. The same shared editor accepts a canonical ACK then authoritative same-revision read without replacing an independent fresh draft/journal. Host tests verify accepted-scale automation conditions/cascades and durable history. Columns 23→24%, Foundation 53→54%; full Numbers UI/recovery and native-reference gaps remain recorded. Checkbox is the next shared typed-cell journey.
 
 2026-11-29: Numbers precision rejection, Retry and Dismiss were observed on the same Windows/Chrome/Android fixture, with source preservation advice and unchanged accepted 12.50/-2.25/total 10.25. The shared red warning stays within the visible board during pan, retains orphan captions and uses 44px touch actions. Mobile board insets are 16px/0px, and the short values and total were readable at an intermediate touch pan position. The source's 68px tail is retained; absolute-end overlap is not claimed fixed. Focused TextCell 11, normal-frame geometry/hit 1, client 7 and typed host 5 pass. Columns 22→23%, Foundation 52→53%. Native Tuesday still fails to load, the live frozen-name paint issue is unresolved, and scale-only ACK/reload behavior remains next. Michael chose to keep the decimal-keyboard gap recorded without compatibility-tooling changes.
 
