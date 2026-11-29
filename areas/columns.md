@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 34
+percent: 35
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: Color picker/160 now uses distinct exact hex/null storage and one shared swatch/editor. Empty display is black without a write; empty Apply explicitly saves black, Clear saves null, outside retains and Cancel discards fresh raw. Desktop RGB/HSL/HEX/well and Mobile suggestions/HSV compose existing Kit controls in the same TextCell owner. Mobile preview/Set/Cancel/outside remain separate from outer Apply. The browser supplies only an optional, cancelable screen-color facility; repeated requests and late results are guarded. Live Android caught row spacing, border and label-collision differences; corrected public-control composition preserves48/36 frames/ink,56px rows, equal tracks,16px Chosen text and blue14px switcher. On common49471, custom #295712, clear, cyan, unchanged Apply, all-client rejection, cold/reload retention and deliberate Retry settled both null at Sketch18/Ink6/history28. Fresh reads and Android Activity agree; other cells/clocks/total10.25 are intact. Color8, Date27, Long text8, Session1 and all three builds pass. Columns34→35%, Foundation64→65%; desktop source popup/live screen sampling, native capability, active HEX uppercase styling, complete chooser/table/activity geometry, realtime and native key/Back/rotation remain gaps.
 
 2026-11-29: Rating/160 creation and the one shared five-button star control now use distinct exact numeric/null storage. Selecting a different star saves its value; selecting the current star clears, with no editor or IME. The existing journal/FIFO lane retains actual failed choices and reasons. Source quick search exposes Rating under More columns; choosing a type resets a new column's title to its preset, including custom/empty titles. Live Chrome caught missing font glyphs; existing StarFill assets now render on every client, with15.5px icons,17.5px stride and retained19px button frames. On62592, actual lower/select/clear, all-client rejection, Chrome reload, Android cold recovery and explicit Retry settled at4/Sketch12/history16. Final57195 runs all clients together on copied accepted state; all five Android stars are visible at an intermediate pan, and Activity shows the recovery changes. Rating6, Checkbox4, picker1 and all builds pass. Columns33→34%, Foundation63→64%; exact source contour/focus-frame geometry, complete picker/table/activity composition, realtime and broader column/lifecycle coverage remain open.
 

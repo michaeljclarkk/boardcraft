@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 64
+percent: 65
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -24,10 +24,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Read accepted personal Date order and clock format without rewriting cells or drafts
 - [x] Persist Long text whitespace, typed clears and captured history with shared retained editing
 - [x] Persist nullable one-to-five-star Ratings and recover rejected shared choices
+- [x] Persist exact nullable Color values and recover shared selections and clears
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: migration30 adds distinct Color picker text/null cells with exact six-digit ASCII hex validation, preserving case, existing data and numeric constraints. Exact string/null no-ops, shared item/field revisions, first-created activity and statement/deferred-commit rollback use the existing transaction. Windows created Color picker/160 and saved #123456; Chrome saved explicit black on Ink. Corrected viewer49471 copied those accepted identities and22 immutable history entries. Android's custom Hue100 saved the source-exact #295712 after Set-only cold draft recovery; Clear saved null, the palette saved cyan and unchanged Apply was a no-op. All three rejected changes without writes, Windows/Android cold restart and Chrome reload restored failures, and removing the review constraint caused no automatic write. Explicit Retry saved green17, Sketch clear18 and Ink clear6. Final SQL has28 entries, including12 Color entries, with all other cells/stamps, prior history and exact total10.25 preserved. Fresh clients read both clears; Android Activity shows20 Sketch changes and recovery18/17. Core1/existing Rating2, client17, HTTP2, Color GPUI8, Date27, Long text8 and Session1 pass; all three builds pass. Live mobile comparison corrected palette spacing, outlines, label collision and switcher color in the shared UI. Foundation64→65%, Columns34→35% credit only this milestone. Desktop reference popup/screen sampling, active HEX display-only uppercase, complete native geometry/focus/Back/rotation, realtime, earlier UI gaps and Windows local-entry ownership remain open. Continue Link and the remaining Foundation scope to verified100%.
 
 2026-11-29: migration29 adds distinct Rating definitions and exact numeric/null cells, preserving populated six-kind data. Whole values1–5, scale-preserving acknowledgements, durable numeric equality, shared revisions, first-created activity and statement/commit rollback use the existing transaction. Windows actually created Rating/160 and saved3 on53386. After the browser exposed a missing star glyph, the shared five-button control switched to the bundled solid-star asset in the existing browser/Android adapters. On62592, Chrome lowered1, Android saved5/cleared, all three retained rejected choices without writes, Chrome reload/Android app restart retained the reason, and explicit Retry alone saved5→2→4. Final calibrated57195 copied those accepted identities/history; Windows/Chrome/Android read4, Android Activity showed revisions12/11/10 and SQL preserved Sketch12/Ink4/history16, other cells/clocks and total10.25. Rating6, client15, typed HTTP2, core2 and existing Number1/Long text2 pass; all three builds pass. Foundation63→64%, Columns33→34% credit this narrow milestone. Exact glyph contour/focus-frame comparison, full picker/table/activity composition, realtime, the recorded Date/Long text gaps and Windows local-entry ownership remain open. Continue Color and the remaining Foundation scope to verified100%.
 

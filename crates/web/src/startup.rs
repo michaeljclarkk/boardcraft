@@ -21,6 +21,8 @@ gpui_kit::assets::icon_assets!(
         ChevronDown,
         ChevronLeft,
         ChevronRight,
+        ChevronsUpDown,
+        Pipette,
         Ellipsis,
         GripVertical,
         Search,

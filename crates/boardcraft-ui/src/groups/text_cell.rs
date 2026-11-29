@@ -8,11 +8,13 @@ use gpui_kit::{
     AnyElement,
     base::{CalendarItemKind, CalendarView, StyledExt as _, TestTextExt},
     component::{
-        VirtualListScrollHandle,
+        Colorize as _, VirtualListScrollHandle,
         button::ButtonVariants,
         calendar::{Calendar, CalendarEvent, CalendarState, Date},
+        color_picker::ColorPickerState,
         input::{Textarea, TextareaState},
         popover::Popover,
+        slider::{SliderEvent, SliderState},
         time_field::{HourCycle, TimeFieldState, TimePrecision},
     },
     deferred, rems,
@@ -89,6 +91,163 @@ fn valid_rating_raw(value: &str) -> bool {
         || CellValue::Rating(Some(value.to_owned()))
             .rating_stars()
             .is_some()
+}
+fn color_hsv(color: gpui_kit::Hsla) -> [f32; 3] {
+    // A manually specified HSL hue remains meaningful at black/gray.
+    let retained_hue = color.h * 6.;
+    let color = gpui_kit::Rgba::from(color);
+    let high = color.r.max(color.g).max(color.b);
+    let low = color.r.min(color.g).min(color.b);
+    let delta = high - low;
+    let hue = if delta == 0. {
+        retained_hue
+    } else if high == color.r {
+        ((color.g - color.b) / delta).rem_euclid(6.)
+    } else if high == color.g {
+        (color.b - color.r) / delta + 2.
+    } else {
+        (color.r - color.g) / delta + 4.
+    };
+    [
+        hue * 60.,
+        if high == 0. { 0. } else { delta / high * 100. },
+        high * 100.,
+    ]
+}
+fn hsv_color([hue, saturation, value]: [f32; 3]) -> gpui_kit::Hsla {
+    let hue = hue.rem_euclid(360.) / 60.;
+    let value = value / 100.;
+    let chroma = value * saturation / 100.;
+    let x = chroma * (1. - (hue.rem_euclid(2.) - 1.).abs());
+    let [r, g, b] = match hue as u8 {
+        0 => [chroma, x, 0.],
+        1 => [x, chroma, 0.],
+        2 => [0., chroma, x],
+        3 => [0., x, chroma],
+        4 => [x, 0., chroma],
+        _ => [chroma, 0., x],
+    };
+    let floor = value - chroma;
+    let mut color: gpui_kit::Hsla = gpui_kit::Rgba {
+        r: r + floor,
+        g: g + floor,
+        b: b + floor,
+        a: 1.,
+    }
+    .into();
+    color.h = hue / 6.;
+    color
+}
+struct ColorChooser {
+    state: Entity<ColorPickerState>,
+    // Android keeps the precise opening HSV separately from integer SeekBar progress.
+    hsv: [f32; 3],
+    opening: gpui_kit::Hsla,
+    channels: [Entity<SliderState>; 3],
+    focus: [FocusHandle; 3],
+    custom: bool,
+    format: usize,
+    inputs: [Entity<InputState>; 3],
+    manual: [f32; 3],
+    well_bounds: Rc<std::cell::Cell<gpui_kit::Bounds<gpui_kit::Pixels>>>,
+    drag: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+    screen_pick: Option<Task<()>>,
+    _sliders: Vec<Subscription>,
+    _inputs: Vec<Subscription>,
+}
+impl ColorChooser {
+    fn values(&self, cx: &App) -> [f32; 3] {
+        std::array::from_fn(|part| self.channels[part].read(cx).value().start())
+    }
+}
+fn rounded_color_hex(color: gpui_kit::Hsla) -> String {
+    let color = gpui_kit::Rgba::from(color);
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        (color.r * 255.).round() as u8,
+        (color.g * 255.).round() as u8,
+        (color.b * 255.).round() as u8
+    )
+}
+fn color_progress(hsv: [f32; 3]) -> [f32; 3] {
+    [
+        hsv[0].trunc().clamp(0., 360.),
+        hsv[1].round().clamp(0., 100.),
+        hsv[2].round().clamp(0., 100.),
+    ]
+}
+fn color_manual_values(color: gpui_kit::Hsla, format: usize) -> [f32; 3] {
+    if format == 1 {
+        [
+            (color.h * 360.).round() % 360.,
+            (color.s * 100.).round(),
+            (color.l * 100.).round(),
+        ]
+    } else {
+        let c = gpui_kit::Rgba::from(color);
+        [
+            (c.r * 255.).round(),
+            (c.g * 255.).round(),
+            (c.b * 255.).round(),
+        ]
+    }
+}
+fn color_manual_text(color: gpui_kit::Hsla, format: usize, part: usize) -> String {
+    if format == 2 {
+        rounded_color_hex(color).to_ascii_uppercase()
+    } else {
+        let value = color_manual_values(color, format)[part];
+        format!(
+            "{value:.0}{}",
+            if format == 1 && part > 0 { "%" } else { "" }
+        )
+    }
+}
+fn color_slider_handle() -> AnyElement {
+    gpui_kit::canvas(
+        |_, _, _| (),
+        |bounds, _, w, _| {
+            // Chromium's transparent 47×58 selection-handle canvas; only its
+            // passive 25×37 pentagon is painted, the public Slider owns dragging.
+            let unit = bounds.size.width / 47.;
+            let at = |x: f32, y: f32| bounds.origin + gpui_kit::point(unit * x, unit * y);
+            let mut body = gpui_kit::PathBuilder::fill();
+            body.move_to(at(11., 15.));
+            body.line_to(at(23., 3.));
+            body.line_to(at(36., 15.));
+            body.line_to(at(36., 40.));
+            body.line_to(at(11., 40.));
+            body.close();
+            if let Ok(path) = body.build() {
+                w.paint_path(path, gpui_kit::rgba(0x1990d0fa));
+            }
+            let mut top = gpui_kit::PathBuilder::fill();
+            top.move_to(at(11., 15.));
+            top.line_to(at(23., 3.));
+            top.line_to(at(36., 15.));
+            top.close();
+            if let Ok(path) = top.build() {
+                w.paint_path(path, gpui_kit::rgba(0x5ecbeefa));
+            }
+        },
+    )
+    .size_full()
+    .into_any_element()
+}
+fn mobile_color_frame(stroke: gpui_kit::Pixels) -> gpui_kit::Div {
+    // Chromium157 color_picker_border: 4dp corners and a 2 physical-pixel
+    // hairline. It is a background drawable, so the border does not consume
+    // the frame's explicit 6dp content padding.
+    let mut frame = div()
+        .absolute()
+        .inset_0()
+        .rounded(rems(0.25))
+        .border_color(gpui_kit::rgb(0x747775));
+    frame.style().border_widths.top = Some(stroke.into());
+    frame.style().border_widths.right = Some(stroke.into());
+    frame.style().border_widths.bottom = Some(stroke.into());
+    frame.style().border_widths.left = Some(stroke.into());
+    frame
 }
 fn date_key(value: &str) -> Option<String> {
     if value.is_empty() {
@@ -338,6 +497,9 @@ pub(super) struct TextCell {
     long_text_visit: u64,
     long_text_resize_start: LongTextResizeStart,
     scalar_apply: FocusHandle,
+    color_focus: FocusHandle,
+    color_picker: Option<ColorChooser>,
+    color_events: Option<Subscription>,
     time_input: Option<Entity<InputState>>,
     calendar: Option<Entity<CalendarState>>,
     calendar_open: bool,
@@ -535,7 +697,10 @@ impl TextCell {
                 accepted
                     .as_ref()
                     .filter(|cell| {
-                        !matches!(cell.value.kind(), ColumnKind::LongText | ColumnKind::Rating)
+                        !matches!(
+                            cell.value.kind(),
+                            ColumnKind::LongText | ColumnKind::Rating | ColumnKind::ColorPicker
+                        )
                     })
                     .map_or("", text),
             )
@@ -545,12 +710,19 @@ impl TextCell {
             InputEvent::PressEnter { .. } => {
                 if cell.kind == ColumnKind::Date {
                     cell.apply_date(false, w, cx);
+                } else if cell.kind == ColumnKind::ColorPicker {
+                    cell.apply_color(false, w, cx);
                 } else if cell.kind != ColumnKind::LongText {
                     cell.submit(true, w, cx);
                 }
                 cx.stop_propagation();
             }
-            InputEvent::Blur if !matches!(cell.kind, ColumnKind::Date | ColumnKind::LongText) => {
+            InputEvent::Blur
+                if !matches!(
+                    cell.kind,
+                    ColumnKind::Date | ColumnKind::LongText | ColumnKind::ColorPicker
+                ) =>
+            {
                 cell.submit(false, w, cx)
             }
             _ => (),
@@ -559,7 +731,10 @@ impl TextCell {
         let owner = cx.weak_entity();
         let blur = w.on_focus_out(&input_focus, cx, move |_, w, cx| {
             let _ = owner.update(cx, |cell: &mut Self, cx| {
-                if !matches!(cell.kind, ColumnKind::Date | ColumnKind::LongText) {
+                if !matches!(
+                    cell.kind,
+                    ColumnKind::Date | ColumnKind::LongText | ColumnKind::ColorPicker
+                ) {
                     cell.submit(false, w, cx);
                 }
             });
@@ -583,6 +758,9 @@ impl TextCell {
             long_text_visit: 0,
             long_text_resize_start: Rc::new(std::cell::Cell::new(None)),
             scalar_apply: cx.focus_handle().tab_stop(true),
+            color_focus: cx.focus_handle().tab_stop(true),
+            color_picker: None,
+            color_events: None,
             time_input: None,
             calendar: None,
             calendar_open: false,
@@ -693,7 +871,11 @@ impl TextCell {
         }
     }
     fn current_raw(&self, cx: &App) -> String {
-        if self.kind == ColumnKind::Rating {
+        if self.kind == ColumnKind::ColorPicker {
+            self.unsubmitted
+                .as_ref()
+                .map_or_else(|| self.accepted_raw(), |draft| draft.value.clone())
+        } else if self.kind == ColumnKind::Rating {
             self.intent_preview
                 .as_ref()
                 .map_or_else(
@@ -1215,7 +1397,7 @@ impl TextCell {
         cx.notify();
     }
     fn set_raw(&mut self, raw: &str, w: &mut Window, cx: &mut Context<Self>) {
-        if self.kind == ColumnKind::Rating {
+        if matches!(self.kind, ColumnKind::Rating | ColumnKind::ColorPicker) {
             return;
         }
         if self.kind == ColumnKind::LongText {
@@ -1249,6 +1431,7 @@ impl TextCell {
         self.accepted.as_ref().map_or(0, |cell| cell.revision)
     }
     pub(super) fn unavailable(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.drop_color_picker();
         if self.kind == ColumnKind::LongText {
             self.long_text_visit += 1;
             self.long_text_resize_start.set(None);
@@ -1298,6 +1481,9 @@ impl TextCell {
         self.presentation = presentation;
         self.editable = editable;
         self.blocked = blocked;
+        if !editable || blocked {
+            self.drop_color_picker();
+        }
         if self.kind == ColumnKind::LongText && (!editable || blocked) {
             self.long_text_visit += 1;
             self.long_text_resize_start.set(None);
@@ -1366,6 +1552,7 @@ impl TextCell {
                                     | ColumnKind::Number
                                     | ColumnKind::Checkbox
                                     | ColumnKind::Rating
+                                    | ColumnKind::ColorPicker
                                     | ColumnKind::Date
                             )
                             && (draft.kind != Some(ColumnKind::Checkbox)
@@ -1416,6 +1603,7 @@ impl TextCell {
                                     | ColumnKind::Rating
                                     | ColumnKind::Date
                                     | ColumnKind::LongText
+                                    | ColumnKind::ColorPicker
                             );
                         if self.name.is_empty() || self.accepted.is_none() {
                             self.name = draft.item_name;
@@ -1452,13 +1640,18 @@ impl TextCell {
             || self.editing
             || !self.editable
             || self.blocked
-            || (self.pending() && !matches!(self.kind, ColumnKind::Date | ColumnKind::LongText))
+            || (self.pending()
+                && !matches!(
+                    self.kind,
+                    ColumnKind::Date | ColumnKind::LongText | ColumnKind::ColorPicker
+                ))
             || !self.loaded
             || self.accepted.is_none()
         {
             return;
         }
         self.drop_time_picker();
+        self.drop_color_picker();
         if self.kind == ColumnKind::LongText {
             self.long_text_height = 6.75;
             self.long_text_visit += 1;
@@ -1494,7 +1687,9 @@ impl TextCell {
                 } else {
                     self.intent_preview
                         .as_ref()
-                        .filter(|value| value.kind() == ColumnKind::LongText)
+                        .filter(|value| {
+                            matches!(value.kind(), ColumnKind::LongText | ColumnKind::ColorPicker)
+                        })
                         .map_or_else(
                             || self.accepted_raw(),
                             |value| value.content().unwrap_or_default().to_owned(),
@@ -1504,11 +1699,18 @@ impl TextCell {
             |draft| draft.value.clone(),
         );
         self.set_raw(&value, w, cx);
-        if !self.failed || matches!(self.kind, ColumnKind::Date | ColumnKind::LongText) {
+        if !self.failed
+            || matches!(
+                self.kind,
+                ColumnKind::Date | ColumnKind::LongText | ColumnKind::ColorPicker
+            )
+        {
             self.error = None;
         }
         if self.kind == ColumnKind::LongText {
             self.scalar_apply.focus(w, cx);
+        } else if self.kind == ColumnKind::ColorPicker {
+            self.color_focus.focus(w, cx);
         } else if self.kind == ColumnKind::Date && self.presentation.is_touch() {
             self.focus.focus(w, cx);
         } else {
@@ -1518,8 +1720,14 @@ impl TextCell {
     }
 
     pub(super) fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if matches!(self.kind, ColumnKind::Date | ColumnKind::LongText) && self.editing {
-            if self.time_picker.is_some() {
+        if matches!(
+            self.kind,
+            ColumnKind::Date | ColumnKind::LongText | ColumnKind::ColorPicker
+        ) && self.editing
+        {
+            if self.color_picker.is_some() {
+                self.escape_color_picker(w, cx);
+            } else if self.time_picker.is_some() {
                 self.close_time_picker(w, cx);
             } else if self.calendar_open {
                 self.close_date_picker(w, cx);
@@ -1565,6 +1773,7 @@ impl TextCell {
         self.editing = false;
         self.calendar_open = false;
         self.drop_time_picker();
+        self.drop_color_picker();
         if return_focus {
             self.focus.focus(w, cx);
         }
@@ -1578,10 +1787,473 @@ impl TextCell {
         self.editing = false;
         self.calendar_open = false;
         self.drop_time_picker();
+        self.drop_color_picker();
         self.unsubmitted = None;
         self.error = None;
         self.retain(w, cx);
         self.focus.focus(w, cx);
+    }
+    fn drop_color_picker(&mut self) {
+        self.color_events = None;
+        self.color_picker = None;
+    }
+    fn open_color_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::ColorPicker || !self.editing || !self.editable || self.blocked {
+            return;
+        }
+        self.drop_color_picker();
+        let raw = CellValue::ColorPicker(Some(self.current_raw(cx)));
+        let color = raw
+            .color_hex()
+            .and_then(|hex| gpui_kit::Hsla::parse_hex(hex).ok())
+            .unwrap_or_else(|| gpui_kit::rgb(0).into());
+        let state = cx.new(|cx| ColorPickerState::new(w, cx).default_value(color));
+        state.update(cx, |state, cx| {
+            state.sync_pending_value(w, cx);
+            state.set_open(true, cx);
+        });
+        let id = state.entity_id();
+        let values = color_hsv(color);
+        let progress = color_progress(values);
+        let channels = std::array::from_fn(|part| {
+            cx.new(|_| {
+                SliderState::new()
+                    .min(0.)
+                    .max(if part == 0 { 360. } else { 100. })
+                    .step(1.)
+                    .default_value(if !self.presentation.is_touch() && part == 0 {
+                        360. - values[0]
+                    } else {
+                        progress[part]
+                    })
+            })
+        });
+        let events = channels
+            .iter()
+            .map(|channel| {
+                cx.subscribe_in(channel, w, move |cell, _, event: &SliderEvent, w, cx| {
+                    if matches!(event, SliderEvent::Change(_)) {
+                        cell.sync_color_channels(id, w, cx);
+                    }
+                })
+            })
+            .collect();
+        let inputs = std::array::from_fn(|part| {
+            cx.new(|cx| {
+                InputState::new(w, cx)
+                    .default_value(color_manual_text(color, 0, part))
+                    .validate(|value, _| value.encode_utf16().count() <= 3)
+            })
+        });
+        let input_events = inputs
+            .iter()
+            .enumerate()
+            .map(|(part, input)| {
+                cx.subscribe_in(input, w, move |cell, input, event, w, cx| {
+                    if !cell
+                        .color_picker
+                        .as_ref()
+                        .is_some_and(|picker| picker.state.entity_id() == id)
+                    {
+                        return;
+                    }
+                    match event {
+                        InputEvent::Focus => input.update(cx, |input, cx| input.select_all(w, cx)),
+                        InputEvent::Change => cell.change_color_manual(id, part, w, cx),
+                        InputEvent::Blur => cell.restore_color_manual(id, part, w, cx),
+                        InputEvent::PressEnter { .. } => {
+                            cell.close_color_picker(w, cx);
+                            cx.stop_propagation();
+                        }
+                    }
+                })
+            })
+            .collect();
+        self.color_picker = Some(ColorChooser {
+            state: state.clone(),
+            hsv: values,
+            opening: color,
+            channels,
+            focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            custom: false,
+            format: 0,
+            inputs,
+            manual: color_manual_values(color, 0),
+            well_bounds: Rc::new(std::cell::Cell::new(gpui_kit::Bounds::default())),
+            drag: None,
+            screen_pick: None,
+            _sliders: events,
+            _inputs: input_events,
+        });
+        self.color_events = Some(cx.observe_in(&state, w, |cell, candidate, _, cx| {
+            if cell.editing
+                && cell
+                    .color_picker
+                    .as_ref()
+                    .is_some_and(|current| current.state.entity_id() == candidate.entity_id())
+            {
+                cx.notify();
+            }
+        }));
+        if self.presentation.is_touch() {
+            state.read(cx).focus_handle(cx).focus(w, cx);
+        } else {
+            self.color_picker.as_ref().unwrap().focus[0].focus(w, cx);
+        }
+        cx.notify();
+    }
+    fn close_color_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.drop_color_picker();
+        if self.editing {
+            self.color_focus.focus(w, cx);
+        }
+        cx.notify();
+    }
+    fn sync_color_channels(
+        &mut self,
+        expected: gpui_kit::EntityId,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editing || !self.editable || self.blocked {
+            return;
+        }
+        let Some(picker) = self
+            .color_picker
+            .as_mut()
+            .filter(|picker| picker.state.entity_id() == expected)
+        else {
+            return;
+        };
+        if self.presentation.is_touch() {
+            picker.hsv = picker.values(cx);
+        } else {
+            picker.hsv[0] = 360. - picker.channels[0].read(cx).value().start();
+        }
+        let color = hsv_color(picker.hsv);
+        picker
+            .state
+            .update(cx, |state, cx| state.set_value(color, w, cx));
+        if !self.presentation.is_touch() {
+            self.refresh_color_manual(w, cx);
+            self.commit_color_raw(expected, w, cx);
+        }
+        cx.notify();
+    }
+    fn choose_color(
+        &mut self,
+        expected: gpui_kit::EntityId,
+        color: gpui_kit::Hsla,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editing || !self.editable || self.blocked {
+            return;
+        }
+        let Some(picker) = self
+            .color_picker
+            .as_mut()
+            .filter(|picker| picker.state.entity_id() == expected)
+        else {
+            return;
+        };
+        let values = color_hsv(color);
+        picker.hsv = values;
+        let mut progress = color_progress(values);
+        if !self.presentation.is_touch() {
+            progress[0] = 360. - values[0];
+        }
+        for (channel, value) in picker.channels.iter().zip(progress) {
+            channel.update(cx, |state, cx| state.set_value(value, w, cx));
+        }
+        picker
+            .state
+            .update(cx, |state, cx| state.set_value(color, w, cx));
+        cx.notify();
+    }
+    fn set_color_picker(
+        &mut self,
+        expected: gpui_kit::EntityId,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editing || !self.editable || self.blocked || self.kind != ColumnKind::ColorPicker {
+            return;
+        }
+        self.commit_color_raw(expected, w, cx);
+        if self
+            .color_picker
+            .as_ref()
+            .is_some_and(|picker| picker.state.entity_id() == expected)
+        {
+            self.close_color_picker(w, cx);
+        }
+    }
+    fn commit_color_raw(
+        &mut self,
+        expected: gpui_kit::EntityId,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editing || !self.editable || self.blocked {
+            return;
+        }
+        let Some(state) = self
+            .color_picker
+            .as_ref()
+            .filter(|picker| picker.state.entity_id() == expected)
+        else {
+            return;
+        };
+        let Some(mut color) = state.state.read(cx).value() else {
+            return;
+        };
+        color.a = 1.;
+        let hex = rounded_color_hex(color);
+        let raw = CellValue::ColorPicker(Some(self.current_raw(cx)));
+        let shown = raw.color_hex().unwrap_or("#000000");
+        if !shown.eq_ignore_ascii_case(&hex) {
+            self.unsubmitted = Some(RetainedValue {
+                value: hex,
+                revision: self.baseline,
+                reason: None,
+            });
+            self.retain(w, cx);
+        }
+        cx.notify();
+    }
+    fn escape_color_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.color_picker.as_ref() else {
+            return;
+        };
+        let id = picker.state.entity_id();
+        if self.presentation.is_touch() {
+            self.set_color_picker(id, w, cx);
+        } else if rounded_color_hex(picker.state.read(cx).value().unwrap())
+            != rounded_color_hex(picker.opening)
+        {
+            let opening = picker.opening;
+            self.choose_color(id, opening, w, cx);
+            self.refresh_color_manual(w, cx);
+            self.commit_color_raw(id, w, cx);
+        } else {
+            self.close_color_picker(w, cx);
+        }
+    }
+    fn refresh_color_manual(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.color_picker.as_mut() else {
+            return;
+        };
+        let color = picker.state.read(cx).value().unwrap();
+        picker.manual = color_manual_values(color, picker.format);
+        for (part, input) in picker.inputs.iter().enumerate() {
+            input.update(cx, |input, cx| {
+                let limit = if picker.format == 2 {
+                    7
+                } else if picker.format == 1 && part > 0 {
+                    4
+                } else {
+                    3
+                };
+                input.set_validator(move |value, _| value.encode_utf16().count() <= limit, cx);
+                input.set_value(color_manual_text(color, picker.format, part), w, cx)
+            });
+        }
+    }
+    fn restore_color_manual(
+        &mut self,
+        id: gpui_kit::EntityId,
+        part: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = self
+            .color_picker
+            .as_ref()
+            .filter(|picker| picker.state.entity_id() == id)
+        else {
+            return;
+        };
+        let color = picker.state.read(cx).value().unwrap();
+        let raw = picker.inputs[part].read(cx).value().to_string();
+        let number = |raw: &str| {
+            let raw = raw.trim();
+            if raw.is_empty() {
+                Some(0.)
+            } else if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
+                u32::from_str_radix(hex, 16).ok().map(|n| n as f32)
+            } else if let Some(binary) = raw.strip_prefix("0b").or_else(|| raw.strip_prefix("0B")) {
+                u32::from_str_radix(binary, 2).ok().map(|n| n as f32)
+            } else if let Some(octal) = raw.strip_prefix("0o").or_else(|| raw.strip_prefix("0O")) {
+                u32::from_str_radix(octal, 8).ok().map(|n| n as f32)
+            } else {
+                raw.parse::<f32>().ok()
+            }
+        };
+        let shown = if picker.format == 2 {
+            let expected = rounded_color_hex(color);
+            if raw.to_ascii_lowercase() == expected {
+                return;
+            }
+            expected.to_ascii_uppercase()
+        } else {
+            let percent = picker.format == 1 && part > 0;
+            let compared = if percent {
+                raw.chars()
+                    .take(raw.chars().count().saturating_sub(1))
+                    .collect::<String>()
+            } else {
+                raw.clone()
+            };
+            if number(&compared) == Some(picker.manual[part]) {
+                return;
+            }
+            format!(
+                "{:.0}{}",
+                picker.manual[part],
+                if percent { "%" } else { "" }
+            )
+        };
+        picker.inputs[part].update(cx, |input, cx| input.set_value(shown, w, cx));
+    }
+    fn change_color_manual(
+        &mut self,
+        id: gpui_kit::EntityId,
+        part: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editable || self.blocked || !self.editing {
+            return;
+        }
+        let Some(picker) = self
+            .color_picker
+            .as_mut()
+            .filter(|picker| picker.state.entity_id() == id)
+        else {
+            return;
+        };
+        let raw = picker.inputs[part].read(cx).value().to_string();
+        let color = if picker.format == 2 {
+            let value = raw
+                .strip_prefix('#')
+                .map(str::to_ascii_lowercase)
+                .unwrap_or(raw);
+            if value.is_empty()
+                || !value
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            {
+                return;
+            }
+            let value = format!("000000{value}");
+            gpui_kit::Hsla::parse_hex(&format!("#{}", &value[value.len() - 6..])).unwrap()
+        } else {
+            let value = if picker.format == 1 && part > 0 {
+                raw.strip_suffix('%').unwrap_or(&raw)
+            } else {
+                &raw
+            };
+            let max = if picker.format == 0 {
+                255.
+            } else if part == 0 {
+                359.
+            } else {
+                100.
+            };
+            let Some(value) = (!value.is_empty() && value.bytes().all(|c| c.is_ascii_digit()))
+                .then(|| value.parse::<f32>().ok())
+                .flatten()
+                .filter(|v| *v <= max)
+            else {
+                return;
+            };
+            picker.manual[part] = value;
+            let [a, b, c] = picker.manual;
+            if picker.format == 1 {
+                gpui_kit::Hsla {
+                    h: a / 360.,
+                    s: b / 100.,
+                    l: c / 100.,
+                    a: 1.,
+                }
+            } else {
+                gpui_kit::Rgba {
+                    r: a / 255.,
+                    g: b / 255.,
+                    b: c / 255.,
+                    a: 1.,
+                }
+                .into()
+            }
+        };
+        self.choose_color(id, color, w, cx);
+        self.commit_color_raw(id, w, cx);
+    }
+    fn cycle_color_format(
+        &mut self,
+        id: gpui_kit::EntityId,
+        back: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = self
+            .color_picker
+            .as_mut()
+            .filter(|picker| picker.state.entity_id() == id)
+        else {
+            return;
+        };
+        picker.format = (picker.format + if back { 2 } else { 1 }) % 3;
+        self.refresh_color_manual(w, cx);
+        cx.notify();
+    }
+    fn pick_screen_color(
+        &mut self,
+        id: gpui_kit::EntityId,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editable
+            || self.blocked
+            || !self.editing
+            || !self
+                .color_picker
+                .as_ref()
+                .is_some_and(|p| p.state.entity_id() == id && p.screen_pick.is_none())
+        {
+            return;
+        }
+        // Start in the pointer/keyboard gesture, before spawning or polling the browser request.
+        let Some(request) = self.binding.pick_screen_color() else {
+            return;
+        };
+        let task = cx.spawn_in(w, async move |owner, cx| {
+            let color = request.await;
+            let _ = owner.update_in(cx, |cell, w, cx| {
+                if !cell
+                    .color_picker
+                    .as_ref()
+                    .is_some_and(|p| p.state.entity_id() == id)
+                    || !cell.editing
+                    || !cell.editable
+                    || cell.blocked
+                {
+                    return;
+                }
+                if let Some(color) = color.and_then(|hex| gpui_kit::Hsla::parse_hex(&hex).ok()) {
+                    cell.choose_color(id, color, w, cx);
+                    cell.refresh_color_manual(w, cx);
+                    cell.commit_color_raw(id, w, cx);
+                }
+                if let Some(picker) = cell.color_picker.as_mut() {
+                    picker.screen_pick = None;
+                }
+                cx.notify();
+            });
+        });
+        self.color_picker.as_mut().unwrap().screen_pick = Some(task);
+        cx.notify();
     }
     fn date_value(raw: &str) -> Result<CellValue, &'static str> {
         let pair: DateDraft = serde_json::from_str(raw).map_err(|_| "Choose a valid date.")?;
@@ -1623,13 +2295,17 @@ impl TextCell {
             Ok(CellValue::LongText(
                 (!raw.is_empty()).then(|| raw.to_owned()),
             ))
+        } else if self.kind == ColumnKind::ColorPicker {
+            Ok(CellValue::ColorPicker(
+                (!raw.is_empty()).then(|| raw.to_owned()),
+            ))
         } else {
             Self::date_value(raw)
         }
     }
     fn scalar_matches(&self, raw: &str, value: &CellValue) -> bool {
-        if self.kind == ColumnKind::LongText {
-            value.kind() == ColumnKind::LongText && raw == value.content().unwrap_or_default()
+        if matches!(self.kind, ColumnKind::LongText | ColumnKind::ColorPicker) {
+            value.kind() == self.kind && raw == value.content().unwrap_or_default()
         } else {
             self.scalar_value(raw).ok().as_ref() == Some(value)
         }
@@ -1654,6 +2330,48 @@ impl TextCell {
             .as_ref()
             .or(self.accepted.as_ref().map(|cell| &cell.value))
             .is_some_and(|accepted| self.scalar_matches(&raw, accepted))
+        {
+            self.retain(w, cx);
+        } else {
+            self.unsubmitted = Some(RetainedValue {
+                value: raw.clone(),
+                revision: self.baseline,
+                reason: None,
+            });
+            self.begin_scalar(raw, value, self.baseline, w, cx);
+        }
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+    fn apply_color(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::ColorPicker
+            || !self.editing
+            || !self.editable
+            || self.blocked
+            || self.accepted.is_none()
+        {
+            return;
+        }
+        let raw = if clear {
+            String::new()
+        } else {
+            let raw = self.current_raw(cx);
+            if raw.is_empty() {
+                "#000000".into()
+            } else {
+                raw
+            }
+        };
+        let value = self.scalar_value(&raw).unwrap();
+        self.drop_color_picker();
+        self.editing = false;
+        self.unsubmitted = None;
+        self.error = None;
+        if self
+            .intent_preview
+            .as_ref()
+            .or(self.accepted.as_ref().map(|cell| &cell.value))
+            == Some(&value)
         {
             self.retain(w, cx);
         } else {
@@ -1717,6 +2435,7 @@ impl TextCell {
         cx: &mut Context<Self>,
     ) {
         self.drop_time_picker();
+        self.drop_color_picker();
         self.intent_generation += 1;
         let generation = self.intent_generation;
         self.intent_preview = Some(value.clone());
@@ -2002,7 +2721,7 @@ impl TextCell {
                     self.set_raw(&raw, w, cx);
                 }
             }
-            if (self.kind == ColumnKind::LongText
+            if (matches!(self.kind, ColumnKind::LongText | ColumnKind::ColorPicker)
                 || self.kind == ColumnKind::Date
                     && result.as_ref().is_ok_and(|saved| {
                         let effective = self
@@ -2061,6 +2780,7 @@ impl TextCell {
             });
         if let Some(error) = denied {
             self.editable = false;
+            self.drop_color_picker();
             if self.kind == ColumnKind::LongText {
                 self.long_text_visit += 1;
                 self.long_text_resize_start.set(None);
@@ -2119,7 +2839,11 @@ impl TextCell {
                 }
                 self.failed = false;
                 self.failed_value = None;
-                if !(matches!(self.kind, ColumnKind::Date | ColumnKind::LongText) && self.editing) {
+                if !(matches!(
+                    self.kind,
+                    ColumnKind::Date | ColumnKind::LongText | ColumnKind::ColorPicker
+                ) && self.editing)
+                {
                     self.error = None;
                 }
                 self.retain(w, cx);
@@ -2136,6 +2860,7 @@ impl TextCell {
                     EditError::InvalidDraft if self.kind == ColumnKind::Number => "This number could not be saved. Your draft is retained.",
                     EditError::InvalidDraft if self.kind == ColumnKind::Checkbox => "This change could not be saved. Your choice is retained.",
                     EditError::InvalidDraft if self.kind == ColumnKind::Rating => "Choose one to five stars, or clear the rating.",
+                    EditError::InvalidDraft if self.kind == ColumnKind::ColorPicker => "Choose a six-digit hex color.",
                     EditError::InvalidDraft => "Text cells support up to 100,000 characters. Your draft is retained.",
                     EditError::Conflict => "This item changed. Review the current value before retrying your retained draft.",
                     EditError::Missing => "This column or item is unavailable. Your draft is retained.",
@@ -2150,11 +2875,16 @@ impl TextCell {
                 });
                 failure.reason = Some(reason.clone());
                 self.failed_value = Some(failure);
-                if !(matches!(self.kind, ColumnKind::Date | ColumnKind::LongText) && self.editing) {
+                if !(matches!(
+                    self.kind,
+                    ColumnKind::Date | ColumnKind::LongText | ColumnKind::ColorPicker
+                ) && self.editing)
+                {
                     self.error = Some(reason);
                 }
                 if access_error(&error) {
                     self.editable = false;
+                    self.drop_color_picker();
                     if self.kind == ColumnKind::LongText {
                         self.long_text_visit += 1;
                         self.long_text_resize_start.set(None);
@@ -2175,6 +2905,7 @@ impl TextCell {
                         .filter(|read| read.as_ref().is_err_and(access_error))
                     {
                         self.editable = false;
+                        self.drop_color_picker();
                         if self.kind == ColumnKind::LongText {
                             self.long_text_visit += 1;
                             self.long_text_resize_start.set(None);
@@ -2192,7 +2923,10 @@ impl TextCell {
 
     fn retry(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.editing {
-            if matches!(self.kind, ColumnKind::Date | ColumnKind::LongText) {
+            if matches!(
+                self.kind,
+                ColumnKind::Date | ColumnKind::LongText | ColumnKind::ColorPicker
+            ) {
                 self.close_scalar(false, w, cx);
             } else {
                 self.submit(false, w, cx);
@@ -2219,13 +2953,17 @@ impl TextCell {
                 cell.reading = false;
                 if matches!(
                     cell.kind,
-                    ColumnKind::Checkbox | ColumnKind::Rating | ColumnKind::Date
+                    ColumnKind::Checkbox
+                        | ColumnKind::Rating
+                        | ColumnKind::Date
+                        | ColumnKind::ColorPicker
                 ) && cell.intent_generation != generation
                 {
                     if let Err(error) = &result
                         && access_error(error)
                     {
                         cell.editable = false;
+                        cell.drop_color_picker();
                         if cell.kind == ColumnKind::LongText {
                             cell.long_text_visit += 1;
                             cell.long_text_resize_start.set(None);
@@ -2242,14 +2980,16 @@ impl TextCell {
                         }) {
                             let value = failure.value;
                             cell.accepted = Some(saved);
-                            let matches =
-                                if matches!(cell.kind, ColumnKind::Date | ColumnKind::LongText) {
-                                    cell.accepted.as_ref().is_some_and(|accepted| {
-                                        cell.scalar_matches(&value, &accepted.value)
-                                    })
-                                } else {
-                                    value == cell.accepted_text()
-                                };
+                            let matches = if matches!(
+                                cell.kind,
+                                ColumnKind::Date | ColumnKind::LongText | ColumnKind::ColorPicker
+                            ) {
+                                cell.accepted.as_ref().is_some_and(|accepted| {
+                                    cell.scalar_matches(&value, &accepted.value)
+                                })
+                            } else {
+                                value == cell.accepted_text()
+                            };
                             if matches {
                                 cell.failed = false;
                                 cell.failed_value = None;
@@ -2270,7 +3010,9 @@ impl TextCell {
                                     );
                                 } else if matches!(
                                     cell.kind,
-                                    ColumnKind::Date | ColumnKind::LongText
+                                    ColumnKind::Date
+                                        | ColumnKind::LongText
+                                        | ColumnKind::ColorPicker
                                 ) {
                                     if let Ok(edit) = cell.scalar_value(&value) {
                                         cell.begin_scalar(
@@ -2303,6 +3045,7 @@ impl TextCell {
                         cx.emit(TextEvent::RetryReadFailed(error));
                         if access_error(&error) {
                             cell.editable = false;
+                            cell.drop_color_picker();
                             if cell.kind == ColumnKind::LongText {
                                 cell.long_text_visit += 1;
                                 cell.long_text_resize_start.set(None);
@@ -3865,6 +4608,1114 @@ impl TextCell {
             )
             .into_any_element()
     }
+    fn move_color_well(
+        &mut self,
+        id: gpui_kit::EntityId,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editing || !self.editable || self.blocked {
+            return;
+        }
+        let Some(picker) = self
+            .color_picker
+            .as_mut()
+            .filter(|p| p.state.entity_id() == id)
+        else {
+            return;
+        };
+        let bounds = picker.well_bounds.get();
+        if bounds.size.width <= gpui_kit::px(0.) || bounds.size.height <= gpui_kit::px(0.) {
+            return;
+        }
+        picker.hsv[1] = ((position.x - bounds.left()) / bounds.size.width * 100.).clamp(0., 100.);
+        picker.hsv[2] =
+            (100. - (position.y - bounds.top()) / bounds.size.height * 100.).clamp(0., 100.);
+        let color = hsv_color(picker.hsv);
+        picker
+            .state
+            .update(cx, |state, cx| state.set_value(color, w, cx));
+        self.refresh_color_manual(w, cx);
+        self.commit_color_raw(id, w, cx);
+    }
+    fn color_well(&self, cx: &mut Context<Self>) -> AnyElement {
+        let picker = self.color_picker.as_ref().unwrap();
+        let id = picker.state.entity_id();
+        let hsv = picker.hsv;
+        let bounds = picker.well_bounds.clone();
+        let owner = cx.weak_entity();
+        let white: gpui_kit::Hsla = gpui_kit::rgb(0xffffff).into();
+        let black: gpui_kit::Hsla = gpui_kit::rgb(0).into();
+        div()
+            .id(key(format!("color-well-{}-{}", self.column, self.item)))
+            .test_support()
+            .track_focus(&picker.focus[0])
+            .tab_stop(true)
+            .role(Role::Slider)
+            .aria_label("Color well")
+            .relative()
+            .w_full()
+            .h(rems(8.602))
+            .overflow_hidden()
+            .bg(gpui_kit::linear_gradient(
+                90.,
+                gpui_kit::linear_color_stop(white, 0.),
+                gpui_kit::linear_color_stop(hsv_color([hsv[0], 100., 100.]), 1.),
+            ))
+            .child(div().absolute().inset_0().bg(gpui_kit::linear_gradient(
+                180.,
+                gpui_kit::linear_color_stop(black.alpha(0.), 0.),
+                gpui_kit::linear_color_stop(black, 1.),
+            )))
+            .child(
+                div()
+                    .absolute()
+                    .left(gpui_kit::relative(hsv[1] / 100.))
+                    .top(gpui_kit::relative(1. - hsv[2] / 100.))
+                    .ml(rems(-0.375))
+                    .mt(rems(-0.375))
+                    .size(rems(0.75))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(white)
+                    .shadow_sm(),
+            )
+            .on_key_down(
+                cx.listener(move |cell, event: &gpui_kit::KeyDownEvent, w, cx| {
+                    let Some(p) = cell
+                        .color_picker
+                        .as_ref()
+                        .filter(|p| p.state.entity_id() == id)
+                    else {
+                        return;
+                    };
+                    if !p.focus[0].is_focused(w) {
+                        return;
+                    }
+                    let bounds = p.well_bounds.get();
+                    let mut pos = gpui_kit::point(
+                        bounds.left() + bounds.size.width * (p.hsv[1] / 100.),
+                        bounds.top() + bounds.size.height * (1. - p.hsv[2] / 100.),
+                    );
+                    let step = gpui_kit::px(if event.keystroke.modifiers.control {
+                        20.
+                    } else {
+                        1.
+                    });
+                    match event.keystroke.key.as_str() {
+                        "left" => pos.x -= step,
+                        "right" => pos.x += step,
+                        "up" => pos.y -= step,
+                        "down" => pos.y += step,
+                        _ => return,
+                    }
+                    cell.move_color_well(id, pos, w, cx);
+                    cx.stop_propagation();
+                    w.prevent_default();
+                }),
+            )
+            .child(
+                gpui_kit::canvas(
+                    move |rect, w, _| {
+                        bounds.set(rect);
+                        w.insert_hitbox(rect, gpui_kit::HitboxBehavior::Normal)
+                    },
+                    move |_, hit, w, _| {
+                        let down = owner.clone();
+                        let hit_down = hit.clone();
+                        w.on_mouse_event(move |event: &gpui_kit::MouseDownEvent, phase, w, cx| {
+                            if !phase.bubble()
+                                || event.button != gpui_kit::MouseButton::Left
+                                || !hit_down.is_hovered(w)
+                            {
+                                return;
+                            }
+                            let _ = down.update(cx, |cell, cx| {
+                                if let Some(p) = cell
+                                    .color_picker
+                                    .as_mut()
+                                    .filter(|p| p.state.entity_id() == id)
+                                {
+                                    p.drag = Some(event.position);
+                                    p.focus[0].focus(w, cx);
+                                }
+                                cell.move_color_well(id, event.position, w, cx);
+                            });
+                            w.prevent_default();
+                            cx.stop_propagation();
+                        });
+                        let moved = owner.clone();
+                        w.on_mouse_event(move |event: &gpui_kit::MouseMoveEvent, phase, w, cx| {
+                            if !phase.bubble() || !event.dragging() {
+                                return;
+                            }
+                            let _ =
+                                moved.update(cx, |cell, cx| {
+                                    if cell.color_picker.as_ref().is_some_and(|p| {
+                                        p.state.entity_id() == id && p.drag.is_some()
+                                    }) {
+                                        cell.move_color_well(id, event.position, w, cx);
+                                        cx.stop_propagation();
+                                    }
+                                });
+                        });
+                        let up = owner.clone();
+                        w.on_mouse_event(move |_: &gpui_kit::MouseUpEvent, phase, _, cx| {
+                            if phase.bubble() {
+                                let _ = up.update(cx, |cell, _| {
+                                    if let Some(p) = cell
+                                        .color_picker
+                                        .as_mut()
+                                        .filter(|p| p.state.entity_id() == id)
+                                    {
+                                        p.drag = None;
+                                    }
+                                });
+                            }
+                        });
+                        let touch = owner.clone();
+                        w.on_mouse_event(move |event: &gpui_kit::TouchDragEvent, phase, w, cx| {
+                            if !phase.bubble() {
+                                return;
+                            }
+                            let _ = touch.update(cx, |cell, cx| {
+                                let Some(p) = cell
+                                    .color_picker
+                                    .as_mut()
+                                    .filter(|p| p.state.entity_id() == id)
+                                else {
+                                    return;
+                                };
+                                if !cell.editing || !cell.editable || cell.blocked {
+                                    return;
+                                }
+                                if event.phase == gpui_kit::TouchPhase::Started {
+                                    if w.default_prevented() || !hit.is_hovered(w) {
+                                        return;
+                                    }
+                                    p.drag = Some(event.start_position);
+                                    p.focus[0].focus(w, cx);
+                                    w.prevent_default();
+                                }
+                                if p.drag != Some(event.start_position) {
+                                    return;
+                                }
+                                cx.stop_propagation();
+                                match event.phase {
+                                    gpui_kit::TouchPhase::Started | gpui_kit::TouchPhase::Moved => {
+                                        cell.move_color_well(id, event.position, w, cx)
+                                    }
+                                    gpui_kit::TouchPhase::Ended => {
+                                        cell.move_color_well(id, event.position, w, cx);
+                                        if let Some(p) = cell.color_picker.as_mut() {
+                                            p.drag = None;
+                                        }
+                                    }
+                                    gpui_kit::TouchPhase::Cancelled => p.drag = None,
+                                }
+                            });
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .into_any_element()
+    }
+    fn desktop_color_picker(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let picker = self.color_picker.as_ref().unwrap();
+        let id = picker.state.entity_id();
+        let chosen = picker.state.read(cx).value().unwrap();
+        let format = picker.format;
+        let inputs = picker.inputs.clone();
+        let hue = picker.channels[0].clone();
+        let huefocus = picker.focus[1].clone();
+        let formatfocus = picker.focus[2].clone();
+        let reverse = 1. - picker.hsv[0] / 360.;
+        let dark = cx.theme().is_dark();
+        let background: gpui_kit::Hsla =
+            gpui_kit::rgb(if dark { 0x3b3b3b } else { 0xffffff }).into();
+        let border: gpui_kit::Hsla = gpui_kit::rgb(if dark { 0x858585 } else { 0xbfbfbf }).into();
+        let foreground: gpui_kit::Hsla = gpui_kit::rgb(if dark { 0xffffff } else { 0 }).into();
+        let well = self.color_well(cx);
+        let eye = self.binding.has_screen_color_picker();
+        let picking = self.color_picker.as_ref().unwrap().screen_pick.is_some();
+        div()
+            .id(key(format!("color-desktop-{}-{}", self.column, self.item)))
+            .test_support()
+            .role(Role::Dialog)
+            .aria_label("Color picker")
+            .occlude()
+            .w(rems(14.5))
+            .h(rems(15.625))
+            .border_1()
+            .border_color(border)
+            .bg(background)
+            .text_color(foreground)
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::base::actions::Cancel, w, cx| {
+                    cell.escape_color_picker(w, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .capture_key_down(
+                cx.listener(move |cell, event: &gpui_kit::KeyDownEvent, w, cx| {
+                    if !cell
+                        .color_picker
+                        .as_ref()
+                        .is_some_and(|p| p.state.entity_id() == id)
+                    {
+                        return;
+                    }
+                    match event.keystroke.key.as_str() {
+                        "enter" => cell.close_color_picker(w, cx),
+                        "tab" => {
+                            let p = cell.color_picker.as_ref().unwrap();
+                            let mut handles = vec![p.focus[0].clone(), p.focus[1].clone()];
+                            if eye {
+                                handles.push(p.state.read(cx).focus_handle(cx));
+                            }
+                            handles.extend(
+                                p.inputs
+                                    .iter()
+                                    .take(if p.format == 2 { 1 } else { 3 })
+                                    .map(|i| i.read(cx).focus_handle(cx)),
+                            );
+                            handles.push(p.focus[2].clone());
+                            let current = handles.iter().position(|h| h.is_focused(w));
+                            let count = handles.len();
+                            let next = if event.keystroke.modifiers.shift {
+                                current.map_or(count - 1, |i| (i + count - 1) % count)
+                            } else {
+                                current.map_or(0, |i| (i + 1) % count)
+                            };
+                            handles[next].focus(w, cx);
+                        }
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                    w.prevent_default();
+                }),
+            )
+            .child(well)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(rems(2.5625))
+                    .mt(rems(0.3125))
+                    .child(
+                        gpui_kit::base::Button::new(key(format!(
+                            "color-eye-{}-{}",
+                            self.column, self.item
+                        )))
+                        .accessibility_label("Eyedropper")
+                        .track_focus(
+                            &self
+                                .color_picker
+                                .as_ref()
+                                .unwrap()
+                                .state
+                                .read(cx)
+                                .focus_handle(cx),
+                        )
+                        .disabled(!eye || picking)
+                        .when(!eye, |b| b.invisible())
+                        .size(rems(2.))
+                        .ml(rems(0.29))
+                        .p(rems(0.375))
+                        .child(
+                            gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Pipette)
+                                .size(rems(1.25)),
+                        )
+                        .on_click(
+                            cx.listener(move |cell, _, w, cx| cell.pick_screen_color(id, w, cx)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .size(rems(2.))
+                            .ml(rems(0.29))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(border)
+                            .bg(chosen),
+                    )
+                    .child(
+                        div()
+                            .capture_key_down(cx.listener(
+                                move |cell, event: &gpui_kit::KeyDownEvent, w, cx| {
+                                    let Some(picker) = cell
+                                        .color_picker
+                                        .as_ref()
+                                        .filter(|p| p.state.entity_id() == id)
+                                    else {
+                                        return;
+                                    };
+                                    if !picker.focus[1].is_focused(w) {
+                                        return;
+                                    }
+                                    let direction = match event.keystroke.key.as_str() {
+                                        "left" => -1.,
+                                        "right" => 1.,
+                                        "up" | "down" | "home" | "end" => 0.,
+                                        _ => return,
+                                    };
+                                    if direction != 0. {
+                                        let width = picker.channels[0].read(cx).bounds().size.width;
+                                        if width > gpui_kit::px(0.) {
+                                            let delta = gpui_kit::px(
+                                                if event.keystroke.modifiers.control {
+                                                    20.
+                                                } else {
+                                                    1.
+                                                },
+                                            ) / width
+                                                * 360.
+                                                * direction;
+                                            let value =
+                                                (picker.channels[0].read(cx).value().start()
+                                                    + delta)
+                                                    .clamp(0., 360.);
+                                            picker.channels[0].update(cx, |state, cx| {
+                                                state.set_value(value, w, cx)
+                                            });
+                                            cell.sync_color_channels(id, w, cx);
+                                        }
+                                    }
+                                    cx.stop_propagation();
+                                    w.prevent_default();
+                                },
+                            ))
+                            .child(
+                                gpui_kit::base::Slider::new(&hue)
+                                    .accessibility_label("Hue")
+                                    .track_focus(&huefocus)
+                                    .w(rems(8.125))
+                                    .h(rems(1.))
+                                    .ml(rems(0.87))
+                                    .child(
+                                        gpui_kit::base::SliderTrack::new(&hue)
+                                            .relative()
+                                            .w_full()
+                                            .h(rems(0.75))
+                                            .child(
+                                                gpui_kit::base::SliderIndicator::new(&hue)
+                                                    .absolute()
+                                                    .inset_0(),
+                                            )
+                                            .child(div().absolute().inset_0().flex().children(
+                                                (0..6).map(|part| {
+                                                    div().flex_1().h_full().bg(
+                                                        gpui_kit::linear_gradient(
+                                                            90.,
+                                                            gpui_kit::linear_color_stop(
+                                                                hsv_color([
+                                                                    360. - part as f32 * 60.,
+                                                                    100.,
+                                                                    100.,
+                                                                ]),
+                                                                0.,
+                                                            ),
+                                                            gpui_kit::linear_color_stop(
+                                                                hsv_color([
+                                                                    300. - part as f32 * 60.,
+                                                                    100.,
+                                                                    100.,
+                                                                ]),
+                                                                1.,
+                                                            ),
+                                                        ),
+                                                    )
+                                                }),
+                                            ))
+                                            .child(
+                                                gpui_kit::base::SliderThumb::new(&hue)
+                                                    .absolute()
+                                                    .top(rems(-0.125))
+                                                    .left(gpui_kit::relative(reverse))
+                                                    .ml(rems(-0.5))
+                                                    .size(rems(1.))
+                                                    .rounded_full()
+                                                    .border_2()
+                                                    .border_color(gpui_kit::rgb(0xffffff))
+                                                    .bg(hsv_color([
+                                                        self.color_picker.as_ref().unwrap().hsv[0],
+                                                        100.,
+                                                        100.,
+                                                    ])),
+                                            ),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(rems(0.4275))
+                    .ml(rems(1.45))
+                    .mt(rems(0.3125))
+                    .w(rems(10.6875))
+                    .h(rems(2.))
+                    .children((0..if format == 2 { 1 } else { 3 }).map(|part| {
+                        Input::new(&inputs[part])
+                            .id(key(format!(
+                                "color-manual-{part}-{}-{}",
+                                self.column, self.item
+                            )))
+                            .aria_label(if format == 2 {
+                                "Hexadecimal"
+                            } else if format == 1 {
+                                ["Hue", "Saturation", "Lightness"][part]
+                            } else {
+                                ["Red", "Green", "Blue"][part]
+                            })
+                            .appearance(false)
+                            .bordered(false)
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .px_0()
+                            .text_sm()
+                            .text_align(gpui_kit::TextAlign::Center)
+                            .border_1()
+                            .border_color(gpui_kit::rgb(if dark { 0x858585 } else { 0xcecece }))
+                            .rounded(rems(0.125))
+                    })),
+            )
+            .child(
+                gpui_kit::base::Button::new(key(format!(
+                    "color-format-{}-{}",
+                    self.column, self.item
+                )))
+                .accessibility_label("Color format")
+                .track_focus(&formatfocus)
+                .ml(rems(1.45))
+                .mt(rems(0.3125))
+                .w(rems(12.5))
+                .h(rems(1.5))
+                .text_xs()
+                .child(
+                    div()
+                        .w(rems(10.75))
+                        .flex()
+                        .justify_around()
+                        .children(if format == 2 {
+                            vec!["HEX"]
+                        } else if format == 1 {
+                            vec!["H", "S", "L"]
+                        } else {
+                            vec!["R", "G", "B"]
+                        }),
+                )
+                .child(
+                    gpui_kit::component::Icon::new(gpui_kit::assets::IconName::ChevronsUpDown)
+                        .size(rems(0.5)),
+                )
+                .on_key_down(
+                    cx.listener(move |cell, event: &gpui_kit::KeyDownEvent, w, cx| {
+                        match event.keystroke.key.as_str() {
+                            "up" => cell.cycle_color_format(id, true, w, cx),
+                            "down" | "space" => cell.cycle_color_format(id, false, w, cx),
+                            _ => return,
+                        };
+                        cx.stop_propagation();
+                        w.prevent_default();
+                    }),
+                )
+                .on_click(
+                    cx.listener(move |cell, _, w, cx| cell.cycle_color_format(id, false, w, cx)),
+                ),
+            )
+            .into_any_element()
+    }
+    fn mobile_color_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let picker = self.color_picker.as_ref().unwrap();
+        let id = picker.state.entity_id();
+        let focus = picker.state.read(cx).focus_handle(cx);
+        let chosen = picker.state.read(cx).value().unwrap();
+        let custom = picker.custom;
+        let values = picker.hsv;
+        let progress = picker.values(cx);
+        let channels = picker.channels.clone();
+        let channel_focus = picker.focus.clone();
+        let frame_stroke = gpui_kit::px(2. / w.scale_factor());
+        let mut panel = div()
+            .id(key(format!("color-picker-{}-{}", self.column, self.item)))
+            .test_support()
+            .flex()
+            .flex_col()
+            .occlude()
+            .w(w.viewport_size().width
+                * if w.viewport_size().width > w.viewport_size().height {
+                    0.65
+                } else {
+                    0.95
+                }
+                - rems(2.).to_pixels(w.rem_size()))
+            .h(rems(if custom { 29.8125 } else { 17.75 })
+                .to_pixels(w.rem_size())
+                .min(w.viewport_size().height - gpui_kit::px(16.)))
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .rounded(cx.theme().radius_lg)
+            .shadow_lg()
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(rems(2.75))
+                    .flex_none()
+                    .px_6()
+                    .flex()
+                    .items_center()
+                    .text_size(rems(1.25))
+                    .font_medium()
+                    .child("Select color"),
+            );
+        if custom {
+            panel = panel.child(
+                div()
+                    .id(key(format!(
+                        "color-picker-body-{}-{}",
+                        self.column, self.item
+                    )))
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_6()
+                    .py(rems(0.625))
+                    .flex()
+                    .flex_col()
+                    .children((0..3).map(|part| {
+                        let stops = if part == 0 {
+                            (0..=6)
+                                .map(|index| {
+                                    gpui_kit::linear_color_stop(
+                                        hsv_color([index as f32 * 60., 100., 100.]),
+                                        index as f32 / 6.,
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                        } else {
+                            let (start, end) = if part == 1 {
+                                ([values[0], 0., 100.], [values[0], 100., 100.])
+                            } else {
+                                ([values[0], values[1], 0.], [values[0], values[1], 100.])
+                            };
+                            vec![
+                                gpui_kit::linear_color_stop(hsv_color(start), 0.),
+                                gpui_kit::linear_color_stop(hsv_color(end), 1.),
+                            ]
+                        };
+                        let label = ["Hue", "Saturation", "Value"][part];
+                        let maximum = if part == 0 { 360. } else { 100. };
+                        div()
+                            .id(key(format!(
+                                "color-component-{}-{}-{part}",
+                                self.column, self.item
+                            )))
+                            .test_support()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(rems(1.125))
+                                    .h(rems(1.375))
+                                    .mx(rems(0.90625))
+                                    .child(label),
+                            )
+                            .child(
+                                div().relative().h(rems(4.6875)).child(
+                                    gpui_kit::base::Slider::new(&channels[part])
+                                        .accessibility_label(label)
+                                        .track_focus(&channel_focus[part])
+                                        .disabled(!self.editable || self.blocked)
+                                        .absolute()
+                                        .left(rems(0.90625))
+                                        .right(rems(0.90625))
+                                        .top_0()
+                                        .h(rems(4.6875))
+                                        .child(
+                                            gpui_kit::base::SliderTrack::new(&channels[part])
+                                                .disabled(!self.editable || self.blocked)
+                                                .relative()
+                                                .w_full()
+                                                .h_full()
+                                                .child(
+                                                    gpui_kit::base::SliderIndicator::new(
+                                                        &channels[part],
+                                                    )
+                                                    .absolute()
+                                                    .inset_0(),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(key(format!("color-gradient-{part}-{}-{}",self.column,self.item)))
+                                                        .test_support()
+                                                        .absolute()
+                                                        .top(rems(0.1875))
+                                                        .left_0()
+                                                        .right_0()
+                                                        .h(rems(3.125))
+                                                        .p(rems(0.0625))
+                                                        .bg(gpui_kit::rgb(0xffffff))
+                                                        .child(div().id(key(format!("color-gradient-ink-{part}-{}-{}",self.column,self.item))).test_support().size_full().flex().children(stops.windows(2).map(|colors| {
+                                                            div().flex_1().h_full().bg(
+                                                                gpui_kit::linear_gradient(
+                                                                    90.,
+                                                                    gpui_kit::linear_color_stop(
+                                                                        colors[0].color,
+                                                                        0.,
+                                                                    ),
+                                                                    gpui_kit::linear_color_stop(
+                                                                        colors[1].color,
+                                                                        1.,
+                                                                    ),
+                                                                ),
+                                                            )
+                                                        })))
+                                                        .child(mobile_color_frame(frame_stroke)),
+                                                )
+                                                .child(
+                                                    gpui_kit::base::SliderThumb::new(
+                                                        &channels[part],
+                                                    )
+                                                    .disabled(!self.editable || self.blocked)
+                                                    .absolute()
+                                                    .top(rems(1.5625))
+                                                    .left(gpui_kit::relative(
+                                                        progress[part] / maximum,
+                                                    ))
+                                                    .ml(rems(-1.46875))
+                                                    .w(rems(2.9375))
+                                                    .h(rems(3.625))
+                                                    .child(color_slider_handle()),
+                                                ),
+                                        ),
+                                ),
+                            )
+                    })),
+            );
+        } else {
+            panel = panel.child(
+                div()
+                    .id(key(format!(
+                        "color-picker-body-{}-{}",
+                        self.column, self.item
+                    )))
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_6()
+                    .py(rems(0.625))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(
+                        [
+                            [0xff0000, 0x00ffff, 0x0000ff, 0x00ff00],
+                            [0xff00ff, 0xffff00, 0x000000, 0xffffff],
+                        ]
+                        .into_iter()
+                        .map(|row| {
+                            div()
+                                .h(rems(3.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .children(row.into_iter().map(|value| {
+                                    let color: gpui_kit::Hsla = gpui_kit::rgb(value).into();
+                                    let owner = cx.weak_entity();
+                                    div().flex_1().min_w_0().flex().justify_center().child(
+                                        div()
+                                            .id(key(format!(
+                                                "color-choice-{}-{}-{value:06x}",
+                                                self.column, self.item
+                                            )))
+                                            .test_support()
+                                            .size(rems(3.))
+                                            .child(
+                                                gpui_kit::base::ColorSwatch::new(
+                                                    key(format!(
+                                                        "color-swatch-{}-{}-{value:06x}",
+                                                        self.column, self.item
+                                                    )),
+                                                    color,
+                                                )
+                                                .selected(
+                                                    rounded_color_hex(color)
+                                                        == rounded_color_hex(chosen),
+                                                )
+                                                .disabled(!self.editable || self.blocked)
+                                                .size(rems(3.))
+                                                .relative()
+                                                .rounded(rems(0.25))
+                                                .bg(gpui_kit::rgb(0xffffff))
+                                                .p(rems(0.375))
+                                                .child(
+                                                    div()
+                                                        .id(key(format!(
+                                                            "color-ink-{}-{}-{value:06x}",
+                                                            self.column, self.item
+                                                        )))
+                                                        .test_support()
+                                                        .size_full()
+                                                        .bg(color),
+                                                )
+                                                .child(mobile_color_frame(frame_stroke))
+                                                .on_click(move |color, _, w, cx| {
+                                                    let _ = owner.update(cx, |cell, cx| {
+                                                        cell.choose_color(id, color, w, cx)
+                                                    });
+                                                }),
+                                            ),
+                                    )
+                                }))
+                        }),
+                    ),
+            );
+        }
+        panel = panel
+            .child(
+                div()
+                    .h(rems(4.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px_6()
+                    .pt(rems(0.625))
+                    .pb(rems(0.375))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .pl(rems(0.6875))
+                            .mr(rems(1.25))
+                            .child(
+                                gpui_kit::base::Button::new(key(format!(
+                                    "color-picker-switch-{}-{}",
+                                    self.column, self.item
+                                )))
+                                .accessibility_label(if custom { "Suggestions" } else { "Custom" })
+                                .h(rems(3.))
+                                .w_full()
+                                .min_w_0()
+                                .px_2()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_size(rems(0.875))
+                                        .line_height(rems(1.25))
+                                        .font_medium()
+                                        .text_color(gpui_kit::rgb(0x0b57d0))
+                                        .whitespace_normal()
+                                        .child(if custom { "Suggestions" } else { "Custom" }),
+                                )
+                                .on_click(cx.listener(
+                                    move |cell, _, _, cx| {
+                                        if let Some(p) = cell
+                                            .color_picker
+                                            .as_mut()
+                                            .filter(|p| p.state.entity_id() == id)
+                                        {
+                                            p.custom = !p.custom;
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(key(format!(
+                                "color-chosen-row-{}-{}",
+                                self.column, self.item
+                            )))
+                            .test_support()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .id(key(format!(
+                                        "color-chosen-label-{}-{}",
+                                        self.column, self.item
+                                    )))
+                                    .test_support()
+                                    .max_w(rems(9.375))
+                                    .text_size(rems(1.))
+                                    .line_height(rems(1.5))
+                                    .font_normal()
+                                    .child("Chosen color"),
+                            )
+                            .child(
+                                div()
+                                    .id(key(format!("color-preview-{}-{}", self.column, self.item)))
+                                    .test_support()
+                                    .aria_label(rounded_color_hex(chosen))
+                                    .size(rems(3.))
+                                    .relative()
+                                    .rounded(rems(0.25))
+                                    .bg(gpui_kit::rgb(0xffffff))
+                                    .ml(rems(0.5))
+                                    .mr(rems(0.8125))
+                                    .p(rems(0.375))
+                                    .child(
+                                        div()
+                                            .id(key(format!(
+                                                "color-preview-ink-{}-{}",
+                                                self.column, self.item
+                                            )))
+                                            .test_support()
+                                            .size_full()
+                                            .bg(chosen),
+                                    )
+                                    .child(mobile_color_frame(frame_stroke)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .h(rems(3.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .px_2()
+                    .child(
+                        Button::new(key(format!(
+                            "color-picker-cancel-{}-{}",
+                            self.column, self.item
+                        )))
+                        .ghost()
+                        .w(rems(4.))
+                        .h_full()
+                        .text_sm()
+                        .text_color(mobile_date_accent())
+                        .label("Cancel")
+                        .on_click(cx.listener(move |cell, _, w, cx| {
+                            if cell
+                                .color_picker
+                                .as_ref()
+                                .is_some_and(|picker| picker.state.entity_id() == id)
+                            {
+                                cell.close_color_picker(w, cx);
+                            }
+                        })),
+                    )
+                    .child(
+                        Button::new(key(format!(
+                            "color-picker-set-{}-{}",
+                            self.column, self.item
+                        )))
+                        .ghost()
+                        .w(rems(4.))
+                        .h_full()
+                        .text_sm()
+                        .text_color(mobile_date_accent())
+                        .label("Set")
+                        .disabled(!self.editable || self.blocked)
+                        .on_click(
+                            cx.listener(move |cell, _, w, cx| cell.set_color_picker(id, w, cx)),
+                        ),
+                    ),
+            );
+        let close = cx.weak_entity();
+        let set = close.clone();
+        gpui_kit::base::Dialog::new(cx)
+            .layer(gpui_kit::base::POPUP_PRIORITY, true)
+            .focus_handle(focus)
+            .accessibility_label("Select color")
+            .open(true)
+            .on_open_change(move |shown, _, w, cx| {
+                if !shown {
+                    let _ = close.update(cx, |cell, cx| {
+                        if cell
+                            .color_picker
+                            .as_ref()
+                            .is_some_and(|picker| picker.state.entity_id() == id)
+                        {
+                            cell.set_color_picker(id, w, cx);
+                        }
+                    });
+                }
+            })
+            .on_ok(move |_, w, cx| {
+                let _ = set.update(cx, |cell, cx| cell.set_color_picker(id, w, cx));
+                true
+            })
+            .backdrop(div().size_full().bg(cx.theme().overlay.alpha(0.6)))
+            .popup(panel)
+            .into_any_element()
+    }
+    fn color_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let raw = self.current_raw(cx);
+        let value = CellValue::ColorPicker(Some(raw.clone()));
+        let shown = value.color_hex().unwrap_or("#000000");
+        let color = gpui_kit::Hsla::parse_hex(shown).unwrap();
+        let field =
+            gpui_kit::base::Button::new(key(format!("color-input-{}-{}", self.column, self.item)))
+                .accessibility_label(format!("Color for {}", self.title))
+                .aria_description(shown.to_owned())
+                .track_focus(&self.color_focus)
+                .disabled(!self.editable || self.blocked)
+                .w_full()
+                .h(rems(1.6875))
+                .p(rems(0.125))
+                .border_1()
+                .border_color(cx.theme().border)
+                .rounded(rems(0.25))
+                .child(div().w_full().h_full().bg(color));
+        let field = if self.presentation.is_touch() {
+            field
+                .on_click(cx.listener(|cell, _, w, cx| cell.open_color_picker(w, cx)))
+                .into_any_element()
+        } else {
+            let owner = cx.weak_entity();
+            let content = owner.clone();
+            let mut popup = Popover::new(key(format!("color-inner-{}-{}", self.column, self.item)))
+                .open(self.color_picker.is_some())
+                .p_0()
+                .appearance(false)
+                .trigger_style(gpui_kit::StyleRefinement::default().w_full())
+                .trigger(field)
+                .on_open_change(move |open, w, cx| {
+                    let _ = owner.update(cx, |cell, cx| {
+                        if *open {
+                            cell.open_color_picker(w, cx);
+                        } else {
+                            cell.close_color_picker(w, cx);
+                        }
+                    });
+                })
+                .content(move |_, w, cx| {
+                    content
+                        .update(cx, |cell, cx| {
+                            if cell.color_picker.is_some() {
+                                cell.desktop_color_picker(w, cx)
+                            } else {
+                                div().into_any_element()
+                            }
+                        })
+                        .unwrap_or_else(|_| div().into_any_element())
+                });
+            if let Some(picker) = &self.color_picker {
+                popup = popup.track_focus(&picker.focus[0]);
+            }
+            popup.into_any_element()
+        };
+        let mut panel = div()
+            .id(key(format!("color-editor-{}-{}", self.column, self.item)))
+            .role(Role::Dialog)
+            .aria_label(format!("Edit {} for {}", self.title, self.name))
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .min_w_0()
+            .w(rems(22.5)
+                .to_pixels(w.rem_size())
+                .min(w.viewport_size().width - gpui_kit::px(16.)))
+            .max_h(w.viewport_size().height - gpui_kit::px(16.))
+            .overflow_y_scroll()
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Escape, w, cx| {
+                    cell.cancel(w, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .py(rems(0.375))
+                    .child(div().text_sm().child("Color"))
+                    .child(field),
+            );
+        if self.accepted_revision() > self.baseline {
+            panel = panel.child(
+                div()
+                    .id(key(format!("color-changed-{}-{}", self.column, self.item)))
+                    .role(Role::Status)
+                    .test_support()
+                    .text_sm()
+                    .child(format!(
+                        "Current accepted {} value is {}. Your draft is retained.",
+                        self.title,
+                        if self.accepted_text().is_empty() {
+                            "Empty"
+                        } else {
+                            self.accepted_text()
+                        }
+                    )),
+            );
+        }
+        if let Some(error) = &self.error {
+            panel = panel.child(
+                div()
+                    .id(key(format!("color-error-{}-{}", self.column, self.item)))
+                    .role(Role::Alert)
+                    .test_support()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone()),
+            );
+        }
+        let panel = panel.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .child(
+                    Button::new(key(format!("color-apply-{}-{}", self.column, self.item)))
+                        .label("Apply")
+                        .ghost()
+                        .w_full()
+                        .h(rems(1.125))
+                        .py_0()
+                        .text_sm()
+                        .disabled(!self.editable || self.blocked)
+                        .on_click(cx.listener(|cell, _, w, cx| cell.apply_color(false, w, cx))),
+                )
+                .child(
+                    Button::new(key(format!("color-clear-{}-{}", self.column, self.item)))
+                        .label("Clear value")
+                        .ghost()
+                        .w_full()
+                        .h(rems(1.125))
+                        .py_0()
+                        .text_sm()
+                        .disabled(!self.editable || self.blocked)
+                        .on_click(cx.listener(|cell, _, w, cx| cell.apply_color(true, w, cx))),
+                )
+                .child(
+                    Button::new(key(format!("color-cancel-{}-{}", self.column, self.item)))
+                        .label("Cancel")
+                        .ghost()
+                        .w_full()
+                        .h(rems(1.125))
+                        .py_0()
+                        .text_sm()
+                        .on_click(cx.listener(|cell, _, w, cx| cell.discard_scalar(w, cx))),
+                ),
+        );
+        if self.presentation.is_touch() && self.color_picker.is_some() {
+            panel
+                .child(self.mobile_color_picker(w, cx))
+                .into_any_element()
+        } else {
+            panel.into_any_element()
+        }
+    }
     fn long_text_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.ensure_long_text(w, cx);
         let mut panel = div()
@@ -4285,7 +6136,10 @@ impl Render for TextCell {
                         })),
                 );
         }
-        if matches!(self.kind, ColumnKind::Date | ColumnKind::LongText) {
+        if matches!(
+            self.kind,
+            ColumnKind::Date | ColumnKind::LongText | ColumnKind::ColorPicker
+        ) {
             let summary = match self
                 .intent_preview
                 .as_ref()
@@ -4295,6 +6149,7 @@ impl Render for TextCell {
                     date_summary(value.as_ref(), &self.binding.user_presentation())
                 }
                 Some(CellValue::LongText(value)) => value.clone().unwrap_or_default(),
+                Some(CellValue::ColorPicker(value)) => value.clone().unwrap_or_default(),
                 _ => String::new(),
             };
             let shown = if self.kind == ColumnKind::LongText {
@@ -4306,6 +6161,8 @@ impl Render for TextCell {
             let content_owner = owner.clone();
             let focus = if self.kind == ColumnKind::LongText {
                 self.scalar_apply.clone()
+            } else if self.kind == ColumnKind::ColorPicker {
+                self.color_focus.clone()
             } else if self.presentation.is_touch() {
                 self.focus.clone()
             } else {
@@ -4315,8 +6172,9 @@ impl Render for TextCell {
                 Popover::new(key(format!("date-popup-{}-{}", self.column, self.item)))
                     .open(self.editing)
                     .overlay_closable(
-                        !(self.presentation.is_touch()
-                            && (self.calendar_open || self.time_picker.is_some())),
+                        self.color_picker.is_none()
+                            && !(self.presentation.is_touch()
+                                && (self.calendar_open || self.time_picker.is_some())),
                     )
                     .p_0()
                     .track_focus(&focus)
@@ -4350,20 +6208,41 @@ impl Render for TextCell {
                                     &summary
                                 }
                             ))
-                            .child(
+                            .child(if self.kind == ColumnKind::ColorPicker {
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .justify_center()
+                                    .children(
+                                        CellValue::ColorPicker(Some(summary.clone()))
+                                            .color_hex()
+                                            .and_then(|hex| gpui_kit::Hsla::parse_hex(hex).ok())
+                                            .map(|color| {
+                                                div()
+                                                    .w(rems(2.5))
+                                                    .h(rems(1.125))
+                                                    .rounded(rems(0.1875))
+                                                    .bg(color)
+                                            }),
+                                    )
+                                    .into_any_element()
+                            } else {
                                 div()
                                     .w_full()
                                     .min_w_0()
                                     .truncate()
                                     .text_center()
-                                    .child(shown),
-                            ),
+                                    .child(shown)
+                                    .into_any_element()
+                            }),
                     )
                     .content(move |_, w, cx| {
                         content_owner
                             .update(cx, |cell, cx| {
                                 if cell.kind == ColumnKind::LongText {
                                     cell.long_text_editor(w, cx)
+                                } else if cell.kind == ColumnKind::ColorPicker {
+                                    cell.color_editor(w, cx)
                                 } else {
                                     cell.date_editor(w, cx)
                                 }
@@ -4503,6 +6382,815 @@ mod tests {
     }
     fn rating_id(stars: u8) -> String {
         format!("cell-rating-{}-{}-{stars}", ids().1, ids().0)
+    }
+    fn color_snapshot(value: Option<&str>) -> boardcraft_mobile_edit_client::ColumnTable {
+        let mut read = crate::groups::columns::tests::snapshot(160);
+        read.columns[1].kind = ColumnKind::ColorPicker;
+        read.columns[1].title = "Color picker".into();
+        for cell in &mut read.cells {
+            cell.value = CellValue::ColorPicker(None);
+        }
+        read.cells[0].value = CellValue::ColorPicker(value.map(str::to_owned));
+        read
+    }
+    fn color_id(part: &str) -> String {
+        format!("color-{part}-{}-{}", ids().0, ids().1)
+    }
+    fn color_choice(hex: &str) -> String {
+        format!("color-choice-{}-{}-{hex}", ids().0, ids().1)
+    }
+    #[gpui_kit::test]
+    fn color_picker_failed_apply_cold_reason_retry_and_independent_fresh_draft_share_one_journal(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                table.accept_columns(color_snapshot(None), w, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        let stored = cx
+            .update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                w.click(trigger(ids().1), cx);
+                w.click(color_id("input"), cx);
+                w.click(color_choice("ff0000"), cx);
+                w.click(color_id("picker-set"), cx);
+                w.click(color_id("apply"), cx);
+                let generation = cell.read(cx).intent_generation;
+                cell.update(cx, |cell, cx| {
+                    cell.finish_intent(
+                        generation,
+                        "#ff0000".into(),
+                        1,
+                        Err(EditError::InvalidDraft),
+                        None,
+                        w,
+                        cx,
+                    )
+                });
+                assert!(cell.read(cx).unsubmitted.is_none());
+                assert_eq!(
+                    cell.read(cx)
+                        .failed_value
+                        .as_ref()
+                        .unwrap()
+                        .reason
+                        .as_deref(),
+                    Some("Choose a six-digit hex color.")
+                );
+                w.click(trigger(ids().1), cx);
+                assert!(cell.read(cx).current_raw(cx).is_empty());
+                w.click(color_id("cancel"), cx);
+                cell.read(cx).wanted.clone().unwrap()
+            })
+            .unwrap();
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.columns.text.remove(&ids());
+                table.accept_columns(color_snapshot(None), w, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            cell.update(cx, |cell, cx| {
+                cell.finish_recovery(Ok(Some(stored.clone())), w, cx)
+            });
+            w.render_frame(cx);
+            assert!(!cell.read(cx).editing);
+            assert!(!cell.read(cx).pending());
+            assert_eq!(
+                cell.read(cx)
+                    .failed_value
+                    .as_ref()
+                    .unwrap()
+                    .reason
+                    .as_deref(),
+                Some("Choose a six-digit hex color.")
+            );
+            w.click(trigger(ids().1), cx);
+            w.click(color_id("input"), cx);
+            w.click(color_choice("00ffff"), cx);
+            w.click(color_id("picker-set"), cx);
+            w.press("escape", cx);
+            let journal: Draft =
+                serde_json::from_str(cell.read(cx).wanted.as_deref().unwrap()).unwrap();
+            assert_eq!(journal.kind, Some(ColumnKind::ColorPicker));
+            assert_eq!(journal.value, "#00ffff");
+            assert_eq!(journal.previous_failure.unwrap().value, "#ff0000");
+            w.click(format!("text-dismiss-{}-{}", ids().0, ids().1), cx);
+            assert!(!cell.read(cx).failed);
+            assert_eq!(cell.read(cx).unsubmitted.as_ref().unwrap().value, "#00ffff");
+            w.click(trigger(ids().1), cx);
+            w.click(color_id("cancel"), cx);
+            assert!(cell.read(cx).wanted.is_none());
+            cell.update(cx, |cell, cx| {
+                cell.finish_recovery(Ok(Some(stored.clone())), w, cx)
+            });
+            w.render_frame(cx);
+            w.click(format!("text-retry-{}-{}", ids().0, ids().1), cx);
+            assert!(cell.read(cx).reading);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, _, cx| {
+            assert!(cell.read(cx).failed);
+            assert_eq!(
+                cell.read(cx).failed_value.as_ref().unwrap().value,
+                "#ff0000"
+            );
+            assert!(!cell.read(cx).pending());
+            assert_eq!(cell.read(cx).accepted_text(), "");
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn color_picker_screen_request_starts_on_click_cancels_with_visit_and_ignores_none(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{
+            cell::{Cell, RefCell},
+            rc::Rc,
+        };
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let calls = Rc::new(Cell::new(0));
+        let replies = Rc::new(RefCell::new(Vec::new()));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = color_snapshot(Some("#AbCdEf"));
+                let calls = calls.clone();
+                let replies = replies.clone();
+                table.binding = session::Session::with_column_snapshot_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                )
+                .with_screen_color_picker(move || {
+                    calls.set(calls.get() + 1);
+                    let (tx, rx) = futures::channel::oneshot::channel::<Option<String>>();
+                    replies.borrow_mut().push(tx);
+                    Box::pin(async move { rx.await.ok().flatten() })
+                });
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.click(color_id("input"), cx);
+            w.click(color_id("eye"), cx);
+            assert_eq!(calls.get(), 1);
+            assert_eq!(w.find(color_id("eye")).disabled(), Some(true));
+            w.click(color_id("eye"), cx);
+            assert_eq!(calls.get(), 1);
+            assert!(
+                cell.read(cx)
+                    .color_picker
+                    .as_ref()
+                    .unwrap()
+                    .screen_pick
+                    .is_some()
+            );
+            w.press("enter", cx);
+            assert!(cell.read(cx).color_picker.is_none());
+            w.click(color_id("input"), cx);
+            w.click(color_id("eye"), cx);
+            assert_eq!(calls.get(), 2);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(
+            replies
+                .borrow_mut()
+                .remove(0)
+                .send(Some("#ff0000".into()))
+                .is_err()
+        );
+        replies.borrow_mut().remove(0).send(None).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(cell.read(cx).current_raw(cx), "#AbCdEf");
+            w.render_frame(cx);
+            w.click(color_id("eye"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        replies
+            .borrow_mut()
+            .remove(0)
+            .send(Some("#123456".into()))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(cell.read(cx).current_raw(cx), "#123456");
+            assert!(!cell.read(cx).saving);
+            w.render_frame(cx);
+            w.click(color_id("eye"), cx);
+            cell.update(cx, |cell, cx| {
+                cell.configure(UiPresentation::Desktop, false, false, cx)
+            });
+            assert!(cell.read(cx).color_picker.is_none());
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(
+            replies
+                .borrow_mut()
+                .remove(0)
+                .send(Some("#00ff00".into()))
+                .is_err()
+        );
+    }
+    #[gpui_kit::test]
+    fn color_picker_mobile_touch_zoom_bounds_stale_callbacks_and_invalid_fallback_preserve_raw(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{PlatformInput, TouchEvent, TouchId, TouchPhase, point, px};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.simulate_window_resize(window, gpui_kit::size(px(360.), px(640.)));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                table.accept_columns(color_snapshot(None), w, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(point(px(-244.), px(0.))),
+                cx,
+            );
+            w.click(trigger(ids().1), cx);
+            w.click(color_id("input"), cx);
+            let red = w.find(color_choice("ff0000")).bounds();
+            let white = w.find(color_choice("ffffff")).bounds();
+            assert_eq!(red.size, gpui_kit::size(px(48.), px(48.)));
+            assert_eq!(white.center().y - red.center().y, px(56.));
+            assert_eq!(
+                w.find(color_choice("00ffff")).bounds().center().x - red.center().x,
+                px(67.5)
+            );
+            for value in ["ff0000", "ffffff"] {
+                let ink = w
+                    .find(format!("color-ink-{}-{}-{value}", ids().0, ids().1))
+                    .bounds();
+                assert_eq!(ink.size, gpui_kit::size(px(36.), px(36.)));
+                assert_eq!(
+                    ink.origin - w.find(color_choice(value)).bounds().origin,
+                    point(px(6.), px(6.))
+                );
+            }
+            let switch = w.find(color_id("picker-switch")).bounds();
+            let chosen = w.find(color_id("chosen-row")).bounds();
+            assert!(
+                switch.right() + px(20.) <= chosen.left() + px(0.5),
+                "switch={switch:?}, chosen={chosen:?}"
+            );
+            assert_eq!(
+                w.find(color_id("chosen-label")).bounds().size.height,
+                px(24.)
+            );
+            assert_eq!(
+                w.find(color_id("preview")).bounds().size,
+                gpui_kit::size(px(48.), px(48.))
+            );
+            assert_eq!(
+                w.find(color_id("preview-ink")).bounds().size,
+                gpui_kit::size(px(36.), px(36.))
+            );
+            let old = cell
+                .read(cx)
+                .color_picker
+                .as_ref()
+                .unwrap()
+                .state
+                .entity_id();
+            w.click(color_id("picker-set"), cx);
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert!(cell.read(cx).wanted.is_none());
+            cell.update(cx, |cell, _| {
+                cell.unsubmitted = Some(RetainedValue {
+                    value: "invalid\nretained".into(),
+                    revision: 1,
+                    reason: None,
+                })
+            });
+            w.render_frame(cx);
+            w.click(color_id("input"), cx);
+            w.click(color_id("picker-set"), cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "invalid\nretained");
+            w.click(color_id("input"), cx);
+            let new = cell
+                .read(cx)
+                .color_picker
+                .as_ref()
+                .unwrap()
+                .state
+                .entity_id();
+            cell.update(cx, |cell, cx| {
+                cell.choose_color(old, gpui_kit::rgb(0xff0000).into(), w, cx);
+                cell.set_color_picker(old, w, cx);
+            });
+            assert_eq!(
+                cell.read(cx)
+                    .color_picker
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .entity_id(),
+                new
+            );
+            let p = w.find(color_choice("00ffff")).bounds().center();
+            for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                w.dispatch_event(
+                    PlatformInput::Touch(TouchEvent {
+                        id: TouchId(1),
+                        phase,
+                        position: p,
+                        predicted_position: None,
+                        force: None,
+                    }),
+                    cx,
+                );
+                w.render_frame(cx);
+            }
+            assert_eq!(w.find(color_id("preview")).label(), Some("#00ffff"));
+            w.click(color_id("picker-switch"), cx);
+            let switch = w.find(color_id("picker-switch")).bounds();
+            let chosen = w.find(color_id("chosen-row")).bounds();
+            assert!(
+                switch.right() + px(20.) <= chosen.left() + px(0.5),
+                "switch={switch:?}, chosen={chosen:?}"
+            );
+            for part in 0..3 {
+                assert_eq!(
+                    w.find(format!("color-gradient-{part}-{}-{}", ids().0, ids().1))
+                        .bounds()
+                        .size
+                        .height,
+                    px(50.)
+                );
+                assert_eq!(
+                    w.find(format!("color-gradient-ink-{part}-{}-{}", ids().0, ids().1))
+                        .bounds()
+                        .size
+                        .height,
+                    px(48.)
+                );
+            }
+            let h = w.find_by_label("Hue").bounds();
+            let p = point(h.left() + h.size.width * 0.25, h.center().y);
+            for phase in [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended] {
+                w.dispatch_event(
+                    PlatformInput::Touch(TouchEvent {
+                        id: TouchId(2),
+                        phase,
+                        position: p,
+                        predicted_position: None,
+                        force: None,
+                    }),
+                    cx,
+                );
+                w.render_frame(cx);
+            }
+            assert_eq!(
+                cell.read(cx).color_picker.as_ref().unwrap().values(cx)[0],
+                90.
+            );
+            assert_eq!(cell.read(cx).current_raw(cx), "invalid\nretained");
+            assert!(!cell.read(cx).saving);
+        })
+        .unwrap();
+        cx.update(|cx| gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(20.)));
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let panel = w.find(color_id("picker")).bounds();
+            assert!(panel.left() >= px(8.) && panel.right() <= px(352.));
+            assert!(panel.top() >= px(8.) && panel.bottom() <= px(632.));
+            assert!(w.find(color_id("picker-set")).visible());
+            assert!(w.find(color_id("picker-cancel")).visible());
+            for (part, expected) in [("preview", 60.), ("preview-ink", 45.)] {
+                let size = w.find(color_id(part)).bounds().size;
+                assert!((size.width - px(expected)).abs() <= px(0.5));
+                assert!((size.height - px(expected)).abs() <= px(0.5));
+            }
+            assert!(
+                (w.find(format!("color-gradient-ink-0-{}-{}", ids().0, ids().1))
+                    .bounds()
+                    .size
+                    .height
+                    - px(60.))
+                .abs()
+                    <= px(0.5)
+            );
+            w.click(color_id("picker-cancel"), cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "invalid\nretained");
+            w.click(color_id("cancel"), cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn color_picker_desktop_well_manual_formats_and_escape_keep_live_raw_without_saving(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{PlatformInput, TouchEvent, TouchId, TouchPhase, point, px};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.simulate_window_resize(window, gpui_kit::size(px(673.), px(888.)));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(color_snapshot(Some("#AaBbCc")), w, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(point(px(-244.), px(0.))),
+                cx,
+            );
+            w.click(trigger(ids().1), cx);
+            w.click(color_id("input"), cx);
+            let panel = w.find(color_id("desktop")).bounds();
+            assert!((panel.size.width - px(232.)).abs() <= px(1.));
+            assert!((panel.size.height - px(250.)).abs() <= px(1.));
+            assert!(panel.left() >= px(8.) && panel.right() <= px(665.));
+            assert_eq!(w.find(color_id("well")).focused(), Some(true));
+            let well = w.find(color_id("well")).bounds();
+            let p = point(
+                well.left() + well.size.width * 0.75,
+                well.top() + well.size.height * 0.25,
+            );
+            w.pointer_down(p, gpui_kit::MouseButton::Left, cx);
+            w.pointer_up(p, gpui_kit::MouseButton::Left, cx);
+            assert_ne!(cell.read(cx).current_raw(cx), "#AaBbCc");
+            let touch_start = point(
+                well.left() + well.size.width * 0.25,
+                well.top() + well.size.height * 0.75,
+            );
+            for (phase, position) in [
+                (TouchPhase::Started, touch_start),
+                (TouchPhase::Moved, well.origin - point(px(100.), px(100.))),
+                (TouchPhase::Ended, well.origin - point(px(100.), px(100.))),
+            ] {
+                w.dispatch_event(
+                    PlatformInput::Touch(TouchEvent {
+                        id: TouchId(10),
+                        phase,
+                        position,
+                        predicted_position: None,
+                        force: None,
+                    }),
+                    cx,
+                );
+                w.render_frame(cx);
+            }
+            assert_eq!(cell.read(cx).current_raw(cx), "#ffffff");
+            assert!(cell.read(cx).color_picker.as_ref().unwrap().drag.is_none());
+            let before = cell.read(cx).current_raw(cx);
+            w.press("right", cx);
+            assert_ne!(cell.read(cx).current_raw(cx), before);
+            assert!(!cell.read(cx).saving);
+            assert_eq!(cell.read(cx).accepted_text(), "#AaBbCc");
+            w.press("escape", cx);
+            assert!(cell.read(cx).color_picker.is_some());
+            assert_eq!(cell.read(cx).current_raw(cx), "#aabbcc");
+            w.press("escape", cx);
+            assert!(cell.read(cx).color_picker.is_none());
+            assert!(cell.read(cx).editing);
+            w.click(color_id("input"), cx);
+            w.click(color_id("format"), cx);
+            assert_eq!(cell.read(cx).color_picker.as_ref().unwrap().format, 1);
+            w.click(color_id("format"), cx);
+            assert_eq!(cell.read(cx).color_picker.as_ref().unwrap().format, 2);
+            w.click(format!("color-manual-0-{}-{}", ids().0, ids().1), cx);
+            w.press("ctrl-a", cx);
+            w.input("ff", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "#0000ff");
+            w.press("ctrl-a", cx);
+            w.input("ZZ", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(cell.read(cx).current_raw(cx), "#0000ff");
+            w.press("tab", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(format!("color-manual-0-{}-{}", ids().0, ids().1))
+                    .value(),
+                Some("#0000FF")
+            );
+            assert_eq!(w.find(color_id("format")).focused(), Some(true));
+            w.press("up", cx);
+            assert_eq!(cell.read(cx).color_picker.as_ref().unwrap().format, 1);
+            w.click(format!("color-manual-2-{}-{}", ids().0, ids().1), cx);
+            w.press("ctrl-a", cx);
+            w.input("0%", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(cell.read(cx).current_raw(cx), "#000000");
+            assert!((cell.read(cx).color_picker.as_ref().unwrap().hsv[0] - 240.).abs() < 0.001);
+            w.press("enter", cx);
+            assert!(cell.read(cx).color_picker.is_none());
+            assert!(!cell.read(cx).saving);
+            w.click(color_id("cancel"), cx);
+            assert!(cell.read(cx).wanted.is_none());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn color_picker_empty_apply_black_clear_and_readonly_keep_explicit_typed_intents(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(color_snapshot(None), w, cx)
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(color_id("input")).description(), Some("#000000"));
+            assert_eq!(w.find(color_id("input")).focused(), Some(true));
+            assert!(cell.read(cx).current_raw(cx).is_empty());
+            assert!(cell.read(cx).wanted.is_none());
+            w.click(color_id("apply"), cx);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::ColorPicker(Some("#000000".into())))
+            );
+            let first = cell.read(cx).intent_generation;
+            w.click(trigger(ids().1), cx);
+            w.click(color_id("clear"), cx);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::ColorPicker(None))
+            );
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    first,
+                    "#000000".into(),
+                    1,
+                    Ok(TypedCell {
+                        column_id: cell.column,
+                        item_id: cell.item,
+                        revision: 2,
+                        value: CellValue::ColorPicker(Some("#000000".into())),
+                    }),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::ColorPicker(None))
+            );
+            let last = cell.read(cx).intent_generation;
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    last,
+                    String::new(),
+                    1,
+                    Ok(TypedCell {
+                        column_id: cell.column,
+                        item_id: cell.item,
+                        revision: 3,
+                        value: CellValue::ColorPicker(None),
+                    }),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            assert!(cell.read(cx).wanted.is_none());
+            w.click(trigger(ids().1), cx);
+            cell.update(cx, |cell, cx| {
+                cell.configure(UiPresentation::Desktop, false, false, cx)
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(color_id("input")).disabled(), Some(true));
+            assert_eq!(w.find(color_id("apply")).disabled(), Some(true));
+            assert_eq!(w.find(color_id("clear")).disabled(), Some(true));
+            w.click(color_id("input"), cx);
+            assert!(cell.read(cx).color_picker.is_none());
+            w.click(color_id("cancel"), cx);
+            assert!(cell.read(cx).unsubmitted.is_none());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn color_picker_mobile_suggestions_stage_set_cancel_outside_and_case_without_saving(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let writes = Rc::new(Cell::new(0));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                let read = color_snapshot(Some("#AaBbCc"));
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.click(color_id("input"), cx);
+            assert!(w.find(color_id("picker")).visible());
+            assert_eq!(w.find(color_id("picker-switch")).label(), Some("Custom"));
+            w.click(color_id("picker-set"), cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "#AaBbCc");
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert!(cell.read(cx).wanted.is_none());
+            w.click(color_id("input"), cx);
+            assert!(cell.read(cx).color_picker.is_some(), "first open");
+            w.click(color_choice("00ffff"), cx);
+            assert_eq!(w.find(color_id("preview")).label(), Some("#00ffff"));
+            assert_eq!(cell.read(cx).current_raw(cx), "#AaBbCc");
+            assert!(cell.read(cx).wanted.is_none());
+            w.click(color_id("picker-cancel"), cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "#AaBbCc");
+            w.click(color_id("input"), cx);
+            assert!(cell.read(cx).color_picker.is_some(), "second open");
+            assert_eq!(w.find(color_id("preview")).label(), Some("#aabbcc"));
+            w.click(color_choice("ff0000"), cx);
+            let outside = gpui_kit::point(gpui_kit::px(4.), gpui_kit::px(4.));
+            w.pointer_down(outside, gpui_kit::MouseButton::Left, cx);
+            w.pointer_up(outside, gpui_kit::MouseButton::Left, cx);
+            assert!(cell.read(cx).editing);
+            assert!(cell.read(cx).color_picker.is_none());
+            assert_eq!(cell.read(cx).current_raw(cx), "#ff0000");
+            w.click(color_id("input"), cx);
+            assert!(cell.read(cx).color_picker.is_some(), "after outside reopen");
+            w.click(color_choice("00ffff"), cx);
+            w.click(color_id("picker-set"), cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "#00ffff");
+            assert!(cell.read(cx).color_focus.is_focused(w));
+            assert_eq!(writes.get(), 0);
+            let outside = gpui_kit::point(gpui_kit::px(4.), gpui_kit::px(4.));
+            w.pointer_down(outside, gpui_kit::MouseButton::Left, cx);
+            w.pointer_up(outside, gpui_kit::MouseButton::Left, cx);
+            assert!(!cell.read(cx).editing);
+            assert_eq!(cell.read(cx).accepted_text(), "#AaBbCc");
+            w.click(trigger(ids().1), cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "#00ffff");
+            w.press("escape", cx);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "#00ffff");
+            w.click(color_id("cancel"), cx);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "#AaBbCc");
+            assert_eq!(writes.get(), 0);
+            w.click(color_id("cancel"), cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn color_picker_mobile_hsv_keeps_black_channels_and_quantizes_all_bars_on_first_edit(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                table.accept_columns(color_snapshot(None), w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.click(color_id("input"), cx);
+            w.click(color_id("picker-switch"), cx);
+            let slider = w.find_by_label("Hue").bounds();
+            let middle = slider.center();
+            w.pointer_down(middle, gpui_kit::MouseButton::Left, cx);
+            w.pointer_up(middle, gpui_kit::MouseButton::Left, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let slider = w.find_by_label("Hue").bounds();
+            assert_eq!(w.find(color_id("preview")).label(), Some("#000000"));
+            assert!(
+                (cell.read(cx).color_picker.as_ref().unwrap().values(cx)[0] - 180.).abs() <= 1.,
+                "bounds={slider:?}, values={:?}",
+                cell.read(cx).color_picker.as_ref().unwrap().values(cx)
+            );
+            let value = w.find_by_label("Value").bounds();
+            let body = w.find(color_id("picker-body")).bounds();
+            assert!(
+                value.center().y <= body.bottom(),
+                "Value {value:?}, body {body:?}, panel {:?}",
+                w.find(color_id("picker")).bounds()
+            );
+            let right = gpui_kit::point(value.right() - gpui_kit::px(0.1), value.center().y);
+            w.pointer_down(right, gpui_kit::MouseButton::Left, cx);
+            w.pointer_up(right, gpui_kit::MouseButton::Left, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let value = w.find_by_label("Value").bounds();
+            let body = w.find(color_id("picker-body")).bounds();
+            assert_eq!(
+                w.find(color_id("preview")).label(),
+                Some("#ffffff"),
+                "Value {value:?}, body {body:?}, progress {:?}",
+                cell.read(cx).color_picker.as_ref().unwrap().values(cx)
+            );
+            let sat = w.find_by_label("Saturation").bounds();
+            let right = gpui_kit::point(sat.right() - gpui_kit::px(0.1), sat.center().y);
+            w.pointer_down(right, gpui_kit::MouseButton::Left, cx);
+            w.pointer_up(right, gpui_kit::MouseButton::Left, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find(color_id("preview")).label(), Some("#00ffff"));
+            assert!(cell.read(cx).current_raw(cx).is_empty());
+            assert!(cell.read(cx).wanted.is_none());
+            w.click(color_id("picker-switch"), cx);
+            w.click(color_id("picker-switch"), cx);
+            assert_eq!(w.find(color_id("preview")).label(), Some("#00ffff"));
+            w.click(color_id("picker-set"), cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "#00ffff");
+            w.click(color_id("cancel"), cx);
+            table.update(cx, |table, cx| {
+                table.accept_columns(color_snapshot(Some("#123456")), w, cx)
+            });
+            w.click(trigger(ids().1), cx);
+            w.click(color_id("input"), cx);
+            w.click(color_id("picker-switch"), cx);
+            let before = cell.read(cx).color_picker.as_ref().unwrap().values(cx);
+            assert_eq!(before, [210., 79., 34.]);
+            assert_eq!(w.find(color_id("preview")).label(), Some("#123456"));
+            // Keyboard operates on the public slider after a pointer focus.
+            let hue = w.find_by_label("Hue").bounds();
+            let point =
+                gpui_kit::point(hue.left() + hue.size.width * (100. / 360.), hue.center().y);
+            w.pointer_down(point, gpui_kit::MouseButton::Left, cx);
+            w.pointer_up(point, gpui_kit::MouseButton::Left, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let after = cell.read(cx).color_picker.as_ref().unwrap().values(cx);
+            assert_eq!(after, [100., 79., 34.]);
+            assert_eq!(w.find(color_id("preview")).label(), Some("#295712"));
+            w.click(color_id("picker-cancel"), cx);
+            assert_eq!(cell.read(cx).current_raw(cx), "#123456");
+            w.click(color_id("cancel"), cx);
+        })
+        .unwrap();
     }
     #[gpui_kit::test]
     fn rating_buttons_select_clear_scaled_values_and_tab_space_enter_without_an_editor(

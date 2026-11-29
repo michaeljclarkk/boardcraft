@@ -1205,6 +1205,188 @@ fn browser_typed_rating_requires_explicit_typed_values_and_keeps_accepted_scale(
 }
 
 #[test]
+fn browser_typed_color_picker_requires_exact_frames_and_preserves_case_changes() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, EditError, TypedCell,
+    };
+    use selection::SELECTED;
+    use serde_json::json;
+    use uuid::Uuid;
+    let f = Fixture::start();
+    let password = Uuid::new_v4().to_string();
+    let owner = f.seed_account("color-owner", &password, Role::Owner);
+    let catalog = selection::Catalog::new(&f, owner);
+    let host = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let authority = format!("127.0.0.1:{}", host.port);
+    let origin = format!("http://{authority}");
+    let login = send(
+        host.port,
+        "POST",
+        "/web/api/session",
+        &authority,
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"color-owner","password":password}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let pair = [("Cookie", cookie), ("Boardcraft-Web", binding.as_str())];
+    let path = format!("/web/api/navigation/columns/{SELECTED}");
+    let read = || {
+        let response = send(host.port, "GET", &path, &authority, &pair, "");
+        assert_eq!(response.status, 200);
+        serde_json::from_str::<ColumnTable>(&response.body)
+            .unwrap()
+            .checked()
+            .unwrap()
+    };
+    let column = Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: read().board_revision,
+        column_revision: 0,
+        title: "Color picker".into(),
+        kind: ColumnKind::ColorPicker,
+        position: 1,
+        width: 160,
+    };
+    assert_eq!(
+        send(
+            host.port,
+            "POST",
+            &path,
+            &authority,
+            &[pair[0], pair[1], ("Origin", &origin)],
+            &serde_json::to_string(&input).unwrap()
+        )
+        .status,
+        200
+    );
+    let item = Uuid::from_u128(61);
+    let cell_path = format!("{path}/{column}/{item}");
+    let raw_write = |body: &str| {
+        send(
+            host.port,
+            "PUT",
+            &cell_path,
+            &authority,
+            &[pair[0], pair[1], ("Origin", &origin)],
+            body,
+        )
+    };
+    for value in [
+        json!({"kind":"color_picker"}),
+        json!({"kind":"color_picker","value":false}),
+        json!({"kind":"color_picker","value":0}),
+        json!({"kind":"color_picker","value":{"hex":"#123456"}}),
+        json!({"kind":"color_picker","value":"#123456","text":"mixed"}),
+    ] {
+        assert_eq!(
+            raw_write(&json!({"revision":1,"value":value}).to_string()).status,
+            400
+        );
+    }
+    assert_eq!(
+        raw_write(
+            r##"{"revision":1,"value":{"kind":"color_picker","value":"#123456","value":null}}"##
+        )
+        .status,
+        400
+    );
+    let write = |value: Option<&str>, revision| {
+        raw_write(
+            &serde_json::to_string(&CellEdit {
+                revision,
+                value: CellValue::ColorPicker(value.map(str::to_owned)),
+            })
+            .unwrap(),
+        )
+    };
+    let selected = write(Some("#AbCdEf"), 1);
+    assert_eq!(selected.status, 200);
+    let selected = serde_json::from_str::<TypedCell>(&selected.body)
+        .unwrap()
+        .checked()
+        .unwrap();
+    assert_eq!(
+        (selected.revision, selected.value.color_hex()),
+        (2, Some("#AbCdEf"))
+    );
+    assert_eq!(
+        serde_json::from_str::<TypedCell>(&write(Some("#AbCdEf"), 1).body).unwrap(),
+        selected
+    );
+    let lower = write(Some("#abcdef"), 1);
+    assert_eq!(lower.status, 200);
+    let lower = serde_json::from_str::<TypedCell>(&lower.body)
+        .unwrap()
+        .checked()
+        .unwrap();
+    assert_eq!(
+        (lower.revision, lower.value.color_hex()),
+        (3, Some("#abcdef"))
+    );
+    assert!(read().cells.contains(&lower));
+    for value in ["", "#abc", "#00000000", "red", " #abcdef", "#１２３４５６"] {
+        let rejected = write(Some(value), 1);
+        assert_eq!(rejected.status, 422);
+        assert_eq!(
+            EditError::from_validation_body(&rejected.body),
+            EditError::InvalidDraft
+        );
+    }
+    assert_eq!(write(None, 4).status, 409);
+    assert_eq!(
+        raw_write(&json!({"revision":1,"value":{"kind":"text","value":"#123456"}}).to_string())
+            .status,
+        422
+    );
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair[..1], "").status,
+        401
+    );
+    assert_eq!(
+        send(
+            host.port,
+            "PUT",
+            &cell_path,
+            &authority,
+            &pair,
+            &json!({"revision":1,"value":{"kind":"color_picker","value":null}}).to_string()
+        )
+        .status,
+        403
+    );
+    let token = boardcraft_account::sign_in(&f.schema.config, "color-owner", &password).unwrap();
+    let native = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let history = native.item_activity(SELECTED, item).unwrap();
+    assert_eq!(history.len(), 4);
+    assert!(
+        history.iter().any(|entry| entry.before == "#AbCdEf"
+            && entry.after == "#abcdef"
+            && entry.revision == 3)
+    );
+    let cleared = write(None, 1);
+    assert_eq!(cleared.status, 200);
+    let cleared: TypedCell = serde_json::from_str(&cleared.body).unwrap();
+    assert_eq!(
+        (cleared.revision, cleared.value.clone()),
+        (4, CellValue::ColorPicker(None))
+    );
+    assert_eq!(
+        serde_json::from_str::<TypedCell>(&write(None, 1).body).unwrap(),
+        cleared
+    );
+    assert_eq!(read(), native.read_columns(SELECTED).unwrap());
+    catalog.membership(&f, false);
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair, "").status,
+        403
+    );
+    assert_eq!(write(Some("#123456"), 1).status, 403);
+}
+
+#[test]
 fn browser_typed_checkbox_columns_reject_coercion_and_share_nullable_boolean_values() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, NameEdit, TypedCell,

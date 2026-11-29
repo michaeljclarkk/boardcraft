@@ -1,6 +1,8 @@
 //! Browser binding, history and transport adapter. Product screens live in boardcraft-ui.
 use crate::{binding, board_transport::BrowserSessionTransport, session};
-use boardcraft_mobile_edit_client::{Credentials, DISPOSABLE_VIEWER, EditError, UserTimeFormat};
+use boardcraft_mobile_edit_client::{
+    CellValue, Credentials, DISPOSABLE_VIEWER, EditError, UserTimeFormat,
+};
 use boardcraft_ui::{
     LoginForm, SignIn, SignInFailure, SignInSubmitted, UiPresentation,
     session::Session,
@@ -30,6 +32,60 @@ fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
             UserTimeFormat::TwentyFourHour
         },
     ))
+}
+
+fn has_screen_color_picker() -> bool {
+    web_sys::window().is_some_and(|window| {
+        window.is_secure_context()
+            && web_sys::js_sys::Reflect::get(window.as_ref(), &"EyeDropper".into())
+                .is_ok_and(|constructor| constructor.is_function())
+    })
+}
+
+struct ScreenColorRequest(web_sys::AbortController);
+impl Drop for ScreenColorRequest {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn pick_screen_color() -> futures::future::LocalBoxFuture<'static, Option<String>> {
+    use web_sys::js_sys::{Array, Function, Object, Promise, Reflect};
+
+    // Start before returning the future: EyeDropper.open consumes the click's
+    // transient browser activation, which may be gone when the future is polled.
+    let opened = (|| {
+        let window = web_sys::window()?;
+        let constructor = Reflect::get(window.as_ref(), &"EyeDropper".into())
+            .ok()?
+            .dyn_into::<Function>()
+            .ok()?;
+        let picker = Reflect::construct(&constructor, &Array::new()).ok()?;
+        let open = Reflect::get(&picker, &"open".into())
+            .ok()?
+            .dyn_into::<Function>()
+            .ok()?;
+        let request = ScreenColorRequest(web_sys::AbortController::new().ok()?);
+        let options = Object::new();
+        if !Reflect::set(&options, &"signal".into(), request.0.signal().as_ref()).ok()? {
+            return None;
+        }
+        let promise = open
+            .call1(&picker, &options)
+            .ok()?
+            .dyn_into::<Promise>()
+            .ok()?;
+        Some((request, wasm_bindgen_futures::JsFuture::from(promise)))
+    })();
+
+    Box::pin(async move {
+        let (request, result) = opened?;
+        let result = result.await.ok()?;
+        let value =
+            CellValue::ColorPicker(Reflect::get(&result, &"sRGBHex".into()).ok()?.as_string());
+        drop(request);
+        value.color_hex().map(str::to_owned)
+    })
 }
 
 enum Screen {
@@ -238,6 +294,11 @@ impl Shell {
             cx.background_executor().clone(),
         ));
         let session = Session::new(adapter.clone()).with_local_clock(local_clock);
+        let session = if has_screen_color_picker() {
+            session.with_screen_color_picker(pick_screen_color)
+        } else {
+            session
+        };
         let destination = self.destination;
         let workspace = cx.new(|cx| {
             Workspace::new(

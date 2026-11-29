@@ -80,7 +80,11 @@ pub fn catalog(db: &mut impl GenericClient, board: Uuid) -> Result<Catalog, Stor
         columns.push(Column {
             id: id.to_string(),
             name: title,
-            kind,
+            kind: if kind == "color_picker" {
+                "colorpicker".into()
+            } else {
+                kind
+            },
             choices,
         });
     }

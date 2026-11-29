@@ -1234,6 +1234,236 @@ fn typed_rating_columns_keep_stars_scale_history_and_reopened_values() {
 }
 
 #[test]
+fn typed_color_picker_preserves_case_events_history_and_atomic_reopened_values() {
+    use boardcraft_mobile_edit_client::{
+        AutomationConditionOperator, CellEdit, CellValue, ColumnKind, CreateColumn, EditClient,
+        EditError, SaveAutomationRule,
+    };
+    use selection::{SELECTED, SIBLING, Selection};
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let initial = c.read_columns(SELECTED).unwrap();
+    let column = uuid::Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: initial.board_revision,
+        column_revision: 0,
+        title: "Color picker".into(),
+        kind: ColumnKind::ColorPicker,
+        position: 1,
+        width: 160,
+    };
+    assert_eq!(
+        c.create_column(SELECTED, &input),
+        Err(EditError::PermissionDenied)
+    );
+    f.connect()
+        .execute(
+            "UPDATE accounts SET role='owner' WHERE username='reader'",
+            &[],
+        )
+        .unwrap();
+    let created = c.create_column(SELECTED, &input).unwrap();
+    assert!(
+        created
+            .columns
+            .iter()
+            .any(|definition| definition.id == column
+                && definition.kind == ColumnKind::ColorPicker
+                && definition.width == 160)
+    );
+    let item = uuid::Uuid::from_u128(61);
+    assert!(created.cells.iter().any(|cell| cell.column_id == column
+        && cell.item_id == item
+        && cell.value == CellValue::ColorPicker(None)));
+    let save = |revision, value: Option<&str>| {
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision,
+                value: CellValue::ColorPicker(value.map(str::to_owned)),
+            },
+        )
+    };
+    let first_clear = save(1, None).unwrap();
+    assert_eq!(
+        (first_clear.revision, first_clear.value.clone()),
+        (2, CellValue::ColorPicker(None))
+    );
+    assert_eq!(save(1, None).unwrap(), first_clear);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap().len(), 2);
+    let mixed = save(1, Some("#aBcDeF")).unwrap();
+    assert_eq!(
+        (mixed.revision, mixed.value.clone()),
+        (3, CellValue::ColorPicker(Some("#aBcDeF".into())))
+    );
+    assert_eq!(mixed.value.color_hex(), Some("#aBcDeF"));
+    assert_eq!(save(1, Some("#aBcDeF")).unwrap(), mixed);
+    let catalog = c.automation_catalog(SELECTED).unwrap();
+    let color = catalog
+        .columns
+        .iter()
+        .find(|definition| definition.id == column.to_string())
+        .unwrap();
+    assert_eq!(color.kind, "colorpicker");
+    assert!(color.choices.is_empty());
+    let status = initial.columns[0].id;
+    let mut recipe = SaveAutomationRule {
+        id: format!("custom-{}", uuid::Uuid::new_v4().simple()),
+        expected_revision: 0,
+        name: "Changed color completes item".into(),
+        enabled: true,
+        definition: serde_json::from_value(serde_json::json!({
+            "trigger":{"kind":"column_changed","column_id":column},
+            "conditions":[{"column_id":column,"operator":"is","value":"#abcdef"}],
+            "actions":[{"kind":"change_status","column_id":status,"value":"done"}]
+        }))
+        .unwrap(),
+    };
+    let rules = c.list_automation_rules(SELECTED, false, 0).unwrap();
+    assert_eq!(
+        c.save_automation_rule(SELECTED, &recipe),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(c.list_automation_rules(SELECTED, false, 0).unwrap(), rules);
+    recipe.definition.conditions[0].operator = AutomationConditionOperator::IsNotEmpty;
+    recipe.definition.conditions[0].value = None;
+    c.save_automation_rule(SELECTED, &recipe).unwrap();
+    let lower = save(1, Some("#abcdef")).unwrap();
+    assert_eq!(
+        (lower.revision, lower.value.clone()),
+        (4, CellValue::ColorPicker(Some("#abcdef".into())))
+    );
+    assert!(c.read_columns(SELECTED).unwrap().cells.contains(&lower));
+    assert!(
+        c.read_status(SELECTED)
+            .unwrap()
+            .cells
+            .iter()
+            .any(|cell| cell.item_id == item
+                && cell.revision == lower.revision
+                && cell.value.as_deref() == Some("done"))
+    );
+    let history = c.item_activity(SELECTED, item).unwrap();
+    assert!(history.iter().any(|entry| entry.field == "Color picker"
+        && entry.before == "#aBcDeF"
+        && entry.after == "#abcdef"
+        && entry.revision == 4));
+    let runs = c.automation_history(SELECTED, None, 0).unwrap();
+    let run = runs
+        .runs
+        .iter()
+        .find(|run| run.rule_id == recipe.id)
+        .unwrap();
+    assert_eq!(run.item_revision, lower.revision);
+    let snapshot: serde_json::Value = serde_json::from_str(&run.trigger_snapshot).unwrap();
+    assert_eq!(
+        snapshot["trigger"]["before"],
+        serde_json::json!(["#aBcDeF"])
+    );
+    assert_eq!(snapshot["trigger"]["after"], serde_json::json!(["#abcdef"]));
+    assert_eq!(save(1, Some("#abcdef")).unwrap(), lower);
+    for value in [
+        "",
+        "#fff",
+        "abcdef",
+        "#12345678",
+        " #abcdef",
+        "#abcdef ",
+        "#１２３ＡＢＣ",
+        "#G00000",
+    ] {
+        assert_eq!(
+            save(1, Some(value)),
+            Err(EditError::InvalidDraft),
+            "{value}"
+        );
+    }
+    assert_eq!(save(0, None), Err(EditError::Conflict));
+    assert_eq!(save(5, None), Err(EditError::Conflict));
+    assert_eq!(
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Text(Some("#123456".into()))
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(
+        c.save_cell(
+            SIBLING,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::ColorPicker(None)
+            }
+        ),
+        Err(EditError::Missing)
+    );
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
+    let second = uuid::Uuid::from_u128(73);
+    let first_value = c
+        .save_cell(
+            SELECTED,
+            column,
+            second,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::ColorPicker(Some("#FF0000".into())),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        first_value.value,
+        CellValue::ColorPicker(Some("#FF0000".into()))
+    );
+    assert_eq!(
+        c.item_activity(SELECTED, second)
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.field == "Color picker")
+            .count(),
+        3
+    );
+    let cleared = save(1, None).unwrap();
+    assert_eq!(
+        (cleared.revision, cleared.value.clone()),
+        (5, CellValue::ColorPicker(None))
+    );
+    assert_eq!(save(1, None).unwrap(), cleared);
+    let accepted = c.read_columns(SELECTED).unwrap();
+    let activity = c.item_activity(SELECTED, item).unwrap();
+    f.connect()
+        .batch_execute("ALTER TABLE item_activity ADD CHECK (after_value <> '#ff00ff')")
+        .unwrap();
+    assert!(save(1, Some("#ff00ff")).is_err());
+    assert_eq!(c.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), activity);
+    let reopened = boardcraft_mobile_edit_host::Host::start_with_navigation(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let fresh = EditClient::with_bearer(reopened.port, s.token.encoded()).unwrap();
+    assert_eq!(fresh.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(fresh.item_activity(SELECTED, item).unwrap(), activity);
+    s.membership(&f, false);
+    assert_eq!(
+        fresh.read_columns(SELECTED),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(save(1, Some("#123456")), Err(EditError::PermissionDenied));
+}
+
+#[test]
 fn typed_checkbox_columns_keep_false_null_history_and_atomic_effects_after_reopen() {
     use boardcraft_mobile_edit_client::{
         AutomationAction, AutomationActionKind, AutomationCondition, AutomationConditionOperator,
