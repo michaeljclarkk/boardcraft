@@ -120,7 +120,7 @@ pub fn record_cell_change(
             columns::Error::Store(error) => store::ColumnError::Database(error),
         });
     }
-    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('text','number','checkbox','date') AND state=0 FOR SHARE",
+    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('text','long_text','number','checkbox','date') AND state=0 FOR SHARE",
         &[&board.as_uuid(),&column])?.ok_or(store::ColumnError::Missing)?.get(0);
     let changes =
         if let (store::CellValue::Date(before), store::CellValue::Date(after)) = (before, after) {
@@ -140,10 +140,16 @@ pub fn record_cell_change(
         } else {
             vec![(cell_caption(before), cell_caption(after))]
         };
+    let created_empty_text =
+        created && matches!(after, store::CellValue::LongText(Some(value)) if value.is_empty());
     for (before, after) in changes
         .into_iter()
-        .filter(|(before, after)| before != after)
+        .filter(|(before, after)| before != after || created_empty_text)
     {
+        // Compare full values before clipping: a changed tail still creates
+        // activity even when the two captured prefixes are identical.
+        let before = activity_value(before)?;
+        let after = activity_value(after)?;
         tx.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value,column_id)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             &[&board.as_uuid(),&item.as_uuid(),&revision,&actor,&actor_name,&field,&before,&after,&column])?;
@@ -156,6 +162,25 @@ pub fn record_cell_change(
             &[&board.as_uuid(),&item.as_uuid(),&revision,&actor,&actor_name,&field,&column])?;
     }
     Ok(())
+}
+
+fn activity_value(value: &str) -> Result<&str, store::ColumnError> {
+    let mut units = 0;
+    for (offset, ch) in value.char_indices() {
+        let next = units + ch.len_utf16();
+        if next > 1_000 {
+            // The reference clips UTF-16 and its database encoder rejects a
+            // split surrogate. Reject the whole transaction, without replacing
+            // that character or silently capturing a different prefix.
+            return if units == 1_000 {
+                Ok(&value[..offset])
+            } else {
+                Err(store::ColumnError::HistoryEncoding)
+            };
+        }
+        units = next;
+    }
+    Ok(value)
 }
 
 fn cell_caption(value: &store::CellValue) -> &str {

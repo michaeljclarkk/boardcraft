@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 31
+percent: 33
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-29: Long text/160 now uses the existing typed store and one shared six-row Textarea, explicit Apply/Clear value/Cancel, retained raw drafts/failures and ASCII-whitespace table captions. Enter inserts LF; outside/Escape retain and Cancel discards. The corner grip shares one transient height/visit owner across Kit mouse resizing and a public raw-touch claim. Actual Android testing caught the mouse-only assumption; the corrected build now grows108→168, shrinks14 and resets108 without IME or writes. Android's multiline draft survives app restart before explicit Apply3; Chrome rereads/clears4, Windows rereads the final values and Android Activity shows four Ink changes. Final51239 SQL has Sketch5/Ink4, seven total entries and preserved other cells/clocks/total10.25. Long text GPUI8, Date27 and all three builds pass. Columns31→33%, Foundation61→63%; full parity remains open for the6px-per-side inner-padding difference, grip hit geometry, dialog/table/activity composition, realtime and native keyboard/Back/rotation coverage.
 
 2026-11-29: accepted personal Date order/clock format now reaches the one shared Session through authorized column reads. Latest running Tuesday v0.1.5 and Windows/Chrome show matching centered day-first/24-hour and month-first/12-hour captions/ranges. Michael positioned Android to expose both PM/AM periods and the month-first range; caption edges remain clipped. Restored settings preserve an unfinished paired draft and all saved values/clocks/history. The shared Mobile Date editor now opens with non-text focus through both popup paths, keeping IME hidden until an explicit text-field tap; Cancel hides it. Final Windows/Chrome retain desktop Date focus, and Android shows both raw Date/Time pairs. Date GPUI 14 and all three builds pass; final SQL has unchanged rows/clocks 4/2 and zero activity. Columns 30→31%, Foundation 60→61% credit accepted personal presentation only. Native Date/Time chooser staging, Sunday order, segmented/wheel input, field geometry, Back/rotation and full column parity remain open.
 

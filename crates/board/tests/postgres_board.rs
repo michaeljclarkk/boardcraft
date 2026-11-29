@@ -23,6 +23,485 @@ fn reconnect(config: &Config, schema: &str) -> Client {
 }
 
 #[test]
+fn long_text_upgrade_multiline_and_empty_values_preserve_cells_and_history() {
+    use boardcraft_board::history;
+    use store::{CellValue, ColumnKind, CreateColumn};
+    let config = test_config();
+    let schema = format!("long_text_upgrade_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")).unwrap();
+    for (index, migration) in [
+        include_str!("../migrations/0001_boards.sql"),
+        include_str!("../migrations/0002_item_revision.sql"),
+        include_str!("../migrations/0003_board_groups.sql"),
+        include_str!("../migrations/0004_item_creation.sql"),
+        include_str!("../migrations/0005_item_group_move.sql"),
+        include_str!("../migrations/0006_group_reorder.sql"),
+        include_str!("../migrations/0007_selection_move.sql"),
+        include_str!("../migrations/0008_root_lifecycle.sql"),
+        include_str!("../migrations/0009_group_lifecycle.sql"),
+        include_str!("../migrations/0010_group_colour.sql"),
+        include_str!("../migrations/0011_main_table.sql"),
+        include_str!("../migrations/0012_selected_root_archive.sql"),
+        include_str!("../migrations/0013_root_trash.sql"),
+        include_str!("../migrations/0014_saved_views.sql"),
+        include_str!("../migrations/0015_automations.sql"),
+        include_str!("../migrations/0016_inbox_notifications.sql"),
+        include_str!("../migrations/0017_status_cells.sql"),
+        include_str!("../migrations/0018_item_activity.sql"),
+        include_str!("../migrations/0019_automation_engine.sql"),
+        include_str!("../migrations/0020_saved_view_filters.sql"),
+        include_str!("../migrations/0021_status_labels.sql"),
+        include_str!("../migrations/0022_shared_cell_revision.sql"),
+        include_str!("../migrations/0023_columns_and_cells.sql"),
+        include_str!("../migrations/0024_number_cells.sql"),
+        include_str!("../migrations/0025_checkbox_cells.sql"),
+        include_str!("../migrations/0026_date_cells.sql"),
+        include_str!("../migrations/0027_personal_date_presentation.sql"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        db.batch_execute(migration).unwrap();
+        db.execute(
+            "INSERT INTO rustday_migrations VALUES($1)",
+            &[&(index as i32 + 1)],
+        )
+        .unwrap();
+    }
+    let board = BoardId::new(Uuid::from_u128(901)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(902)).unwrap();
+    let ink = ItemId::new(Uuid::from_u128(903)).unwrap();
+    let plain = ItemId::new(Uuid::from_u128(904)).unwrap();
+    let actor = Uuid::from_u128(905);
+    let text = Uuid::from_u128(906);
+    let number = Uuid::from_u128(907);
+    let checkbox = Uuid::from_u128(908);
+    let date = Uuid::from_u128(909);
+    let long_text = Uuid::from_u128(910);
+    let mut seed = Board::new(board);
+    for (id, name) in [(item, "Sketch"), (ink, "Ink"), (plain, "Plain")] {
+        seed.add_item(id, name).unwrap();
+    }
+    store::create_board(&mut db, &seed).unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1",
+            &[&board.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    db.execute("INSERT INTO board_columns(board_id,id,title,kind,position) VALUES($1,$2,'Text','text',1),($1,$3,'Numbers','number',2),($1,$4,'Checkbox','checkbox',3),($1,$5,'Date','date',4)", &[&board.as_uuid(),&text,&number,&checkbox,&date]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,revision) VALUES($1,$2,$3,'text','  keep  ',1)", &[&board.as_uuid(),&text,&item.as_uuid()]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,number_value,revision) VALUES($1,$2,$3,'number',12.50,1)", &[&board.as_uuid(),&number,&item.as_uuid()]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,checked_value,revision) VALUES($1,$2,$3,'checkbox',true,1)", &[&board.as_uuid(),&checkbox,&item.as_uuid()]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,date_value,time_value,revision) VALUES($1,$2,$3,'date','2026-11-22','13:15:07',1)", &[&board.as_uuid(),&date,&item.as_uuid()]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,value,revision) VALUES($1,$2,$3,'status','done',1)", &[&board.as_uuid(),&status,&item.as_uuid()]).unwrap();
+    db.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value,column_id) VALUES($1,$2,1,$3,'Review','Status','','Done',$4)", &[&board.as_uuid(),&item.as_uuid(),&actor,&status]).unwrap();
+    let existing_rows = |db: &mut Client| -> Vec<String> {
+        db.query("SELECT column_id::text||':'||xmin::text FROM item_cells WHERE kind<>'long_text' ORDER BY column_id", &[]).unwrap().iter().map(|r|r.get(0)).collect()
+    };
+    let original_rows = existing_rows(&mut db);
+    let original_history: Uuid = db
+        .query_one("SELECT id FROM item_activity", &[])
+        .unwrap()
+        .get(0);
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    assert_eq!(existing_rows(&mut db), original_rows);
+    assert_eq!(
+        db.query_one("SELECT id FROM item_activity", &[])
+            .unwrap()
+            .get::<_, Uuid>(0),
+        original_history
+    );
+    let definition = CreateColumn {
+        id: long_text,
+        board_revision: 1,
+        column_revision: 0,
+        title: "Long text".into(),
+        kind: ColumnKind::LongText,
+        position: 5,
+        width: 160,
+    };
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    tx.commit().unwrap();
+    let table = store::read_columns(&mut db, board).unwrap();
+    assert_eq!(table.board_revision, 2);
+    let column = table.columns.iter().find(|c| c.id == long_text).unwrap();
+    assert_eq!(
+        (&*column.title, column.kind, column.width, column.revision),
+        ("Long text", ColumnKind::LongText, 160, 1)
+    );
+    let write = |tx: &mut postgres::Transaction<'_>,
+                 target,
+                 value|
+     -> Result<store::TypedCell, store::ColumnError> {
+        let (saved, previous) =
+            store::save_cell(tx, board, long_text, target, 1, CellValue::LongText(value))?;
+        history::record_cell_change(
+            tx,
+            board,
+            long_text,
+            target,
+            saved.revision,
+            saved.was_created(),
+            &previous,
+            &saved.value,
+            actor,
+            "Review",
+        )?;
+        Ok(saved)
+    };
+    let raw = "\t  Foundation\r\n  multiline  \nend\t  ".to_owned();
+    let mut tx = db.transaction().unwrap();
+    let saved = write(&mut tx, item, Some(raw.clone())).unwrap();
+    assert_eq!(saved.revision, 2);
+    assert!(saved.was_created());
+    tx.commit().unwrap();
+    drop(db);
+    let mut db = reconnect(&config, &schema);
+    store::migrate(&mut db).unwrap();
+    assert_eq!(
+        store::current_cell(&mut db, board, long_text, item)
+            .unwrap()
+            .value,
+        CellValue::LongText(Some(raw.clone()))
+    );
+    let row_version: String = db
+        .query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            &[&long_text, &item.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(write(&mut tx, item, Some(raw.clone())).unwrap().revision, 2);
+    tx.commit().unwrap();
+    assert_eq!(
+        db.query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            &[&long_text, &item.as_uuid()]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        row_version
+    );
+    let entries = history::entries(&mut db.transaction().unwrap(), board, item).unwrap();
+    assert_eq!(entries.len(), 4);
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.field == "Long text" && e.before.is_empty() && e.after == raw)
+    );
+    for expected in [0, 3] {
+        let mut tx = db.transaction().unwrap();
+        assert!(matches!(
+            store::save_cell(
+                &mut tx,
+                board,
+                long_text,
+                item,
+                expected,
+                CellValue::LongText(Some("wrong baseline".into()))
+            ),
+            Err(store::ColumnError::Conflict)
+        ));
+        tx.rollback().unwrap();
+    }
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(write(&mut tx, item, None).unwrap().revision, 3);
+    tx.commit().unwrap();
+    let null_version: String = db
+        .query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            &[&long_text, &item.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    let mut tx = db.transaction().unwrap();
+    let no_op = write(&mut tx, item, Some(String::new())).unwrap();
+    assert_eq!(
+        (no_op.revision, no_op.value),
+        (3, CellValue::LongText(None))
+    );
+    tx.commit().unwrap();
+    assert_eq!(
+        db.query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            &[&long_text, &item.as_uuid()]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        null_version
+    );
+    let mut tx = db.transaction().unwrap();
+    assert!(
+        write(&mut tx, ink, Some(String::new()))
+            .unwrap()
+            .was_created()
+    );
+    assert!(write(&mut tx, plain, None).unwrap().was_created());
+    tx.commit().unwrap();
+    let empty_version: String = db
+        .query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            &[&long_text, &ink.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    let mut tx = db.transaction().unwrap();
+    let no_op = write(&mut tx, ink, None).unwrap();
+    assert_eq!(
+        (no_op.revision, no_op.value),
+        (2, CellValue::LongText(Some(String::new())))
+    );
+    tx.commit().unwrap();
+    assert_eq!(
+        db.query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            &[&long_text, &ink.as_uuid()]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        empty_version
+    );
+    let ink_history = history::entries(&mut db.transaction().unwrap(), board, ink).unwrap();
+    assert_eq!(ink_history.len(), 3);
+    assert_eq!(
+        ink_history
+            .iter()
+            .filter(|e| e.before.is_empty() && e.after.is_empty())
+            .count(),
+        1
+    );
+    assert_eq!(ink_history.iter().filter(|e| e.after == "[]").count(), 2);
+    let plain_history = history::entries(&mut db.transaction().unwrap(), board, plain).unwrap();
+    assert_eq!(plain_history.len(), 2);
+    assert!(plain_history.iter().all(|e| e.after == "[]"));
+    assert_eq!(existing_rows(&mut db), original_rows);
+    assert_eq!(
+        db.query_one(
+            "SELECT revision FROM item_field_revisions WHERE item_id=$1 AND field=$2",
+            &[&item.as_uuid(), &format!("cell:{long_text}")]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        3
+    );
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn long_text_utf16_history_boundaries_and_commit_failures_are_atomic() {
+    use boardcraft_board::history;
+    use store::{CellValue, ColumnError, ColumnKind, CreateColumn};
+    let config = test_config();
+    let schema = format!("long_text_history_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(921)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(922)).unwrap();
+    let ink = ItemId::new(Uuid::from_u128(923)).unwrap();
+    let column = Uuid::from_u128(924);
+    let actor = Uuid::from_u128(925);
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Sketch").unwrap();
+    seed.add_item(ink, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let mut tx = db.transaction().unwrap();
+    store::create_column(
+        &mut tx,
+        board,
+        &CreateColumn {
+            id: column,
+            board_revision: 1,
+            column_revision: 0,
+            title: "Long text".into(),
+            kind: ColumnKind::LongText,
+            position: 1,
+            width: 160,
+        },
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let write = |tx: &mut postgres::Transaction<'_>,
+                 target,
+                 value|
+     -> Result<store::TypedCell, ColumnError> {
+        let (saved, previous) = store::save_cell(
+            tx,
+            board,
+            column,
+            target,
+            1,
+            CellValue::LongText(Some(value)),
+        )?;
+        history::record_cell_change(
+            tx,
+            board,
+            column,
+            target,
+            saved.revision,
+            saved.was_created(),
+            &previous,
+            &saved.value,
+            actor,
+            "Review",
+        )?;
+        Ok(saved)
+    };
+    let prefix = "a".repeat(1_000);
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        write(&mut tx, item, format!("{prefix}😀"))
+            .unwrap()
+            .revision,
+        2
+    );
+    tx.commit().unwrap();
+    let first = history::entries(&mut db.transaction().unwrap(), board, item).unwrap();
+    assert_eq!(first.len(), 3);
+    assert!(first.iter().any(|e| e.after == prefix));
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        write(&mut tx, item, format!("{prefix}tail"))
+            .unwrap()
+            .revision,
+        3
+    );
+    tx.commit().unwrap();
+    let tail = history::entries(&mut db.transaction().unwrap(), board, item).unwrap();
+    assert_eq!(tail.len(), 4);
+    assert_eq!((&tail[0].before, &tail[0].after), (&prefix, &prefix));
+    let prior = store::current_cell(&mut db, board, column, item).unwrap();
+    let prior_version: String = db
+        .query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1",
+            &[&column],
+        )
+        .unwrap()
+        .get(0);
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        write(&mut tx, item, format!("{}😀", "a".repeat(999))),
+        Err(ColumnError::HistoryEncoding)
+    ));
+    tx.rollback().unwrap();
+    assert_eq!(
+        store::current_cell(&mut db, board, column, item)
+            .unwrap()
+            .value,
+        prior.value
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1",
+            &[&column]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        prior_version
+    );
+    assert_eq!(
+        history::entries(&mut db.transaction().unwrap(), board, item)
+            .unwrap()
+            .len(),
+        4
+    );
+    let maximum = "🪴".repeat(50_000);
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(write(&mut tx, item, maximum.clone()).unwrap().revision, 4);
+    tx.commit().unwrap();
+    let final_version: String = db
+        .query_one(
+            "SELECT xmin::text FROM item_cells WHERE column_id=$1",
+            &[&column],
+        )
+        .unwrap()
+        .get(0);
+    let captured = history::entries(&mut db.transaction().unwrap(), board, item).unwrap();
+    assert_eq!(captured.len(), 5);
+    assert_eq!(captured[0].after, "🪴".repeat(500));
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        write(&mut tx, item, format!("{maximum}x")),
+        Err(ColumnError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    db.batch_execute("ALTER TABLE item_cells ADD CONSTRAINT reject_long_text CHECK(kind<>'long_text' OR text_value IS DISTINCT FROM 'blocked')").unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(
+        matches!(write(&mut tx,item,"blocked".into()),Err(ColumnError::Database(error)) if error.code()==Some(&SqlState::CHECK_VIOLATION))
+    );
+    tx.rollback().unwrap();
+    db.batch_execute("ALTER TABLE item_cells ADD CONSTRAINT long_text_commit_failure UNIQUE(column_id,text_value) DEFERRABLE INITIALLY DEFERRED").unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        write(&mut tx, item, "duplicate".into()).unwrap().revision,
+        5
+    );
+    assert_eq!(write(&mut tx, ink, "duplicate".into()).unwrap().revision, 2);
+    assert_eq!(
+        tx.commit().unwrap_err().code(),
+        Some(&SqlState::UNIQUE_VIOLATION)
+    );
+    let mut again = reconnect(&config, &schema);
+    let saved = store::current_cell(&mut again, board, column, item).unwrap();
+    assert_eq!(
+        (saved.revision, saved.value),
+        (4, CellValue::LongText(Some(maximum)))
+    );
+    assert_eq!(
+        store::current_cell(&mut again, board, column, ink)
+            .unwrap()
+            .value,
+        CellValue::LongText(None)
+    );
+    assert_eq!(
+        again
+            .query_one(
+                "SELECT xmin::text FROM item_cells WHERE column_id=$1",
+                &[&column]
+            )
+            .unwrap()
+            .get::<_, String>(0),
+        final_version
+    );
+    assert_eq!(
+        history::entries(&mut again.transaction().unwrap(), board, item)
+            .unwrap()
+            .len(),
+        5
+    );
+    assert!(
+        history::entries(&mut again.transaction().unwrap(), board, ink)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        again
+            .query_one(
+                "SELECT revision FROM item_field_revisions WHERE item_id=$1 AND field=$2",
+                &[&item.as_uuid(), &format!("cell:{column}")]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+        4
+    );
+    again
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn personal_date_presentation_upgrade_preserves_civil_cells_and_reads_without_inserting() {
     use store::{CellValue, DateValue, UserDateFormat, UserPresentation, UserTimeFormat};
     let config = test_config();

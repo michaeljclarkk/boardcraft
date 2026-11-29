@@ -8,6 +8,7 @@ use uuid::Uuid;
 #[serde(rename_all = "snake_case")]
 pub enum ColumnKind {
     Text,
+    LongText,
     Status,
     Number,
     Checkbox,
@@ -79,6 +80,7 @@ pub struct BoardColumn {
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum CellValue {
     Text(Option<String>),
+    LongText(Option<String>),
     Status(Option<String>),
     Number(Option<String>),
     Checkbox(Option<bool>),
@@ -104,11 +106,13 @@ impl<'de> Deserialize<'de> for CellValue {
         let value = Wire::deserialize(deserializer)?;
         match (value.kind, value.value) {
             (ColumnKind::Text, Payload::Text(value)) => Ok(Self::Text(Some(value))),
+            (ColumnKind::LongText, Payload::Text(value)) => Ok(Self::LongText(Some(value))),
             (ColumnKind::Status, Payload::Text(value)) => Ok(Self::Status(Some(value))),
             (ColumnKind::Number, Payload::Text(value)) => Ok(Self::Number(Some(value))),
             (ColumnKind::Checkbox, Payload::Checkbox(value)) => Ok(Self::Checkbox(Some(value))),
             (ColumnKind::Date, Payload::Date(value)) => Ok(Self::Date(Some(value))),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
+            (ColumnKind::LongText, Payload::Null(())) => Ok(Self::LongText(None)),
             (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
             (ColumnKind::Number, Payload::Null(())) => Ok(Self::Number(None)),
             (ColumnKind::Checkbox, Payload::Null(())) => Ok(Self::Checkbox(None)),
@@ -122,6 +126,7 @@ impl CellValue {
     pub fn kind(&self) -> ColumnKind {
         match self {
             Self::Text(_) => ColumnKind::Text,
+            Self::LongText(_) => ColumnKind::LongText,
             Self::Status(_) => ColumnKind::Status,
             Self::Number(_) => ColumnKind::Number,
             Self::Checkbox(_) => ColumnKind::Checkbox,
@@ -130,7 +135,10 @@ impl CellValue {
     }
     pub fn content(&self) -> Option<&str> {
         match self {
-            Self::Text(value) | Self::Status(value) | Self::Number(value) => value.as_deref(),
+            Self::Text(value)
+            | Self::LongText(value)
+            | Self::Status(value)
+            | Self::Number(value) => value.as_deref(),
             Self::Checkbox(value) => value.map(|checked| if checked { "true" } else { "false" }),
             Self::Date(value) => value.as_ref().map(|value| value.date.as_str()),
         }
@@ -526,7 +534,7 @@ mod tests {
     }
     #[test]
     fn typed_clear_requires_an_explicit_value_and_keeps_exact_text() {
-        for kind in ["text", "status", "number", "checkbox", "date"] {
+        for kind in ["text", "long_text", "status", "number", "checkbox", "date"] {
             let clear = json!({"revision":1,"value":{"kind":kind,"value":null}});
             let edit: CellEdit = from_value(clear.clone()).unwrap();
             assert_eq!(to_value(edit).unwrap(), clear);
@@ -538,6 +546,69 @@ mod tests {
             text
         );
         assert!(from_value::<CellValue>(json!({"kind":"text","value":null,"extra":true})).is_err());
+    }
+
+    #[test]
+    fn long_text_payload_preserves_raw_multiline_and_empty_without_coercion() {
+        assert_eq!(to_value(ColumnKind::LongText).unwrap(), json!("long_text"));
+        for value in [None, Some(""), Some("  first\r\n\n\t😀 last  ")] {
+            let wire = json!({"kind":"long_text","value":value});
+            let cell: CellValue = from_value(wire.clone()).unwrap();
+            assert_eq!(cell, CellValue::LongText(value.map(str::to_owned)));
+            assert_eq!(cell.kind(), ColumnKind::LongText);
+            assert_eq!(cell.content(), value);
+            assert_eq!(to_value(cell).unwrap(), wire);
+        }
+        let boundary = "😀".repeat(50_000);
+        assert_eq!(boundary.encode_utf16().count(), 100_000);
+        let cell = CellValue::LongText(Some(boundary));
+        assert_eq!(
+            serde_json::from_str::<CellValue>(&serde_json::to_string(&cell).unwrap()).unwrap(),
+            cell
+        );
+        for value in [json!(true), json!(0), json!([]), json!({"text":"mixed"})] {
+            assert!(from_value::<CellValue>(json!({"kind":"long_text","value":value})).is_err());
+        }
+        for wire in [
+            json!({"kind":"long_text"}),
+            json!({"kind":"longtext","value":"raw"}),
+            json!({"kind":"long_text","value":"raw","text":"mixed"}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
+        }
+        for wire in [
+            r#"{"kind":"long_text","kind":"text","value":"raw"}"#,
+            r#"{"kind":"long_text","value":"raw","value":null}"#,
+        ] {
+            assert!(serde_json::from_str::<CellValue>(wire).is_err());
+        }
+    }
+
+    #[test]
+    fn long_text_snapshots_keep_their_distinct_kind_and_empty_value() {
+        let mut table = ColumnTable {
+            actor_id: Uuid::from_u128(1),
+            user_presentation: UserPresentation::default(),
+            board_revision: 1,
+            can_manage: false,
+            columns: vec![BoardColumn {
+                id: Uuid::from_u128(2),
+                title: "Long text".into(),
+                kind: ColumnKind::LongText,
+                position: 1,
+                width: 160,
+                revision: 1,
+            }],
+            cells: vec![TypedCell {
+                column_id: Uuid::from_u128(2),
+                item_id: Uuid::from_u128(3),
+                revision: 1,
+                value: CellValue::LongText(Some(String::new())),
+            }],
+        };
+        assert!(table.clone().checked().is_ok());
+        table.cells[0].value = CellValue::Text(Some(String::new()));
+        assert_eq!(table.checked().unwrap_err(), EditError::Transport);
     }
 
     #[test]
@@ -570,7 +641,7 @@ mod tests {
         ] {
             assert!(from_value::<CellValue>(wire).is_err());
         }
-        for kind in ["text", "status", "number"] {
+        for kind in ["text", "long_text", "status", "number"] {
             assert!(from_value::<CellValue>(json!({"kind":kind,"value":false})).is_err());
         }
         assert!(

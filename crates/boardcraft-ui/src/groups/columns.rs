@@ -15,6 +15,7 @@ use gpui_kit::{
 fn kind_name(kind: ColumnKind) -> &'static str {
     match kind {
         ColumnKind::Text => "Text",
+        ColumnKind::LongText => "Long text",
         ColumnKind::Number => "Numbers",
         ColumnKind::Checkbox => "Checkbox",
         ColumnKind::Date => "Date",
@@ -120,6 +121,7 @@ impl Table {
             matches!(
                 cell.value,
                 CellValue::Text(_)
+                    | CellValue::LongText(_)
                     | CellValue::Number(_)
                     | CellValue::Checkbox(_)
                     | CellValue::Date(_)
@@ -140,6 +142,7 @@ impl Table {
                     && matches!(
                         column.kind,
                         ColumnKind::Text
+                            | ColumnKind::LongText
                             | ColumnKind::Number
                             | ColumnKind::Checkbox
                             | ColumnKind::Date
@@ -326,12 +329,14 @@ impl Table {
         for column in columns {
             let cell = match column.kind {
                 ColumnKind::Status => self.status_cell(item, name, cx),
-                ColumnKind::Text | ColumnKind::Number | ColumnKind::Checkbox | ColumnKind::Date => {
-                    self.columns.text.get(&(column.id, item)).map_or_else(
-                        || div().child("Loading…").into_any_element(),
-                        |cell| cell.clone().into_any_element(),
-                    )
-                }
+                ColumnKind::Text
+                | ColumnKind::LongText
+                | ColumnKind::Number
+                | ColumnKind::Checkbox
+                | ColumnKind::Date => self.columns.text.get(&(column.id, item)).map_or_else(
+                    || div().child("Loading…").into_any_element(),
+                    |cell| cell.clone().into_any_element(),
+                ),
             };
             row = row.cell_with_width(cell, column.width);
         }
@@ -615,6 +620,8 @@ impl Table {
         let checkbox_popup = popup.clone();
         let date_owner = owner.clone();
         let date_popup = popup.clone();
+        let long_text_owner = owner.clone();
+        let long_text_popup = popup.clone();
         let query = self.columns.search.read(cx).value().trim().to_lowercase();
         div()
             .id("column-type-picker")
@@ -638,6 +645,24 @@ impl Table {
                         .on_click(move |_, w, cx| {
                             let _ = popup.update(cx, |popup, cx| popup.dismiss(w, cx));
                             let _ = owner.update(cx, |table, cx| table.open_column_form(w, cx));
+                        }),
+                )
+            })
+            .when("long text".contains(&query), |picker| {
+                picker.child(
+                    Button::new("choose-long-text-column")
+                        .label("Long text")
+                        .w_full()
+                        .on_click(move |_, w, cx| {
+                            let _ = long_text_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                            let _ = long_text_owner.update(cx, |table, cx| {
+                                table.open_column_form(w, cx);
+                                if let Some(editor) = &table.columns.editor {
+                                    editor.update(cx, |editor, cx| {
+                                        editor.choose_kind(ColumnKind::LongText, w, cx)
+                                    });
+                                }
+                            });
                         }),
                 )
             })
@@ -699,7 +724,8 @@ impl Table {
                 !"text".contains(&query)
                     && !"numbers".contains(&query)
                     && !"date".contains(&query)
-                    && !"checkbox".contains(&query),
+                    && !"checkbox".contains(&query)
+                    && !"long text".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
             .into_any_element()
@@ -884,7 +910,10 @@ impl ColumnEditor {
     }
     fn choose_kind(&mut self, kind: ColumnKind, w: &mut Window, cx: &mut Context<Self>) {
         let name = self.name.read(cx).value();
-        if matches!(name.as_str(), "Text" | "Numbers" | "Checkbox" | "Date") {
+        if matches!(
+            name.as_str(),
+            "Text" | "Long text" | "Numbers" | "Checkbox" | "Date"
+        ) {
             self.name
                 .update(cx, |input, cx| input.set_value(kind_name(kind), w, cx));
         }
@@ -1044,6 +1073,15 @@ impl Render for ColumnEditor {
                             })),
                     )
                 })
+                .when("long text".contains(&query), |picker| {
+                    picker.child(
+                        Button::new("choose-long-text-column")
+                            .label("Long text")
+                            .on_click(cx.listener(|editor, _, w, cx| {
+                                editor.choose_kind(ColumnKind::LongText, w, cx)
+                            })),
+                    )
+                })
                 .when("numbers".contains(&query), |picker| {
                     picker.child(
                         Button::new("choose-number-column")
@@ -1071,7 +1109,8 @@ impl Render for ColumnEditor {
                     !"text".contains(&query)
                         && !"numbers".contains(&query)
                         && !"date".contains(&query)
-                        && !"checkbox".contains(&query),
+                        && !"checkbox".contains(&query)
+                        && !"long text".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
         }
@@ -1227,6 +1266,49 @@ pub(super) mod tests {
             cell.value = CellValue::Number(None);
         }
         read
+    }
+    #[gpui_kit::test]
+    fn long_text_column_picker_defaults_change_type_and_render_without_summary(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            w.input("long text", cx);
+            assert!(w.try_find("choose-text-column").is_none());
+            w.click("choose-long-text-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Long text"));
+            assert_eq!(w.find("column-width").value(), Some("160"));
+            assert_eq!(
+                w.find("column-change-type").label(),
+                Some("Long text · Change type")
+            );
+            w.click("column-change-type", cx);
+            w.click("column-search", cx);
+            w.press("secondary-a", cx);
+            w.input("text", cx);
+            w.click("choose-text-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Text"));
+            w.click("column-cancel", cx);
+            table.update(cx, |table, cx| {
+                let mut read = snapshot(160);
+                read.columns[1].kind = ColumnKind::LongText;
+                read.columns[1].title = "Long text".into();
+                for cell in &mut read.cells {
+                    cell.value = CellValue::LongText(None);
+                }
+                table.accept_columns(read, w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("number-total-g-a-00000000-0000-0000-0000-0000000001f5").is_none());
+            w.click("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b", cx);
+            assert_eq!(w.find("long-text-apply-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").focused(), Some(true));
+        }).unwrap();
     }
     #[gpui_kit::test]
     fn date_column_picker_defaults_and_accepted_filtered_range(cx: &mut TestAppContext) {

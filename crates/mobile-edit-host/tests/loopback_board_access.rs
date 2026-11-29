@@ -386,6 +386,155 @@ fn typed_text_column_create_edit_clear_reopen_and_atomic_failures() {
     );
 }
 #[test]
+fn typed_long_text_columns_preserve_raw_strings_limits_and_reopened_reads() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, CreateColumn, EditClient, EditError, SaveAutomationRule,
+    };
+    use selection::{SELECTED, SIBLING, Selection};
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let initial = c.read_columns(SELECTED).unwrap();
+    let column = uuid::Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: initial.board_revision,
+        column_revision: 0,
+        title: "  Long text  ".into(),
+        kind: ColumnKind::LongText,
+        position: 1,
+        width: 160,
+    };
+    assert_eq!(
+        c.create_column(SELECTED, &input),
+        Err(EditError::PermissionDenied)
+    );
+    f.connect()
+        .execute(
+            "UPDATE accounts SET role='owner' WHERE username='reader'",
+            &[],
+        )
+        .unwrap();
+    let created = c.create_column(SELECTED, &input).unwrap();
+    let definition = created
+        .columns
+        .iter()
+        .find(|value| value.id == column)
+        .unwrap();
+    assert_eq!(
+        (definition.kind, definition.title.as_str(), definition.width),
+        (ColumnKind::LongText, "Long text", 160)
+    );
+    let item = uuid::Uuid::from_u128(61);
+    let save = |revision, value: Option<&str>| {
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision,
+                value: CellValue::LongText(value.map(str::to_owned)),
+            },
+        )
+    };
+    let empty = save(1, Some("")).unwrap();
+    assert_eq!(empty.value, CellValue::LongText(Some(String::new())));
+    assert!(c.read_columns(SELECTED).unwrap().cells.contains(&empty));
+    let raw = "  first\r\nsecond\n\n\t😀 last  ";
+    let saved = save(1, Some(raw)).unwrap();
+    assert_eq!(saved.value, CellValue::LongText(Some(raw.into())));
+    assert!(c.read_columns(SELECTED).unwrap().cells.contains(&saved));
+    let accepted = c.read_columns(SELECTED).unwrap();
+    let history = c.item_activity(SELECTED, item).unwrap();
+    let split_surrogate = format!("{}😀", "a".repeat(999));
+    assert_eq!(save(1, Some(&split_surrogate)), Err(EditError::HostFault));
+    assert_eq!(c.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
+    assert_eq!(save(saved.revision + 1, None), Err(EditError::Conflict));
+    assert_eq!(
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Text(Some(raw.into()))
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(
+        c.save_cell(
+            SIBLING,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::LongText(None)
+            }
+        ),
+        Err(EditError::Missing)
+    );
+    let status = initial.columns[0].id;
+    c.save_automation_rule(
+        SELECTED,
+        &SaveAutomationRule {
+            id: format!("custom-{}", uuid::Uuid::new_v4().simple()),
+            expected_revision: 0,
+            name: "Loaded long text condition".into(),
+            enabled: true,
+            definition: serde_json::from_value(serde_json::json!({
+                "trigger":{"kind":"column_changed","column_id":status,"value":"done"},
+                "conditions":[{"column_id":column,"operator":"is_not_empty"}],
+                "actions":[{"kind":"change_status","column_id":status,"value":"working"}]
+            }))
+            .unwrap(),
+        },
+    )
+    .unwrap();
+    let automatic = c
+        .set_status(SELECTED, status, item, 1, Some("done".into()))
+        .unwrap();
+    assert_eq!(automatic.value.as_deref(), Some("working"));
+    // Exercise both the three-byte UTF-8 case and the larger JSON-escape case.
+    let utf8_boundary = "\u{0800}".repeat(100_000);
+    let utf8 = save(1, Some(&utf8_boundary)).unwrap();
+    assert_eq!(utf8.value, CellValue::LongText(Some(utf8_boundary.clone())));
+    assert_eq!(
+        save(1, Some(&format!("{utf8_boundary}x"))),
+        Err(EditError::InvalidDraft)
+    );
+    let escaped_boundary = "\u{0001}".repeat(100_000);
+    let escaped = save(1, Some(&escaped_boundary)).unwrap();
+    assert_eq!(escaped.value, CellValue::LongText(Some(escaped_boundary)));
+    let cleared = save(1, None).unwrap();
+    assert_eq!(cleared.value, CellValue::LongText(None));
+    let reopened = boardcraft_mobile_edit_host::Host::start_with_navigation(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let fresh = EditClient::with_bearer(reopened.port, s.token.encoded()).unwrap();
+    assert_eq!(
+        fresh.read_columns(SELECTED).unwrap(),
+        c.read_columns(SELECTED).unwrap()
+    );
+    assert!(
+        fresh
+            .read_columns(SELECTED)
+            .unwrap()
+            .cells
+            .contains(&cleared)
+    );
+    s.membership(&f, false);
+    assert_eq!(
+        fresh.read_columns(SELECTED),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(save(1, Some(raw)), Err(EditError::PermissionDenied));
+}
+
+#[test]
 fn typed_number_columns_keep_exact_values_history_effects_and_clear_after_reopen() {
     use boardcraft_mobile_edit_client::{
         AutomationAction, AutomationActionKind, AutomationDefinition, AutomationTrigger,

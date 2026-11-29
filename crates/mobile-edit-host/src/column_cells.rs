@@ -83,7 +83,9 @@ pub(super) fn route(
                 to_value(input.value),
             )
             .map_err(error)?;
-            if accepted.value != previous {
+            let before_values = values(&previous);
+            let after_values = values(&accepted.value);
+            if before_values != after_values {
                 automation::apply(
                     &mut tx,
                     board,
@@ -91,8 +93,8 @@ pub(super) fn route(
                     automation::Event::column_values_changed(
                         account.id,
                         &column.to_string(),
-                        values(&previous),
-                        values(&accepted.value),
+                        before_values,
+                        after_values,
                         Some(format!("cell:{column}:{}", accepted.revision)),
                     ),
                 )
@@ -181,6 +183,11 @@ fn values(value: &store::CellValue) -> Vec<String> {
         store::CellValue::Text(value)
         | store::CellValue::Status(value)
         | store::CellValue::Number(value) => value.iter().cloned().collect(),
+        store::CellValue::LongText(value) => value
+            .iter()
+            .filter(|value| !value.is_empty())
+            .cloned()
+            .collect(),
         store::CellValue::Checkbox(value) => value.iter().map(bool::to_string).collect(),
         store::CellValue::Date(value) => value
             .iter()
@@ -191,6 +198,7 @@ fn values(value: &store::CellValue) -> Vec<String> {
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
     match kind {
         ColumnKind::Text => store::ColumnKind::Text,
+        ColumnKind::LongText => store::ColumnKind::LongText,
         ColumnKind::Status => store::ColumnKind::Status,
         ColumnKind::Number => store::ColumnKind::Number,
         ColumnKind::Checkbox => store::ColumnKind::Checkbox,
@@ -200,6 +208,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
     match kind {
         store::ColumnKind::Text => ColumnKind::Text,
+        store::ColumnKind::LongText => ColumnKind::LongText,
         store::ColumnKind::Status => ColumnKind::Status,
         store::ColumnKind::Number => ColumnKind::Number,
         store::ColumnKind::Checkbox => ColumnKind::Checkbox,
@@ -209,6 +218,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
 fn to_value(value: CellValue) -> store::CellValue {
     match value {
         CellValue::Text(value) => store::CellValue::Text(value),
+        CellValue::LongText(value) => store::CellValue::LongText(value),
         CellValue::Status(value) => store::CellValue::Status(value),
         CellValue::Number(value) => store::CellValue::Number(value),
         CellValue::Checkbox(value) => store::CellValue::Checkbox(value),
@@ -220,6 +230,7 @@ fn to_value(value: CellValue) -> store::CellValue {
 fn from_value(value: store::CellValue) -> CellValue {
     match value {
         store::CellValue::Text(value) => CellValue::Text(value),
+        store::CellValue::LongText(value) => CellValue::LongText(value),
         store::CellValue::Status(value) => CellValue::Status(value),
         store::CellValue::Number(value) => CellValue::Number(value),
         store::CellValue::Checkbox(value) => CellValue::Checkbox(value),
@@ -236,6 +247,7 @@ fn error(error: store::ColumnError) -> ApiError {
         store::ColumnError::NumberInexact => ApiError::NumberInexact,
         store::ColumnError::DateClock => ApiError::DateClock,
         store::ColumnError::DateRange => ApiError::DateRange,
+        store::ColumnError::HistoryEncoding => ApiError::Status(500),
         store::ColumnError::Conflict => ApiError::Status(409),
         store::ColumnError::Database(error) => {
             log::error!("column storage sqlstate={:?}", error.code());

@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 61
+percent: 63
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -22,10 +22,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Show a failed Retry read separately without changing the retained save failure
 - [x] Persist Date/optional Brisbane Time pairs, paired clears and retained failure recovery
 - [x] Read accepted personal Date order and clock format without rewriting cells or drafts
+- [x] Persist Long text whitespace, typed clears and captured history with shared retained editing
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-29: migration28 adds distinct Long text definitions/values to the existing transaction and text payload. It preserves multiline whitespace, validates100,000 UTF-16 units, retains first explicit empty strings and treats existing null/empty as no-ops. Activity compares complete values before clipping1,000 UTF-16 units; a split-surrogate capture rejects the whole write, matching latest Tuesday v0.1.5. Windows created/saved on54181 and cold-recovered that precise failure independently of a fresh draft. Final touch-corrected Windows/Chrome/Android ran together on51239 with copied accepted Sketch5/history3. Android resized108→168→14/reset108 without writes or IME, entered a multiline draft, retained it through restart at Ink2, then Apply saved3. Chrome read and cleared4; fresh Windows/Android and SQL agree on original Sketch text, empty Ink, seven history entries, unchanged other cells/clocks and total10.25. Core2, existing Text1/Date1, client13, typed HTTP2, Long text GPUI8 and Date27 pass, as do all three builds. Foundation61→63%, Columns31→33% credit this narrow storage/editor milestone. Textarea horizontal inset, full dialog/table/activity composition, native-reference keyboard/Back/rotation, realtime and the Windows bare-UUID duplicate entry remain open. Continue Rating and the remaining Foundation scope to verified100%.
 
 2026-11-29: the shared Mobile Time chooser now stages independent wheels and editable centers over the retained Date/Time pair. Three small OS adapters supply device-local hour/minute and input clock cycle; seconds start00, matching the native reference. Date Today refreshes on opening within the same CalendarState entity. Date27/Session clock1 and all three builds pass. Viewer60015 ran Windows/Chrome/Android together: Android typed42, Set retained it through app-only restart with SQL still4/2/history0, then Apply saved5. Fresh Windows/Chrome matched Tuesday; actual UI restoration returned07 at6/2 with exactly two Time-only entries and intact other cells/total10.25. Empty Time reopened at device9:04 then9:05/00 without saving. Original host-GPU bootstrap/runtime were restored after software-adapter failures; no compatibility change remains. Wheel fling distance, backdrop/field/segmented geometry, historical calendar and live key/Back/rotation remain gaps. Foundation61% unchanged; continue Long text and the full Foundation scope to verified100%.
 
