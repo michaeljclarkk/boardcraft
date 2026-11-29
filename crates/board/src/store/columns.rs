@@ -5,6 +5,7 @@ use uuid::Uuid;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColumnKind {
     Text,
+    LongText,
     Number,
     Checkbox,
     Date,
@@ -15,6 +16,7 @@ impl ColumnKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Text => "text",
+            Self::LongText => "long_text",
             Self::Number => "number",
             Self::Checkbox => "checkbox",
             Self::Date => "date",
@@ -25,6 +27,7 @@ impl ColumnKind {
     fn read(value: &str) -> Result<Self, ColumnError> {
         match value {
             "text" => Ok(Self::Text),
+            "long_text" => Ok(Self::LongText),
             "number" => Ok(Self::Number),
             "checkbox" => Ok(Self::Checkbox),
             "date" => Ok(Self::Date),
@@ -37,6 +40,7 @@ impl ColumnKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CellValue {
     Text(Option<String>),
+    LongText(Option<String>),
     Number(Option<String>),
     Checkbox(Option<bool>),
     Date(Option<DateValue>),
@@ -47,6 +51,7 @@ impl CellValue {
     pub fn kind(&self) -> ColumnKind {
         match self {
             Self::Text(_) => ColumnKind::Text,
+            Self::LongText(_) => ColumnKind::LongText,
             Self::Number(_) => ColumnKind::Number,
             Self::Checkbox(_) => ColumnKind::Checkbox,
             Self::Date(_) => ColumnKind::Date,
@@ -56,7 +61,10 @@ impl CellValue {
 
     pub fn content(&self) -> Option<&str> {
         match self {
-            Self::Text(value) | Self::Number(value) | Self::Status(value) => value.as_deref(),
+            Self::Text(value)
+            | Self::LongText(value)
+            | Self::Number(value)
+            | Self::Status(value) => value.as_deref(),
             Self::Checkbox(Some(true)) => Some("true"),
             Self::Checkbox(Some(false)) => Some("false"),
             Self::Checkbox(None) => None,
@@ -208,6 +216,7 @@ pub enum ColumnError {
     NumberInexact,
     DateClock,
     DateRange,
+    HistoryEncoding,
     Conflict,
     Database(postgres::Error),
 }
@@ -287,7 +296,11 @@ pub fn create_column(
         || i32::try_from(input.position).is_err()
         || !matches!(
             input.kind,
-            ColumnKind::Text | ColumnKind::Number | ColumnKind::Checkbox | ColumnKind::Date
+            ColumnKind::Text
+                | ColumnKind::LongText
+                | ColumnKind::Number
+                | ColumnKind::Checkbox
+                | ColumnKind::Date
         )
         || input.column_revision < 0
     {
@@ -349,6 +362,7 @@ pub fn create_column(
 fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
     let value = match ColumnKind::read(row.get(3))? {
         ColumnKind::Text => CellValue::Text(row.get(4)),
+        ColumnKind::LongText => CellValue::LongText(row.get(4)),
         ColumnKind::Number => CellValue::Number(row.get(6)),
         ColumnKind::Checkbox => CellValue::Checkbox(row.get(8)),
         ColumnKind::Date => CellValue::Date(
@@ -444,7 +458,7 @@ pub fn save_cell(
         CellValue::Checkbox(checked) => *checked,
         _ => None,
     };
-    let value = match value {
+    let mut value = match value {
         CellValue::Text(value) => {
             if value
                 .as_ref()
@@ -453,6 +467,17 @@ pub fn save_cell(
                 return Err(ColumnError::Invalid);
             }
             value.filter(|value| !value.is_empty())
+        }
+        CellValue::LongText(value) => {
+            if value
+                .as_ref()
+                .is_some_and(|value| value.encode_utf16().count() > 100_000)
+            {
+                return Err(ColumnError::Invalid);
+            }
+            // The direct API preserves a first explicit empty string. Existing
+            // empty/null values compare as the same scalar, like the reference.
+            value
         }
         CellValue::Number(value) => value
             .map(|value| {
@@ -494,6 +519,12 @@ pub fn save_cell(
     let previous_time = stored
         .as_ref()
         .and_then(|row| row.get::<_, Option<String>>(4));
+    if kind == ColumnKind::LongText
+        && stored.is_some()
+        && previous.as_deref().unwrap_or("") == value.as_deref().unwrap_or("")
+    {
+        value = previous.clone();
+    }
     let (revision, stored_revision) = if stored.is_none()
         || previous != value
         || previous_time != time
@@ -508,7 +539,7 @@ pub fn save_cell(
             stored.get(1)
         } else {
             db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,revision,date_value,time_value)
-                VALUES($1,$2,$3,$6,CASE WHEN $6='text' THEN $4::text END,CASE WHEN $6='number' THEN $4::text::numeric END,$7,$5,
+                VALUES($1,$2,$3,$6,CASE WHEN $6 IN ('text','long_text') THEN $4::text END,CASE WHEN $6='number' THEN $4::text::numeric END,$7,$5,
                 CASE WHEN $6='date' THEN $4::text::date END,$8::text::time)
                 ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,number_value=excluded.number_value,
                 checked_value=excluded.checked_value,date_value=excluded.date_value,time_value=excluded.time_value,revision=excluded.revision
@@ -559,6 +590,7 @@ fn scalar_value(
 ) -> CellValue {
     match kind {
         ColumnKind::Text => CellValue::Text(value),
+        ColumnKind::LongText => CellValue::LongText(value),
         ColumnKind::Number => CellValue::Number(value),
         ColumnKind::Checkbox => CellValue::Checkbox(checked),
         ColumnKind::Date => CellValue::Date(value.map(|date| DateValue::new(date, time))),

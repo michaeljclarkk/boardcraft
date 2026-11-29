@@ -11,6 +11,7 @@ use gpui_kit::{
         VirtualListScrollHandle,
         button::ButtonVariants,
         calendar::{Calendar, CalendarEvent, CalendarState, Date},
+        input::{Textarea, TextareaState},
         popover::Popover,
         time_field::{HourCycle, TimeFieldState, TimePrecision},
     },
@@ -58,6 +59,30 @@ fn date_input(value: &str) -> String {
     } else {
         value.into()
     }
+}
+fn long_text_caption(raw: &str) -> String {
+    let mut caption = String::new();
+    let mut space = false;
+    for ch in raw.chars() {
+        if matches!(ch, ' ' | '\t' | '\r' | '\n' | '\u{c}') {
+            space = !caption.is_empty();
+        } else {
+            if space {
+                caption.push(' ');
+            }
+            caption.push(ch);
+            space = false;
+        }
+    }
+    caption
+}
+type LongTextResizeStart = Rc<std::cell::Cell<Option<(gpui_kit::Point<gpui_kit::Pixels>, f32)>>>;
+
+#[derive(Clone)]
+struct LongTextResize {
+    owner: gpui_kit::EntityId,
+    visit: u64,
+    start: LongTextResizeStart,
 }
 fn date_key(value: &str) -> Option<String> {
     if value.is_empty() {
@@ -302,6 +327,11 @@ pub(super) struct TextCell {
     accepted: Option<TypedCell>,
     baseline: i64,
     input: Entity<InputState>,
+    long_text: Option<Entity<TextareaState>>,
+    long_text_height: f32,
+    long_text_visit: u64,
+    long_text_resize_start: LongTextResizeStart,
+    scalar_apply: FocusHandle,
     time_input: Option<Entity<InputState>>,
     calendar: Option<Entity<CalendarState>>,
     calendar_open: bool,
@@ -481,6 +511,7 @@ impl TextCell {
         let identity = (accepted.column_id, accepted.item_id);
         let mut cell = Self::state(binding, (actor, board), identity, Some(accepted), w, cx);
         cell.ensure_date_inputs(w, cx);
+        cell.ensure_long_text(w, cx);
         cell.recover(w, cx);
         cell
     }
@@ -492,26 +523,34 @@ impl TextCell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input =
-            cx.new(|cx| InputState::new(w, cx).default_value(accepted.as_ref().map_or("", text)));
+        let input = cx.new(|cx| {
+            InputState::new(w, cx).default_value(
+                accepted
+                    .as_ref()
+                    .filter(|cell| cell.value.kind() != ColumnKind::LongText)
+                    .map_or("", text),
+            )
+        });
         let events = cx.subscribe_in(&input, w, |cell, _, event, w, cx| match event {
             InputEvent::Change if cell.editing => cell.retain(w, cx),
             InputEvent::PressEnter { .. } => {
                 if cell.kind == ColumnKind::Date {
                     cell.apply_date(false, w, cx);
-                } else {
+                } else if cell.kind != ColumnKind::LongText {
                     cell.submit(true, w, cx);
                 }
                 cx.stop_propagation();
             }
-            InputEvent::Blur if cell.kind != ColumnKind::Date => cell.submit(false, w, cx),
+            InputEvent::Blur if !matches!(cell.kind, ColumnKind::Date | ColumnKind::LongText) => {
+                cell.submit(false, w, cx)
+            }
             _ => (),
         });
         let input_focus = input.read(cx).focus_handle(cx);
         let owner = cx.weak_entity();
         let blur = w.on_focus_out(&input_focus, cx, move |_, w, cx| {
             let _ = owner.update(cx, |cell: &mut Self, cx| {
-                if cell.kind != ColumnKind::Date {
+                if !matches!(cell.kind, ColumnKind::Date | ColumnKind::LongText) {
                     cell.submit(false, w, cx);
                 }
             });
@@ -530,6 +569,11 @@ impl TextCell {
             name: String::new(),
             accepted,
             input,
+            long_text: None,
+            long_text_height: 6.75,
+            long_text_visit: 0,
+            long_text_resize_start: Rc::new(std::cell::Cell::new(None)),
+            scalar_apply: cx.focus_handle().tab_stop(true),
             time_input: None,
             calendar: None,
             calendar_open: false,
@@ -632,7 +676,12 @@ impl TextCell {
         }
     }
     fn current_raw(&self, cx: &App) -> String {
-        if self.kind == ColumnKind::Date {
+        if self.kind == ColumnKind::LongText {
+            self.long_text.as_ref().map_or_else(
+                || self.accepted_raw(),
+                |state| state.read(cx).value().to_string(),
+            )
+        } else if self.kind == ColumnKind::Date {
             serde_json::to_string(&DateDraft {
                 date: self.input.read(cx).value().to_string(),
                 time: self
@@ -644,6 +693,29 @@ impl TextCell {
         } else {
             self.input.read(cx).value().to_string()
         }
+    }
+    fn ensure_long_text(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::LongText || self.long_text.is_some() {
+            return;
+        }
+        let value = self
+            .unsubmitted
+            .as_ref()
+            .map_or_else(|| self.accepted_raw(), |draft| draft.value.clone());
+        let state = cx.new(|cx| {
+            TextareaState::new(w, cx)
+                // The frame supplies the initial six rows and resizable height.
+                // Zero intrinsic rows let Kit's real viewport shrink below one line.
+                .auto_grow(0, 0)
+                .default_value(value)
+        });
+        self.date_events
+            .push(cx.subscribe_in(&state, w, |cell, _, event, w, cx| {
+                if matches!(event, InputEvent::Change) && cell.editing {
+                    cell.retain(w, cx);
+                }
+            }));
+        self.long_text = Some(state);
     }
     fn ensure_date_inputs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.kind != ColumnKind::Date || self.time_input.is_some() {
@@ -1118,7 +1190,13 @@ impl TextCell {
         cx.notify();
     }
     fn set_raw(&mut self, raw: &str, w: &mut Window, cx: &mut Context<Self>) {
-        if self.kind == ColumnKind::Date {
+        if self.kind == ColumnKind::LongText {
+            self.ensure_long_text(w, cx);
+            self.long_text
+                .as_ref()
+                .unwrap()
+                .update(cx, |state, cx| state.set_value(raw.to_owned(), w, cx));
+        } else if self.kind == ColumnKind::Date {
             self.ensure_date_inputs(w, cx);
             if let Ok(pair) = serde_json::from_str::<DateDraft>(raw) {
                 self.input
@@ -1143,6 +1221,10 @@ impl TextCell {
         self.accepted.as_ref().map_or(0, |cell| cell.revision)
     }
     pub(super) fn unavailable(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == ColumnKind::LongText {
+            self.long_text_visit += 1;
+            self.long_text_resize_start.set(None);
+        }
         if self.time_picker.is_some() {
             self.close_time_picker(w, cx);
         }
@@ -1188,6 +1270,10 @@ impl TextCell {
         self.presentation = presentation;
         self.editable = editable;
         self.blocked = blocked;
+        if self.kind == ColumnKind::LongText && (!editable || blocked) {
+            self.long_text_visit += 1;
+            self.long_text_resize_start.set(None);
+        }
         if self.time_picker.is_some() && (!editable || blocked || !presentation.is_touch()) {
             self.drop_time_picker();
             let generation = self.time_picker_id;
@@ -1248,6 +1334,7 @@ impl TextCell {
                             && matches!(
                                 draft.kind.unwrap_or(ColumnKind::Text),
                                 ColumnKind::Text
+                                    | ColumnKind::LongText
                                     | ColumnKind::Number
                                     | ColumnKind::Checkbox
                                     | ColumnKind::Date
@@ -1289,7 +1376,10 @@ impl TextCell {
                             });
                         self.editing = !draft.failed
                             && self.accepted.is_some()
-                            && !matches!(self.kind, ColumnKind::Checkbox | ColumnKind::Date);
+                            && !matches!(
+                                self.kind,
+                                ColumnKind::Checkbox | ColumnKind::Date | ColumnKind::LongText
+                            );
                         if self.name.is_empty() || self.accepted.is_none() {
                             self.name = draft.item_name;
                         }
@@ -1325,13 +1415,18 @@ impl TextCell {
             || self.editing
             || !self.editable
             || self.blocked
-            || (self.pending() && self.kind != ColumnKind::Date)
+            || (self.pending() && !matches!(self.kind, ColumnKind::Date | ColumnKind::LongText))
             || !self.loaded
             || self.accepted.is_none()
         {
             return;
         }
         self.drop_time_picker();
+        if self.kind == ColumnKind::LongText {
+            self.long_text_height = 6.75;
+            self.long_text_visit += 1;
+            self.long_text_resize_start = Rc::new(std::cell::Cell::new(None));
+        }
         self.time_text_fallback = false;
         self.time_trigger_cycle = if self.kind == ColumnKind::Date
             && self.presentation.is_touch()
@@ -1360,16 +1455,24 @@ impl TextCell {
                     })
                     .unwrap()
                 } else {
-                    self.accepted_raw()
+                    self.intent_preview
+                        .as_ref()
+                        .filter(|value| value.kind() == ColumnKind::LongText)
+                        .map_or_else(
+                            || self.accepted_raw(),
+                            |value| value.content().unwrap_or_default().to_owned(),
+                        )
                 }
             },
             |draft| draft.value.clone(),
         );
         self.set_raw(&value, w, cx);
-        if !self.failed || self.kind == ColumnKind::Date {
+        if !self.failed || matches!(self.kind, ColumnKind::Date | ColumnKind::LongText) {
             self.error = None;
         }
-        if self.kind == ColumnKind::Date && self.presentation.is_touch() {
+        if self.kind == ColumnKind::LongText {
+            self.scalar_apply.focus(w, cx);
+        } else if self.kind == ColumnKind::Date && self.presentation.is_touch() {
             self.focus.focus(w, cx);
         } else {
             self.input.update(cx, |input, cx| input.focus(w, cx));
@@ -1378,13 +1481,13 @@ impl TextCell {
     }
 
     pub(super) fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.kind == ColumnKind::Date && self.editing {
+        if matches!(self.kind, ColumnKind::Date | ColumnKind::LongText) && self.editing {
             if self.time_picker.is_some() {
                 self.close_time_picker(w, cx);
             } else if self.calendar_open {
                 self.close_date_picker(w, cx);
             } else {
-                self.close_date(true, w, cx);
+                self.close_scalar(true, w, cx);
             }
             return true;
         }
@@ -1411,9 +1514,13 @@ impl TextCell {
         true
     }
 
-    fn close_date(&mut self, return_focus: bool, w: &mut Window, cx: &mut Context<Self>) {
+    fn close_scalar(&mut self, return_focus: bool, w: &mut Window, cx: &mut Context<Self>) {
         if !self.editing {
             return;
+        }
+        if self.kind == ColumnKind::LongText {
+            self.long_text_visit += 1;
+            self.long_text_resize_start.set(None);
         }
         if self.current_raw(cx) != self.accepted_raw() || self.unsubmitted.is_some() {
             self.retain(w, cx);
@@ -1426,7 +1533,11 @@ impl TextCell {
         }
         cx.notify();
     }
-    fn discard_date(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn discard_scalar(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == ColumnKind::LongText {
+            self.long_text_visit += 1;
+            self.long_text_resize_start.set(None);
+        }
         self.editing = false;
         self.calendar_open = false;
         self.drop_time_picker();
@@ -1470,6 +1581,55 @@ impl TextCell {
             (!date.is_empty()).then(|| DateValue::new(date, time)),
         ))
     }
+    fn scalar_value(&self, raw: &str) -> Result<CellValue, &'static str> {
+        if self.kind == ColumnKind::LongText {
+            Ok(CellValue::LongText(
+                (!raw.is_empty()).then(|| raw.to_owned()),
+            ))
+        } else {
+            Self::date_value(raw)
+        }
+    }
+    fn scalar_matches(&self, raw: &str, value: &CellValue) -> bool {
+        if self.kind == ColumnKind::LongText {
+            value.kind() == ColumnKind::LongText && raw == value.content().unwrap_or_default()
+        } else {
+            self.scalar_value(raw).ok().as_ref() == Some(value)
+        }
+    }
+    fn apply_long_text(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.editing || !self.editable || self.blocked || self.accepted.is_none() {
+            return;
+        }
+        self.long_text_visit += 1;
+        self.long_text_resize_start.set(None);
+        let raw = if clear {
+            String::new()
+        } else {
+            self.current_raw(cx)
+        };
+        let value = self.scalar_value(&raw).unwrap();
+        self.editing = false;
+        self.unsubmitted = None;
+        self.error = None;
+        if self
+            .intent_preview
+            .as_ref()
+            .or(self.accepted.as_ref().map(|cell| &cell.value))
+            .is_some_and(|accepted| self.scalar_matches(&raw, accepted))
+        {
+            self.retain(w, cx);
+        } else {
+            self.unsubmitted = Some(RetainedValue {
+                value: raw.clone(),
+                revision: self.baseline,
+                reason: None,
+            });
+            self.begin_scalar(raw, value, self.baseline, w, cx);
+        }
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
     fn apply_date(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
         if !self.editing || !self.editable || self.blocked || self.accepted.is_none() {
             return;
@@ -1505,13 +1665,13 @@ impl TextCell {
                 revision: self.baseline,
                 reason: None,
             });
-            self.begin_date(raw, value, self.baseline, w, cx);
+            self.begin_scalar(raw, value, self.baseline, w, cx);
         }
         self.focus.focus(w, cx);
         cx.notify();
     }
 
-    fn begin_date(
+    fn begin_scalar(
         &mut self,
         raw: String,
         value: CellValue,
@@ -1774,15 +1934,16 @@ impl TextCell {
                 self.baseline = revision;
                 self.set_raw(&raw, w, cx);
             }
-            if self.kind == ColumnKind::Date
-                && result.as_ref().is_ok_and(|saved| {
-                    let effective = self
-                        .accepted
-                        .as_ref()
-                        .filter(|current| current.revision > saved.revision)
-                        .unwrap_or(saved);
-                    Self::date_value(&raw).ok().as_ref() == Some(&effective.value)
-                })
+            if (self.kind == ColumnKind::LongText
+                || self.kind == ColumnKind::Date
+                    && result.as_ref().is_ok_and(|saved| {
+                        let effective = self
+                            .accepted
+                            .as_ref()
+                            .filter(|current| current.revision > saved.revision)
+                            .unwrap_or(saved);
+                        self.scalar_matches(&raw, &effective.value)
+                    }))
                 && self
                     .unsubmitted
                     .as_ref()
@@ -1832,6 +1993,10 @@ impl TextCell {
             });
         if let Some(error) = denied {
             self.editable = false;
+            if self.kind == ColumnKind::LongText {
+                self.long_text_visit += 1;
+                self.long_text_resize_start.set(None);
+            }
             cx.emit(TextEvent::AccessLost(*error));
         } else {
             cx.emit(TextEvent::Changed);
@@ -1886,7 +2051,7 @@ impl TextCell {
                 }
                 self.failed = false;
                 self.failed_value = None;
-                if !(self.kind == ColumnKind::Date && self.editing) {
+                if !(matches!(self.kind, ColumnKind::Date | ColumnKind::LongText) && self.editing) {
                     self.error = None;
                 }
                 self.retain(w, cx);
@@ -1906,6 +2071,7 @@ impl TextCell {
                     EditError::Conflict => "This item changed. Review the current value before retrying your retained draft.",
                     EditError::Missing => "This column or item is unavailable. Your draft is retained.",
                     EditError::Transport => "The server could not be reached. Retry when the connection is restored.",
+                    EditError::HostFault if self.kind == ColumnKind::LongText => "We couldn't complete that request. Please try again.",
                     _ => "This change could not be confirmed. Your draft is retained.",
                 }.into();
                 let mut failure = captured.unwrap_or_else(|| RetainedValue {
@@ -1915,11 +2081,15 @@ impl TextCell {
                 });
                 failure.reason = Some(reason.clone());
                 self.failed_value = Some(failure);
-                if !(self.kind == ColumnKind::Date && self.editing) {
+                if !(matches!(self.kind, ColumnKind::Date | ColumnKind::LongText) && self.editing) {
                     self.error = Some(reason);
                 }
                 if access_error(&error) {
                     self.editable = false;
+                    if self.kind == ColumnKind::LongText {
+                        self.long_text_visit += 1;
+                        self.long_text_resize_start.set(None);
+                    }
                     cx.emit(TextEvent::AccessLost(error));
                 } else {
                     if let Some(Ok(read)) = &reread
@@ -1936,6 +2106,10 @@ impl TextCell {
                         .filter(|read| read.as_ref().is_err_and(access_error))
                     {
                         self.editable = false;
+                        if self.kind == ColumnKind::LongText {
+                            self.long_text_visit += 1;
+                            self.long_text_resize_start.set(None);
+                        }
                         cx.emit(TextEvent::AccessLost(*error));
                     } else {
                         cx.emit(TextEvent::Changed);
@@ -1949,8 +2123,8 @@ impl TextCell {
 
     fn retry(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.editing {
-            if self.kind == ColumnKind::Date {
-                self.close_date(false, w, cx);
+            if matches!(self.kind, ColumnKind::Date | ColumnKind::LongText) {
+                self.close_scalar(false, w, cx);
             } else {
                 self.submit(false, w, cx);
             }
@@ -1981,6 +2155,10 @@ impl TextCell {
                         && access_error(error)
                     {
                         cell.editable = false;
+                        if cell.kind == ColumnKind::LongText {
+                            cell.long_text_visit += 1;
+                            cell.long_text_resize_start.set(None);
+                        }
                         cx.emit(TextEvent::AccessLost(*error));
                     }
                     cx.notify();
@@ -1993,12 +2171,14 @@ impl TextCell {
                         }) {
                             let value = failure.value;
                             cell.accepted = Some(saved);
-                            let matches = if cell.kind == ColumnKind::Date {
-                                Self::date_value(&value).ok().as_ref()
-                                    == cell.accepted.as_ref().map(|cell| &cell.value)
-                            } else {
-                                value == cell.accepted_text()
-                            };
+                            let matches =
+                                if matches!(cell.kind, ColumnKind::Date | ColumnKind::LongText) {
+                                    cell.accepted.as_ref().is_some_and(|accepted| {
+                                        cell.scalar_matches(&value, &accepted.value)
+                                    })
+                                } else {
+                                    value == cell.accepted_text()
+                                };
                             if matches {
                                 cell.failed = false;
                                 cell.failed_value = None;
@@ -2011,9 +2191,12 @@ impl TextCell {
                                     if let Ok(checked) = value.parse::<bool>() {
                                         cell.choose_checkbox(checked, w, cx);
                                     }
-                                } else if cell.kind == ColumnKind::Date {
-                                    if let Ok(edit) = Self::date_value(&value) {
-                                        cell.begin_date(
+                                } else if matches!(
+                                    cell.kind,
+                                    ColumnKind::Date | ColumnKind::LongText
+                                ) {
+                                    if let Ok(edit) = cell.scalar_value(&value) {
+                                        cell.begin_scalar(
                                             value,
                                             edit,
                                             cell.accepted_revision(),
@@ -2043,6 +2226,10 @@ impl TextCell {
                         cx.emit(TextEvent::RetryReadFailed(error));
                         if access_error(&error) {
                             cell.editable = false;
+                            if cell.kind == ColumnKind::LongText {
+                                cell.long_text_visit += 1;
+                                cell.long_text_resize_start.set(None);
+                            }
                             cx.emit(TextEvent::AccessLost(error));
                         }
                     }
@@ -3438,7 +3625,7 @@ impl TextCell {
                             button.min_h(rems(2.75))
                         })
                         .on_click(move |_, w, cx| {
-                            let _ = owner.update(cx, |cell, cx| cell.discard_date(w, cx));
+                            let _ = owner.update(cx, |cell, cx| cell.discard_scalar(w, cx));
                         }),
                 ),
         );
@@ -3453,6 +3640,310 @@ impl TextCell {
         } else {
             panel.into_any_element()
         }
+    }
+
+    fn resize_long_text(
+        &mut self,
+        drag: &LongTextResize,
+        y: gpui_kit::Pixels,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if drag.owner != cx.entity_id()
+            || drag.visit != self.long_text_visit
+            || !self.editing
+            || !self.editable
+            || self.blocked
+            || self.kind != ColumnKind::LongText
+        {
+            return;
+        }
+        let Some((start, height)) = drag.start.get() else {
+            return;
+        };
+        let height = (height + (y - start.y) / w.rem_size()).max(0.875);
+        if self.long_text_height != height {
+            self.long_text_height = height;
+            cx.notify();
+        }
+    }
+    fn long_text_grip(&self, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_kit::{Axis, Empty, base::HandleEdge, component::resize_handle};
+        let drag = LongTextResize {
+            owner: cx.entity_id(),
+            visit: self.long_text_visit,
+            start: self.long_text_resize_start.clone(),
+        };
+        let start = drag.start.clone();
+        let height = self.long_text_height;
+        let owner = cx.weak_entity();
+        let touch_owner = owner.clone();
+        let touch_drag = drag.clone();
+        div()
+            .absolute()
+            .right_0()
+            .bottom_0()
+            .size(rems(0.875))
+            .child(
+                resize_handle(
+                    key(format!("long-text-grip-{}-{}", self.column, self.item)),
+                    Axis::Vertical,
+                )
+                .inside(HandleEdge::Trailing)
+                .capture_any_mouse_down(move |event, _, _| {
+                    if event.button == gpui_kit::MouseButton::Left {
+                        start.set(Some((event.position, height)));
+                    }
+                })
+                .with_appearance(Rc::new(|_, _, cx| {
+                    let color = cx.theme().muted_foreground;
+                    Some(
+                        gpui_kit::canvas(
+                            |_, _, _| (),
+                            move |bounds, _, w, _| {
+                                let unit = rems(0.1875).to_pixels(w.rem_size());
+                                let stroke = rems(0.0625).to_pixels(w.rem_size());
+                                let mut path = gpui_kit::PathBuilder::stroke(stroke);
+                                for length in [unit, unit * 2., unit * 3.] {
+                                    path.move_to(gpui_kit::point(
+                                        bounds.right() - length,
+                                        bounds.bottom() - stroke,
+                                    ));
+                                    path.line_to(gpui_kit::point(
+                                        bounds.right() - stroke,
+                                        bounds.bottom() - length,
+                                    ));
+                                }
+                                if let Ok(path) = path.build() {
+                                    w.paint_path(path, color);
+                                }
+                            },
+                        )
+                        .absolute()
+                        .right_0()
+                        .bottom_0()
+                        .size(rems(0.75))
+                        .into_any_element(),
+                    )
+                }))
+                .on_drag(drag, move |drag, _, w, cx| {
+                    let _ = owner.update(cx, |cell, cx| {
+                        cell.resize_long_text(drag, w.mouse_position().y, w, cx)
+                    });
+                    cx.new(|_| Empty)
+                }),
+            )
+            .child(
+                gpui_kit::canvas(
+                    |bounds, w, _| w.insert_hitbox(bounds, gpui_kit::HitboxBehavior::Normal),
+                    move |_, hitbox, w, _| {
+                        let owner = touch_owner.clone();
+                        let drag = touch_drag.clone();
+                        w.on_mouse_event(move |event: &gpui_kit::TouchDragEvent, phase, w, cx| {
+                            if !phase.bubble() {
+                                return;
+                            }
+                            let _ = owner.update(cx, |cell, cx| {
+                                if drag.owner != cx.entity_id()
+                                    || drag.visit != cell.long_text_visit
+                                    || !cell.editing
+                                    || !cell.editable
+                                    || cell.blocked
+                                {
+                                    return;
+                                }
+                                if event.phase == gpui_kit::TouchPhase::Started {
+                                    drag.start.set(None);
+                                    if w.default_prevented() || !hitbox.is_hovered(w) {
+                                        return;
+                                    }
+                                    drag.start
+                                        .set(Some((event.start_position, cell.long_text_height)));
+                                    w.prevent_default();
+                                }
+                                if !drag
+                                    .start
+                                    .get()
+                                    .is_some_and(|(start, _)| start == event.start_position)
+                                {
+                                    return;
+                                }
+                                cx.stop_propagation();
+                                match event.phase {
+                                    gpui_kit::TouchPhase::Started | gpui_kit::TouchPhase::Moved => {
+                                        cell.resize_long_text(&drag, event.position.y, w, cx)
+                                    }
+                                    gpui_kit::TouchPhase::Ended => {
+                                        cell.resize_long_text(&drag, event.position.y, w, cx);
+                                        drag.start.set(None);
+                                    }
+                                    gpui_kit::TouchPhase::Cancelled => drag.start.set(None),
+                                }
+                            });
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .into_any_element()
+    }
+    fn long_text_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.ensure_long_text(w, cx);
+        let mut panel = div()
+            .id(key(format!(
+                "long-text-editor-{}-{}",
+                self.column, self.item
+            )))
+            .role(Role::Dialog)
+            .aria_label(format!("Edit {} for {}", self.title, self.name))
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .min_w_0()
+            .w(rems(22.5)
+                .to_pixels(w.rem_size())
+                .min(w.viewport_size().width - gpui_kit::px(16.)))
+            .max_h(w.viewport_size().height - gpui_kit::px(16.))
+            .overflow_y_scroll()
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Escape, w, cx| {
+                    cell.close_scalar(true, w, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .py(rems(0.375))
+                    .child(div().text_sm().line_height(rems(1.)).child("Long text"))
+                    .child(
+                        div()
+                            .id(key(format!(
+                                "long-text-input-{}-{}",
+                                self.column, self.item
+                            )))
+                            .test_support()
+                            .relative()
+                            .w_full()
+                            .min_w_0()
+                            .min_h_0()
+                            .h(rems(self.long_text_height))
+                            .flex_none()
+                            .on_drag_move(cx.listener(
+                                |cell, event: &gpui_kit::DragMoveEvent<LongTextResize>, w, cx| {
+                                    let drag = event.drag(cx).clone();
+                                    cell.resize_long_text(&drag, event.event.position.y, w, cx);
+                                },
+                            ))
+                            .child(
+                                Textarea::new(self.long_text.as_ref().unwrap())
+                                    .small()
+                                    .aria_label(format!("Long text for {}", self.title))
+                                    .disabled(!self.editable || self.blocked)
+                                    .w_full()
+                                    .min_w_0()
+                                    .h(rems(self.long_text_height))
+                                    .min_h_0()
+                                    .text_sm()
+                                    .line_height(rems(1.)),
+                            )
+                            .when(self.editable && !self.blocked, |area| {
+                                area.child(self.long_text_grip(cx))
+                            }),
+                    ),
+            );
+        if self.accepted_revision() > self.baseline {
+            let accepted = self.accepted_text();
+            let message = format!(
+                "Changed while you were editing. Latest saved: {}. Your draft is unchanged.",
+                if accepted.is_empty() {
+                    "Empty"
+                } else {
+                    accepted
+                }
+            );
+            panel = panel.child(
+                div()
+                    .id(key(format!(
+                        "long-text-changed-{}-{}",
+                        self.column, self.item
+                    )))
+                    .role(Role::Status)
+                    .test_support()
+                    .text_sm()
+                    .child(message.clone().test_text(message)),
+            );
+        }
+        if let Some(error) = &self.error {
+            panel = panel.child(
+                div()
+                    .id(key(format!(
+                        "long-text-error-{}-{}",
+                        self.column, self.item
+                    )))
+                    .role(Role::Alert)
+                    .test_support()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone()),
+            );
+        }
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        Button::new(key(format!(
+                            "long-text-apply-{}-{}",
+                            self.column, self.item
+                        )))
+                        .label("Apply")
+                        .track_focus(&self.scalar_apply)
+                        .disabled(!self.editable || self.blocked)
+                        .ghost()
+                        .w_full()
+                        .h(rems(1.125))
+                        .py_0()
+                        .text_sm()
+                        .on_click(cx.listener(|cell, _, w, cx| cell.apply_long_text(false, w, cx))),
+                    )
+                    .child(
+                        Button::new(key(format!(
+                            "long-text-clear-{}-{}",
+                            self.column, self.item
+                        )))
+                        .label("Clear value")
+                        .disabled(!self.editable || self.blocked)
+                        .ghost()
+                        .w_full()
+                        .h(rems(1.125))
+                        .py_0()
+                        .text_sm()
+                        .on_click(cx.listener(|cell, _, w, cx| cell.apply_long_text(true, w, cx))),
+                    )
+                    .child(
+                        Button::new(key(format!(
+                            "long-text-cancel-{}-{}",
+                            self.column, self.item
+                        )))
+                        .label("Cancel")
+                        .ghost()
+                        .w_full()
+                        .h(rems(1.125))
+                        .py_0()
+                        .text_sm()
+                        .on_click(cx.listener(|cell, _, w, cx| cell.discard_scalar(w, cx))),
+                    ),
+            )
+            .into_any_element()
     }
 
     pub(super) fn notice(
@@ -3634,7 +4125,7 @@ impl Render for TextCell {
                         })),
                 );
         }
-        if self.kind == ColumnKind::Date {
+        if matches!(self.kind, ColumnKind::Date | ColumnKind::LongText) {
             let summary = match self
                 .intent_preview
                 .as_ref()
@@ -3643,12 +4134,19 @@ impl Render for TextCell {
                 Some(CellValue::Date(value)) => {
                     date_summary(value.as_ref(), &self.binding.user_presentation())
                 }
+                Some(CellValue::LongText(value)) => value.clone().unwrap_or_default(),
                 _ => String::new(),
             };
-            let shown = summary.clone();
+            let shown = if self.kind == ColumnKind::LongText {
+                long_text_caption(&summary)
+            } else {
+                summary.clone()
+            };
             let owner = cx.weak_entity();
             let content_owner = owner.clone();
-            let focus = if self.presentation.is_touch() {
+            let focus = if self.kind == ColumnKind::LongText {
+                self.scalar_apply.clone()
+            } else if self.presentation.is_touch() {
                 self.focus.clone()
             } else {
                 self.input.read(cx).focus_handle(cx)
@@ -3667,7 +4165,7 @@ impl Render for TextCell {
                             if *shown {
                                 cell.open(w, cx);
                             } else {
-                                cell.close_date(false, w, cx);
+                                cell.close_scalar(false, w, cx);
                             }
                         });
                     })
@@ -3703,7 +4201,13 @@ impl Render for TextCell {
                     )
                     .content(move |_, w, cx| {
                         content_owner
-                            .update(cx, |cell, cx| cell.date_editor(w, cx))
+                            .update(cx, |cell, cx| {
+                                if cell.kind == ColumnKind::LongText {
+                                    cell.long_text_editor(w, cx)
+                                } else {
+                                    cell.date_editor(w, cx)
+                                }
+                            })
                             .unwrap_or_else(|_| div().into_any_element())
                     }),
             );
@@ -3807,7 +4311,7 @@ mod tests {
     use super::*;
     use gpui_kit::{
         TestAppContext,
-        test::{TestEventExt, TestWindowExt},
+        test::{TestEventExt, TestQueryExt, TestWindowExt},
     };
     fn ids() -> (Uuid, Uuid) {
         (Uuid::from_u128(501), Uuid::from_u128(59))
@@ -3835,6 +4339,898 @@ mod tests {
             cell.value = CellValue::Date(None);
         }
         read
+    }
+    fn long_text_snapshot(value: Option<&str>) -> boardcraft_mobile_edit_client::ColumnTable {
+        let mut read = crate::groups::columns::tests::snapshot(160);
+        read.columns[1].kind = ColumnKind::LongText;
+        read.columns[1].title = "Long text".into();
+        for cell in &mut read.cells {
+            cell.value = CellValue::LongText(None);
+        }
+        read.cells[0].value = CellValue::LongText(value.map(str::to_owned));
+        read
+    }
+    fn long_text_id(control: &str) -> String {
+        format!("long-text-{control}-{}-{}", ids().0, ids().1)
+    }
+    #[gpui_kit::test]
+    fn long_text_enter_tab_outside_escape_reopen_and_cancel_keep_exact_raw_text(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let writes = Rc::new(Cell::new(0));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = long_text_snapshot(None);
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        let expected = "Foundation\n  multiline  \tkeep\u{a0}gap";
+        assert_eq!(
+            long_text_caption(expected),
+            "Foundation multiline keep\u{a0}gap"
+        );
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(long_text_id("apply")).focused(), Some(true));
+            assert_eq!(
+                w.find(long_text_id("input")).bounds().size.height,
+                gpui_kit::px(108.)
+            );
+            w.press("tab", cx);
+            assert_eq!(w.find(long_text_id("clear")).focused(), Some(true));
+            w.click(long_text_id("input"), cx);
+            w.input("Foundation", cx);
+            w.press("enter", cx);
+            w.input("  multiline  ", cx);
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                "\tkeep\u{a0}gap".into(),
+            ));
+            w.press("secondary-v", cx);
+            assert_eq!(
+                w.find_by_label("Long text for Long text").value(),
+                Some(expected)
+            );
+            assert!(cell.read(cx).editing);
+            assert!(!cell.read(cx).pending());
+            w.press("tab", cx);
+            assert_eq!(w.find(long_text_id("apply")).focused(), Some(true));
+            w.click(trigger(ids().1), cx);
+            assert!(!cell.read(cx).editing);
+            let draft: Draft =
+                serde_json::from_str(cell.read(cx).wanted.as_deref().unwrap()).unwrap();
+            assert_eq!(draft.kind, Some(ColumnKind::LongText));
+            assert_eq!(draft.value, expected);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(
+                w.find_by_label("Long text for Long text").value(),
+                Some(expected)
+            );
+            w.press("escape", cx);
+            assert!(!cell.read(cx).editing);
+            w.click(trigger(ids().1), cx);
+            let outside = gpui_kit::point(gpui_kit::px(4.), gpui_kit::px(4.));
+            w.pointer_down(outside, gpui_kit::MouseButton::Left, cx);
+            w.pointer_up(outside, gpui_kit::MouseButton::Left, cx);
+            assert!(!cell.read(cx).editing);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(
+                w.find_by_label("Long text for Long text").value(),
+                Some(expected)
+            );
+            w.click(long_text_id("cancel"), cx);
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert!(cell.read(cx).wanted.is_none());
+            assert_eq!(writes.get(), 0);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn long_text_failed_apply_cold_reason_and_independent_fresh_draft_survive_retry_and_dismiss(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let writes = Rc::new(Cell::new(0));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = long_text_snapshot(None);
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        let rejected = "Rejected\n  value\t🙂";
+        let stored = cx
+            .update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                w.click(trigger(ids().1), cx);
+                w.click(long_text_id("input"), cx);
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(rejected.into()));
+                w.press("secondary-v", cx);
+                w.click(long_text_id("apply"), cx);
+                let generation = cell.read(cx).intent_generation;
+                cell.update(cx, |cell, cx| {
+                    cell.finish_intent(
+                        generation,
+                        rejected.into(),
+                        1,
+                        Err(EditError::HostFault),
+                        None,
+                        w,
+                        cx,
+                    )
+                });
+                w.render_frame(cx);
+                assert!(
+                    w.find(format!("text-failure-{}-{}", ids().0, ids().1))
+                        .label()
+                        .unwrap()
+                        .contains("We couldn't complete that request. Please try again.")
+                );
+                w.click(trigger(ids().1), cx);
+                assert_eq!(w.find_by_label("Long text for Long text").value(), Some(""));
+                w.press("escape", cx);
+                let stored = cell.read(cx).wanted.clone().unwrap();
+                table.update(cx, |table, cx| {
+                    table.columns.text.remove(&ids());
+                    table.accept_columns(long_text_snapshot(None), w, cx);
+                });
+                stored
+            })
+            .unwrap();
+        drop(cell);
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            cell.update(cx, |cell, cx| {
+                cell.finish_recovery(Ok(Some(stored.clone())), w, cx)
+            });
+            w.render_frame(cx);
+            assert!(!cell.read(cx).editing);
+            assert!(w.try_find(long_text_id("editor")).is_none());
+            assert!(cell.read(cx).failed);
+            assert_eq!(
+                cell.read(cx)
+                    .failed_value
+                    .as_ref()
+                    .unwrap()
+                    .reason
+                    .as_deref(),
+                Some("We couldn't complete that request. Please try again.")
+            );
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find_by_label("Long text for Long text").value(), Some(""));
+            w.click(long_text_id("input"), cx);
+            w.press("secondary-a", cx);
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                "Fresh\n\tunfinished".into(),
+            ));
+            w.press("secondary-v", cx);
+            w.press("escape", cx);
+            let journal: Draft =
+                serde_json::from_str(cell.read(cx).wanted.as_deref().unwrap()).unwrap();
+            assert_eq!(journal.value, "Fresh\n\tunfinished");
+            assert_eq!(journal.previous_failure.as_ref().unwrap().value, rejected);
+            assert_eq!(
+                journal.previous_failure.as_ref().unwrap().reason.as_deref(),
+                Some("We couldn't complete that request. Please try again.")
+            );
+            w.click(format!("text-dismiss-{}-{}", ids().0, ids().1), cx);
+            assert!(!cell.read(cx).failed);
+            assert_eq!(
+                cell.read(cx).unsubmitted.as_ref().unwrap().value,
+                "Fresh\n\tunfinished"
+            );
+            w.click(trigger(ids().1), cx);
+            assert_eq!(
+                w.find_by_label("Long text for Long text").value(),
+                Some("Fresh\n\tunfinished")
+            );
+            w.click(long_text_id("cancel"), cx);
+            assert!(cell.read(cx).unsubmitted.is_none());
+            cell.update(cx, |cell, cx| {
+                cell.finish_recovery(Ok(Some(stored.clone())), w, cx)
+            });
+            assert!(cell.read(cx).failed);
+            w.click(format!("text-retry-{}-{}", ids().0, ids().1), cx);
+            assert!(cell.read(cx).reading);
+            assert_eq!(writes.get(), 0);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(writes.get(), 1);
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert_eq!(cell.read(cx).failed_value.as_ref().unwrap().value, rejected);
+            let journal: Draft =
+                serde_json::from_str(cell.read(cx).wanted.as_deref().unwrap()).unwrap();
+            assert!(journal.failed && journal.previous_failure.is_none());
+            assert_eq!(journal.kind, Some(ColumnKind::LongText));
+            w.click(format!("text-dismiss-{}-{}", ids().0, ids().1), cx);
+            assert!(!cell.read(cx).failed);
+            assert!(cell.read(cx).wanted.is_none());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn long_text_blank_noop_spaces_only_value_and_clear_after_pending_use_typed_intents(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(long_text_snapshot(Some("")), w, cx)
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.click(long_text_id("apply"), cx);
+            w.click(trigger(ids().1), cx);
+            w.click(long_text_id("clear"), cx);
+            assert!(!cell.read(cx).pending());
+            assert_eq!(cell.read(cx).intent_generation, 0);
+            assert!(cell.read(cx).wanted.is_none());
+            w.click(trigger(ids().1), cx);
+            w.click(long_text_id("input"), cx);
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(" \t\n ".into()));
+            w.press("secondary-v", cx);
+            w.click(long_text_id("apply"), cx);
+            let first = cell.read(cx).intent_generation;
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::LongText(Some(" \t\n ".into())))
+            );
+            w.click(trigger(ids().1), cx);
+            w.click(long_text_id("clear"), cx);
+            let second = cell.read(cx).intent_generation;
+            assert_eq!(cell.read(cx).intent_requests.len(), 2);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::LongText(None))
+            );
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    first,
+                    " \t\n ".into(),
+                    1,
+                    Ok(TypedCell {
+                        column_id: ids().0,
+                        item_id: ids().1,
+                        revision: 2,
+                        value: CellValue::LongText(Some(" \t\n ".into())),
+                    }),
+                    None,
+                    w,
+                    cx,
+                );
+                assert_eq!(cell.intent_preview, Some(CellValue::LongText(None)));
+                cell.finish_intent(
+                    second,
+                    String::new(),
+                    1,
+                    Ok(TypedCell {
+                        column_id: ids().0,
+                        item_id: ids().1,
+                        revision: 3,
+                        value: CellValue::LongText(None),
+                    }),
+                    None,
+                    w,
+                    cx,
+                );
+            });
+            assert!(!cell.read(cx).pending());
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert!(cell.read(cx).wanted.is_none());
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find_by_label("Long text for Long text").value(), Some(""));
+            w.click(long_text_id("cancel"), cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn long_text_newer_generation_final_ack_and_refresh_keep_independent_fresh_raw(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(long_text_snapshot(Some("Accepted\n  original")), w, cx)
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.click(long_text_id("input"), cx);
+            w.press("secondary-a", cx);
+            w.input("First", cx);
+            w.click(long_text_id("apply"), cx);
+            let first = cell.read(cx).intent_generation;
+            w.click(trigger(ids().1), cx);
+            w.click(long_text_id("input"), cx);
+            w.press("secondary-a", cx);
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                "Second\n\tchoice".into(),
+            ));
+            w.press("secondary-v", cx);
+            w.click(long_text_id("apply"), cx);
+            let second = cell.read(cx).intent_generation;
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    first,
+                    "First".into(),
+                    1,
+                    Err(EditError::Transport),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            assert!(!cell.read(cx).failed);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::LongText(Some("Second\n\tchoice".into())))
+            );
+            w.click(trigger(ids().1), cx);
+            w.click(long_text_id("input"), cx);
+            w.press("secondary-a", cx);
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                "Independent\n  draft\t".into(),
+            ));
+            w.press("secondary-v", cx);
+            cell.update(cx, |cell, cx| cell.retain(w, cx));
+            let fresh = cell.read(cx).wanted.clone();
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    second,
+                    "Second\n\tchoice".into(),
+                    1,
+                    Ok(TypedCell {
+                        column_id: ids().0,
+                        item_id: ids().1,
+                        revision: 2,
+                        value: CellValue::LongText(Some("Final automated\nvalue".into())),
+                    }),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            assert_eq!(cell.read(cx).wanted, fresh);
+            table.update(cx, |table, cx| {
+                let mut read = table.columns.accepted.clone().unwrap();
+                read.cells[0].revision = 2;
+                read.cells[0].value =
+                    CellValue::LongText(Some("Authoritative\n same revision".into()));
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find_by_label("Long text for Long text").value(),
+                Some("Independent\n  draft\t")
+            );
+            assert_eq!(cell.read(cx).baseline, 1);
+            assert_eq!(
+                cell.read(cx).accepted_text(),
+                "Authoritative\n same revision"
+            );
+            assert!(w.find(long_text_id("changed")).visible());
+            assert_eq!(cell.read(cx).wanted, fresh);
+            w.click(long_text_id("cancel"), cx);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(
+                w.find_by_label("Long text for Long text").value(),
+                Some("Authoritative\n same revision")
+            );
+            w.click(long_text_id("cancel"), cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn long_text_panned_mobile_and_narrow_desktop_keep_compact_actions_and_readonly_text(
+        cx: &mut TestAppContext,
+    ) {
+        for (width, presentation) in [
+            (360., UiPresentation::Mobile),
+            (673., UiPresentation::Desktop),
+        ] {
+            let (window, table) = crate::groups::columns::tests::visit(cx);
+            cx.simulate_window_resize(
+                window,
+                gpui_kit::size(gpui_kit::px(width), gpui_kit::px(888.)),
+            );
+            cx.update_window(window, |_, w, cx| {
+                table.update(cx, |table, cx| {
+                    table.set_presentation(presentation, cx);
+                    table.accept_columns(long_text_snapshot(Some("Raw\n  accepted\tvalue")), w, cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                w.scroll(
+                    "content-scroll",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(-244.),
+                        gpui_kit::px(0.),
+                    )),
+                    cx,
+                );
+                let bounds = w.find(trigger(ids().1)).bounds();
+                let frozen = w.find(format!("name-cell-{}", ids().1)).bounds();
+                let point = gpui_kit::point(
+                    (bounds.left() + gpui_kit::px(12.)).max(frozen.right() + gpui_kit::px(8.)),
+                    bounds.center().y,
+                );
+                w.pointer_down(point, gpui_kit::MouseButton::Left, cx);
+                w.pointer_up(point, gpui_kit::MouseButton::Left, cx);
+                let panel = w.find(long_text_id("editor")).bounds();
+                assert!(
+                    panel.left() >= gpui_kit::px(8.) && panel.right() <= gpui_kit::px(width - 8.)
+                );
+                assert!(panel.size.width <= gpui_kit::px(360.));
+                let area = w.find(long_text_id("input")).bounds();
+                assert_eq!(area.size.height, gpui_kit::px(108.));
+                let apply = w.find(long_text_id("apply")).bounds();
+                let clear = w.find(long_text_id("clear")).bounds();
+                let cancel = w.find(long_text_id("cancel")).bounds();
+                assert!(
+                    (clear.center().y - apply.center().y - gpui_kit::px(26.)).abs()
+                        <= gpui_kit::px(1.)
+                );
+                assert!(
+                    (cancel.center().y - clear.center().y - gpui_kit::px(26.)).abs()
+                        <= gpui_kit::px(1.)
+                );
+                assert!(cancel.bottom() <= panel.bottom());
+                assert_eq!(w.find(long_text_id("apply")).focused(), Some(true));
+                assert_eq!(
+                    w.find_by_label("Long text for Long text").value(),
+                    Some("Raw\n  accepted\tvalue")
+                );
+                cell.update(cx, |cell, cx| {
+                    cell.configure(presentation, false, false, cx)
+                });
+                w.render_frame(cx);
+                assert_eq!(w.find(long_text_id("apply")).disabled(), Some(true));
+                assert_eq!(w.find(long_text_id("clear")).disabled(), Some(true));
+                w.click(long_text_id("input"), cx);
+                w.input("ignored", cx);
+                assert_eq!(
+                    w.find_by_label("Long text for Long text").value(),
+                    Some("Raw\n  accepted\tvalue")
+                );
+                w.click(long_text_id("cancel"), cx);
+                assert!(cell.read(cx).unsubmitted.is_none());
+                assert!(!cell.read(cx).pending());
+            })
+            .unwrap();
+        }
+    }
+    #[gpui_kit::test]
+    fn long_text_corner_grip_resizes_resets_and_rejects_stale_gestures_without_editing(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        for presentation in [UiPresentation::Desktop, UiPresentation::Mobile] {
+            let (window, table) = crate::groups::columns::tests::visit(cx);
+            let writes = Rc::new(Cell::new(0));
+            cx.update_window(window, |_, w, cx| {
+                table.update(cx, |table, cx| {
+                    table.set_presentation(presentation, cx);
+                    let read = long_text_snapshot(Some("Foundation\n  multiline  \t"));
+                    table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                        table.read.clone(),
+                        read.clone(),
+                        writes.clone(),
+                    );
+                    table.columns.text.clear();
+                    table.accept_columns(read, w, cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                w.click(trigger(ids().1), cx);
+                let initial = w.find(long_text_id("input")).bounds();
+                let apply = w.find(long_text_id("apply")).bounds().top()
+                    - w.find(long_text_id("editor")).bounds().top();
+                let grip = w.find(long_text_id("grip")).bounds();
+                assert!(grip.left() >= initial.right() - gpui_kit::px(14.));
+                assert!(grip.bottom() <= initial.bottom());
+                assert!(grip.size.width <= gpui_kit::px(14.));
+                w.pointer_down(grip.center(), gpui_kit::MouseButton::Left, cx);
+                w.render_frame(cx);
+                w.pointer_move(
+                    grip.center() + gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(4.)),
+                    Some(gpui_kit::MouseButton::Left),
+                    cx,
+                );
+                w.render_frame(cx);
+                w.pointer_move(
+                    grip.center() + gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(60.)),
+                    Some(gpui_kit::MouseButton::Left),
+                    cx,
+                );
+                w.pointer_up(
+                    grip.center() + gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(60.)),
+                    gpui_kit::MouseButton::Left,
+                    cx,
+                );
+                let grown = w.find(long_text_id("input")).bounds();
+                assert_eq!(grown.size.height, gpui_kit::px(168.));
+                assert_eq!(grown.size.width, initial.size.width);
+                assert_eq!(
+                    w.find(long_text_id("apply")).bounds().top()
+                        - w.find(long_text_id("editor")).bounds().top(),
+                    apply + gpui_kit::px(60.)
+                );
+                assert_eq!(w.find(long_text_id("apply")).focused(), Some(true));
+                w.click(long_text_id("input"), cx);
+                w.press("secondary-a", cx);
+                let selection = cell
+                    .read(cx)
+                    .long_text
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .selected_range();
+                let grip = w.find(long_text_id("grip")).bounds().center();
+                w.drag(
+                    grip,
+                    grip + gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-156.)),
+                    cx,
+                );
+                assert_eq!(
+                    w.find(long_text_id("input")).bounds().size.height,
+                    gpui_kit::px(14.)
+                );
+                assert_eq!(
+                    w.find_by_label("Long text for Long text").focused(),
+                    Some(true)
+                );
+                assert_eq!(
+                    cell.read(cx)
+                        .long_text
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .selected_range(),
+                    selection
+                );
+                let viewport = cell
+                    .read(cx)
+                    .long_text
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .input_bounds();
+                assert!(
+                    viewport.size.height > gpui_kit::px(0.)
+                        && viewport.size.height <= gpui_kit::px(14.),
+                    "textarea viewport={viewport:?}"
+                );
+                w.scroll(
+                    long_text_id("input"),
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(0.),
+                        gpui_kit::px(500.),
+                    )),
+                    cx,
+                );
+                let top = cell
+                    .read(cx)
+                    .long_text
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .scroll_offset()
+                    .y;
+                w.scroll(
+                    long_text_id("input"),
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(0.),
+                        gpui_kit::px(-500.),
+                    )),
+                    cx,
+                );
+                assert_ne!(
+                    cell.read(cx)
+                        .long_text
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .scroll_offset()
+                        .y,
+                    top
+                );
+                assert_eq!(
+                    w.find_by_label("Long text for Long text").value(),
+                    Some("Foundation\n  multiline  \t")
+                );
+                assert!(cell.read(cx).wanted.is_none());
+                assert!(!cell.read(cx).pending());
+                let stale = LongTextResize {
+                    owner: cell.entity_id(),
+                    visit: cell.read(cx).long_text_visit,
+                    start: Rc::new(Cell::new(Some((
+                        gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+                        cell.read(cx).long_text_height,
+                    )))),
+                };
+                let outside = gpui_kit::point(gpui_kit::px(4.), gpui_kit::px(4.));
+                w.pointer_down(outside, gpui_kit::MouseButton::Left, cx);
+                w.pointer_up(outside, gpui_kit::MouseButton::Left, cx);
+                w.click(trigger(ids().1), cx);
+                assert_eq!(
+                    w.find(long_text_id("input")).bounds().size.height,
+                    gpui_kit::px(108.)
+                );
+                cell.update(cx, |cell, cx| {
+                    cell.resize_long_text(&stale, gpui_kit::px(300.), w, cx)
+                });
+                assert_eq!(cell.read(cx).long_text_height, 6.75);
+            })
+            .unwrap();
+            cx.update(|cx| {
+                gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(20.))
+            });
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                assert_eq!(
+                    w.find(long_text_id("input")).bounds().size.height,
+                    gpui_kit::px(135.)
+                );
+                let grip = w.find(long_text_id("grip")).bounds().center();
+                w.drag(
+                    grip,
+                    grip + gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(75.)),
+                    cx,
+                );
+                assert_eq!(
+                    w.find(long_text_id("input")).bounds().size.height,
+                    gpui_kit::px(210.)
+                );
+                let access_drag = LongTextResize {
+                    owner: cell.entity_id(),
+                    visit: cell.read(cx).long_text_visit,
+                    start: Rc::new(Cell::new(Some((
+                        gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+                        cell.read(cx).long_text_height,
+                    )))),
+                };
+                cell.update(cx, |cell, cx| {
+                    cell.configure(presentation, false, false, cx)
+                });
+                cell.update(cx, |cell, cx| cell.configure(presentation, true, false, cx));
+                cell.update(cx, |cell, cx| {
+                    cell.resize_long_text(&access_drag, gpui_kit::px(600.), w, cx)
+                });
+                assert_eq!(cell.read(cx).long_text_height, 10.5);
+                assert!(cell.read(cx).wanted.is_none());
+            })
+            .unwrap();
+            cx.simulate_window_resize(
+                window,
+                gpui_kit::size(gpui_kit::px(360.), gpui_kit::px(380.)),
+            );
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                let panel = w.find(long_text_id("editor")).bounds();
+                assert!(panel.left() >= gpui_kit::px(8.) && panel.right() <= gpui_kit::px(352.));
+                assert!(panel.top() >= gpui_kit::px(8.) && panel.bottom() <= gpui_kit::px(372.));
+                w.scroll(
+                    long_text_id("editor"),
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(0.),
+                        gpui_kit::px(-500.),
+                    )),
+                    cx,
+                );
+                assert!(w.find(long_text_id("cancel")).visible());
+                w.click(long_text_id("cancel"), cx);
+                assert!(cell.read(cx).wanted.is_none());
+                assert_eq!(writes.get(), 0);
+            })
+            .unwrap();
+            cx.update(|cx| {
+                gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(16.))
+            });
+        }
+    }
+    #[gpui_kit::test]
+    fn long_text_corner_touch_claim_resizes_and_leaves_text_pan_cancel_and_late_contacts_safe(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{PlatformInput, TouchEvent, TouchId, TouchPhase, point, px};
+        use std::{cell::Cell, rc::Rc};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let writes = Rc::new(Cell::new(0));
+        let raw = (0..20)
+            .map(|line| format!("Line {line}\n"))
+            .collect::<String>();
+        cx.simulate_window_resize(window, gpui_kit::size(px(360.), px(640.)));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                let read = long_text_snapshot(Some(&raw));
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            let touch = |id, phase, position, w: &mut Window, cx: &mut App| {
+                w.dispatch_event(
+                    PlatformInput::Touch(TouchEvent {
+                        id: TouchId(id),
+                        phase,
+                        position,
+                        predicted_position: None,
+                        force: None,
+                    }),
+                    cx,
+                );
+                w.render_frame(cx);
+            };
+            w.render_frame(cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(point(px(-244.), px(0.))),
+                cx,
+            );
+            let bounds = w.find(trigger(ids().1)).bounds();
+            let frozen = w.find(format!("name-cell-{}", ids().1)).bounds();
+            let exposed = point(
+                (bounds.left() + px(12.)).max(frozen.right() + px(8.)),
+                bounds.center().y,
+            );
+            w.pointer_down(exposed, gpui_kit::MouseButton::Left, cx);
+            w.pointer_up(exposed, gpui_kit::MouseButton::Left, cx);
+            let initial = w.find(long_text_id("input")).bounds();
+            let start = point(initial.right() - px(3.), initial.bottom() - px(3.));
+            touch(1, TouchPhase::Started, start, w, cx);
+            assert!(cell.read(cx).long_text_resize_start.get().is_some());
+            touch(1, TouchPhase::Moved, start + point(px(0.), px(4.)), w, cx);
+            touch(1, TouchPhase::Moved, start + point(px(0.), px(60.)), w, cx);
+            touch(1, TouchPhase::Ended, start + point(px(0.), px(60.)), w, cx);
+            assert_eq!(w.find(long_text_id("input")).bounds().size.height, px(168.));
+            assert!(cell.read(cx).long_text_resize_start.get().is_none());
+            assert_eq!(w.find(long_text_id("apply")).focused(), Some(true));
+
+            let area = w.find(long_text_id("input")).bounds();
+            let start = point(area.right() - px(3.), area.bottom() - px(3.));
+            touch(2, TouchPhase::Started, start, w, cx);
+            touch(2, TouchPhase::Moved, start + point(px(0.), px(-20.)), w, cx);
+            touch(
+                2,
+                TouchPhase::Cancelled,
+                start + point(px(0.), px(-20.)),
+                w,
+                cx,
+            );
+            assert_eq!(w.find(long_text_id("input")).bounds().size.height, px(148.));
+            assert!(cell.read(cx).long_text_resize_start.get().is_none());
+            touch(2, TouchPhase::Moved, start + point(px(0.), px(100.)), w, cx);
+            assert_eq!(w.find(long_text_id("input")).bounds().size.height, px(148.));
+
+            let before = cell
+                .read(cx)
+                .long_text
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .scroll_offset()
+                .y;
+            let start = w.find(long_text_id("input")).bounds().center();
+            touch(3, TouchPhase::Started, start, w, cx);
+            assert!(cell.read(cx).long_text_resize_start.get().is_none());
+            touch(3, TouchPhase::Moved, start + point(px(0.), px(-40.)), w, cx);
+            touch(
+                3,
+                TouchPhase::Cancelled,
+                start + point(px(0.), px(-40.)),
+                w,
+                cx,
+            );
+            assert_eq!(w.find(long_text_id("input")).bounds().size.height, px(148.));
+            assert_ne!(
+                cell.read(cx)
+                    .long_text
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .scroll_offset()
+                    .y,
+                before
+            );
+
+            let area = w.find(long_text_id("input")).bounds();
+            let start = point(area.right() - px(3.), area.bottom() - px(3.));
+            touch(4, TouchPhase::Started, start, w, cx);
+            w.click(long_text_id("cancel"), cx);
+            w.pointer_down(exposed, gpui_kit::MouseButton::Left, cx);
+            w.pointer_up(exposed, gpui_kit::MouseButton::Left, cx);
+            assert_eq!(w.find(long_text_id("input")).bounds().size.height, px(108.));
+            touch(4, TouchPhase::Moved, start + point(px(0.), px(100.)), w, cx);
+            touch(4, TouchPhase::Ended, start + point(px(0.), px(100.)), w, cx);
+            assert_eq!(w.find(long_text_id("input")).bounds().size.height, px(108.));
+            assert!(cell.read(cx).long_text_resize_start.get().is_none());
+
+            let area = w.find(long_text_id("input")).bounds();
+            let start = point(area.right() - px(3.), area.bottom() - px(3.));
+            touch(5, TouchPhase::Started, start, w, cx);
+            cell.update(cx, |cell, cx| {
+                cell.configure(UiPresentation::Mobile, false, false, cx)
+            });
+            w.render_frame(cx);
+            touch(5, TouchPhase::Moved, start + point(px(0.), px(60.)), w, cx);
+            touch(5, TouchPhase::Ended, start + point(px(0.), px(60.)), w, cx);
+            assert_eq!(w.find(long_text_id("input")).bounds().size.height, px(108.));
+            assert!(cell.read(cx).long_text_resize_start.get().is_none());
+            cell.update(cx, |cell, cx| {
+                cell.configure(UiPresentation::Mobile, true, false, cx)
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find_by_label("Long text for Long text").value(),
+                Some(raw.as_str())
+            );
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert!(cell.read(cx).wanted.is_none());
+            assert_eq!(writes.get(), 0);
+
+            let outside = point(px(4.), px(4.));
+            touch(6, TouchPhase::Started, outside, w, cx);
+            assert!(cell.read(cx).long_text_resize_start.get().is_none());
+            touch(6, TouchPhase::Ended, outside, w, cx);
+            assert!(!cell.read(cx).editing);
+            assert_eq!(cell.read(cx).long_text_height, 6.75);
+            assert!(cell.read(cx).wanted.is_none());
+            assert_eq!(writes.get(), 0);
+        })
+        .unwrap();
     }
     #[gpui_kit::test]
     fn date_personal_formats_update_accepted_captions_without_rewriting_structured_drafts_or_saves(

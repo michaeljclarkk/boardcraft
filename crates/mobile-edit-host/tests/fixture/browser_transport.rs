@@ -681,6 +681,160 @@ fn browser_typed_text_columns_share_values_and_reject_unbound_writes() {
 }
 
 #[test]
+fn browser_typed_long_text_preserves_multiline_and_requires_bound_typed_writes() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, TypedCell,
+    };
+    use selection::SELECTED;
+    use serde_json::json;
+    use uuid::Uuid;
+    let f = Fixture::start();
+    let password = Uuid::new_v4().to_string();
+    let owner = f.seed_account("long-text-owner", &password, Role::Owner);
+    let catalog = selection::Catalog::new(&f, owner);
+    let host = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let authority = format!("127.0.0.1:{}", host.port);
+    let origin = format!("http://{authority}");
+    let login = send(
+        host.port,
+        "POST",
+        "/web/api/session",
+        &authority,
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"long-text-owner","password":password}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let pair = [("Cookie", cookie), ("Boardcraft-Web", binding.as_str())];
+    let path = format!("/web/api/navigation/columns/{SELECTED}");
+    let read = || {
+        let response = send(host.port, "GET", &path, &authority, &pair, "");
+        assert_eq!(response.status, 200);
+        serde_json::from_str::<ColumnTable>(&response.body)
+            .unwrap()
+            .checked()
+            .unwrap()
+    };
+    let column = Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: read().board_revision,
+        column_revision: 0,
+        title: "Long text".into(),
+        kind: ColumnKind::LongText,
+        position: 1,
+        width: 160,
+    };
+    let created = send(
+        host.port,
+        "POST",
+        &path,
+        &authority,
+        &[pair[0], pair[1], ("Origin", &origin)],
+        &serde_json::to_string(&input).unwrap(),
+    );
+    assert_eq!(created.status, 200);
+    assert!(
+        read()
+            .columns
+            .iter()
+            .any(|definition| definition.id == column && definition.kind == ColumnKind::LongText)
+    );
+    let item = Uuid::from_u128(61);
+    let cell_path = format!("{path}/{column}/{item}");
+    let raw_write = |body: &str| {
+        send(
+            host.port,
+            "PUT",
+            &cell_path,
+            &authority,
+            &[pair[0], pair[1], ("Origin", &origin)],
+            body,
+        )
+    };
+    for value in [
+        json!({"kind":"long_text"}),
+        json!({"kind":"long_text","value":false}),
+        json!({"kind":"long_text","value":"raw","text":"mixed"}),
+        json!({"kind":"longtext","value":"raw"}),
+    ] {
+        assert_eq!(
+            raw_write(&json!({"revision":1,"value":value}).to_string()).status,
+            400
+        );
+    }
+    let write = |value: Option<&str>, revision| {
+        raw_write(
+            &serde_json::to_string(&CellEdit {
+                revision,
+                value: CellValue::LongText(value.map(str::to_owned)),
+            })
+            .unwrap(),
+        )
+    };
+    let empty = write(Some(""), 1);
+    assert_eq!(empty.status, 200);
+    let empty: TypedCell = serde_json::from_str(&empty.body).unwrap();
+    assert_eq!(empty.value, CellValue::LongText(Some(String::new())));
+    let raw = "  browser\r\nsecond\n\n\t😀  ";
+    let response = write(Some(raw), 1);
+    assert_eq!(response.status, 200);
+    let saved = serde_json::from_str::<TypedCell>(&response.body)
+        .unwrap()
+        .checked()
+        .unwrap();
+    assert_eq!(saved.value, CellValue::LongText(Some(raw.into())));
+    let accepted = read();
+    assert_eq!(
+        write(Some(&format!("{}😀", "a".repeat(999))), 1).status,
+        500
+    );
+    assert_eq!(read(), accepted);
+    let token =
+        boardcraft_account::sign_in(&f.schema.config, "long-text-owner", &password).unwrap();
+    let native = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    assert!(
+        native
+            .read_columns(SELECTED)
+            .unwrap()
+            .cells
+            .contains(&saved)
+    );
+    assert_eq!(write(None, saved.revision + 1).status, 409);
+    assert_eq!(write(Some(&"😀".repeat(50_001)), 1).status, 422);
+    assert_eq!(
+        raw_write(&json!({"revision":1,"value":{"kind":"text","value":raw}}).to_string()).status,
+        422
+    );
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair[..1], "").status,
+        401
+    );
+    let edit = serde_json::to_string(&CellEdit {
+        revision: 1,
+        value: CellValue::LongText(None),
+    })
+    .unwrap();
+    assert_eq!(
+        send(host.port, "PUT", &cell_path, &authority, &pair, &edit).status,
+        403
+    );
+    let cleared = write(None, 1);
+    assert_eq!(cleared.status, 200);
+    let cleared: TypedCell = serde_json::from_str(&cleared.body).unwrap();
+    assert_eq!(cleared.value, CellValue::LongText(None));
+    assert!(read().cells.contains(&cleared));
+    assert_eq!(read(), native.read_columns(SELECTED).unwrap());
+    catalog.membership(&f, false);
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair, "").status,
+        403
+    );
+    assert_eq!(write(Some(raw), 1).status, 403);
+}
+
+#[test]
 fn browser_typed_number_columns_preserve_digits_and_require_bound_typed_writes() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, TypedCell,
