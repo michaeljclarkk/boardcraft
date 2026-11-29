@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 66
+percent: 67
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -26,10 +26,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Persist nullable one-to-five-star Ratings and recover rejected shared choices
 - [x] Persist exact nullable Color values and recover shared selections and clears
 - [x] Persist raw Link URL/nullable-label pairs with atomic history and retained recovery
+- [x] Persist exact Email address/nullable-label pairs with atomic history and retained recovery
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: migration32 adds Email using text_value/link_text, preserving populated earlier kinds and history. Raw-canonical MailAddress grammar, NFC, nullable-label distinctions, ordered UTF-16 limits and independent property activity share the existing revision/effects transaction. The same paired editor sanitizes browser input, converts international domains and retains failed/fresh intents across all clients. Actual Chrome creation, Windows address/label and IDN saves, Android/browser label-only saves, all-client rejection, cold/reload recovery and deliberate Retry passed on64967. Failures preserved65 entries; explicit Retry alone added three changes, then Android paired clear left70. Final63051 copied those70 immutable entries. All three read the clear; corrected warning/unchanged projection checks wrote nothing. Actual native UI restoration left Sketch28/Ink20/history72, matching reference pairs. Fresh Chrome/Android, Android Activity40/32 and SQL agree, with other cells/stamps, physical Numbers and total10.25 intact. Email7/Link8, grammar1, nine upgrade regressions, client34, typed Email2/Link2 and all three builds pass. Foundation66→67%, Columns36→37% credit this storage milestone. Warning metrics/clamp, full IDN display filtering, native mail opening, IME/key/Back/rotation, source failure UI and earlier shared table/ownership/store gaps remain open. Continue Phone and the remaining Foundation scope to verified100%.
 
 2026-11-30: migration31 adds distinct Link URL/nullable-label payloads without rewriting populated cells or captured history. Exact raw strings, UTF-16 limits, nullable property tracking, existing null/empty-label no-ops, shared revisions and statement/commit rollback use the existing transaction. One shared two-input editor preserves the canonical pair, including untouched bytes its single-line projections cannot display. Initial54248 observed actual Link/160 creation, spaced/cased URL and caption, browser Open, unsupported raw values, Android cold unsent recovery and paired clear. Style-corrected59848 preserved39 entries; all three rejected pairs without writes, cold/reload recovery and explicit Retry were observed, then actual UI restoration left48 entries. A real-control regression caught a pending-reopen failure detaching the visible URL from its canonical pair; the Link-only completion correction passes8 focused checks. Final50812 copied those48 immutable entries. Windows/Chrome reopened a waiting save, retained its URL after failure, edited only Label, cold/reloaded and deliberately retried the complete pair. Android cold-recovered/retried its rejected URL; its pending-reopen tap arrived after failure and does not establish that case. Final actual UI restoration and fresh client reads agree on https://example.com/ and ftp://example.invalid/reference, both labels null, Sketch23/Ink15 and56 entries. Android Activity shows32/24 changes with separate URL/label records; other cells/stamps, physical Number rows and total10.25 remain intact. Core Link1/existing Color1/Date1, client19, HTTP2, final Link8 and all three builds pass. Foundation65→66%, Columns35→36% credit only this milestone. Input normalization/maxlength, native external-opening behavior, Android pending-reopen timing, complete geometry/key/Back/rotation, realtime and earlier Windows-entry/UI gaps remain open. Continue Email and the remaining Foundation scope to verified100%.
 

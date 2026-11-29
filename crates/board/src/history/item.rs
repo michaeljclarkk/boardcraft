@@ -120,7 +120,7 @@ pub fn record_cell_change(
             columns::Error::Store(error) => store::ColumnError::Database(error),
         });
     }
-    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('text','long_text','color_picker','link','number','rating','checkbox','date') AND state=0 FOR SHARE",
+    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('text','long_text','color_picker','link','email','number','rating','checkbox','date') AND state=0 FOR SHARE",
         &[&board.as_uuid(),&column])?.ok_or(store::ColumnError::Missing)?.get(0);
     let changes = if let (store::CellValue::Date(before), store::CellValue::Date(after)) =
         (before, after)
@@ -152,6 +152,19 @@ pub fn record_cell_change(
             (
                 before.as_ref().and_then(store::LinkValue::label),
                 after.as_ref().and_then(store::LinkValue::label),
+            ),
+        ]
+    } else if let (store::CellValue::Email(before), store::CellValue::Email(after)) =
+        (before, after)
+    {
+        vec![
+            (
+                before.as_ref().map(store::EmailValue::address),
+                after.as_ref().map(store::EmailValue::address),
+            ),
+            (
+                before.as_ref().and_then(store::EmailValue::label),
+                after.as_ref().and_then(store::EmailValue::label),
             ),
         ]
     } else {

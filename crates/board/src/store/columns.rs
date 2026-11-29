@@ -2,12 +2,15 @@ use crate::{BoardId, ItemId};
 use postgres::GenericClient;
 use uuid::Uuid;
 
+mod email;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColumnKind {
     Text,
     LongText,
     ColorPicker,
     Link,
+    Email,
     Number,
     Rating,
     Checkbox,
@@ -22,6 +25,7 @@ impl ColumnKind {
             Self::LongText => "long_text",
             Self::ColorPicker => "color_picker",
             Self::Link => "link",
+            Self::Email => "email",
             Self::Number => "number",
             Self::Rating => "rating",
             Self::Checkbox => "checkbox",
@@ -36,6 +40,7 @@ impl ColumnKind {
             "long_text" => Ok(Self::LongText),
             "color_picker" => Ok(Self::ColorPicker),
             "link" => Ok(Self::Link),
+            "email" => Ok(Self::Email),
             "number" => Ok(Self::Number),
             "rating" => Ok(Self::Rating),
             "checkbox" => Ok(Self::Checkbox),
@@ -52,6 +57,7 @@ pub enum CellValue {
     LongText(Option<String>),
     ColorPicker(Option<String>),
     Link(Option<LinkValue>),
+    Email(Option<EmailValue>),
     Number(Option<String>),
     Rating(Option<String>),
     Checkbox(Option<bool>),
@@ -66,6 +72,7 @@ impl CellValue {
             Self::LongText(_) => ColumnKind::LongText,
             Self::ColorPicker(_) => ColumnKind::ColorPicker,
             Self::Link(_) => ColumnKind::Link,
+            Self::Email(_) => ColumnKind::Email,
             Self::Number(_) => ColumnKind::Number,
             Self::Rating(_) => ColumnKind::Rating,
             Self::Checkbox(_) => ColumnKind::Checkbox,
@@ -87,6 +94,7 @@ impl CellValue {
             Self::Checkbox(None) => None,
             Self::Date(value) => value.as_ref().map(|value| value.date.as_str()),
             Self::Link(value) => value.as_ref().map(LinkValue::url),
+            Self::Email(value) => value.as_ref().map(EmailValue::address),
         }
     }
 }
@@ -105,6 +113,27 @@ impl LinkValue {
 
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+}
+
+/// Exact email address and optional display text, tracked as separate properties.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmailValue {
+    address: String,
+    label: Option<String>,
+}
+
+impl EmailValue {
+    pub fn new(address: String, label: Option<String>) -> Self {
+        Self { address, label }
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
     }
 
     pub fn label(&self) -> Option<&str> {
@@ -259,6 +288,8 @@ pub enum ColumnError {
     RatingRange,
     ColorHex,
     LinkFormat,
+    EmailFormat,
+    TextLimit,
     DateClock,
     DateRange,
     HistoryEncoding,
@@ -345,6 +376,7 @@ pub fn create_column(
                 | ColumnKind::LongText
                 | ColumnKind::ColorPicker
                 | ColumnKind::Link
+                | ColumnKind::Email
                 | ColumnKind::Number
                 | ColumnKind::Rating
                 | ColumnKind::Checkbox
@@ -415,6 +447,10 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
         ColumnKind::Link => CellValue::Link(
             row.get::<_, Option<String>>(11)
                 .map(|url| LinkValue::new(url, row.get(12))),
+        ),
+        ColumnKind::Email => CellValue::Email(
+            row.get::<_, Option<String>>(4)
+                .map(|address| EmailValue::new(address, row.get(12))),
         ),
         ColumnKind::Number => CellValue::Number(row.get(6)),
         ColumnKind::Rating => CellValue::Rating(row.get(6)),
@@ -513,6 +549,26 @@ pub fn save_cell(
         _ => None,
     };
     let mut label = match &value {
+        CellValue::Email(Some(value)) => {
+            if !email::valid_address(value.address())
+                || !db
+                    .query_one("SELECT $1::text IS NFC NORMALIZED", &[&value.address()])?
+                    .get::<_, bool>(0)
+            {
+                return Err(ColumnError::EmailFormat);
+            }
+            if value
+                .label()
+                .is_some_and(|label| label.encode_utf16().count() > 1_000)
+            {
+                return Err(ColumnError::LinkFormat);
+            }
+            // Source scalar validation precedes the general Text bound.
+            if value.address().encode_utf16().count() > 100_000 {
+                return Err(ColumnError::TextLimit);
+            }
+            value.label.clone()
+        }
         CellValue::Link(Some(value)) => {
             if value.url().chars().all(char::is_whitespace)
                 || value.url().encode_utf16().count() > 8_192
@@ -571,6 +627,7 @@ pub fn save_cell(
         CellValue::Checkbox(value) => value.map(|checked| checked.to_string()),
         CellValue::Date(value) => value.map(|value| value.date),
         CellValue::Link(value) => value.map(|value| value.url),
+        CellValue::Email(value) => value.map(|value| value.address),
         CellValue::Status(_) => unreachable!(),
     };
     if kind == ColumnKind::Rating
@@ -641,7 +698,7 @@ pub fn save_cell(
             stored.get(1)
         } else {
             db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,revision,date_value,time_value,link_url,link_text)
-                VALUES($1,$2,$3,$6,CASE WHEN $6 IN ('text','long_text','color_picker') THEN $4::text END,CASE WHEN $6 IN ('number','rating') THEN $4::text::numeric END,$7,$5,
+                VALUES($1,$2,$3,$6,CASE WHEN $6 IN ('text','long_text','color_picker','email') THEN $4::text END,CASE WHEN $6 IN ('number','rating') THEN $4::text::numeric END,$7,$5,
                 CASE WHEN $6='date' THEN $4::text::date END,$8::text::time,CASE WHEN $6='link' THEN $4::text END,$9)
                 ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,number_value=excluded.number_value,
                 checked_value=excluded.checked_value,date_value=excluded.date_value,time_value=excluded.time_value,
@@ -698,6 +755,7 @@ fn scalar_value(
         ColumnKind::LongText => CellValue::LongText(value),
         ColumnKind::ColorPicker => CellValue::ColorPicker(value),
         ColumnKind::Link => CellValue::Link(value.map(|url| LinkValue::new(url, label))),
+        ColumnKind::Email => CellValue::Email(value.map(|address| EmailValue::new(address, label))),
         ColumnKind::Number => CellValue::Number(value),
         ColumnKind::Rating => CellValue::Rating(value),
         ColumnKind::Checkbox => CellValue::Checkbox(checked),

@@ -1205,6 +1205,254 @@ fn browser_typed_rating_requires_explicit_typed_values_and_keeps_accepted_scale(
 }
 
 #[test]
+fn browser_typed_email_preserves_pair_shape_nullable_events_and_typed_rejections() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, EditError, EmailValue,
+        TypedCell,
+    };
+    use selection::SELECTED;
+    use serde_json::json;
+    use uuid::Uuid;
+    let f = Fixture::start();
+    let password = Uuid::new_v4().to_string();
+    let owner = f.seed_account("email-owner", &password, Role::Owner);
+    let catalog = selection::Catalog::new(&f, owner);
+    let host = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let authority = format!("127.0.0.1:{}", host.port);
+    let origin = format!("http://{authority}");
+    let login = send(
+        host.port,
+        "POST",
+        "/web/api/session",
+        &authority,
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"email-owner","password":password}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let pair = [("Cookie", cookie), ("Boardcraft-Web", binding.as_str())];
+    let headers = [pair[0], pair[1], ("Origin", origin.as_str())];
+    let path = format!("/web/api/navigation/columns/{SELECTED}");
+    let read = || {
+        let response = send(host.port, "GET", &path, &authority, &pair, "");
+        assert_eq!(response.status, 200);
+        serde_json::from_str::<ColumnTable>(&response.body)
+            .unwrap()
+            .checked()
+            .unwrap()
+    };
+    let column = Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: read().board_revision,
+        column_revision: 0,
+        title: "Email".into(),
+        kind: ColumnKind::Email,
+        position: 1,
+        width: 160,
+    };
+    assert_eq!(
+        send(
+            host.port,
+            "POST",
+            &path,
+            &authority,
+            &headers,
+            &serde_json::to_string(&input).unwrap()
+        )
+        .status,
+        200
+    );
+    let item = Uuid::from_u128(61);
+    let cell_path = format!("{path}/{column}/{item}");
+    let raw_write = |body: &str| send(host.port, "PUT", &cell_path, &authority, &headers, body);
+    for value in [
+        json!({"kind":"email"}),
+        json!({"kind":"email","value":"a@b"}),
+        json!({"kind":"email","value":false}),
+        json!({"kind":"email","value":{"address":"a@b"}}),
+        json!({"kind":"email","value":{"address":null,"label":null}}),
+        json!({"kind":"email","value":{"address":"a@b","label":1}}),
+        json!({"kind":"email","value":{"address":"a@b","label":null,"url":"x"}}),
+        json!({"kind":"email","value":null,"text":"x"}),
+    ] {
+        assert_eq!(
+            raw_write(&json!({"revision":1,"value":value}).to_string()).status,
+            400
+        );
+    }
+    for body in [
+        r#"{"revision":1,"value":{"kind":"email","value":{"address":"a@b","address":"c@d","label":null}}}"#,
+        r#"{"revision":1,"value":{"kind":"email","value":{"address":"a@b","label":null,"label":"x"}}}"#,
+        r#"{"revision":1,"value":{"kind":"email","value":null,"value":null}}"#,
+    ] {
+        assert_eq!(raw_write(body).status, 400);
+    }
+    let write = |revision, address: Option<&str>, label: Option<&str>| {
+        raw_write(
+            &serde_json::to_string(&CellEdit {
+                revision,
+                value: CellValue::Email(
+                    address.map(|v| EmailValue::new(v.into(), label.map(str::to_owned))),
+                ),
+            })
+            .unwrap(),
+        )
+    };
+    let address = "Review+Tag@Example.INVALID";
+    let first = write(1, Some(address), None);
+    assert_eq!(first.status, 200);
+    let first = serde_json::from_str::<TypedCell>(&first.body)
+        .unwrap()
+        .checked()
+        .unwrap();
+    assert_eq!(
+        (first.revision, first.value.clone()),
+        (
+            2,
+            CellValue::Email(Some(EmailValue::new(address.into(), None)))
+        )
+    );
+    assert_eq!(
+        serde_json::from_str::<TypedCell>(&write(1, Some(address), None).body).unwrap(),
+        first
+    );
+    let empty = write(1, Some(address), Some(""));
+    assert_eq!(empty.status, 200);
+    let empty = serde_json::from_str::<TypedCell>(&empty.body)
+        .unwrap()
+        .checked()
+        .unwrap();
+    assert_eq!(
+        (empty.revision, empty.value.clone()),
+        (
+            3,
+            CellValue::Email(Some(EmailValue::new(address.into(), Some(String::new()))))
+        )
+    );
+    let token = boardcraft_account::sign_in(&f.schema.config, "email-owner", &password).unwrap();
+    let native = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let history = native.item_activity(SELECTED, item).unwrap();
+    assert_eq!(history.len(), 4);
+    assert!(
+        history
+            .iter()
+            .any(|v| v.revision == 3 && v.before.is_empty() && v.after.is_empty())
+    );
+    assert_eq!(
+        serde_json::from_str::<TypedCell>(&write(1, Some(address), Some("")).body).unwrap(),
+        empty
+    );
+    for (address, label, code, error) in [
+        (
+            "broken".to_owned(),
+            None,
+            "email_format",
+            EditError::EmailFormat,
+        ),
+        (" a@b".into(), None, "email_format", EditError::EmailFormat),
+        (
+            "e\u{0301}@h".into(),
+            None,
+            "email_format",
+            EditError::EmailFormat,
+        ),
+        (
+            format!("{}@b", "a".repeat(99_999)),
+            None,
+            "text_limit",
+            EditError::TextLimit,
+        ),
+        (
+            "a@b".into(),
+            Some("x".repeat(1001)),
+            "link_format",
+            EditError::LinkFormat,
+        ),
+    ] {
+        let rejected = write(1, Some(&address), label.as_deref());
+        assert_eq!(rejected.status, 422);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&rejected.body).unwrap(),
+            json!({"code":code})
+        );
+        assert_eq!(EditError::from_validation_body(&rejected.body), error);
+    }
+    assert_eq!(write(4, None, None).status, 409);
+    assert_eq!(
+        raw_write(&json!({"revision":1,"value":{"kind":"text","value":"a@b"}}).to_string()).status,
+        422
+    );
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair[..1], "").status,
+        401
+    );
+    assert_eq!(
+        send(
+            host.port,
+            "PUT",
+            &cell_path,
+            &authority,
+            &pair,
+            &json!({"revision":1,"value":{"kind":"email","value":null}}).to_string()
+        )
+        .status,
+        403
+    );
+    assert_eq!(native.item_activity(SELECTED, item).unwrap(), history);
+    let clear = write(1, None, None);
+    assert_eq!(clear.status, 200);
+    let clear = serde_json::from_str::<TypedCell>(&clear.body).unwrap();
+    assert_eq!(
+        (clear.revision, clear.value.clone()),
+        (4, CellValue::Email(None))
+    );
+    assert_eq!(
+        serde_json::from_str::<TypedCell>(&write(1, None, None).body).unwrap(),
+        clear
+    );
+    assert_eq!(read(), native.read_columns(SELECTED).unwrap());
+    let boundary_value = CellValue::Email(Some(EmailValue::new(
+        format!("{}@b", "a".repeat(99_998)),
+        Some("😀".repeat(500)),
+    )));
+    let boundary_item = Uuid::from_u128(73);
+    let boundary = send(
+        host.port,
+        "PUT",
+        &format!("{path}/{column}/{boundary_item}"),
+        &authority,
+        &headers,
+        &serde_json::to_string(&CellEdit {
+            revision: 1,
+            value: boundary_value.clone(),
+        })
+        .unwrap(),
+    );
+    assert_eq!(boundary.status, 200);
+    // The raw duplicate-field helper intentionally caps responses at 64 KiB.
+    // Verify the large accepted payload through the ordinary native reader.
+    assert_eq!(
+        native
+            .read_columns(SELECTED)
+            .unwrap()
+            .cells
+            .into_iter()
+            .find(|cell| cell.column_id == column && cell.item_id == boundary_item)
+            .unwrap()
+            .value,
+        boundary_value
+    );
+    catalog.membership(&f, false);
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair, "").status,
+        403
+    );
+    assert_eq!(write(1, Some(address), None).status, 403);
+}
+
+#[test]
 fn browser_typed_link_requires_complete_pairs_and_preserves_nullable_labels() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, EditError, LinkValue, TypedCell,
@@ -1359,7 +1607,7 @@ fn browser_typed_link_requires_complete_pairs_and_preserves_nullable_labels() {
         assert_eq!(rejected.status, 422);
         assert_eq!(
             EditError::from_validation_body(&rejected.body),
-            EditError::InvalidDraft
+            EditError::LinkFormat
         );
     }
     assert_eq!(write(4, None, None).status, 409);
