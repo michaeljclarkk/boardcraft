@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 70
+percent: 71
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -34,6 +34,8 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: the shared add-column picker is now height-bounded to the window and scrollable with a retained handle, so a long category list cannot clip entries off-screen. Android Country is now verified end to end: with the emulator's stylus-handwriting IME reset to Gboard, the shared editor accepted AU/Australia via the device keyboard, Apply saved and SQL showed code AU/name Australia at cell/item revision2 (schema mobile_test_18f658d178754b78bd8676af354f96a2); after a full app force-stop/relaunch the stored session restored and reopening Review showed the accepted pair with both editor fields. The earlier "unreachable More columns" observation was the emulator's handwriting toolbar swallowing injected text, not a clipped list: more kinds are search-gated (`country` query) and reachable once the search receives input. Android Hour editing still needs the same IME check. Foundation70→71%, Columns40→41% credit the Android Country completion and bounded picker; the two pre-existing picker-name tests remain open.
 
 2026-11-30: migration35 adds Country using the existing text/label payload, preserving every earlier kind, cell and history row. Source validation (`CountryCode` two ASCII uppercase, name non-blank and <=160 UTF-16, both-or-neither) matches the stored rule; null clears, no-ops, first-created arrays plus independent code/name activity, shared revisions, automatic effects and rollback use the existing transaction. One shared TextCell owns the two-field 360px editor (`Country code (two uppercase letters)` max2, `Country name` max160, Apply/Clear/Cancel, no case normalization, retained failure/draft), the source rejection copy, and the `Name (CODE)` summary. Actual Chrome created Country/160, saved AU/Australia, reloaded to `Australia (AU)`, rejected lowercase `au` with the source banner/Retry/Dismiss while the accepted pair stayed, then cleared to empty across reload. Actual Windows browse saved AU/Australia; SQL holds code/name at cell revision2, item revision2, and a fresh signed-in process read `Australia (AU)`. Android installed the rebuilt APK on the host-GPU emulator, signed in, and rendered the shared Country editor for a fixture column with the correct labels/fields/actions, but text entry/apply could not be completed because the emulator IME/handwriting toolbar consumed injected input and the column picker's lower "More columns" entries were unreachable by touch scroll. Android Country persistence and picker reachability remain unverified; the same picker limitation is a mobile gap for Country/Email/Phone/Hour. Country UI5, client39, postgres21, loopback/browser76, board Clippy, formatting and locked Windows/WASM/Android builds pass; the two pre-existing picker-name tests still fail at HEAD. Foundation69→70%, Columns39→40% credit only the verified Windows/Chrome storage/editor. UI/cross-platform subagents ses_dd684e9f4ffejkkz7EEK3fSeq0 and ses_dd684d7e1ffewOGtZOLZtuyfWG ran the frozen contract; the requested GPT-6.1 Sol xhigh model was rejected by the account, so they used the built-in default. Continue with the picker reachability/Android evidence and the remaining Foundation scope.
 

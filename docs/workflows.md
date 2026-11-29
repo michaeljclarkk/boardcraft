@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+**2026-11-30 — Foundation Android Country completion and bounded mobile picker.** The add-column picker is height-capped to the window and scrollable with a retained handle, preventing clipped categories on short screens. The earlier Android "More columns" gap was an emulator IME state (stylus handwriting), not clipping: the extra kinds are search-gated and reachable once the search receives text.
+
+| Check | Observed result |
+|---|---|
+| Android save | With Gboard selected, Review → Country cell opened the shared editor; AU and Australia were entered through the device keyboard, Apply saved; SQL schema `mobile_test_18f658d178754b78bd8676af354f96a2` shows code AU/name Australia at cell/item revision2. |
+| Android cold read | Full app force-stop/relaunch restored the stored session, Review reopened with the cell showing the accepted pair, and the editor reopened with AU/Australia. |
+| Picker | Shared picker bounded to viewport height minus 96px with a tracked scroll handle; entries remain search-gated as before. UI192/2 pre-existing picker-name failures, formatting and locked Windows/WASM builds pass. |
+
+Foundation70→71%, Columns40→41%. Android Hour editing with the normal IME remains open; the two pre-existing picker-name tests remain open.
+
 **2026-11-30 — Foundation Country pair persistence and retained editing (partial milestone).** Migration35 stores an uppercase two-letter code and required name in the existing text/label payload. Source validation (2 ASCII uppercase, non-blank name <=160 UTF-16, both-or-neither), null clears/no-ops, first-created arrays plus independent property activity, shared revisions and automatic effects use one transaction. One shared TextCell owns both fields, the source rejection copy, retained failure/draft and the `Name (CODE)` summary.
 
 | Check | Observed result |
