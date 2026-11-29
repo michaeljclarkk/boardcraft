@@ -33,6 +33,7 @@ struct RetainedValue {
 pub(super) enum TextEvent {
     Changed,
     AccessLost(EditError),
+    RetryReadFailed(EditError),
 }
 
 pub(super) struct TextCell {
@@ -813,12 +814,14 @@ impl TextCell {
                                 "This column or item is unavailable. Your draft is retained."
                                     .into(),
                             );
+                            cx.emit(TextEvent::RetryReadFailed(EditError::Missing));
                         }
                     }
                     Err(error) => {
                         cell.error = Some(
                             "Could not read the current value. Your draft is retained.".into(),
                         );
+                        cx.emit(TextEvent::RetryReadFailed(error));
                         if access_error(&error) {
                             cell.editable = false;
                             cx.emit(TextEvent::AccessLost(error));
@@ -1800,12 +1803,156 @@ mod tests {
                 w.render_frame(cx);
                 assert!(cell.read(cx).failed);
                 assert!(!cell.read(cx).reading);
+                let alert = w.find("cell-retry-read-error");
+                assert_eq!(
+                    alert.label(),
+                    Some("The server could not be reached. Retry when the connection is restored.")
+                );
+                let viewport = w.find("content-scroll").bounds();
+                let retained = w.find(format!("text-failure-{column}-{item}"));
+                assert_eq!(alert.bounds().left(), viewport.left() + gpui_kit::px(inset));
+                assert!(alert.bounds().right() <= viewport.right());
+                assert!(alert.bounds().bottom() <= retained.bounds().top());
+                let expected_height = if presentation.is_touch() { 56. } else { 41. };
+                assert!(
+                    (alert.bounds().size.height - gpui_kit::px(expected_height)).abs()
+                        <= gpui_kit::px(1.)
+                );
+                assert!(
+                    (retained.bounds().top() - alert.bounds().bottom() - gpui_kit::px(12.)).abs()
+                        <= gpui_kit::px(1.)
+                );
+                assert!(retained.label().unwrap().contains(NUMBER_INEXACT_ERROR));
+                let journal: Draft =
+                    serde_json::from_str(cell.read(cx).wanted.as_deref().unwrap()).unwrap();
+                assert_eq!(journal.reason.as_deref(), Some(NUMBER_INEXACT_ERROR));
                 w.click(format!("text-dismiss-{column}-{item}"), cx);
                 assert!(!cell.read(cx).failed);
                 assert!(cell.read(cx).failed_value.is_none());
+                assert!(w.find("cell-retry-read-error").visible());
             })
             .unwrap();
         }
+    }
+
+    #[gpui_kit::test]
+    fn retry_read_alert_survives_success_and_refresh_but_not_a_new_visit_or_actor(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let (column, item) = ids();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&(column, item)].clone());
+        let original = serde_json::to_string(&Draft {
+            value: "Retained value".into(),
+            revision: 1,
+            failed: true,
+            reason: Some("The original save was rejected.".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        cx.update_window(window, |_, w, cx| {
+            cell.update(cx, |cell, cx| {
+                cell.finish_recovery(Ok(Some(original.clone())), w, cx)
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("cell-retry-read-error").is_none());
+            w.click(format!("text-retry-{column}-{item}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(cell.read(cx).wanted.as_deref(), Some(original.as_str()));
+            assert!(w.find("cell-retry-read-error").visible());
+            assert!(
+                w.find(format!("text-failure-{column}-{item}"))
+                    .label()
+                    .unwrap()
+                    .contains("The original save was rejected.")
+            );
+            let mut read = crate::groups::columns::tests::snapshot(160);
+            read.cells[0].value = CellValue::Text(Some("Retained value".into()));
+            let binding =
+                session::Session::with_column_snapshot_for_tests(table.read(cx).read.clone(), read);
+            cell.update(cx, |cell, _| cell.binding = binding.clone());
+            table.update(cx, |table, _| table.binding = binding);
+            w.click(format!("text-retry-{column}-{item}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(!cell.read(cx).failed);
+            assert!(cell.read(cx).wanted.is_none());
+            assert!(w.find("cell-retry-read-error").visible());
+            table.update(cx, |table, cx| table.reload(w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.find("cell-retry-read-error").visible());
+        })
+        .unwrap();
+        let (other_window, _) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(other_window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("cell-retry-read-error").is_none());
+        })
+        .unwrap();
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let mut read = crate::groups::columns::tests::snapshot(160);
+                read.actor_id = Uuid::from_u128(701);
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("cell-retry-read-error").is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn stale_checkbox_retry_read_cannot_publish_a_board_alert_for_a_newer_choice(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let (column, item) = ids();
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(checkbox_snapshot(), w, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&(column, item)].clone());
+        cx.update_window(window, |_, w, cx| {
+            let raw = serde_json::to_string(&Draft {
+                kind: Some(ColumnKind::Checkbox),
+                value: "false".into(),
+                revision: 1,
+                failed: true,
+                reason: Some("The original choice was rejected.".into()),
+                ..Default::default()
+            })
+            .unwrap();
+            cell.update(cx, |cell, cx| cell.finish_recovery(Ok(Some(raw)), w, cx));
+            w.render_frame(cx);
+            w.click(format!("text-retry-{column}-{item}"), cx);
+            assert!(cell.read(cx).reading);
+            w.click(format!("cell-checkbox-{item}-{column}"), cx);
+            assert_eq!(cell.read(cx).checkbox_generation, 1);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("cell-retry-read-error").is_none());
+            assert!(cell.read(cx).failed);
+            assert_eq!(cell.read(cx).failed_value.as_ref().unwrap().value, "true");
+            assert!(!cell.read(cx).pending());
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
