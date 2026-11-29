@@ -41,7 +41,7 @@ pub fn start() -> Result<(), JsValue> {
         gpui_kit::web::WebPlatform::new_with_backend_and_font_fallback(
             false,
             gpui_kit::web::WebBackendPreference::Auto,
-            gpui_kit::web::CanvasFontFallback::Disabled,
+            gpui_kit::web::CanvasFontFallback::Emoji,
         ),
     );
     let app = Application::with_platform(platform).with_assets(ShellAssets);

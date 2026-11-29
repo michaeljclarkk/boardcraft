@@ -1,8 +1,8 @@
 //! One retained Text editor, shared by every board presentation.
 use super::*;
 use boardcraft_mobile_edit_client::{
-    CellEdit, CellValue, ColumnKind, DateValue, EmailValue, LinkValue, TypedCell, UserDateFormat,
-    UserPresentation, UserTimeFormat,
+    CellEdit, CellValue, ColumnKind, DateValue, EmailValue, LinkValue, PhoneValue, TypedCell,
+    UserDateFormat, UserPresentation, UserTimeFormat,
 };
 use gpui_kit::{
     AnyElement,
@@ -56,12 +56,22 @@ struct DateDraft {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DestinationDraft {
-    // Keep the existing Link journal key when the destination is an email.
+    // Keep the existing Link journal keys for every paired destination.
     url: String,
     label: String,
 }
 fn destination_kind(kind: ColumnKind) -> bool {
-    matches!(kind, ColumnKind::Link | ColumnKind::Email)
+    matches!(
+        kind,
+        ColumnKind::Link | ColumnKind::Email | ColumnKind::Phone
+    )
+}
+fn destination_prefix(kind: ColumnKind) -> &'static str {
+    match kind {
+        ColumnKind::Phone => "phone",
+        ColumnKind::Email => "email",
+        _ => "link",
+    }
 }
 fn ecma_trim(value: &str) -> &str {
     value.trim_matches(|ch|matches!(ch,'\u{0009}'..='\u{000d}'|'\u{0020}'|'\u{00a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'|'\u{feff}'))
@@ -83,6 +93,7 @@ fn destination_pair(value: Option<&CellValue>) -> DestinationDraft {
     let (address, label) = match value {
         Some(CellValue::Link(Some(value))) => (value.url(), value.label()),
         Some(CellValue::Email(Some(value))) => (value.address(), value.label()),
+        Some(CellValue::Phone(Some(value))) => (value.number(), value.country()),
         _ => ("", None),
     };
     DestinationDraft {
@@ -244,6 +255,39 @@ fn email_target(address: &str) -> String {
         }
     }
     href
+}
+fn phone_target(number: &str) -> String {
+    let mut href = String::from("tel:");
+    for byte in number.bytes() {
+        if byte.is_ascii_digit() || matches!(byte, b'+' | b'*') {
+            href.push(byte as char);
+        } else if byte == b'#' {
+            href.push_str("%23");
+        }
+    }
+    href
+}
+fn phone_flag(country: &str) -> Option<String> {
+    let country = country.to_uppercase();
+    (country.len() == 2 && country.bytes().all(|byte| byte.is_ascii_uppercase())).then(|| {
+        country
+            .bytes()
+            .map(|byte| char::from_u32(0x1f1e6 + u32::from(byte - b'A')).unwrap())
+            .collect()
+    })
+}
+
+enum PhoneLaunchStage {
+    Confirm(String),
+    Launching,
+    Failure(&'static str),
+}
+struct PhoneLaunch {
+    id: u64,
+    visit: u64,
+    stage: PhoneLaunchStage,
+    request: Option<Task<()>>,
+    return_focus: Option<FocusHandle>,
 }
 
 fn date_input(value: &str) -> String {
@@ -699,6 +743,9 @@ pub(super) struct TextCell {
     link_focused: bool,
     link_visit: u64,
     email_validation: Option<String>,
+    phone_launch: Option<PhoneLaunch>,
+    phone_launch_id: u64,
+    phone_focus: FocusHandle,
     link_trigger_bounds: Rc<std::cell::Cell<gpui_kit::Bounds<gpui_kit::Pixels>>>,
     calendar: Option<Entity<CalendarState>>,
     calendar_open: bool,
@@ -904,6 +951,7 @@ impl TextCell {
                                 | ColumnKind::ColorPicker
                                 | ColumnKind::Link
                                 | ColumnKind::Email
+                                | ColumnKind::Phone
                         )
                     })
                     .map_or("", text),
@@ -944,6 +992,7 @@ impl TextCell {
                         | ColumnKind::ColorPicker
                         | ColumnKind::Link
                         | ColumnKind::Email
+                        | ColumnKind::Phone
                 ) =>
             {
                 cell.submit(false, w, cx)
@@ -961,6 +1010,7 @@ impl TextCell {
                         | ColumnKind::ColorPicker
                         | ColumnKind::Link
                         | ColumnKind::Email
+                        | ColumnKind::Phone
                 ) {
                     cell.submit(false, w, cx);
                 }
@@ -995,6 +1045,9 @@ impl TextCell {
             link_focused: false,
             link_visit: 0,
             email_validation: None,
+            phone_launch: None,
+            phone_launch_id: 0,
+            phone_focus: cx.focus_handle(),
             link_trigger_bounds: Rc::new(std::cell::Cell::new(gpui_kit::Bounds::default())),
             calendar: None,
             calendar_open: false,
@@ -1118,7 +1171,7 @@ impl TextCell {
     fn current_raw(&self, cx: &App) -> String {
         if matches!(
             self.kind,
-            ColumnKind::ColorPicker | ColumnKind::Link | ColumnKind::Email
+            ColumnKind::ColorPicker | ColumnKind::Link | ColumnKind::Email | ColumnKind::Phone
         ) {
             self.unsubmitted
                 .as_ref()
@@ -1177,6 +1230,7 @@ impl TextCell {
             return;
         }
         let is_link = self.kind == ColumnKind::Link;
+        let is_phone = self.kind == ColumnKind::Phone;
         self.input.update(cx, |input, cx| {
             input.set_validator(
                 move |raw, _| !is_link || raw.encode_utf16().count() <= 8192,
@@ -1184,8 +1238,10 @@ impl TextCell {
             )
         });
         let label = cx.new(|cx| {
-            InputState::new(w, cx)
-                .validate(move |raw, _| !is_link || raw.encode_utf16().count() <= 1000)
+            InputState::new(w, cx).validate(move |raw, _| {
+                (!is_link && !is_phone)
+                    || raw.encode_utf16().count() <= if is_phone { 2 } else { 1000 }
+            })
         });
         self.link_events.push(
             cx.subscribe_in(&label, w, |cell, _, event, w, cx| match event {
@@ -1284,8 +1340,12 @@ impl TextCell {
             cx.notify();
             return false;
         }
+        if self.kind == ColumnKind::Phone {
+            pair.label = ecma_trim(&pair.label).to_uppercase();
+        }
         if ecma_trim(&pair.url).is_empty() {
-            if !pair.label.is_empty()
+            if self.kind != ColumnKind::Phone
+                && !pair.label.is_empty()
                 && self
                     .intent_preview
                     .as_ref()
@@ -1852,6 +1912,7 @@ impl TextCell {
         self.accepted.as_ref().map_or(0, |cell| cell.revision)
     }
     pub(super) fn unavailable(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.phone_launch = None;
         self.drop_color_picker();
         if self.kind == ColumnKind::LongText {
             self.long_text_visit += 1;
@@ -1905,6 +1966,9 @@ impl TextCell {
         if !editable || blocked {
             self.drop_color_picker();
         }
+        if blocked {
+            self.phone_launch = None;
+        }
         if self.kind == ColumnKind::LongText && (!editable || blocked) {
             self.long_text_visit += 1;
             self.long_text_resize_start.set(None);
@@ -1933,7 +1997,7 @@ impl TextCell {
         self.saving || self.reading || !self.intent_requests.is_empty()
     }
     pub(super) fn has_work(&self) -> bool {
-        self.editing || self.pending() || self.storing
+        self.editing || self.pending() || self.storing || self.phone_launch.is_some()
     }
     pub(super) fn is_editing(&self) -> bool {
         self.editing
@@ -1976,6 +2040,7 @@ impl TextCell {
                                     | ColumnKind::ColorPicker
                                     | ColumnKind::Link
                                     | ColumnKind::Email
+                                    | ColumnKind::Phone
                                     | ColumnKind::Date
                             )
                             && (draft.kind != Some(ColumnKind::Checkbox)
@@ -2035,6 +2100,7 @@ impl TextCell {
                                     | ColumnKind::ColorPicker
                                     | ColumnKind::Link
                                     | ColumnKind::Email
+                                    | ColumnKind::Phone
                             );
                         if self.name.is_empty() || self.accepted.is_none() {
                             self.name = draft.item_name;
@@ -2079,6 +2145,7 @@ impl TextCell {
                         | ColumnKind::ColorPicker
                         | ColumnKind::Link
                         | ColumnKind::Email
+                        | ColumnKind::Phone
                 ))
             || !self.loaded
             || self.accepted.is_none()
@@ -2087,6 +2154,7 @@ impl TextCell {
         }
         self.drop_time_picker();
         self.drop_color_picker();
+        self.phone_launch = None;
         if self.kind == ColumnKind::LongText {
             self.long_text_height = 6.75;
             self.long_text_visit += 1;
@@ -2159,6 +2227,7 @@ impl TextCell {
                     | ColumnKind::ColorPicker
                     | ColumnKind::Link
                     | ColumnKind::Email
+                    | ColumnKind::Phone
             )
         {
             self.error = None;
@@ -2176,6 +2245,10 @@ impl TextCell {
     }
 
     pub(super) fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.phone_launch.is_some() {
+            self.close_phone_launch(w, cx);
+            return true;
+        }
         if destination_kind(self.kind) && self.editing {
             if self.input.read(cx).focus_handle(cx).is_focused(w)
                 || self
@@ -2197,6 +2270,7 @@ impl TextCell {
                 | ColumnKind::ColorPicker
                 | ColumnKind::Link
                 | ColumnKind::Email
+                | ColumnKind::Phone
         ) && self.editing
         {
             if self.color_picker.is_some() {
@@ -2770,7 +2844,9 @@ impl TextCell {
             let pair: DestinationDraft = serde_json::from_str(raw)
                 .map_err(|_| "Enter a destination for this display text.")?;
             let label = (!pair.label.is_empty()).then_some(pair.label);
-            Ok(if self.kind == ColumnKind::Email {
+            Ok(if self.kind == ColumnKind::Phone {
+                CellValue::Phone((!pair.url.is_empty()).then(|| PhoneValue::new(pair.url, label)))
+            } else if self.kind == ColumnKind::Email {
                 CellValue::Email((!pair.url.is_empty()).then(|| EmailValue::new(pair.url, label)))
             } else {
                 CellValue::Link((!pair.url.is_empty()).then(|| LinkValue::new(pair.url, label)))
@@ -3235,6 +3311,7 @@ impl TextCell {
                         | ColumnKind::ColorPicker
                         | ColumnKind::Link
                         | ColumnKind::Email
+                        | ColumnKind::Phone
                 ) || self.kind == ColumnKind::Date
                     && result.as_ref().is_ok_and(|saved| {
                         let effective = self
@@ -3359,6 +3436,7 @@ impl TextCell {
                         | ColumnKind::ColorPicker
                         | ColumnKind::Link
                         | ColumnKind::Email
+                        | ColumnKind::Phone
                 ) && self.editing)
                 {
                     self.error = None;
@@ -3374,6 +3452,8 @@ impl TextCell {
                     EditError::DateClock => "Choose an unambiguous Brisbane time. This historical clock transition is not supported.",
                     EditError::DateRange => "The Brisbane time falls outside the source UTC calendar.",
                     EditError::EmailFormat => "Enter an email address.",
+                    EditError::PhoneFormat => "Enter a phone number.",
+                    EditError::PhoneCountry => "Use an uppercase two-letter country code for the phone number.",
                     EditError::TextLimit => "Text cells support up to 100,000 characters.",
                     EditError::LinkFormat => "A link needs a URL up to 8,192 characters and an optional label up to 1,000 characters. Unsupported URLs are stored without an Open action.",
                     EditError::InvalidDraft if self.kind == ColumnKind::Date => "This date could not be saved. Your draft is retained.",
@@ -3403,6 +3483,7 @@ impl TextCell {
                         | ColumnKind::ColorPicker
                         | ColumnKind::Link
                         | ColumnKind::Email
+                        | ColumnKind::Phone
                 ) && self.editing)
                 {
                     self.error = Some(reason);
@@ -3455,6 +3536,7 @@ impl TextCell {
                     | ColumnKind::ColorPicker
                     | ColumnKind::Link
                     | ColumnKind::Email
+                    | ColumnKind::Phone
             ) {
                 self.close_scalar(false, w, cx);
             } else {
@@ -3488,6 +3570,7 @@ impl TextCell {
                         | ColumnKind::ColorPicker
                         | ColumnKind::Link
                         | ColumnKind::Email
+                        | ColumnKind::Phone
                 ) && cell.intent_generation != generation
                 {
                     if let Err(error) = &result
@@ -3518,6 +3601,7 @@ impl TextCell {
                                     | ColumnKind::ColorPicker
                                     | ColumnKind::Link
                                     | ColumnKind::Email
+                                    | ColumnKind::Phone
                             ) {
                                 cell.accepted.as_ref().is_some_and(|accepted| {
                                     cell.scalar_matches(&value, &accepted.value)
@@ -3550,6 +3634,7 @@ impl TextCell {
                                         | ColumnKind::ColorPicker
                                         | ColumnKind::Link
                                         | ColumnKind::Email
+                                        | ColumnKind::Phone
                                 ) {
                                     if let Ok(edit) = cell.scalar_value(&value) {
                                         cell.begin_scalar(
@@ -6121,11 +6206,7 @@ impl TextCell {
     }
     fn destination_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let visit = self.link_visit;
-        let prefix = if self.kind == ColumnKind::Email {
-            "email"
-        } else {
-            "link"
-        };
+        let prefix = destination_prefix(self.kind);
         let trigger = self.link_trigger_bounds.clone();
         let owner = cx.weak_entity();
         let mut panel = div()
@@ -6176,10 +6257,10 @@ impl TextCell {
                     cell.destination_outside(visit, event.position, w, cx)
                 }),
             )
-            .child(div().font_bold().child(if self.kind == ColumnKind::Email {
-                "Email"
-            } else {
-                "Link"
+            .child(div().font_bold().child(match self.kind {
+                ColumnKind::Phone => "Phone",
+                ColumnKind::Email => "Email",
+                _ => "Link",
             }));
         for (part, input) in [
             self.input.clone(),
@@ -6192,11 +6273,13 @@ impl TextCell {
                 self.editable && !self.blocked && input.read(cx).focus_handle(cx).is_focused(w);
             let focus_color = cx.theme().ring;
             let label = if part == 0 {
-                if self.kind == ColumnKind::Email {
-                    "Email address"
-                } else {
-                    "Write or paste a link"
+                match self.kind {
+                    ColumnKind::Phone => "Phone number",
+                    ColumnKind::Email => "Email address",
+                    _ => "Write or paste a link",
                 }
+            } else if self.kind == ColumnKind::Phone {
+                "Country code (optional)"
             } else {
                 "Text to display"
             };
@@ -6232,6 +6315,9 @@ impl TextCell {
                                 input.content_type(
                                     gpui_kit::component::input::InputContentType::EmailAddress,
                                 )
+                            })
+                            .when(self.kind == ColumnKind::Phone && part == 0, |input| {
+                                input.content_type(gpui_kit::component::input::InputContentType::TelephoneNumber)
                             })
                             .disabled(!self.editable || self.blocked);
                         if self.kind != ColumnKind::Email || part != 0 {
@@ -6480,30 +6566,243 @@ impl TextCell {
             )
             .into_any_element()
     }
-    fn destination_cell(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let prefix = if self.kind == ColumnKind::Email {
-            "email"
-        } else {
-            "link"
+    fn open_phone_launch(&mut self, url: String, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Phone
+            || self.phone_launch.is_some()
+            || self.blocked
+            || !self.loaded
+            || self.accepted.is_none()
+        {
+            return;
+        }
+        if self.binding.has_external_url_opener() {
+            self.binding
+                .open_external_url(&url, session::ExternalUrlTarget::CurrentContext, cx);
+            return;
+        }
+        self.phone_launch_id += 1;
+        self.phone_launch = Some(PhoneLaunch {
+            id: self.phone_launch_id,
+            visit: self.link_visit,
+            stage: PhoneLaunchStage::Confirm(url),
+            request: None,
+            return_focus: w.focused(cx),
+        });
+        self.phone_focus.focus(w, cx);
+        cx.notify();
+    }
+    fn close_phone_launch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(launch) = self.phone_launch.take() {
+            launch
+                .return_focus
+                .unwrap_or_else(|| self.focus.clone())
+                .focus(w, cx);
+            cx.notify();
+        }
+    }
+    fn confirm_phone_launch(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(launch) = self
+            .phone_launch
+            .as_mut()
+            .filter(|launch| launch.id == id && launch.visit == self.link_visit)
+        else {
+            return;
         };
+        let PhoneLaunchStage::Confirm(url) = &launch.stage else {
+            return;
+        };
+        if self.blocked || !self.loaded || self.accepted.is_none() {
+            self.close_phone_launch(w, cx);
+            return;
+        }
+        let future = self.binding.launch_external_url(url.clone());
+        launch.stage = PhoneLaunchStage::Launching;
+        let request = cx.spawn_in(w, async move |cell, cx| {
+            let result = future.await;
+            let _ = cell.update_in(cx, |cell, w, cx| {
+                let current = cell.phone_launch.as_ref().is_some_and(|launch| {
+                    launch.id == id
+                        && launch.visit == cell.link_visit
+                        && matches!(launch.stage, PhoneLaunchStage::Launching)
+                });
+                if !current || cell.blocked || !cell.loaded || cell.accepted.is_none() {
+                    return;
+                }
+                if result == Ok(true) {
+                    cell.close_phone_launch(w, cx);
+                } else {
+                    let launch = cell.phone_launch.as_mut().unwrap();
+                    launch.request = None;
+                    launch.stage = PhoneLaunchStage::Failure(if result == Ok(false) {
+                        "No application is available for this link."
+                    } else {
+                        "The external application could not be opened."
+                    });
+                    cell.phone_focus.focus(w, cx);
+                    cx.notify();
+                }
+            });
+        });
+        self.phone_launch.as_mut().unwrap().request = Some(request);
+        cx.notify();
+    }
+    fn phone_launch_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let launch = self.phone_launch.as_ref().unwrap();
+        let id = launch.id;
+        let (title, message, confirm) = match launch.stage {
+            PhoneLaunchStage::Confirm(_) => (
+                "Open outside Tuesday?",
+                "This link will open in another application.",
+                true,
+            ),
+            PhoneLaunchStage::Failure(message) => ("Cannot open link", message, false),
+            PhoneLaunchStage::Launching => return div().into_any_element(),
+        };
+        let mut panel = div()
+            .id(key(format!(
+                "phone-launch-dialog-{}-{}",
+                self.column, self.item
+            )))
+            .test_support()
+            .occlude()
+            .w((w.viewport_size().width
+                * if w.viewport_size().width < w.viewport_size().height {
+                    0.95
+                } else {
+                    0.65
+                }
+                - rems(2.).to_pixels(w.rem_size()))
+            .max(gpui_kit::px(0.)))
+            .max_w(w.viewport_size().width - gpui_kit::px(16.))
+            .max_h(w.viewport_size().height - gpui_kit::px(16.))
+            .overflow_y_scroll()
+            .p(rems(1.5))
+            .bg(gpui_kit::rgb(0xffffff))
+            .text_color(gpui_kit::rgb(0x212121))
+            .flex()
+            .flex_col()
+            .gap(rems(1.))
+            .child(
+                div()
+                    .text_size(rems(1.))
+                    .line_height(rems(1.25))
+                    .font_medium()
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(rems(0.875))
+                    .line_height(rems(1.25))
+                    .child(message),
+            );
+        let mut actions = div().flex().items_center().justify_end().gap_2();
+        if confirm {
+            actions = actions.child(
+                Button::new(key(format!(
+                    "phone-launch-cancel-{}-{}",
+                    self.column, self.item
+                )))
+                .ghost()
+                .text_sm()
+                .text_color(gpui_kit::rgb(0x212121))
+                .label("Cancel")
+                .on_click(cx.listener(move |cell, _, w, cx| {
+                    if cell.phone_launch.as_ref().is_some_and(|launch| {
+                        launch.id == id && matches!(launch.stage, PhoneLaunchStage::Confirm(_))
+                    }) {
+                        cell.close_phone_launch(w, cx);
+                    }
+                })),
+            );
+        }
+        actions = actions.child(
+            Button::new(key(format!(
+                "phone-launch-{}-{}-{}",
+                if confirm { "open" } else { "ok" },
+                self.column,
+                self.item
+            )))
+            .ghost()
+            .text_sm()
+            .text_color(gpui_kit::rgb(0x212121))
+            .label(if confirm { "Open" } else { "OK" })
+            .on_click(cx.listener(move |cell, _, w, cx| {
+                if confirm {
+                    cell.confirm_phone_launch(id, w, cx);
+                } else if cell.phone_launch.as_ref().is_some_and(|launch| {
+                    launch.id == id && matches!(launch.stage, PhoneLaunchStage::Failure(_))
+                }) {
+                    cell.close_phone_launch(w, cx);
+                }
+            })),
+        );
+        panel = panel.child(actions);
+        let closed = cx.weak_entity();
+        let accepted = closed.clone();
+        gpui_kit::base::Dialog::new(cx)
+            .layer(gpui_kit::base::POPUP_PRIORITY, true)
+            .focus_handle(self.phone_focus.clone())
+            .accessibility_label(title)
+            .open(true)
+            .on_open_change(move |shown, _, w, cx| {
+                if !shown {
+                    let _ = closed.update(cx, |cell, cx| {
+                        if cell.phone_launch.as_ref().is_some_and(|launch| {
+                            launch.id == id
+                                && if confirm {
+                                    matches!(launch.stage, PhoneLaunchStage::Confirm(_))
+                                } else {
+                                    matches!(launch.stage, PhoneLaunchStage::Failure(_))
+                                }
+                        }) {
+                            cell.close_phone_launch(w, cx);
+                        }
+                    });
+                }
+            })
+            .on_ok(move |_, w, cx| {
+                let _ = accepted.update(cx, |cell, cx| {
+                    if confirm {
+                        cell.confirm_phone_launch(id, w, cx);
+                    } else if cell.phone_launch.as_ref().is_some_and(|launch| {
+                        launch.id == id && matches!(launch.stage, PhoneLaunchStage::Failure(_))
+                    }) {
+                        cell.close_phone_launch(w, cx);
+                    }
+                });
+                true
+            })
+            .backdrop(div().size_full().bg(gpui_kit::rgba(0x00000099)))
+            .popup(panel)
+            .into_any_element()
+    }
+    fn destination_cell(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let prefix = destination_prefix(self.kind);
         let value = self
             .intent_preview
             .as_ref()
             .or(self.accepted.as_ref().map(|cell| &cell.value));
         let pair = destination_pair(value);
-        let summary = if pair.label.is_empty() {
+        let summary = if self.kind == ColumnKind::Phone || pair.label.is_empty() {
             &pair.url
         } else {
             &pair.label
         }
         .to_owned();
         let caption = long_text_caption(&summary);
-        let target = if self.kind == ColumnKind::Email {
+        let flag = if self.kind == ColumnKind::Phone {
+            phone_flag(&pair.label)
+        } else {
+            None
+        };
+        let target = if self.kind == ColumnKind::Phone {
+            (!pair.url.is_empty()).then(|| phone_target(&pair.url))
+        } else if self.kind == ColumnKind::Email {
             (!pair.url.is_empty()).then(|| email_target(&pair.url))
         } else {
             link_target(&pair.url)
         };
-        let open_target = if self.kind == ColumnKind::Email {
+        let open_target = if self.kind != ColumnKind::Link {
             session::ExternalUrlTarget::CurrentContext
         } else {
             session::ExternalUrlTarget::NewWindow
@@ -6604,15 +6903,18 @@ impl TextCell {
             .justify_center()
             .child(popup);
         if let Some(target) = target {
-            let binding = self.binding.clone();
+            let owner = cx.weak_entity();
             cell=cell.child(gpui_kit::base::Link::new(key(format!("{prefix}-open-{}-{}",self.column,self.item)))
                 .href(target).accessibility_label(summary).aria_description(title.clone())
                 .tooltip(move |w,cx|gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(w,cx))
                 .relative().min_w_0().max_w_full().mx(rems(inset)).text_color(cx.theme().link)
                 .hover(|style|style.text_decoration_1()).focus_visible(|style|style.text_decoration_1())
                 .when(editable && !self.presentation.is_touch(),|link|link.group_hover(group,|style|style.mx(rems(1.3125))))
-                .child(div().id(key(format!("{prefix}-caption-{}-{}",self.column,self.item))).test_support().truncate().child(caption))
-                .open_with(move |url,event,_,cx|{cx.stop_propagation();if matches!(event,gpui_kit::ClickEvent::Keyboard(event) if event.button==gpui_kit::KeyboardButton::Space){return;}binding.open_external_url(url,open_target,cx);}));
+                .child(div().id(key(format!("{prefix}-caption-{}-{}",self.column,self.item))).test_support().min_w_0().flex().items_center().when_some(flag, |text, flag| text.child(div().flex_none().mr(rems(0.3125)).child(flag))).child(div().min_w_0().truncate().child(caption)))
+                .open_with(move |url,event,w,cx|{cx.stop_propagation();if matches!(event,gpui_kit::ClickEvent::Keyboard(event) if event.button==gpui_kit::KeyboardButton::Space){return;}let _=owner.update(cx, |cell,cx| {if cell.kind==ColumnKind::Phone {cell.open_phone_launch(url.to_owned(),w,cx);} else {cell.binding.open_external_url(url,open_target,cx);}});}));
+        }
+        if self.phone_launch.is_some() {
+            cell = cell.child(self.phone_launch_dialog(w, cx));
         }
         cell.into_any_element()
     }
@@ -7208,6 +7510,7 @@ impl Render for TextCell {
                 | ColumnKind::ColorPicker
                 | ColumnKind::Link
                 | ColumnKind::Email
+                | ColumnKind::Phone
         ) {
             let summary = match self
                 .intent_preview
@@ -7479,6 +7782,500 @@ mod tests {
     }
     fn email_id(part: &str) -> String {
         format!("email-{part}-{}-{}", ids().0, ids().1)
+    }
+    fn phone_snapshot(
+        number: Option<&str>,
+        country: Option<&str>,
+    ) -> boardcraft_mobile_edit_client::ColumnTable {
+        let mut read = crate::groups::columns::tests::snapshot(160);
+        read.columns[1].kind = ColumnKind::Phone;
+        read.columns[1].title = "Phone".into();
+        for cell in &mut read.cells {
+            cell.value = CellValue::Phone(None);
+        }
+        read.cells[0].value = CellValue::Phone(
+            number.map(|number| PhoneValue::new(number.into(), country.map(str::to_owned))),
+        );
+        read
+    }
+    fn phone_id(part: &str) -> String {
+        format!("phone-{part}-{}-{}", ids().0, ids().1)
+    }
+    #[test]
+    fn phone_target_flag_and_legacy_pair_keep_raw_number_bytes() {
+        assert_eq!(phone_target(" +61 (02) 5555 #42 * "), "tel:+61025555%2342*");
+        assert_eq!(phone_target("x١2#"), "tel:2%23");
+        assert_eq!(phone_flag("au").as_deref(), Some("🇦🇺"));
+        assert_eq!(phone_flag("ß").as_deref(), Some("🇸🇸"));
+        assert!(phone_flag("A").is_none());
+        assert!(phone_flag("1A").is_none());
+        let pair = destination_pair(Some(&CellValue::Phone(Some(PhoneValue::new(
+            " +61 ".into(),
+            Some("AU".into()),
+        )))));
+        assert_eq!(
+            serde_json::to_string(&pair).unwrap(),
+            r#"{"url":" +61 ","label":"AU"}"#
+        );
+        assert_eq!(ecma_trim("\u{feff}au\u{feff}").to_uppercase(), "AU");
+        assert_eq!(ecma_trim("\u{85}au\u{85}").to_uppercase(), "\u{85}AU\u{85}");
+    }
+    #[gpui_kit::test]
+    fn phone_editor_normalizes_country_and_preserves_blank_number_until_server_validation(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(phone_snapshot(None, None), w, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            click_link_edit(w, cx);
+            assert_eq!(
+                w.find(phone_id("editor")).bounds().size,
+                gpui_kit::size(gpui_kit::px(300.), gpui_kit::px(171.))
+            );
+            assert_eq!(w.find(phone_id("input-0")).focused(), Some(true));
+            assert_eq!(
+                w.find(phone_id("input-0")).role(),
+                Some(Role::PhoneNumberInput)
+            );
+            assert_eq!(
+                w.find(phone_id("input-1")).label(),
+                Some("Country code (optional) for Phone")
+            );
+            for part in ["apply", "clear", "cancel"] {
+                assert!(w.try_find(phone_id(part)).is_none());
+            }
+            w.input(" +61 (02) 5555 #42 ", cx);
+            w.click(phone_id("input-1"), cx);
+            w.input("au", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.click("board-search-input", cx);
+            assert!(!cell.read(cx).editing);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::Phone(Some(PhoneValue::new(
+                    " +61 (02) 5555 #42 ".into(),
+                    Some("AU".into())
+                ))))
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(phone_snapshot(Some("123"), Some("AU")), w, cx)
+            });
+            assert_eq!(cell.read(cx).accepted_text(), "123");
+            click_link_edit(w, cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(w.find(phone_id("input-0")).value(), Some("123"));
+            w.press("secondary-a", cx);
+            w.press("backspace", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let pair: DestinationDraft =
+                serde_json::from_str(&cell.read(cx).current_raw(cx)).unwrap();
+            assert!(pair.url.is_empty());
+            w.press("enter", cx);
+            assert!(!cell.read(cx).editing);
+            assert_eq!(cell.read(cx).intent_preview, Some(CellValue::Phone(None)));
+            assert!(w.try_find(phone_id("error")).is_none());
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(phone_snapshot(Some("123"), Some("AU")), w, cx)
+            });
+            click_link_edit(w, cx);
+            w.press("secondary-a", cx);
+            w.input("  ", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.press("enter", cx);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::Phone(Some(PhoneValue::new("  ".into(), None))))
+            );
+            assert!(w.try_find(phone_id("error")).is_none());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn phone_delegate_open_uses_current_context_and_readonly_flag_does_not_launch_on_space(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::RefCell, rc::Rc};
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = phone_snapshot(Some(" +61 (02) 5555 #42 "), Some("AU"));
+                let opened = opened.clone();
+                table.binding = session::Session::with_column_snapshot_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                )
+                .with_external_url_opener(move |url, target| {
+                    opened.borrow_mut().push((url.to_owned(), target))
+                });
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(phone_id("caption"), cx);
+            assert_eq!(
+                opened.borrow().as_slice(),
+                [(
+                    "tel:+61025555%2342".into(),
+                    session::ExternalUrlTarget::CurrentContext
+                )]
+            );
+            assert!(cell.read(cx).phone_launch.is_none());
+            w.press("space", cx);
+            assert_eq!(opened.borrow().len(), 1);
+            w.press("tab", cx);
+            assert_eq!(w.find(trigger(ids().1)).focused(), Some(true));
+            cell.update(cx, |cell, cx| {
+                cell.configure(UiPresentation::Desktop, false, false, cx)
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(trigger(ids().1)).disabled(), Some(true));
+            w.click(phone_id("caption"), cx);
+            assert_eq!(opened.borrow().len(), 2);
+            assert_eq!(cell.read(cx).intent_generation, 0);
+            assert!(cell.read(cx).wanted.is_none());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn phone_native_confirm_cancel_failure_and_success_keep_save_journal_untouched(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{
+            cell::{Cell, RefCell},
+            rc::Rc,
+        };
+        let calls = Rc::new(Cell::new(0));
+        let replies = Rc::new(RefCell::new(std::collections::VecDeque::from([
+            Ok(false),
+            Err(()),
+            Ok(true),
+        ])));
+        let writes = Rc::new(Cell::new(0));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = phone_snapshot(Some("123"), Some("AU"));
+                let calls = calls.clone();
+                let replies = replies.clone();
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                )
+                .with_external_url_launcher(move |url| {
+                    assert_eq!(url, "tel:123");
+                    calls.set(calls.get() + 1);
+                    let reply = replies.borrow_mut().pop_front().unwrap();
+                    Box::pin(async move { reply })
+                });
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(phone_id("caption"), cx);
+            assert!(cell.read(cx).phone_launch.is_some());
+            assert_eq!(w.find(phone_id("launch-cancel")).label(), Some("Cancel"));
+            assert_eq!(w.find(phone_id("launch-open")).label(), Some("Open"));
+            assert!(cell.read(cx).phone_focus.contains_focused(w, cx));
+            w.click(phone_id("launch-cancel"), cx);
+            assert_eq!(calls.get(), 0);
+            w.click(phone_id("caption"), cx);
+            assert!(table.update(cx, |table, cx| table.dismiss_top(w, cx)));
+            assert!(cell.read(cx).phone_launch.is_none());
+            assert_eq!(calls.get(), 0);
+        })
+        .unwrap();
+        for expected in [
+            Some("No application is available for this link."),
+            Some("The external application could not be opened."),
+            None,
+        ] {
+            cx.update_window(window, |_, w, cx| {
+                w.click(phone_id("caption"), cx);
+                w.click(phone_id("launch-open"), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window,|_,w,cx|{
+                if let Some(expected)=expected {
+                    assert!(matches!(cell.read(cx).phone_launch.as_ref().map(|launch|&launch.stage),Some(PhoneLaunchStage::Failure(message)) if *message==expected));
+                    w.render_frame(cx);w.click(phone_id("launch-ok"),cx);
+                }
+                assert!(cell.read(cx).phone_launch.is_none());
+                assert!(!cell.read(cx).failed);assert!(cell.read(cx).wanted.is_none());assert_eq!(cell.read(cx).intent_generation,0);
+            }).unwrap();
+        }
+        assert_eq!(calls.get(), 3);
+        assert_eq!(writes.get(), 0);
+    }
+    #[gpui_kit::test]
+    fn phone_native_launch_lifetime_rejects_duplicate_and_late_modal_callbacks(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{
+            cell::{Cell, RefCell},
+            rc::Rc,
+        };
+        let calls = Rc::new(Cell::new(0));
+        let replies = Rc::new(RefCell::new(Vec::new()));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = phone_snapshot(Some("123"), None);
+                let calls = calls.clone();
+                let replies = replies.clone();
+                table.binding = session::Session::with_column_snapshot_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                )
+                .with_external_url_launcher(move |_| {
+                    calls.set(calls.get() + 1);
+                    let (tx, rx) = futures::channel::oneshot::channel();
+                    replies.borrow_mut().push(tx);
+                    Box::pin(async move { rx.await.unwrap_or(Err(())) })
+                });
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        let old = cx
+            .update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                w.click(phone_id("caption"), cx);
+                let old = cell.read(cx).phone_launch.as_ref().unwrap().id;
+                w.click(phone_id("launch-open"), cx);
+                assert_eq!(calls.get(), 1);
+                cell.update(cx, |cell, cx| {
+                    cell.open_phone_launch("tel:123".into(), w, cx)
+                });
+                assert_eq!(calls.get(), 1);
+                assert!(table.update(cx, |table, cx| table.dismiss_top(w, cx)));
+                w.click(phone_id("caption"), cx);
+                assert_ne!(cell.read(cx).phone_launch.as_ref().unwrap().id, old);
+                cell.update(cx, |cell, cx| cell.confirm_phone_launch(old, w, cx));
+                assert_eq!(calls.get(), 1);
+                old
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(replies.borrow_mut().remove(0).send(Ok(false)).is_err());
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert!(matches!(
+                cell.read(cx)
+                    .phone_launch
+                    .as_ref()
+                    .map(|launch| &launch.stage),
+                Some(PhoneLaunchStage::Confirm(_))
+            ));
+            assert_ne!(cell.read(cx).phone_launch.as_ref().unwrap().id, old);
+            cell.update(cx, |cell, cx| cell.unavailable(w, cx));
+            assert!(cell.read(cx).phone_launch.is_none());
+            assert!(cell.read(cx).wanted.is_none());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn phone_failed_pair_cold_reason_and_fresh_country_remain_independent(cx: &mut TestAppContext) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(phone_snapshot(Some("123"), Some("AU")), w, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        for (error, reason) in [
+            (EditError::PhoneFormat, "Enter a phone number."),
+            (
+                EditError::PhoneCountry,
+                "Use an uppercase two-letter country code for the phone number.",
+            ),
+        ] {
+            cx.update_window(window, |_, w, cx| {
+                click_link_edit(w, cx);
+                w.press("secondary-a", cx);
+                w.input("call", cx);
+                w.click(phone_id("input-1"), cx);
+                w.press("secondary-a", cx);
+                w.input("1", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.press("enter", cx);
+                let generation = cell.read(cx).intent_generation;
+                let raw = cell.read(cx).current_raw(cx);
+                let revision = cell.read(cx).baseline;
+                click_link_edit(w, cx);
+                cell.update(cx, |cell, cx| {
+                    cell.finish_intent(generation, raw, revision, Err(error), None, w, cx)
+                });
+                assert_eq!(w.find(phone_id("input-0")).value(), Some("call"));
+                w.click(phone_id("input-1"), cx);
+                w.press("secondary-a", cx);
+                w.input("NZ", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                let saved = cell.read(cx).wanted.clone();
+                cell.update(cx, |cell, cx| cell.finish_recovery(Ok(saved), w, cx));
+                assert!(!cell.read(cx).editing);
+                assert_eq!(
+                    cell.read(cx)
+                        .failed_value
+                        .as_ref()
+                        .unwrap()
+                        .reason
+                        .as_deref(),
+                    Some(reason)
+                );
+                click_link_edit(w, cx);
+                assert_eq!(w.find(phone_id("input-0")).value(), Some("call"));
+                assert_eq!(w.find(phone_id("input-1")).value(), Some("NZ"));
+                w.press("escape", cx);
+                assert!(cell.read(cx).failed);
+                w.render_frame(cx);
+                w.click(format!("text-dismiss-{}-{}", ids().0, ids().1), cx);
+                assert!(cell.read(cx).wanted.is_none());
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+    }
+    #[gpui_kit::test]
+    fn phone_mobile_touch_uses_one_editor_and_viewport_clamped_nontext_confirmation(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{PlatformInput, TouchEvent, TouchId, TouchPhase, point, px};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.simulate_window_resize(window, gpui_kit::size(px(360.), px(640.)));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                table.accept_columns(phone_snapshot(Some("123"), Some("AU")), w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(point(px(-320.), px(0.))),
+                cx,
+            );
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let target = w.find(phone_id("caption")).bounds();
+            let position = point(
+                (target.left().max(px(220.)) + target.right().min(px(359.))) / 2.,
+                target.center().y,
+            );
+            for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                w.dispatch_event(
+                    PlatformInput::Touch(TouchEvent {
+                        id: TouchId(93),
+                        phase,
+                        position,
+                        predicted_position: None,
+                        force: None,
+                    }),
+                    cx,
+                );
+            }
+            let panel = w.find(phone_id("launch-dialog")).bounds();
+            assert_eq!(panel.size.width, px(310.));
+            assert!(panel.left() >= px(8.));
+            assert!(panel.right() <= px(352.));
+            assert!(panel.top() >= px(8.));
+            assert!(panel.bottom() <= px(632.));
+            assert!(cell.read(cx).phone_focus.contains_focused(w, cx));
+            assert!(!cell.read(cx).editing);
+            let position = w.find(phone_id("launch-cancel")).bounds().center();
+            for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                w.dispatch_event(
+                    PlatformInput::Touch(TouchEvent {
+                        id: TouchId(94),
+                        phase,
+                        position,
+                        predicted_position: None,
+                        force: None,
+                    }),
+                    cx,
+                );
+            }
+            assert!(cell.read(cx).phone_launch.is_none());
+            assert!(cell.read(cx).wanted.is_none());
+            assert_eq!(cell.read(cx).intent_generation, 0);
+            let target = w.find(trigger(ids().1)).bounds();
+            let position = point(target.right().min(px(357.)) - px(2.), target.center().y);
+            for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                w.dispatch_event(
+                    PlatformInput::Touch(TouchEvent {
+                        id: TouchId(95),
+                        phase,
+                        position,
+                        predicted_position: None,
+                        force: None,
+                    }),
+                    cx,
+                );
+            }
+            let editor = w.find(phone_id("editor")).bounds();
+            assert_eq!(editor.size, gpui_kit::size(px(300.), px(171.)));
+            assert!(editor.left() >= px(8.));
+            assert!(editor.right() <= px(352.));
+            assert_eq!(w.find(phone_id("input-0")).value(), Some("123"));
+            assert_eq!(w.find(phone_id("input-1")).value(), Some("AU"));
+            w.press("escape", cx);
+        })
+        .unwrap();
     }
     #[test]
     fn email_html_sanitization_validation_idn_projection_and_mailto_are_exact() {

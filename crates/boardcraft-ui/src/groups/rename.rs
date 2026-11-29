@@ -38,6 +38,8 @@ fn reason(error: &EditError) -> &'static str {
         | EditError::NumberInexact
         | EditError::LinkFormat
         | EditError::EmailFormat
+        | EditError::PhoneFormat
+        | EditError::PhoneCountry
         | EditError::TextLimit
         | EditError::DateClock
         | EditError::DateRange => "The server could not complete the request.",

@@ -1234,6 +1234,210 @@ fn typed_rating_columns_keep_stars_scale_history_and_reopened_values() {
 }
 
 #[test]
+fn typed_phone_pair_preserves_raw_country_events_errors_and_atomic_reopen() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, CreateColumn, EditClient, EditError, PhoneValue,
+        SaveAutomationRule,
+    };
+    use selection::{SELECTED, SIBLING, Selection};
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let initial = c.read_columns(SELECTED).unwrap();
+    let column = uuid::Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: initial.board_revision,
+        column_revision: 0,
+        title: "Phone".into(),
+        kind: ColumnKind::Phone,
+        position: 1,
+        width: 160,
+    };
+    assert_eq!(
+        c.create_column(SELECTED, &input),
+        Err(EditError::PermissionDenied)
+    );
+    f.connect()
+        .execute(
+            "UPDATE accounts SET role='owner' WHERE username='reader'",
+            &[],
+        )
+        .unwrap();
+    assert!(
+        c.create_column(SELECTED, &input)
+            .unwrap()
+            .columns
+            .iter()
+            .any(|v| v.id == column && v.kind == ColumnKind::Phone)
+    );
+    let item = uuid::Uuid::from_u128(61);
+    let save = |revision, number: Option<&str>, country: Option<&str>| {
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision,
+                value: CellValue::Phone(
+                    number.map(|v| PhoneValue::new(v.into(), country.map(str::to_owned))),
+                ),
+            },
+        )
+    };
+    let clear = save(1, None, None).unwrap();
+    assert_eq!(
+        (clear.revision, clear.value.clone()),
+        (2, CellValue::Phone(None))
+    );
+    assert_eq!(save(1, None, None).unwrap(), clear);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap().len(), 2);
+    let number = "  +61 (0)7 5550 0100 #*  ";
+    let first = save(1, Some(number), Some("AU")).unwrap();
+    assert_eq!(
+        (first.revision, first.value.clone()),
+        (
+            3,
+            CellValue::Phone(Some(PhoneValue::new(number.into(), Some("AU".into()))))
+        )
+    );
+    assert_eq!(save(1, Some(number), Some("AU")).unwrap(), first);
+    let no_country = save(1, Some(number), None).unwrap();
+    assert_eq!(no_country.revision, 4);
+    assert_eq!(save(1, Some(number), None).unwrap(), no_country);
+    let history = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(history.len(), 5);
+    assert!(
+        history
+            .iter()
+            .any(|v| v.revision == 4 && v.before == "AU" && v.after.is_empty())
+    );
+    let status = initial.columns[0].id;
+    let recipe = SaveAutomationRule { id:format!("custom-{}",uuid::Uuid::new_v4().simple()),expected_revision:0,name:"Phone country completes item".into(),enabled:true,
+        definition:serde_json::from_value(serde_json::json!({"trigger":{"kind":"column_changed","column_id":column},"conditions":[{"column_id":column,"operator":"is_not_empty"}],"actions":[{"kind":"change_status","column_id":status,"value":"done"}]})).unwrap() };
+    let catalog = c.automation_catalog(SELECTED).unwrap();
+    let definition = catalog
+        .columns
+        .iter()
+        .find(|v| v.id == column.to_string())
+        .unwrap();
+    assert_eq!(definition.kind, "phone");
+    assert!(definition.choices.is_empty());
+    c.save_automation_rule(SELECTED, &recipe).unwrap();
+    let paired = save(1, Some(number), Some("ZZ")).unwrap();
+    assert_eq!(paired.revision, 5); // Country is lexical, not an ISO-country lookup.
+    assert!(
+        c.read_status(SELECTED)
+            .unwrap()
+            .cells
+            .iter()
+            .any(|v| v.item_id == item && v.revision == 5 && v.value.as_deref() == Some("done"))
+    );
+    let runs = c.automation_history(SELECTED, None, 0).unwrap();
+    let run = runs.runs.iter().find(|v| v.rule_id == recipe.id).unwrap();
+    let snapshot: serde_json::Value = serde_json::from_str(&run.trigger_snapshot).unwrap();
+    assert_eq!(snapshot["trigger"]["before"], serde_json::json!([number]));
+    assert_eq!(
+        snapshot["trigger"]["after"],
+        serde_json::json!([number, "ZZ"])
+    );
+    assert_eq!(run.item_revision, 5);
+    let accepted = c.read_columns(SELECTED).unwrap();
+    let history = c.item_activity(SELECTED, item).unwrap();
+    for raw in ["", "plain", "１２", "1\n", "1\t", "1\u{0085}"] {
+        assert_eq!(
+            save(1, Some(raw), None),
+            Err(EditError::PhoneFormat),
+            "{raw:?}"
+        );
+    }
+    for country in ["", "au", "A", "A1", " AU ", "😀"] {
+        assert_eq!(
+            save(1, Some(number), Some(country)),
+            Err(EditError::PhoneCountry),
+            "{country:?}"
+        );
+    }
+    let long = "1".repeat(100_001);
+    assert_eq!(save(1, Some(&long), None), Err(EditError::TextLimit));
+    assert_eq!(
+        save(1, Some(number), Some(&"A".repeat(1001))),
+        Err(EditError::LinkFormat)
+    );
+    assert_eq!(
+        save(1, Some(&long), Some("bad")),
+        Err(EditError::PhoneCountry)
+    );
+    assert_eq!(
+        save(1, Some("bad"), Some(&"A".repeat(1001))),
+        Err(EditError::PhoneFormat)
+    );
+    assert_eq!(save(0, None, None), Err(EditError::Conflict));
+    assert_eq!(save(6, None, None), Err(EditError::Conflict));
+    assert_eq!(
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Text(Some(number.into()))
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(
+        c.save_cell(
+            SIBLING,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Phone(None)
+            }
+        ),
+        Err(EditError::Missing)
+    );
+    f.connect()
+        .batch_execute("ALTER TABLE item_activity ADD CHECK (after_value <> 'phone-rollback1')")
+        .unwrap();
+    assert!(save(1, Some("phone-rollback1"), Some("AU")).is_err());
+    assert_eq!(c.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
+    let second = uuid::Uuid::from_u128(73);
+    let unusual = c
+        .save_cell(
+            SELECTED,
+            column,
+            second,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Phone(Some(PhoneValue::new("1😀 letters / ()".into(), None))),
+            },
+        )
+        .unwrap();
+    assert_eq!(unusual.value.content(), Some("1😀 letters / ()"));
+    let accepted = c.read_columns(SELECTED).unwrap();
+    let reopened = boardcraft_mobile_edit_host::Host::start_with_navigation(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let fresh = EditClient::with_bearer(reopened.port, s.token.encoded()).unwrap();
+    assert_eq!(fresh.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(fresh.item_activity(SELECTED, item).unwrap(), history);
+    s.membership(&f, false);
+    assert_eq!(
+        fresh.read_columns(SELECTED),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(
+        save(1, Some(number), None),
+        Err(EditError::PermissionDenied)
+    );
+}
+
+#[test]
 fn typed_email_pair_keeps_nullable_labels_exact_events_errors_and_atomic_reopen() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, CreateColumn, EditClient, EditError, EmailValue,

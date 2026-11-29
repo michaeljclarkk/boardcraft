@@ -79,6 +79,86 @@ fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
     None
 }
 
+#[cfg(windows)]
+fn try_open_external_url(url: &str) -> Result<bool, ()> {
+    use std::{ffi::c_void, ptr};
+    #[repr(C)]
+    struct ShellExecuteInfo {
+        size: u32,
+        mask: u32,
+        window: *mut c_void,
+        verb: *const u16,
+        file: *const u16,
+        parameters: *const u16,
+        directory: *const u16,
+        show: i32,
+        instance: *mut c_void,
+        id_list: *mut c_void,
+        class: *const u16,
+        class_key: *mut c_void,
+        hot_key: u32,
+        icon_or_monitor: *mut c_void,
+        process: *mut c_void,
+    }
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        #[link_name = "ShellExecuteExW"]
+        fn shell_execute(info: *mut ShellExecuteInfo) -> i32;
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        #[link_name = "CoInitializeEx"]
+        fn initialize_com(reserved: *mut c_void, mode: u32) -> i32;
+        #[link_name = "CoUninitialize"]
+        fn uninitialize_com();
+    }
+    if url.contains('\0') {
+        return Err(());
+    }
+    let target: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
+    let verb: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
+    let mut info = ShellExecuteInfo {
+        size: std::mem::size_of::<ShellExecuteInfo>() as u32,
+        // Suppress native error UI; complete invocation on this worker without
+        // requiring a message loop. The shared screen owns failure feedback.
+        mask: 0x0000_0500, // SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC.
+        window: ptr::null_mut(),
+        verb: verb.as_ptr(),
+        file: target.as_ptr(),
+        parameters: ptr::null(),
+        directory: ptr::null(),
+        show: 10, // SW_SHOWDEFAULT.
+        instance: ptr::null_mut(),
+        id_list: ptr::null_mut(),
+        class: ptr::null(),
+        class_key: ptr::null_mut(),
+        hot_key: 0,
+        icon_or_monitor: ptr::null_mut(),
+        process: ptr::null_mut(),
+    };
+    // Shell handlers can use COM. A worker already initialized in the other
+    // apartment is usable; balance only the successful initialization here.
+    let initialized = unsafe { initialize_com(ptr::null_mut(), 0) };
+    if initialized < 0 && initialized != 0x8001_0106u32 as i32 {
+        return Err(());
+    }
+    // All pointers name live UTF-16 buffers or optional null parameters; the
+    // layout is SHELLEXECUTEINFOW from the Windows SDK, with no output handle.
+    let result = if unsafe { shell_execute(&mut info) } != 0 {
+        Ok(true)
+    } else if info.instance as usize == 31
+        || std::io::Error::last_os_error().raw_os_error() == Some(1155)
+    {
+        Ok(false)
+    } else {
+        Err(())
+    };
+    if initialized >= 0 {
+        unsafe { uninitialize_com() };
+    }
+    result
+}
+
 enum Screen {
     SignIn,
     Loading,
@@ -222,6 +302,13 @@ impl Connected {
         }
         let transport = Rc::new(transport);
         let session = Session::new(transport.clone()).with_local_clock(local_clock);
+        #[cfg(windows)]
+        let session = {
+            let executor = cx.background_executor().clone();
+            session.with_external_url_launcher(move |url| {
+                Box::pin(executor.spawn(async move { try_open_external_url(&url) }))
+            })
+        };
         let destination = self.destination;
         let workspace = cx.new(|cx| {
             Workspace::new(

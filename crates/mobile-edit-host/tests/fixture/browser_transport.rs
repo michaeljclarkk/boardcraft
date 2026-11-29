@@ -1205,6 +1205,248 @@ fn browser_typed_rating_requires_explicit_typed_values_and_keeps_accepted_scale(
 }
 
 #[test]
+fn browser_typed_phone_preserves_strict_pairs_country_and_typed_rejections() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, EditError, PhoneValue,
+        TypedCell,
+    };
+    use selection::SELECTED;
+    use serde_json::json;
+    use uuid::Uuid;
+    let f = Fixture::start();
+    let password = Uuid::new_v4().to_string();
+    let owner = f.seed_account("phone-owner", &password, Role::Owner);
+    let catalog = selection::Catalog::new(&f, owner);
+    let host = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let authority = format!("127.0.0.1:{}", host.port);
+    let origin = format!("http://{authority}");
+    let login = send(
+        host.port,
+        "POST",
+        "/web/api/session",
+        &authority,
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"phone-owner","password":password}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let pair = [("Cookie", cookie), ("Boardcraft-Web", binding.as_str())];
+    let headers = [pair[0], pair[1], ("Origin", origin.as_str())];
+    let path = format!("/web/api/navigation/columns/{SELECTED}");
+    let read = || {
+        let response = send(host.port, "GET", &path, &authority, &pair, "");
+        assert_eq!(response.status, 200);
+        serde_json::from_str::<ColumnTable>(&response.body)
+            .unwrap()
+            .checked()
+            .unwrap()
+    };
+    let column = Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: read().board_revision,
+        column_revision: 0,
+        title: "Phone".into(),
+        kind: ColumnKind::Phone,
+        position: 1,
+        width: 160,
+    };
+    assert_eq!(
+        send(
+            host.port,
+            "POST",
+            &path,
+            &authority,
+            &headers,
+            &serde_json::to_string(&input).unwrap()
+        )
+        .status,
+        200
+    );
+    let item = Uuid::from_u128(61);
+    let cell_path = format!("{path}/{column}/{item}");
+    let raw_write = |body: &str| send(host.port, "PUT", &cell_path, &authority, &headers, body);
+    for value in [
+        json!({"kind":"phone"}),
+        json!({"kind":"phone","value":"1"}),
+        json!({"kind":"phone","value":1}),
+        json!({"kind":"phone","value":false}),
+        json!({"kind":"phone","value":{"number":"1"}}),
+        json!({"kind":"phone","value":{"number":null,"country":null}}),
+        json!({"kind":"phone","value":{"number":"1","country":false}}),
+        json!({"kind":"phone","value":{"number":"1","country":null,"label":"x"}}),
+        json!({"kind":"phone","value":null,"text":"x"}),
+    ] {
+        assert_eq!(
+            raw_write(&json!({"revision":1,"value":value}).to_string()).status,
+            400
+        );
+    }
+    for body in [
+        r#"{"revision":1,"value":{"kind":"phone","value":{"number":"1","number":"2","country":null}}}"#,
+        r#"{"revision":1,"value":{"kind":"phone","value":{"number":"1","country":null,"country":"AU"}}}"#,
+        r#"{"revision":1,"value":{"kind":"phone","value":null,"value":null}}"#,
+    ] {
+        assert_eq!(raw_write(body).status, 400);
+    }
+    let write = |revision, number: Option<&str>, country: Option<&str>| {
+        raw_write(
+            &serde_json::to_string(&CellEdit {
+                revision,
+                value: CellValue::Phone(
+                    number.map(|v| PhoneValue::new(v.into(), country.map(str::to_owned))),
+                ),
+            })
+            .unwrap(),
+        )
+    };
+    let clear = write(1, None, None);
+    assert_eq!(clear.status, 200);
+    let clear = serde_json::from_str::<TypedCell>(&clear.body).unwrap();
+    assert_eq!(
+        (clear.revision, clear.value.clone()),
+        (2, CellValue::Phone(None))
+    );
+    assert_eq!(
+        serde_json::from_str::<TypedCell>(&write(1, None, None).body).unwrap(),
+        clear
+    );
+    let number = "  +61 (0)7 5550 0100 #*  ";
+    let first = write(1, Some(number), Some("AU"));
+    assert_eq!(first.status, 200);
+    let first = serde_json::from_str::<TypedCell>(&first.body)
+        .unwrap()
+        .checked()
+        .unwrap();
+    assert_eq!(
+        (first.revision, first.value.clone()),
+        (
+            3,
+            CellValue::Phone(Some(PhoneValue::new(number.into(), Some("AU".into()))))
+        )
+    );
+    assert_eq!(
+        serde_json::from_str::<TypedCell>(&write(1, Some(number), Some("AU")).body).unwrap(),
+        first
+    );
+    let no_country = write(1, Some(number), None);
+    assert_eq!(no_country.status, 200);
+    assert_eq!(
+        serde_json::from_str::<TypedCell>(&no_country.body)
+            .unwrap()
+            .revision,
+        4
+    );
+    let token = boardcraft_account::sign_in(&f.schema.config, "phone-owner", &password).unwrap();
+    let native = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let history = native.item_activity(SELECTED, item).unwrap();
+    assert_eq!(history.len(), 5);
+    assert!(
+        history
+            .iter()
+            .any(|v| v.revision == 4 && v.before == "AU" && v.after.is_empty())
+    );
+    for (number, country, code, error) in [
+        (
+            "broken".to_owned(),
+            None,
+            "phone_format",
+            EditError::PhoneFormat,
+        ),
+        ("1\n".into(), None, "phone_format", EditError::PhoneFormat),
+        (
+            "1".into(),
+            Some("au".into()),
+            "phone_country",
+            EditError::PhoneCountry,
+        ),
+        (
+            "1".into(),
+            Some(String::new()),
+            "phone_country",
+            EditError::PhoneCountry,
+        ),
+        (
+            "1".repeat(100_001),
+            None,
+            "text_limit",
+            EditError::TextLimit,
+        ),
+        (
+            "1".into(),
+            Some("A".repeat(1001)),
+            "link_format",
+            EditError::LinkFormat,
+        ),
+    ] {
+        let rejected = write(1, Some(&number), country.as_deref());
+        assert_eq!(rejected.status, 422);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&rejected.body).unwrap(),
+            json!({"code":code})
+        );
+        assert_eq!(EditError::from_validation_body(&rejected.body), error);
+    }
+    assert_eq!(write(5, None, None).status, 409);
+    assert_eq!(
+        raw_write(&json!({"revision":1,"value":{"kind":"text","value":"1"}}).to_string()).status,
+        422
+    );
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair[..1], "").status,
+        401
+    );
+    assert_eq!(
+        send(
+            host.port,
+            "PUT",
+            &cell_path,
+            &authority,
+            &pair,
+            &json!({"revision":1,"value":{"kind":"phone","value":null}}).to_string()
+        )
+        .status,
+        403
+    );
+    assert_eq!(native.item_activity(SELECTED, item).unwrap(), history);
+    assert_eq!(read(), native.read_columns(SELECTED).unwrap());
+    let boundary_item = Uuid::from_u128(73);
+    let boundary_value = CellValue::Phone(Some(PhoneValue::new("1".repeat(100_000), None)));
+    let boundary = send(
+        host.port,
+        "PUT",
+        &format!("{path}/{column}/{boundary_item}"),
+        &authority,
+        &headers,
+        &serde_json::to_string(&CellEdit {
+            revision: 1,
+            value: boundary_value.clone(),
+        })
+        .unwrap(),
+    );
+    assert_eq!(boundary.status, 200);
+    // Keep the raw helper's 64 KiB cap; the ordinary client reads this full pair.
+    assert_eq!(
+        native
+            .read_columns(SELECTED)
+            .unwrap()
+            .cells
+            .into_iter()
+            .find(|v| v.column_id == column && v.item_id == boundary_item)
+            .unwrap()
+            .value,
+        boundary_value
+    );
+    catalog.membership(&f, false);
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair, "").status,
+        403
+    );
+    assert_eq!(write(1, Some(number), None).status, 403);
+}
+
+#[test]
 fn browser_typed_email_preserves_pair_shape_nullable_events_and_typed_rejections() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, EditError, EmailValue,

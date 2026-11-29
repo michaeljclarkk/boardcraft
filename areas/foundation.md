@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 67
+percent: 68
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -27,10 +27,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Persist exact nullable Color values and recover shared selections and clears
 - [x] Persist raw Link URL/nullable-label pairs with atomic history and retained recovery
 - [x] Persist exact Email address/nullable-label pairs with atomic history and retained recovery
+- [x] Persist raw Phone number/nullable-country pairs with atomic history and retained recovery
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: migration33 adds Phone using the existing text/label payload, preserving earlier kinds and history. Ordered ASCII-digit/control/country/UTF-16 validation, exact nullable comparisons, independent property activity, first-created arrays and automatic effects share the existing transaction. One shared number/country editor retains raw numbers, normalizes only the country on commit and owns native confirmation/failure feedback; shells supply OS launching. Actual Windows Phone/160 creation/raw save, Android unsent-pair cold recovery/save, all-client rejection/cold-or-reload retention and explicit Retry passed on52053. Rejections preserved80 entries; deliberate Retry alone added three country changes. Actual Chrome restoration and Android paired clear left Sketch32/Ink23/history86. Final58774 copied86 immutable entries; Windows/Chrome/Android fresh reads, unchanged editor closes and Android Activity47/39 agree, with other cells/stamps/clocks and exact Numbers/total10.25 preserved. Native Android Cancel/Open/no-handler/OK matches the observed Tuesday flow; Windows confirmation/Cancel also ran. Phone8, Email7/Link8, ten upgrade checks, client36, Phone HTTP2/Email2, clean board Clippy and all three builds pass. Public browser emoji fallback fixes flag tofu; Android's pinned color-font classification still leaves flags blank. Foundation67→68%, Columns37→38% credit the storage milestone only. Flag/font metrics, full native geometry/IME/key/Back/rotation, Windows launcher equivalence, browser tel handoff and earlier table/ownership/store gaps remain open. Continue Hour and the remaining Foundation scope to verified100%.
 
 2026-11-30: migration32 adds Email using text_value/link_text, preserving populated earlier kinds and history. Raw-canonical MailAddress grammar, NFC, nullable-label distinctions, ordered UTF-16 limits and independent property activity share the existing revision/effects transaction. The same paired editor sanitizes browser input, converts international domains and retains failed/fresh intents across all clients. Actual Chrome creation, Windows address/label and IDN saves, Android/browser label-only saves, all-client rejection, cold/reload recovery and deliberate Retry passed on64967. Failures preserved65 entries; explicit Retry alone added three changes, then Android paired clear left70. Final63051 copied those70 immutable entries. All three read the clear; corrected warning/unchanged projection checks wrote nothing. Actual native UI restoration left Sketch28/Ink20/history72, matching reference pairs. Fresh Chrome/Android, Android Activity40/32 and SQL agree, with other cells/stamps, physical Numbers and total10.25 intact. Email7/Link8, grammar1, nine upgrade regressions, client34, typed Email2/Link2 and all three builds pass. Foundation66→67%, Columns36→37% credit this storage milestone. Warning metrics/clamp, full IDN display filtering, native mail opening, IME/key/Back/rotation, source failure UI and earlier shared table/ownership/store gaps remain open. Continue Phone and the remaining Foundation scope to verified100%.
 
