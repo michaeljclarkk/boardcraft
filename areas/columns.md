@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 28
+percent: 30
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-29: dynamic Date/160 now uses one shared paired Date/optional Brisbane Time editor, retained structured drafts, explicit Apply/Clear/Cancel, calendar selection and accepted range summary on every client. Initial viewer 62852 observed Windows pair save, Chrome date-only save and unsaved Escape/reopen, Android date change preserving seconds and paired Clear/IME dismissal. Live failure testing caught lost structured fields; the corrected final build passed ten Date GPUI checks and cold recovery on Windows, Chrome and Android. Final review viewer 52061 began with copied Date history/cells at 7/3; rejected attempts wrote nothing, and Cancel/rejected Retry kept the editing draft discarded. Explicit Chrome/Android Retry then saved 4/8, with Android Activity eight changes. Fresh client rereads/SQL agreed on November 22, null Time, twelve entries and preserved other cells. Columns 28→30%, Foundation 58→60%; full Date is still open for native calendar/time appearance, clock/segmented input, personal formats and native-reference touch/Back observations.
 
 2026-11-29: failed Retry reads now have a separate viewport-anchored warning in the one shared table, preserving the original failed intent, reason and journal. Windows/Chrome observed its 41px height and 12px gap on final viewer 51368; Android observed the exact connection warning wrapped to 56px above its unchanged failure. Dismiss and successful Retry remove only the original failure; accepted-data reload preserves the warning and a new visit clears it. Chrome Retry checked Sketch at 5; Android Retry unchecked Ink at 4, with one True→False activity entry and no keyboard. Final clients/SQL agreed on true/false, five activity rows and preserved total 10.25. Focused shared TextCell 19 and final geometry 1 pass. Columns 27→28%; raw non-network source messages, global connection feedback and other typed columns/settings/lifecycle remain open. Date is next.
 

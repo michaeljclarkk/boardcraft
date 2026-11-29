@@ -1,7 +1,15 @@
 //! One retained Text editor, shared by every board presentation.
 use super::*;
-use boardcraft_mobile_edit_client::{CellEdit, CellValue, ColumnKind, TypedCell};
-use gpui_kit::{AnyElement, component::button::ButtonVariants, deferred, rems};
+use boardcraft_mobile_edit_client::{CellEdit, CellValue, ColumnKind, DateValue, TypedCell};
+use gpui_kit::{
+    AnyElement,
+    component::{
+        button::ButtonVariants,
+        calendar::{Calendar, CalendarEvent, CalendarState, Date},
+        popover::Popover,
+    },
+    deferred, rems,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -30,6 +38,88 @@ struct RetainedValue {
     reason: Option<String>,
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DateDraft {
+    date: String,
+    time: String,
+}
+
+fn date_input(value: &str) -> String {
+    let parts: Vec<_> = value.split('-').collect();
+    if parts.len() == 3 {
+        format!("{}/{}/{}", parts[1], parts[2], parts[0])
+    } else {
+        value.into()
+    }
+}
+fn date_key(value: &str) -> Option<String> {
+    if value.is_empty() {
+        return Some(String::new());
+    }
+    let candidate = if value.contains('/') {
+        let parts: Vec<_> = value.split('/').collect();
+        if parts.len() != 3 {
+            return None;
+        }
+        format!("{:0>4}-{:0>2}-{:0>2}", parts[2], parts[0], parts[1])
+    } else {
+        value.into()
+    };
+    if candidate.len() != 10
+        || !candidate.as_bytes().iter().enumerate().all(|(i, byte)| {
+            if i == 4 || i == 7 {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
+        || &candidate[..4] == "0000"
+    {
+        return None;
+    }
+    let Date::Single(Some(_)) = Date::Single(candidate.parse().ok()) else {
+        return None;
+    };
+    Some(candidate)
+}
+pub(super) fn date_caption(value: &str, year: bool) -> String {
+    let parts: Vec<_> = value.split('-').collect();
+    let Some(month) = parts
+        .get(1)
+        .and_then(|month| month.parse::<usize>().ok())
+        .filter(|month| (1..=12).contains(month))
+    else {
+        return value.into();
+    };
+    let day = parts
+        .get(2)
+        .and_then(|day| day.parse::<u32>().ok())
+        .unwrap_or(0);
+    let caption = format!(
+        "{day} {}",
+        [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+        ][month - 1]
+    );
+    if year {
+        format!("{caption}, {}", parts[0].parse::<u32>().unwrap_or(0))
+    } else {
+        caption
+    }
+}
+fn date_summary(value: Option<&DateValue>) -> String {
+    let Some(value) = value else {
+        return String::new();
+    };
+    let mut summary = date_caption(&value.date, true);
+    if let Some(time) = &value.time {
+        let shown = time.strip_suffix(":00").unwrap_or(time);
+        summary.push_str(&format!(" {shown} Brisbane"));
+    }
+    summary
+}
+
 pub(super) enum TextEvent {
     Changed,
     AccessLost(EditError),
@@ -48,6 +138,10 @@ pub(super) struct TextCell {
     accepted: Option<TypedCell>,
     baseline: i64,
     input: Entity<InputState>,
+    time_input: Option<Entity<InputState>>,
+    calendar: Option<Entity<CalendarState>>,
+    calendar_open: bool,
+    date_events: Vec<Subscription>,
     focus: FocusHandle,
     presentation: UiPresentation,
     editable: bool,
@@ -67,9 +161,9 @@ pub(super) struct TextCell {
     storage_failed: bool,
     pending: Option<CellEdit>,
     request: Option<Task<()>>,
-    checkbox_requests: Vec<(u64, Task<()>)>,
-    checkbox_generation: u64,
-    checkbox_preview: Option<bool>,
+    intent_requests: Vec<(u64, Task<()>)>,
+    intent_generation: u64,
+    intent_preview: Option<CellValue>,
     storage: Option<Task<()>>,
     _input: Subscription,
     _blur: Subscription,
@@ -113,6 +207,7 @@ impl TextCell {
     ) -> Self {
         let identity = (accepted.column_id, accepted.item_id);
         let mut cell = Self::state(binding, (actor, board), identity, Some(accepted), w, cx);
+        cell.ensure_date_inputs(w, cx);
         cell.recover(w, cx);
         cell
     }
@@ -129,16 +224,24 @@ impl TextCell {
         let events = cx.subscribe_in(&input, w, |cell, _, event, w, cx| match event {
             InputEvent::Change if cell.editing => cell.retain(w, cx),
             InputEvent::PressEnter { .. } => {
-                cell.submit(true, w, cx);
+                if cell.kind == ColumnKind::Date {
+                    cell.apply_date(false, w, cx);
+                } else {
+                    cell.submit(true, w, cx);
+                }
                 cx.stop_propagation();
             }
-            InputEvent::Blur => cell.submit(false, w, cx),
+            InputEvent::Blur if cell.kind != ColumnKind::Date => cell.submit(false, w, cx),
             _ => (),
         });
         let input_focus = input.read(cx).focus_handle(cx);
         let owner = cx.weak_entity();
         let blur = w.on_focus_out(&input_focus, cx, move |_, w, cx| {
-            let _ = owner.update(cx, |cell: &mut Self, cx| cell.submit(false, w, cx));
+            let _ = owner.update(cx, |cell: &mut Self, cx| {
+                if cell.kind != ColumnKind::Date {
+                    cell.submit(false, w, cx);
+                }
+            });
         });
         Self {
             key: format!("cell:{actor}:{board}:{item}:{column}"),
@@ -154,6 +257,10 @@ impl TextCell {
             name: String::new(),
             accepted,
             input,
+            time_input: None,
+            calendar: None,
+            calendar_open: false,
+            date_events: Vec::new(),
             focus: cx.focus_handle().tab_stop(true),
             presentation: UiPresentation::default(),
             editable: false,
@@ -173,9 +280,9 @@ impl TextCell {
             storage_failed: false,
             pending: None,
             request: None,
-            checkbox_requests: Vec::new(),
-            checkbox_generation: 0,
-            checkbox_preview: None,
+            intent_requests: Vec::new(),
+            intent_generation: 0,
+            intent_preview: None,
             storage: None,
             _input: events,
             _blur: blur,
@@ -212,10 +319,100 @@ impl TextCell {
         {
             return Err(());
         }
+        if draft.kind == Some(ColumnKind::Date)
+            && (serde_json::from_str::<DateDraft>(&draft.value).is_err()
+                || draft.previous_failure.as_ref().is_some_and(|failure| {
+                    serde_json::from_str::<DateDraft>(&failure.value).is_err()
+                }))
+        {
+            return Err(());
+        }
         Ok(draft.failed || draft.previous_failure.is_some())
     }
     fn accepted_text(&self) -> &str {
         self.accepted.as_ref().map_or("", text)
+    }
+    pub(super) fn accepted_date(&self) -> Option<&DateValue> {
+        self.accepted.as_ref().and_then(|cell| match &cell.value {
+            CellValue::Date(value) => value.as_ref(),
+            _ => None,
+        })
+    }
+    fn accepted_raw(&self) -> String {
+        if self.kind == ColumnKind::Date {
+            let value = self.accepted_date();
+            serde_json::to_string(&DateDraft {
+                date: value.map_or_else(String::new, |value| date_input(&value.date)),
+                time: value
+                    .and_then(|value| value.time.clone())
+                    .unwrap_or_default(),
+            })
+            .unwrap()
+        } else {
+            self.accepted_text().into()
+        }
+    }
+    fn current_raw(&self, cx: &App) -> String {
+        if self.kind == ColumnKind::Date {
+            serde_json::to_string(&DateDraft {
+                date: self.input.read(cx).value().to_string(),
+                time: self
+                    .time_input
+                    .as_ref()
+                    .map_or_else(String::new, |input| input.read(cx).value().to_string()),
+            })
+            .unwrap()
+        } else {
+            self.input.read(cx).value().to_string()
+        }
+    }
+    fn ensure_date_inputs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Date || self.time_input.is_some() {
+            return;
+        }
+        self.input
+            .update(cx, |input, cx| input.set_placeholder("mm/dd/yyyy", w, cx));
+        let time = cx.new(|cx| InputState::new(w, cx).placeholder("hh:mm:ss"));
+        self.date_events.push(
+            cx.subscribe_in(&time, w, |cell, _, event, w, cx| match event {
+                InputEvent::Change if cell.editing => cell.retain(w, cx),
+                InputEvent::PressEnter { .. } => {
+                    cell.apply_date(false, w, cx);
+                    cx.stop_propagation();
+                }
+                _ => (),
+            }),
+        );
+        let calendar = cx.new(|cx| CalendarState::new(w, cx).year_range((1, 9999)));
+        self.date_events
+            .push(cx.subscribe_in(&calendar, w, |cell, _, event, w, cx| {
+                let CalendarEvent::Selected(date) = event;
+                if let Date::Single(Some(date)) = date {
+                    cell.input.update(cx, |input, cx| {
+                        input.set_value(date_input(&date.to_string()), w, cx)
+                    });
+                    cell.calendar_open = false;
+                    cell.retain(w, cx);
+                }
+            }));
+        self.time_input = Some(time);
+        self.calendar = Some(calendar);
+    }
+    fn set_raw(&mut self, raw: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == ColumnKind::Date {
+            self.ensure_date_inputs(w, cx);
+            if let Ok(pair) = serde_json::from_str::<DateDraft>(raw) {
+                self.input
+                    .update(cx, |input, cx| input.set_value(pair.date, w, cx));
+                self.time_input
+                    .as_ref()
+                    .unwrap()
+                    .update(cx, |input, cx| input.set_value(pair.time, w, cx));
+            }
+        } else {
+            self.input
+                .update(cx, |input, cx| input.set_value(raw.to_owned(), w, cx));
+        }
     }
     pub(super) fn accepted_number(&self) -> Option<&str> {
         self.accepted.as_ref().and_then(|cell| match &cell.value {
@@ -229,7 +426,7 @@ impl TextCell {
     pub(super) fn unavailable(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.editing {
             self.unsubmitted = Some(RetainedValue {
-                value: self.input.read(cx).value().to_string(),
+                value: self.current_raw(cx),
                 revision: self.baseline,
                 reason: None,
             });
@@ -272,7 +469,7 @@ impl TextCell {
         cx.notify();
     }
     pub(super) fn pending(&self) -> bool {
-        self.saving || self.reading || !self.checkbox_requests.is_empty()
+        self.saving || self.reading || !self.intent_requests.is_empty()
     }
     pub(super) fn has_work(&self) -> bool {
         self.editing || self.pending() || self.storing
@@ -310,20 +507,30 @@ impl TextCell {
                         if draft.revision > 0
                             && matches!(
                                 draft.kind.unwrap_or(ColumnKind::Text),
-                                ColumnKind::Text | ColumnKind::Number | ColumnKind::Checkbox
+                                ColumnKind::Text
+                                    | ColumnKind::Number
+                                    | ColumnKind::Checkbox
+                                    | ColumnKind::Date
                             )
                             && (draft.kind != Some(ColumnKind::Checkbox)
                                 || (draft.failed
                                     && draft.previous_failure.is_none()
                                     && matches!(draft.value.as_str(), "true" | "false")))
+                            && (draft.kind != Some(ColumnKind::Date)
+                                || (serde_json::from_str::<DateDraft>(&draft.value).is_ok()
+                                    && draft.previous_failure.as_ref().is_none_or(
+                                        |failure| {
+                                            serde_json::from_str::<DateDraft>(&failure.value)
+                                                .is_ok()
+                                        },
+                                    )))
                             && self.accepted.as_ref().is_none_or(|cell| {
                                 cell.value.kind() == draft.kind.unwrap_or(ColumnKind::Text)
                             }) =>
                     {
                         self.kind = draft.kind.unwrap_or(ColumnKind::Text);
                         self.baseline = draft.revision;
-                        self.input
-                            .update(cx, |input, cx| input.set_value(draft.value.clone(), w, cx));
+                        self.set_raw(&draft.value, w, cx);
                         self.failed_value = if draft.failed {
                             Some(RetainedValue {
                                 value: draft.value.clone(),
@@ -342,7 +549,7 @@ impl TextCell {
                             });
                         self.editing = !draft.failed
                             && self.accepted.is_some()
-                            && self.kind != ColumnKind::Checkbox;
+                            && !matches!(self.kind, ColumnKind::Checkbox | ColumnKind::Date);
                         if self.name.is_empty() || self.accepted.is_none() {
                             self.name = draft.item_name;
                         }
@@ -377,7 +584,7 @@ impl TextCell {
         if self.kind == ColumnKind::Checkbox
             || !self.editable
             || self.blocked
-            || self.pending()
+            || (self.pending() && self.kind != ColumnKind::Date)
             || !self.loaded
             || self.accepted.is_none()
         {
@@ -389,12 +596,26 @@ impl TextCell {
             .as_ref()
             .map_or(self.accepted_revision(), |draft| draft.revision);
         let value = self.unsubmitted.as_ref().map_or_else(
-            || self.accepted_text().to_owned(),
+            || {
+                if let Some(CellValue::Date(value)) = &self.intent_preview {
+                    serde_json::to_string(&DateDraft {
+                        date: value
+                            .as_ref()
+                            .map_or_else(String::new, |value| date_input(&value.date)),
+                        time: value
+                            .as_ref()
+                            .and_then(|value| value.time.clone())
+                            .unwrap_or_default(),
+                    })
+                    .unwrap()
+                } else {
+                    self.accepted_raw()
+                }
+            },
             |draft| draft.value.clone(),
         );
-        self.input
-            .update(cx, |input, cx| input.set_value(value, w, cx));
-        if !self.failed {
+        self.set_raw(&value, w, cx);
+        if !self.failed || self.kind == ColumnKind::Date {
             self.error = None;
         }
         self.input.update(cx, |input, cx| input.focus(w, cx));
@@ -402,6 +623,15 @@ impl TextCell {
     }
 
     pub(super) fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.kind == ColumnKind::Date && self.editing {
+            if self.calendar_open {
+                self.calendar_open = false;
+                cx.notify();
+            } else {
+                self.close_date(true, w, cx);
+            }
+            return true;
+        }
         if !self.editing || self.pending() {
             return false;
         }
@@ -425,12 +655,153 @@ impl TextCell {
         true
     }
 
+    fn close_date(&mut self, return_focus: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.editing {
+            return;
+        }
+        if self.current_raw(cx) != self.accepted_raw() || self.unsubmitted.is_some() {
+            self.retain(w, cx);
+        }
+        self.editing = false;
+        self.calendar_open = false;
+        if return_focus {
+            self.focus.focus(w, cx);
+        }
+        cx.notify();
+    }
+    fn discard_date(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.editing = false;
+        self.calendar_open = false;
+        self.unsubmitted = None;
+        self.error = None;
+        self.retain(w, cx);
+        self.focus.focus(w, cx);
+    }
+    fn date_value(raw: &str) -> Result<CellValue, &'static str> {
+        let pair: DateDraft = serde_json::from_str(raw).map_err(|_| "Choose a valid date.")?;
+        if pair.date.is_empty() && !pair.time.is_empty() {
+            return Err("Choose a date before adding a time.");
+        }
+        let date = date_key(&pair.date).ok_or("Choose a valid date.")?;
+        let time = if pair.time.is_empty() {
+            None
+        } else {
+            let time = if pair.time.len() == 5 {
+                format!("{}:00", pair.time)
+            } else {
+                pair.time
+            };
+            let valid = time.is_ascii()
+                && time.len() == 8
+                && time.as_bytes()[2] == b':'
+                && time.as_bytes()[5] == b':'
+                && time
+                    .as_bytes()
+                    .iter()
+                    .enumerate()
+                    .all(|(i, byte)| i == 2 || i == 5 || byte.is_ascii_digit())
+                && time[..2].parse::<u8>().is_ok_and(|v| v < 24)
+                && time[3..5].parse::<u8>().is_ok_and(|v| v < 60)
+                && time[6..].parse::<u8>().is_ok_and(|v| v < 60);
+            if !valid {
+                return Err("Choose a valid time.");
+            }
+            Some(time)
+        };
+        Ok(CellValue::Date(
+            (!date.is_empty()).then(|| DateValue::new(date, time)),
+        ))
+    }
+    fn apply_date(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.editing || !self.editable || self.blocked || self.accepted.is_none() {
+            return;
+        }
+        let raw = if clear {
+            serde_json::to_string(&DateDraft::default()).unwrap()
+        } else {
+            self.current_raw(cx)
+        };
+        let value = match Self::date_value(&raw) {
+            Ok(value) => value,
+            Err(error) => {
+                self.error = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        self.editing = false;
+        self.calendar_open = false;
+        self.unsubmitted = None;
+        self.error = None;
+        if self
+            .intent_preview
+            .as_ref()
+            .or(self.accepted.as_ref().map(|cell| &cell.value))
+            == Some(&value)
+        {
+            self.retain(w, cx);
+        } else {
+            self.unsubmitted = Some(RetainedValue {
+                value: raw.clone(),
+                revision: self.baseline,
+                reason: None,
+            });
+            self.begin_date(raw, value, self.baseline, w, cx);
+        }
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+
+    fn begin_date(
+        &mut self,
+        raw: String,
+        value: CellValue,
+        revision: i64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.intent_generation += 1;
+        let generation = self.intent_generation;
+        self.intent_preview = Some(value.clone());
+        self.failed = false;
+        self.failed_value = None;
+        self.retain(w, cx);
+        let (binding, board, column, item, executor) = (
+            self.binding.clone(),
+            self.board,
+            self.column,
+            self.item,
+            cx.background_executor().clone(),
+        );
+        let task = cx.spawn_in(w, async move |cell, cx| {
+            let result = session::save_cell(
+                &binding,
+                board,
+                column,
+                item,
+                &CellEdit { revision, value },
+                &executor,
+            )
+            .await;
+            let reread = if result.as_ref().is_err_and(|error| !access_error(error)) {
+                Some(session::read_columns(&binding, board, &executor).await)
+            } else {
+                None
+            };
+            let _ = cell.update_in(cx, |cell, w, cx| {
+                cell.finish_intent(generation, raw, revision, result, reread, w, cx)
+            });
+        });
+        self.intent_requests.push((generation, task));
+        cx.notify();
+    }
+
     fn retain(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.unreadable = false;
         self.storage_failed = false;
         if self.editing && self.kind != ColumnKind::Checkbox {
             self.unsubmitted = Some(RetainedValue {
-                value: self.input.read(cx).value().to_string(),
+                value: self.current_raw(cx),
                 revision: self.baseline,
                 reason: None,
             });
@@ -563,10 +934,10 @@ impl TextCell {
         {
             return;
         }
-        self.checkbox_generation += 1;
-        let generation = self.checkbox_generation;
+        self.intent_generation += 1;
+        let generation = self.intent_generation;
         let revision = self.accepted_revision();
-        self.checkbox_preview = Some(checked);
+        self.intent_preview = Some(CellValue::Checkbox(Some(checked)));
         self.failed = false;
         self.failed_value = None;
         self.error = None;
@@ -601,7 +972,7 @@ impl TextCell {
             });
         });
         // Session owns ordering; retain every admitted intent until it finishes.
-        self.checkbox_requests.push((generation, task));
+        self.intent_requests.push((generation, task));
         cx.notify();
     }
 
@@ -615,14 +986,61 @@ impl TextCell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.checkbox_requests
+        self.finish_intent(
+            generation,
+            checked.to_string(),
+            revision,
+            result,
+            reread,
+            w,
+            cx,
+        );
+    }
+    fn finish_intent(
+        &mut self,
+        generation: u64,
+        raw: String,
+        revision: i64,
+        result: Result<TypedCell, EditError>,
+        reread: Option<Result<boardcraft_mobile_edit_client::ColumnTable, EditError>>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.intent_requests
             .retain(|(pending, _)| *pending != generation);
-        if generation == self.checkbox_generation {
-            self.checkbox_preview = None;
-            self.baseline = revision;
-            self.input
-                .update(cx, |input, cx| input.set_value(checked.to_string(), w, cx));
-            self.finish_save(result, reread, w, cx);
+        if generation == self.intent_generation {
+            self.intent_preview = None;
+            if self.kind == ColumnKind::Checkbox {
+                self.baseline = revision;
+                self.set_raw(&raw, w, cx);
+            }
+            if self.kind == ColumnKind::Date
+                && result.as_ref().is_ok_and(|saved| {
+                    let effective = self
+                        .accepted
+                        .as_ref()
+                        .filter(|current| current.revision > saved.revision)
+                        .unwrap_or(saved);
+                    Self::date_value(&raw).ok().as_ref() == Some(&effective.value)
+                })
+                && self
+                    .unsubmitted
+                    .as_ref()
+                    .is_some_and(|draft| draft.value == raw && draft.revision <= revision)
+            {
+                self.unsubmitted = None;
+            }
+            self.finish_captured_save(
+                result,
+                reread,
+                Some(RetainedValue {
+                    value: raw,
+                    revision,
+                    reason: None,
+                }),
+                w,
+                cx,
+            );
             return;
         }
         // A newer choice owns the preview and failure, while an older reply
@@ -690,6 +1108,16 @@ impl TextCell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.finish_captured_save(result, reread, None, w, cx);
+    }
+    fn finish_captured_save(
+        &mut self,
+        result: Result<TypedCell, EditError>,
+        reread: Option<Result<boardcraft_mobile_edit_client::ColumnTable, EditError>>,
+        captured: Option<RetainedValue>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.saving = false;
         match result {
             Ok(saved) => {
@@ -698,7 +1126,9 @@ impl TextCell {
                 }
                 self.failed = false;
                 self.failed_value = None;
-                self.error = None;
+                if !(self.kind == ColumnKind::Date && self.editing) {
+                    self.error = None;
+                }
                 self.retain(w, cx);
                 cx.emit(TextEvent::Changed);
             }
@@ -707,6 +1137,9 @@ impl TextCell {
                 let reason: String = match error {
                     EditError::NumberFormat => NUMBER_FORMAT_ERROR,
                     EditError::NumberInexact => NUMBER_INEXACT_ERROR,
+                    EditError::DateClock => "Choose an unambiguous Brisbane time. This historical clock transition is not supported.",
+                    EditError::DateRange => "The Brisbane time falls outside the source UTC calendar.",
+                    EditError::InvalidDraft if self.kind == ColumnKind::Date => "This date could not be saved. Your draft is retained.",
                     EditError::InvalidDraft if self.kind == ColumnKind::Number => "This number could not be saved. Your draft is retained.",
                     EditError::InvalidDraft if self.kind == ColumnKind::Checkbox => "This change could not be saved. Your choice is retained.",
                     EditError::InvalidDraft => "Text cells support up to 100,000 characters. Your draft is retained.",
@@ -715,12 +1148,16 @@ impl TextCell {
                     EditError::Transport => "The server could not be reached. Retry when the connection is restored.",
                     _ => "This change could not be confirmed. Your draft is retained.",
                 }.into();
-                self.failed_value = Some(RetainedValue {
-                    value: self.input.read(cx).value().to_string(),
+                let mut failure = captured.unwrap_or_else(|| RetainedValue {
+                    value: self.current_raw(cx),
                     revision: self.baseline,
-                    reason: Some(reason.clone()),
+                    reason: None,
                 });
-                self.error = Some(reason);
+                failure.reason = Some(reason.clone());
+                self.failed_value = Some(failure);
+                if !(self.kind == ColumnKind::Date && self.editing) {
+                    self.error = Some(reason);
+                }
                 if access_error(&error) {
                     self.editable = false;
                     cx.emit(TextEvent::AccessLost(error));
@@ -752,18 +1189,22 @@ impl TextCell {
 
     fn retry(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.editing {
-            self.submit(false, w, cx);
+            if self.kind == ColumnKind::Date {
+                self.close_date(false, w, cx);
+            } else {
+                self.submit(false, w, cx);
+            }
         }
         if self.pending() || !self.editable || self.blocked {
             return;
         }
         self.reading = true;
         let failure = self.failed_value.clone().unwrap_or(RetainedValue {
-            value: self.input.read(cx).value().to_string(),
+            value: self.current_raw(cx),
             revision: self.baseline,
             reason: None,
         });
-        let generation = self.checkbox_generation;
+        let generation = self.intent_generation;
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
@@ -773,7 +1214,9 @@ impl TextCell {
             let result = session::read_columns(&binding, board, &executor).await;
             let _ = cell.update_in(cx, |cell, w, cx| {
                 cell.reading = false;
-                if cell.kind == ColumnKind::Checkbox && cell.checkbox_generation != generation {
+                if matches!(cell.kind, ColumnKind::Checkbox | ColumnKind::Date)
+                    && cell.intent_generation != generation
+                {
                     if let Err(error) = &result
                         && access_error(error)
                     {
@@ -790,7 +1233,13 @@ impl TextCell {
                         }) {
                             let value = failure.value;
                             cell.accepted = Some(saved);
-                            if value == cell.accepted_text() {
+                            let matches = if cell.kind == ColumnKind::Date {
+                                Self::date_value(&value).ok().as_ref()
+                                    == cell.accepted.as_ref().map(|cell| &cell.value)
+                            } else {
+                                value == cell.accepted_text()
+                            };
+                            if matches {
                                 cell.failed = false;
                                 cell.failed_value = None;
                                 cell.error = None;
@@ -801,6 +1250,16 @@ impl TextCell {
                                 if cell.kind == ColumnKind::Checkbox {
                                     if let Ok(checked) = value.parse::<bool>() {
                                         cell.choose_checkbox(checked, w, cx);
+                                    }
+                                } else if cell.kind == ColumnKind::Date {
+                                    if let Ok(edit) = Self::date_value(&value) {
+                                        cell.begin_date(
+                                            value,
+                                            edit,
+                                            cell.accepted_revision(),
+                                            w,
+                                            cx,
+                                        );
                                     }
                                 } else {
                                     cell.input.update(cx, |input, cx| {
@@ -832,6 +1291,202 @@ impl TextCell {
             });
         }));
         cx.notify();
+    }
+
+    fn date_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.ensure_date_inputs(w, cx);
+        let owner = cx.weak_entity();
+        let calendar_owner = owner.clone();
+        let calendar = self.calendar.as_ref().unwrap().clone();
+        let popup = Popover::new(key(format!("date-calendar-{}-{}", self.column, self.item)))
+            .open(self.calendar_open)
+            .on_open_change(move |shown, w, cx| {
+                let _ = calendar_owner.update(cx, |cell, cx| {
+                    cell.calendar_open = *shown;
+                    if *shown {
+                        let date = Date::Single(
+                            date_key(&cell.input.read(cx).value())
+                                .and_then(|value| value.parse().ok()),
+                        );
+                        cell.calendar
+                            .as_ref()
+                            .unwrap()
+                            .update(cx, |calendar, cx| calendar.set_date(date, w, cx));
+                    }
+                    cx.notify();
+                });
+            })
+            .trigger(
+                Button::new(key(format!(
+                    "date-calendar-button-{}-{}",
+                    self.column, self.item
+                )))
+                .icon(IconName::Calendar)
+                .xsmall()
+                .ghost()
+                .accessibility_label("Choose date")
+                .disabled(!self.editable || self.blocked)
+                .when(self.presentation.is_touch(), |button| {
+                    button.min_w(rems(2.75)).min_h(rems(2.75))
+                }),
+            )
+            .content(move |_, _, _| {
+                let Date::Single(Some(monday)) = Date::Single("2026-11-30".parse().ok()) else {
+                    unreachable!()
+                };
+                Calendar::new(&calendar).first_day_of_week(monday.weekday())
+            });
+        let mut panel = div()
+            .id(key(format!("date-editor-{}-{}", self.column, self.item)))
+            .role(Role::Dialog)
+            .aria_label(format!("Edit {} for {}", self.title, self.name))
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .min_w_0()
+            .w((w.viewport_size().width - gpui_kit::px(16.)).min(gpui_kit::px(360.)))
+            .max_h(gpui_kit::px(380.))
+            .overflow_y_scroll()
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Escape, w, cx| {
+                    cell.cancel(w, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Enter, w, cx| {
+                    if !cell.calendar_open {
+                        cell.apply_date(false, w, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .py(rems(0.375))
+                    .child(div().text_sm().line_height(rems(1.)).child("Date"))
+                    .child(
+                        Input::new(&self.input)
+                            .small()
+                            .id(key(format!("date-input-{}-{}", self.column, self.item)))
+                            .aria_label("Date")
+                            .disabled(!self.editable || self.blocked)
+                            .suffix(popup)
+                            .when(self.presentation.is_touch(), |input| input.large())
+                            .map(|input| {
+                                Styled::h(
+                                    input,
+                                    rems(if self.presentation.is_touch() {
+                                        2.75
+                                    } else {
+                                        1.375
+                                    }),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .py(rems(0.375))
+                    .child(
+                        div()
+                            .text_sm()
+                            .line_height(rems(1.))
+                            .child("Time (optional, Australia/Brisbane)"),
+                    )
+                    .child(
+                        Input::new(self.time_input.as_ref().unwrap())
+                            .small()
+                            .id(key(format!("date-time-{}-{}", self.column, self.item)))
+                            .aria_label("Time (optional, Australia/Brisbane)")
+                            .disabled(!self.editable || self.blocked)
+                            .when(self.presentation.is_touch(), |input| input.large())
+                            .map(|input| {
+                                Styled::h(
+                                    input,
+                                    rems(if self.presentation.is_touch() {
+                                        2.75
+                                    } else {
+                                        1.375
+                                    }),
+                                )
+                            }),
+                    ),
+            );
+        if self.accepted_revision() > self.baseline {
+            panel=panel.child(div().id(key(format!("date-changed-{}-{}",self.column,self.item))).role(Role::Status).text_sm().child(format!("Changed while you were editing. Latest saved: {}. Your draft is unchanged.",self.accepted_date().map_or("Empty".into(),|value|date_summary(Some(value))))));
+        }
+        if let Some(error) = &self.error {
+            panel = panel.child(
+                div()
+                    .id(key(format!("date-error-{}-{}", self.column, self.item)))
+                    .role(Role::Alert)
+                    .test_support()
+                    .text_color(cx.theme().danger)
+                    .text_sm()
+                    .child(error.clone()),
+            );
+        }
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        Button::new(key(format!("date-apply-{}-{}", self.column, self.item)))
+                            .label("Apply")
+                            .disabled(!self.editable || self.blocked)
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .when(self.presentation.is_touch(), |button| {
+                                button.min_h(rems(2.75))
+                            })
+                            .on_click(cx.listener(|cell, _, w, cx| cell.apply_date(false, w, cx))),
+                    )
+                    .child(
+                        Button::new(key(format!("date-clear-{}-{}", self.column, self.item)))
+                            .label("Clear value")
+                            .disabled(!self.editable || self.blocked)
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .when(self.presentation.is_touch(), |button| {
+                                button.min_h(rems(2.75))
+                            })
+                            .on_click(cx.listener(|cell, _, w, cx| cell.apply_date(true, w, cx))),
+                    )
+                    .child(
+                        Button::new(key(format!("date-cancel-{}-{}", self.column, self.item)))
+                            .label("Cancel")
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .when(self.presentation.is_touch(), |button| {
+                                button.min_h(rems(2.75))
+                            })
+                            .on_click(move |_, w, cx| {
+                                let _ = owner.update(cx, |cell, cx| cell.discard_date(w, cx));
+                            }),
+                    ),
+            )
+            .into_any_element()
     }
 
     pub(super) fn notice(
@@ -976,12 +1631,15 @@ impl Render for TextCell {
             return lane.child("Unavailable");
         }
         if self.kind == ColumnKind::Checkbox {
-            let checked = self.checkbox_preview.unwrap_or_else(|| {
-                matches!(
-                    self.accepted.as_ref().map(|cell| &cell.value),
-                    Some(CellValue::Checkbox(Some(true)))
-                )
-            });
+            let checked = self.intent_preview.as_ref().map_or_else(
+                || {
+                    matches!(
+                        self.accepted.as_ref().map(|cell| &cell.value),
+                        Some(CellValue::Checkbox(Some(true)))
+                    )
+                },
+                |value| matches!(value, CellValue::Checkbox(Some(true))),
+            );
             return lane
                 .justify_center()
                 .capture_key_down(|event, _, cx| {
@@ -1009,6 +1667,61 @@ impl Render for TextCell {
                             cell.choose_checkbox(*checked, w, cx)
                         })),
                 );
+        }
+        if self.kind == ColumnKind::Date {
+            let summary = match self
+                .intent_preview
+                .as_ref()
+                .or(self.accepted.as_ref().map(|cell| &cell.value))
+            {
+                Some(CellValue::Date(value)) => date_summary(value.as_ref()),
+                _ => String::new(),
+            };
+            let shown = summary.clone();
+            let owner = cx.weak_entity();
+            let content_owner = owner.clone();
+            let focus = self.input.read(cx).focus_handle(cx);
+            return lane.child(
+                Popover::new(key(format!("date-popup-{}-{}", self.column, self.item)))
+                    .open(self.editing)
+                    .p_0()
+                    .track_focus(&focus)
+                    .on_open_change(move |shown, w, cx| {
+                        let _ = owner.update(cx, |cell, cx| {
+                            if *shown {
+                                cell.open(w, cx);
+                            } else {
+                                cell.close_date(false, w, cx);
+                            }
+                        });
+                    })
+                    .trigger_style(gpui_kit::StyleRefinement::default().w_full().h_full())
+                    .trigger(
+                        Button::new(key(format!("text-cell-{}-{}", self.column, self.item)))
+                            .ghost()
+                            .rounded_none()
+                            .w_full()
+                            .h_full()
+                            .track_focus(&self.focus)
+                            .disabled(!self.editable || self.blocked || !self.loaded)
+                            .accessibility_label(format!(
+                                "{} for {}: {}",
+                                self.title,
+                                self.name,
+                                if summary.is_empty() {
+                                    "Empty"
+                                } else {
+                                    &summary
+                                }
+                            ))
+                            .child(div().w_full().min_w_0().truncate().child(shown)),
+                    )
+                    .content(move |_, w, cx| {
+                        content_owner
+                            .update(cx, |cell, cx| cell.date_editor(w, cx))
+                            .unwrap_or_else(|_| div().into_any_element())
+                    }),
+            );
         }
         if self.editing {
             lane = lane
@@ -1129,6 +1842,767 @@ mod tests {
         }
         read
     }
+    fn date_snapshot() -> boardcraft_mobile_edit_client::ColumnTable {
+        let mut read = crate::groups::columns::tests::snapshot(160);
+        read.columns[1].kind = ColumnKind::Date;
+        read.columns[1].title = "Date".into();
+        for cell in &mut read.cells {
+            cell.value = CellValue::Date(None);
+        }
+        read
+    }
+    fn date_id(control: &str) -> String {
+        format!("date-{control}-{}-{}", ids().0, ids().1)
+    }
+    #[gpui_kit::test]
+    fn date_pair_close_reopen_cancel_and_cold_recovery_never_submit(cx: &mut TestAppContext) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| table.accept_columns(date_snapshot(), w, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            assert!(cell.read(cx).input.read(cx).focus_handle(cx).is_focused(w));
+            w.input("11/29/2026", cx);
+            w.click(date_id("time"), cx);
+            w.input("14:05", cx);
+            assert!(!cell.read(cx).pending());
+            w.press("escape", cx);
+            assert!(!cell.read(cx).editing);
+            assert!(!cell.read(cx).pending());
+            let stored = cell.read(cx).wanted.clone().unwrap();
+            let journal: Draft = serde_json::from_str(&stored).unwrap();
+            assert_eq!(journal.kind, Some(ColumnKind::Date));
+            assert!(!journal.failed);
+            let pair: DateDraft = serde_json::from_str(&journal.value).unwrap();
+            assert_eq!(
+                (pair.date.as_str(), pair.time.as_str()),
+                ("11/29/2026", "14:05")
+            );
+            cell.update(cx, |cell, cx| cell.finish_recovery(Ok(Some(stored)), w, cx));
+            w.render_frame(cx);
+            assert!(!cell.read(cx).editing);
+            assert!(w.try_find(date_id("editor")).is_none());
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(date_id("input")).value(), Some("11/29/2026"));
+            assert_eq!(w.find(date_id("time")).value(), Some("14:05"));
+            // The trigger closes the paired editor while preserving both fields.
+            w.click(trigger(ids().1), cx);
+            assert!(!cell.read(cx).editing);
+            w.click(trigger(ids().1), cx);
+            w.pointer_down(
+                gpui_kit::point(gpui_kit::px(8.), gpui_kit::px(8.)),
+                gpui_kit::MouseButton::Left,
+                cx,
+            );
+            w.pointer_up(
+                gpui_kit::point(gpui_kit::px(8.), gpui_kit::px(8.)),
+                gpui_kit::MouseButton::Left,
+                cx,
+            );
+            assert!(!cell.read(cx).editing);
+            assert!(!cell.read(cx).pending());
+            w.click(trigger(ids().1), cx);
+            w.click(date_id("cancel"), cx);
+            assert!(cell.read(cx).wanted.is_none());
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert!(!cell.read(cx).pending());
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(date_id("input")).value(), Some(""));
+            assert_eq!(w.find(date_id("time")).value(), Some(""));
+            w.click(date_id("cancel"), cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn date_apply_enter_clear_and_failed_pair_keep_independent_fresh_draft(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| table.accept_columns(date_snapshot(), w, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.click(date_id("time"), cx);
+            w.input("14:05", cx);
+            w.click(date_id("apply"), cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(
+                cell.read(cx).error.as_deref(),
+                Some("Choose a date before adding a time.")
+            );
+            assert!(!cell.read(cx).pending());
+            w.click(date_id("input"), cx);
+            w.input("01/01/0000", cx);
+            w.press("enter", cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(cell.read(cx).error.as_deref(), Some("Choose a valid date."));
+            assert!(!cell.read(cx).pending());
+            w.press("secondary-a", cx);
+            w.input("11/29/2026", cx);
+            w.click(date_id("time"), cx);
+            w.press("secondary-a", cx);
+            w.input("+1:05", cx);
+            w.press("enter", cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(cell.read(cx).error.as_deref(), Some("Choose a valid time."));
+            assert!(!cell.read(cx).pending());
+            w.press("secondary-a", cx);
+            w.input("14:05", cx);
+            w.press("enter", cx);
+            assert!(!cell.read(cx).editing);
+            assert!(cell.read(cx).pending());
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::Date(Some(DateValue::new(
+                    "2026-11-29".into(),
+                    Some("14:05:00".into())
+                ))))
+            );
+            let generation = cell.read(cx).intent_generation;
+            w.click(trigger(ids().1), cx);
+            w.click(date_id("input"), cx);
+            w.press("secondary-a", cx);
+            w.input("12/01/2026", cx);
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    generation,
+                    serde_json::to_string(&DateDraft {
+                        date: "11/29/2026".into(),
+                        time: "14:05".into(),
+                    })
+                    .unwrap(),
+                    1,
+                    Err(EditError::DateClock),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(date_id("input")).value(), Some("12/01/2026"));
+            let saved = cell.read(cx).wanted.clone().unwrap();
+            let journal: Draft = serde_json::from_str(&saved).unwrap();
+            assert!(!journal.failed);
+            assert!(
+                journal
+                    .previous_failure
+                    .as_ref()
+                    .unwrap()
+                    .reason
+                    .as_deref()
+                    .unwrap()
+                    .contains("unambiguous Brisbane")
+            );
+            w.press("escape", cx);
+            cell.update(cx, |cell, cx| cell.finish_recovery(Ok(Some(saved)), w, cx));
+            w.render_frame(cx);
+            assert!(!cell.read(cx).editing);
+            assert!(cell.read(cx).failed);
+            w.click(trigger(ids().1), cx);
+            w.click(date_id("cancel"), cx);
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert!(cell.read(cx).failed_value.is_some());
+            // A new explicit Apply owns the queued intent and clears the older failure.
+            w.click(trigger(ids().1), cx);
+            w.input("11/29/2026", cx);
+            w.click(date_id("time"), cx);
+            w.input("14:05", cx);
+            w.click(date_id("apply"), cx);
+            let generation = cell.read(cx).intent_generation;
+            let accepted = CellValue::Date(Some(DateValue::new(
+                "2026-11-29".into(),
+                Some("14:05:00".into()),
+            )));
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    generation,
+                    cell.current_raw(cx),
+                    1,
+                    Ok(TypedCell {
+                        column_id: ids().0,
+                        item_id: ids().1,
+                        revision: 2,
+                        value: accepted,
+                    }),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            w.render_frame(cx);
+            assert!(
+                w.find(trigger(ids().1))
+                    .label()
+                    .unwrap()
+                    .contains("29 Nov, 2026 14:05 Brisbane")
+            );
+            assert!(!cell.read(cx).failed);
+            w.click(trigger(ids().1), cx);
+            w.click(date_id("clear"), cx);
+            assert_eq!(cell.read(cx).intent_preview, Some(CellValue::Date(None)));
+            let generation = cell.read(cx).intent_generation;
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    generation,
+                    serde_json::to_string(&DateDraft::default()).unwrap(),
+                    2,
+                    Ok(TypedCell {
+                        column_id: ids().0,
+                        item_id: ids().1,
+                        revision: 3,
+                        value: CellValue::Date(None),
+                    }),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            w.render_frame(cx);
+            assert!(cell.read(cx).accepted_date().is_none());
+            assert!(!cell.read(cx).pending());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn date_newer_queued_pair_owns_preview_and_failure_while_older_ack_advances_snapshot(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| table.accept_columns(date_snapshot(), w, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.input("11/29/2026", cx);
+            w.click(date_id("apply"), cx);
+            let first = cell.read(cx).intent_generation;
+            w.click(trigger(ids().1), cx);
+            w.press("secondary-a", cx);
+            w.input("12/01/2026", cx);
+            w.click(date_id("apply"), cx);
+            assert_eq!(cell.read(cx).intent_requests.len(), 2);
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    first,
+                    String::new(),
+                    1,
+                    Ok(TypedCell {
+                        column_id: ids().0,
+                        item_id: ids().1,
+                        revision: 2,
+                        value: CellValue::Date(Some(DateValue::new("2026-11-29".into(), None))),
+                    }),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            w.render_frame(cx);
+            assert!(cell.read(cx).pending());
+            assert!(!cell.read(cx).failed);
+            assert!(
+                w.find(trigger(ids().1))
+                    .label()
+                    .unwrap()
+                    .contains("1 Dec, 2026")
+            );
+            w.click(trigger(ids().1), cx);
+            w.press("secondary-a", cx);
+            w.input("12/02/2026", cx);
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    first + 1,
+                    serde_json::to_string(&DateDraft {
+                        date: "12/01/2026".into(),
+                        time: String::new(),
+                    })
+                    .unwrap(),
+                    1,
+                    Err(EditError::DateRange),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(date_id("input")).value(), Some("12/02/2026"));
+            assert_eq!(cell.read(cx).accepted_date().unwrap().date, "2026-11-29");
+            assert_eq!(
+                cell.read(cx)
+                    .failed_value
+                    .as_ref()
+                    .unwrap()
+                    .reason
+                    .as_deref(),
+                Some("The Brisbane time falls outside the source UTC calendar.")
+            );
+            w.click(date_id("cancel"), cx);
+            w.click(trigger(ids().1), cx);
+            cell.update(cx, |cell, cx| {
+                cell.configure(UiPresentation::Desktop, false, false, cx)
+            });
+            w.render_frame(cx);
+            // Input's frame is presentational; exercise its protected editor.
+            let date = w.find(date_id("input")).value().unwrap().to_owned();
+            let time = w.find(date_id("time")).value().unwrap().to_owned();
+            w.click(date_id("input"), cx);
+            w.input("ignored", cx);
+            assert_eq!(w.find(date_id("input")).value(), Some(date.as_str()));
+            w.click(date_id("time"), cx);
+            w.input("ignored", cx);
+            assert_eq!(w.find(date_id("time")).value(), Some(time.as_str()));
+            assert_eq!(w.find(date_id("apply")).disabled(), Some(true));
+            assert_eq!(w.find(date_id("clear")).disabled(), Some(true));
+            assert_ne!(w.find(date_id("cancel")).disabled(), Some(true));
+            w.click(date_id("cancel"), cx);
+            assert_eq!(w.find(trigger(ids().1)).disabled(), Some(true));
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn date_clear_queues_after_pending_value_even_when_accepted_cell_is_empty(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| table.accept_columns(date_snapshot(), w, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.input("11/29/2026", cx);
+            w.click(date_id("apply"), cx);
+            assert!(cell.read(cx).accepted_date().is_none());
+            w.click(trigger(ids().1), cx);
+            w.click(date_id("clear"), cx);
+            assert_eq!(cell.read(cx).intent_requests.len(), 2);
+            assert_eq!(cell.read(cx).intent_preview, Some(CellValue::Date(None)));
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn date_cold_failed_pair_retry_preserves_independent_fresh_pair_and_dismiss(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let writes = Rc::new(Cell::new(0));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    date_snapshot(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(date_snapshot(), w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        let fresh = serde_json::to_string(&DateDraft {
+            date: "12/02/2026".into(),
+            time: "09:".into(),
+        })
+        .unwrap();
+        let failure = serde_json::to_string(&DateDraft {
+            date: "11/29/2026".into(),
+            time: "14:05".into(),
+        })
+        .unwrap();
+        cx.update_window(window, |_, w, cx| {
+            let raw = serde_json::to_string(&Draft {
+                kind: Some(ColumnKind::Date),
+                value: fresh.clone(),
+                revision: 1,
+                failed: false,
+                previous_failure: Some(RetainedValue {
+                    value: failure.clone(),
+                    revision: 1,
+                    reason: Some("The Brisbane time falls outside the source UTC calendar.".into()),
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+            cell.update(cx, |cell, cx| cell.finish_recovery(Ok(Some(raw)), w, cx));
+            w.render_frame(cx);
+            assert!(!cell.read(cx).editing);
+            assert!(cell.read(cx).failed);
+            assert_eq!(writes.get(), 0);
+            w.click(format!("text-retry-{}-{}", ids().0, ids().1), cx);
+            assert!(cell.read(cx).reading);
+            assert_eq!(writes.get(), 0);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(writes.get(), 1);
+            assert!(!cell.read(cx).editing);
+            assert!(cell.read(cx).accepted_date().is_none());
+            assert_eq!(cell.read(cx).failed_value.as_ref().unwrap().value, failure);
+            assert_eq!(cell.read(cx).unsubmitted.as_ref().unwrap().value, fresh);
+            w.click(format!("text-dismiss-{}-{}", ids().0, ids().1), cx);
+            assert!(!cell.read(cx).failed);
+            let journal: Draft =
+                serde_json::from_str(cell.read(cx).wanted.as_deref().unwrap()).unwrap();
+            assert_eq!(journal.kind, Some(ColumnKind::Date));
+            assert_eq!(journal.value, fresh);
+            assert!(!journal.failed && journal.previous_failure.is_none());
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(date_id("input")).value(), Some("12/02/2026"));
+            assert_eq!(w.find(date_id("time")).value(), Some("09:"));
+            w.click(date_id("cancel"), cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn date_failed_apply_reopens_structured_pair_cold_and_cancel_retry_does_not_recreate_it(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let writes = Rc::new(Cell::new(0));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    date_snapshot(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(date_snapshot(), w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        let stored = cx
+            .update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                w.click(trigger(ids().1), cx);
+                w.input("03/01/1992", cx);
+                w.click(date_id("time"), cx);
+                w.input("02:30:00", cx);
+                w.press("enter", cx);
+                let generation = cell.read(cx).intent_generation;
+                cell.update(cx, |cell, cx| {
+                    cell.finish_intent(
+                        generation,
+                        cell.current_raw(cx),
+                        1,
+                        Err(EditError::DateClock),
+                        None,
+                        w,
+                        cx,
+                    )
+                });
+                w.render_frame(cx);
+                assert!(cell.read(cx).failed);
+                assert!(cell.read(cx).accepted_date().is_none());
+                assert!(!cell.read(cx).editing);
+                w.click(trigger(ids().1), cx);
+                assert_eq!(w.find(date_id("input")).value(), Some("03/01/1992"));
+                assert_eq!(w.find(date_id("time")).value(), Some("02:30:00"));
+                w.press("escape", cx);
+                let stored = cell.read(cx).wanted.clone().unwrap();
+                let journal: Draft = serde_json::from_str(&stored).unwrap();
+                assert!(!journal.failed && journal.previous_failure.is_some());
+                table.update(cx, |table, cx| {
+                    table.columns.text.remove(&ids());
+                    table.accept_columns(date_snapshot(), w, cx);
+                });
+                stored
+            })
+            .unwrap();
+        drop(cell);
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            cell.update(cx, |cell, cx| cell.finish_recovery(Ok(Some(stored)), w, cx));
+            w.render_frame(cx);
+            assert!(!cell.read(cx).editing);
+            assert!(w.try_find(date_id("editor")).is_none());
+            assert!(cell.read(cx).failed);
+            assert_eq!(writes.get(), 0);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(date_id("input")).value(), Some("03/01/1992"));
+            assert_eq!(w.find(date_id("time")).value(), Some("02:30:00"));
+            w.click(date_id("cancel"), cx);
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert!(cell.read(cx).failed);
+            let journal: Draft =
+                serde_json::from_str(cell.read(cx).wanted.as_deref().unwrap()).unwrap();
+            assert!(journal.failed && journal.previous_failure.is_none());
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(date_id("input")).value(), Some(""));
+            assert_eq!(w.find(date_id("time")).value(), Some(""));
+            w.press("escape", cx);
+            w.click(format!("text-retry-{}-{}", ids().0, ids().1), cx);
+            assert!(cell.read(cx).reading);
+            assert_eq!(writes.get(), 0);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(writes.get(), 1);
+            assert!(cell.read(cx).failed);
+            assert!(cell.read(cx).unsubmitted.is_none());
+            let journal: Draft =
+                serde_json::from_str(cell.read(cx).wanted.as_deref().unwrap()).unwrap();
+            assert!(journal.failed && journal.previous_failure.is_none());
+            assert_eq!(
+                journal.reason.as_deref(),
+                Some("The server could not be reached. Retry when the connection is restored.")
+            );
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(date_id("input")).value(), Some(""));
+            assert_eq!(w.find(date_id("time")).value(), Some(""));
+            w.click(date_id("cancel"), cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn date_successful_different_final_value_keeps_structured_pair_until_cancel(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| table.accept_columns(date_snapshot(), w, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.input("11/29/2026", cx);
+            w.click(date_id("time"), cx);
+            w.input("14:05", cx);
+            w.click(date_id("apply"), cx);
+            let generation = cell.read(cx).intent_generation;
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    generation,
+                    cell.current_raw(cx),
+                    1,
+                    Ok(TypedCell {
+                        column_id: ids().0,
+                        item_id: ids().1,
+                        revision: 2,
+                        value: CellValue::Date(Some(DateValue::new(
+                            "2026-12-01".into(),
+                            Some("09:10:00".into()),
+                        ))),
+                    }),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            w.render_frame(cx);
+            assert!(!cell.read(cx).failed);
+            assert!(cell.read(cx).unsubmitted.is_some());
+            assert_eq!(cell.read(cx).accepted_date().unwrap().date, "2026-12-01");
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(date_id("input")).value(), Some("11/29/2026"));
+            assert_eq!(w.find(date_id("time")).value(), Some("14:05"));
+            w.click(date_id("cancel"), cx);
+            assert!(cell.read(cx).wanted.is_none());
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(date_id("input")).value(), Some("12/01/2026"));
+            assert_eq!(w.find(date_id("time")).value(), Some("09:10:00"));
+            // Matching canonical HH:mm:ss acknowledges and releases a new pair.
+            w.click(date_id("input"), cx);
+            w.press("secondary-a", cx);
+            w.input("11/29/2026", cx);
+            w.click(date_id("time"), cx);
+            w.press("secondary-a", cx);
+            w.input("14:05", cx);
+            w.press("enter", cx);
+            let generation = cell.read(cx).intent_generation;
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    generation,
+                    cell.current_raw(cx),
+                    2,
+                    Ok(TypedCell {
+                        column_id: ids().0,
+                        item_id: ids().1,
+                        revision: 3,
+                        value: CellValue::Date(Some(DateValue::new(
+                            "2026-11-29".into(),
+                            Some("14:05:00".into()),
+                        ))),
+                    }),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert!(cell.read(cx).wanted.is_none());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn date_stale_matching_ack_keeps_pair_when_a_newer_read_is_the_effective_accepted_value(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| table.accept_columns(date_snapshot(), w, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.input("11/29/2026", cx);
+            w.click(date_id("time"), cx);
+            w.input("14:05", cx);
+            w.click(date_id("apply"), cx);
+            let generation = cell.read(cx).intent_generation;
+            table.update(cx, |table, cx| {
+                let mut read = date_snapshot();
+                read.cells[0].revision = 3;
+                read.cells[0].value = CellValue::Date(Some(DateValue::new(
+                    "2026-12-01".into(),
+                    Some("09:10:00".into()),
+                )));
+                table.accept_columns(read, w, cx);
+            });
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    generation,
+                    cell.current_raw(cx),
+                    1,
+                    Ok(TypedCell {
+                        column_id: ids().0,
+                        item_id: ids().1,
+                        revision: 2,
+                        value: CellValue::Date(Some(DateValue::new(
+                            "2026-11-29".into(),
+                            Some("14:05:00".into()),
+                        ))),
+                    }),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            w.render_frame(cx);
+            assert_eq!(cell.read(cx).accepted_revision(), 3);
+            assert_eq!(cell.read(cx).accepted_date().unwrap().date, "2026-12-01");
+            assert_eq!(
+                w.find(format!("number-total-g-a-{}", ids().0)).label(),
+                Some("1 Dec, 2026")
+            );
+            assert!(cell.read(cx).unsubmitted.is_some());
+            assert!(!cell.read(cx).failed);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(date_id("input")).value(), Some("11/29/2026"));
+            assert_eq!(w.find(date_id("time")).value(), Some("14:05"));
+            w.click(date_id("cancel"), cx);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(date_id("input")).value(), Some("12/01/2026"));
+            assert_eq!(w.find(date_id("time")).value(), Some("09:10:00"));
+            w.click(date_id("cancel"), cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn date_panned_popover_clamps_to_mobile_and_narrow_desktop_and_keeps_actions_reachable(
+        cx: &mut TestAppContext,
+    ) {
+        for (width, presentation) in [
+            (360., UiPresentation::Mobile),
+            (673., UiPresentation::Desktop),
+        ] {
+            let (window, table) = crate::groups::columns::tests::visit(cx);
+            cx.simulate_window_resize(
+                window,
+                gpui_kit::size(gpui_kit::px(width), gpui_kit::px(888.)),
+            );
+            cx.update_window(window, |_, w, cx| {
+                table.update(cx, |table, cx| {
+                    table.set_presentation(presentation, cx);
+                    table.accept_columns(date_snapshot(), w, cx);
+                })
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                w.render_frame(cx);
+                w.scroll(
+                    "content-scroll",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(-244.),
+                        gpui_kit::px(0.),
+                    )),
+                    cx,
+                );
+                let bounds = w.find(trigger(ids().1)).bounds();
+                let frozen = w.find(format!("name-cell-{}", ids().1)).bounds();
+                let point = gpui_kit::point(
+                    (bounds.left() + gpui_kit::px(12.)).max(frozen.right() + gpui_kit::px(8.)),
+                    bounds.center().y,
+                );
+                w.pointer_down(point, gpui_kit::MouseButton::Left, cx);
+                w.pointer_up(point, gpui_kit::MouseButton::Left, cx);
+                let panel = w.find(date_id("editor")).bounds();
+                assert!(panel.left() >= gpui_kit::px(8.));
+                assert!(panel.right() <= gpui_kit::px(width - 8.));
+                assert!(panel.bottom() <= w.viewport_size().height - gpui_kit::px(8.));
+                for action in ["apply", "clear", "cancel"] {
+                    let bounds = w.find(date_id(action)).bounds();
+                    assert!(bounds.left() >= panel.left() && bounds.right() <= panel.right());
+                    if presentation.is_touch() {
+                        assert!(bounds.size.height >= gpui_kit::px(44.));
+                    }
+                }
+                assert!(
+                    w.find(date_id("apply")).bounds().bottom()
+                        < w.find(date_id("clear")).bounds().top()
+                );
+                assert!(
+                    w.find(date_id("clear")).bounds().bottom()
+                        < w.find(date_id("cancel")).bounds().top()
+                );
+                if !presentation.is_touch() {
+                    assert_eq!(
+                        w.find(date_id("input")).bounds().size.height,
+                        gpui_kit::px(22.)
+                    );
+                    assert!(panel.size.height <= gpui_kit::px(245.));
+                }
+                w.input("11/29/2026", cx);
+                w.click(date_id("cancel"), cx);
+            })
+            .unwrap();
+        }
+    }
     fn deliver(
         cell: &Entity<TextCell>,
         value: Option<&str>,
@@ -1181,10 +2655,10 @@ mod tests {
             assert_ne!(w.find(checkbox.clone()).disabled(), Some(true));
             w.click(checkbox.clone(), cx);
             assert_eq!(w.find(checkbox.clone()).checked(), Some(false));
-            assert_eq!(cell.read(cx).checkbox_requests.len(), 2);
+            assert_eq!(cell.read(cx).intent_requests.len(), 2);
             assert!(cell.read(cx).pending());
             assert!(!table.read(cx).pending);
-            let first = cell.read(cx).checkbox_generation - 1;
+            let first = cell.read(cx).intent_generation - 1;
             cell.update(cx, |cell, cx| {
                 cell.finish_checkbox(first, true, 1, Err(EditError::Transport), None, w, cx)
             });
@@ -1216,16 +2690,16 @@ mod tests {
                 table.accept_columns(read, w, cx);
             });
             w.render_frame(cx);
-            assert_eq!(cell.read(cx).checkbox_requests.len(), 1);
+            assert_eq!(cell.read(cx).intent_requests.len(), 1);
             assert_eq!(w.find(checkbox.clone()).checked(), Some(true));
             assert_ne!(w.find(checkbox.clone()).disabled(), Some(true));
             assert!(!cell.read(cx).blocked);
             assert!(table.read(cx).is_busy(cx));
             assert!(table.update(cx, |table, cx| table.dismiss_top(w, cx)));
-            assert_eq!(cell.read(cx).checkbox_requests.len(), 1);
+            assert_eq!(cell.read(cx).intent_requests.len(), 1);
             w.click(checkbox.clone(), cx);
-            assert_eq!(cell.read(cx).checkbox_requests.len(), 2);
-            let latest = cell.read(cx).checkbox_generation;
+            assert_eq!(cell.read(cx).intent_requests.len(), 2);
+            let latest = cell.read(cx).intent_generation;
             cell.update(cx, |cell, cx| {
                 cell.finish_checkbox(latest - 1, true, 1, Err(EditError::Transport), None, w, cx);
                 cell.finish_checkbox(latest, false, 2, Err(EditError::Transport), None, w, cx);
@@ -1254,7 +2728,7 @@ mod tests {
             w.click(checkbox.clone(), cx);
             assert!(!cell.read(cx).failed);
             assert!(cell.read(cx).wanted.is_none());
-            let generation = cell.read(cx).checkbox_generation;
+            let generation = cell.read(cx).intent_generation;
             cell.update(cx, |cell, cx| {
                 cell.finish_checkbox(
                     generation,
@@ -1302,7 +2776,7 @@ mod tests {
             );
             w.click(checkbox.clone(), cx);
             assert!(!cell.read(cx).failed);
-            let generation = cell.read(cx).checkbox_generation;
+            let generation = cell.read(cx).intent_generation;
             cell.update(cx, |cell, cx| {
                 cell.finish_checkbox(
                     generation,
@@ -1395,13 +2869,13 @@ mod tests {
                 w.press("tab", cx);
             }
             assert_eq!(w.find(checkbox.clone()).focused(), Some(true));
-            let generation = cell.read(cx).checkbox_generation;
+            let generation = cell.read(cx).intent_generation;
             for key in ["enter", "delete", "backspace"] {
                 w.press(key, cx);
             }
-            assert_eq!(cell.read(cx).checkbox_generation, generation);
+            assert_eq!(cell.read(cx).intent_generation, generation);
             w.press("space", cx);
-            assert_eq!(cell.read(cx).checkbox_generation, generation + 1);
+            assert_eq!(cell.read(cx).intent_generation, generation + 1);
             assert_eq!(w.find(checkbox.clone()).checked(), Some(true));
             cell.update(cx, |cell, cx| {
                 cell.configure(UiPresentation::Mobile, false, false, cx)
@@ -1410,7 +2884,7 @@ mod tests {
             assert_eq!(w.find(checkbox.clone()).disabled(), Some(true));
             assert!(w.find(checkbox.clone()).bounds().size.height >= gpui_kit::px(44.));
             w.click(checkbox.clone(), cx);
-            assert_eq!(cell.read(cx).checkbox_generation, generation + 1);
+            assert_eq!(cell.read(cx).intent_generation, generation + 1);
         })
         .unwrap();
     }
@@ -1941,7 +3415,7 @@ mod tests {
             w.click(format!("text-retry-{column}-{item}"), cx);
             assert!(cell.read(cx).reading);
             w.click(format!("cell-checkbox-{item}-{column}"), cx);
-            assert_eq!(cell.read(cx).checkbox_generation, 1);
+            assert_eq!(cell.read(cx).intent_generation, 1);
         })
         .unwrap();
         cx.run_until_parked();

@@ -62,7 +62,15 @@ fn valid_date(value: &str) -> bool {
         return false;
     }
     let bytes = value.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if bytes.len() != 10
+        || !bytes.iter().enumerate().all(|(ix, b)| {
+            if ix == 4 || ix == 7 {
+                *b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+    {
         return false;
     }
     let Ok(year) = value[..4].parse::<i32>() else {
@@ -82,7 +90,7 @@ fn valid_date(value: &str) -> bool {
         2 => 28,
         _ => return false,
     };
-    (1..=days).contains(&day)
+    (1..=9999).contains(&year) && (1..=days).contains(&day)
 }
 
 fn conditions_match(

@@ -2,7 +2,7 @@
 use crate::{ApiError, ApiResult, access, read_json, read_json_limit};
 use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use boardcraft_mobile_edit_client::{
-    BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, TypedCell,
+    BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, DateValue, TypedCell,
 };
 use postgres::Client;
 use tiny_http::{Method, Request};
@@ -87,11 +87,11 @@ pub(super) fn route(
                     &mut tx,
                     board,
                     item,
-                    automation::Event::column_changed(
+                    automation::Event::column_values_changed(
                         account.id,
                         &column.to_string(),
-                        content(&previous),
-                        content(&accepted.value),
+                        values(&previous),
+                        values(&accepted.value),
                         Some(format!("cell:{column}:{}", accepted.revision)),
                     ),
                 )
@@ -163,12 +163,16 @@ fn cell(cell: store::TypedCell) -> TypedCell {
         value: from_value(cell.value),
     }
 }
-fn content(value: &store::CellValue) -> Option<String> {
+fn values(value: &store::CellValue) -> Vec<String> {
     match value {
         store::CellValue::Text(value)
         | store::CellValue::Status(value)
-        | store::CellValue::Number(value) => value.clone(),
-        store::CellValue::Checkbox(value) => value.map(|checked| checked.to_string()),
+        | store::CellValue::Number(value) => value.iter().cloned().collect(),
+        store::CellValue::Checkbox(value) => value.iter().map(bool::to_string).collect(),
+        store::CellValue::Date(value) => value
+            .iter()
+            .flat_map(|value| std::iter::once(value.date.clone()).chain(value.time.clone()))
+            .collect(),
     }
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
@@ -177,6 +181,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::Status => store::ColumnKind::Status,
         ColumnKind::Number => store::ColumnKind::Number,
         ColumnKind::Checkbox => store::ColumnKind::Checkbox,
+        ColumnKind::Date => store::ColumnKind::Date,
     }
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
@@ -185,6 +190,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::Status => ColumnKind::Status,
         store::ColumnKind::Number => ColumnKind::Number,
         store::ColumnKind::Checkbox => ColumnKind::Checkbox,
+        store::ColumnKind::Date => ColumnKind::Date,
     }
 }
 fn to_value(value: CellValue) -> store::CellValue {
@@ -193,6 +199,9 @@ fn to_value(value: CellValue) -> store::CellValue {
         CellValue::Status(value) => store::CellValue::Status(value),
         CellValue::Number(value) => store::CellValue::Number(value),
         CellValue::Checkbox(value) => store::CellValue::Checkbox(value),
+        CellValue::Date(value) => {
+            store::CellValue::Date(value.map(|value| store::DateValue::new(value.date, value.time)))
+        }
     }
 }
 fn from_value(value: store::CellValue) -> CellValue {
@@ -201,6 +210,9 @@ fn from_value(value: store::CellValue) -> CellValue {
         store::CellValue::Status(value) => CellValue::Status(value),
         store::CellValue::Number(value) => CellValue::Number(value),
         store::CellValue::Checkbox(value) => CellValue::Checkbox(value),
+        store::CellValue::Date(value) => {
+            CellValue::Date(value.map(|value| DateValue::new(value.date, value.time)))
+        }
     }
 }
 fn error(error: store::ColumnError) -> ApiError {
@@ -209,6 +221,8 @@ fn error(error: store::ColumnError) -> ApiError {
         store::ColumnError::Invalid => ApiError::Status(422),
         store::ColumnError::NumberFormat => ApiError::NumberFormat,
         store::ColumnError::NumberInexact => ApiError::NumberInexact,
+        store::ColumnError::DateClock => ApiError::DateClock,
+        store::ColumnError::DateRange => ApiError::DateRange,
         store::ColumnError::Conflict => ApiError::Status(409),
         store::ColumnError::Database(error) => {
             log::error!("column storage sqlstate={:?}", error.code());

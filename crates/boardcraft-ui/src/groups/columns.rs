@@ -17,6 +17,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::Text => "Text",
         ColumnKind::Number => "Numbers",
         ColumnKind::Checkbox => "Checkbox",
+        ColumnKind::Date => "Date",
         ColumnKind::Status => "Status",
     }
 }
@@ -116,7 +117,10 @@ impl Table {
         read.cells.retain(|cell| {
             matches!(
                 cell.value,
-                CellValue::Text(_) | CellValue::Number(_) | CellValue::Checkbox(_)
+                CellValue::Text(_)
+                    | CellValue::Number(_)
+                    | CellValue::Checkbox(_)
+                    | CellValue::Date(_)
             )
         });
         for (id, cell) in &self.columns.text {
@@ -133,7 +137,10 @@ impl Table {
                 column.id == accepted.column_id
                     && matches!(
                         column.kind,
-                        ColumnKind::Text | ColumnKind::Number | ColumnKind::Checkbox
+                        ColumnKind::Text
+                            | ColumnKind::Number
+                            | ColumnKind::Checkbox
+                            | ColumnKind::Date
                     )
             }) else {
                 continue;
@@ -317,7 +324,7 @@ impl Table {
         for column in columns {
             let cell = match column.kind {
                 ColumnKind::Status => self.status_cell(item, name, cx),
-                ColumnKind::Text | ColumnKind::Number | ColumnKind::Checkbox => {
+                ColumnKind::Text | ColumnKind::Number | ColumnKind::Checkbox | ColumnKind::Date => {
                     self.columns.text.get(&(column.id, item)).map_or_else(
                         || div().child("Loading…").into_any_element(),
                         |cell| cell.clone().into_any_element(),
@@ -373,7 +380,7 @@ impl Table {
         let columns = self.ordered_columns();
         if !columns
             .iter()
-            .any(|column| column.kind == ColumnKind::Number)
+            .any(|column| matches!(column.kind, ColumnKind::Number | ColumnKind::Date))
         {
             return None;
         }
@@ -405,6 +412,54 @@ impl Table {
                     values.iter().map(String::as_str),
                 );
                 cell = cell.aria_label(total.clone()).child(total);
+            } else if column.kind == ColumnKind::Date {
+                let mut values = group_read
+                    .items()
+                    .iter()
+                    .filter(|item| self.matches_search(item.id, cx))
+                    .filter_map(|item| self.columns.text.get(&(column.id, item.id)))
+                    .filter_map(|cell| cell.read(cx).accepted_date().map(|date| date.date.clone()))
+                    .collect::<Vec<_>>();
+                values.sort();
+                let summary = match (values.first(), values.last()) {
+                    (Some(start), Some(end)) if start == end => {
+                        super::text_cell::date_caption(start, true)
+                    }
+                    (Some(start), Some(end)) if start[..7] == end[..7] => format!(
+                        "{} - {}",
+                        start[8..].parse::<u32>().unwrap_or(0),
+                        super::text_cell::date_caption(end, true)
+                    ),
+                    (Some(start), Some(end)) => format!(
+                        "{} - {}",
+                        super::text_cell::date_caption(start, start[..4] != end[..4]),
+                        super::text_cell::date_caption(end, true)
+                    ),
+                    _ => "–".into(),
+                };
+                let hue = group_read
+                    .colour()
+                    .strip_prefix('#')
+                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                    .map(|rgb| gpui_kit::rgb(rgb).into())
+                    .unwrap_or(cx.theme().foreground);
+                cell = cell.aria_label(summary.clone()).child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .mx_2()
+                        .rounded_full()
+                        .line_height(rems(1.375))
+                        .truncate()
+                        .text_center()
+                        .when(summary != "–", |range| {
+                            range.bg(hue).text_color(gpui_kit::rgb(0xffffff))
+                        })
+                        .when(summary == "–", |range| {
+                            range.text_color(cx.theme().muted_foreground)
+                        })
+                        .child(summary),
+                );
             }
             row = row.cell_with_width(cell, column.width);
         }
@@ -545,6 +600,8 @@ impl Table {
         let number_popup = popup.clone();
         let checkbox_owner = owner.clone();
         let checkbox_popup = popup.clone();
+        let date_owner = owner.clone();
+        let date_popup = popup.clone();
         let query = self.columns.search.read(cx).value().trim().to_lowercase();
         div()
             .id("column-type-picker")
@@ -589,6 +646,24 @@ impl Table {
                         }),
                 )
             })
+            .when("date".contains(&query), |picker| {
+                picker.child(
+                    Button::new("choose-date-column")
+                        .label("Date")
+                        .w_full()
+                        .on_click(move |_, w, cx| {
+                            let _ = date_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                            let _ = date_owner.update(cx, |table, cx| {
+                                table.open_column_form(w, cx);
+                                if let Some(editor) = &table.columns.editor {
+                                    editor.update(cx, |editor, cx| {
+                                        editor.choose_kind(ColumnKind::Date, w, cx)
+                                    });
+                                }
+                            });
+                        }),
+                )
+            })
             .when("checkbox".contains(&query), |picker| {
                 picker.child(div().text_sm().child("Super useful")).child(
                     Button::new("choose-checkbox-column")
@@ -610,6 +685,7 @@ impl Table {
             .when(
                 !"text".contains(&query)
                     && !"numbers".contains(&query)
+                    && !"date".contains(&query)
                     && !"checkbox".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
@@ -795,7 +871,7 @@ impl ColumnEditor {
     }
     fn choose_kind(&mut self, kind: ColumnKind, w: &mut Window, cx: &mut Context<Self>) {
         let name = self.name.read(cx).value();
-        if matches!(name.as_str(), "Text" | "Numbers" | "Checkbox") {
+        if matches!(name.as_str(), "Text" | "Numbers" | "Checkbox" | "Date") {
             self.name
                 .update(cx, |input, cx| input.set_value(kind_name(kind), w, cx));
         }
@@ -964,6 +1040,11 @@ impl Render for ColumnEditor {
                             })),
                     )
                 })
+                .when("date".contains(&query), |picker| {
+                    picker.child(Button::new("choose-date-column").label("Date").on_click(
+                        cx.listener(|editor, _, w, cx| editor.choose_kind(ColumnKind::Date, w, cx)),
+                    ))
+                })
                 .when("checkbox".contains(&query), |picker| {
                     picker.child("Super useful").child(
                         Button::new("choose-checkbox-column")
@@ -976,6 +1057,7 @@ impl Render for ColumnEditor {
                 .when(
                     !"text".contains(&query)
                         && !"numbers".contains(&query)
+                        && !"date".contains(&query)
                         && !"checkbox".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
@@ -1131,6 +1213,76 @@ pub(super) mod tests {
             cell.value = CellValue::Number(None);
         }
         read
+    }
+    #[gpui_kit::test]
+    fn date_column_picker_defaults_and_accepted_filtered_range(cx: &mut TestAppContext) {
+        use boardcraft_mobile_edit_client::DateValue;
+        assert_eq!(
+            super::super::text_cell::date_caption("0001-01-01", true),
+            "1 Jan, 1"
+        );
+        let (window, table) = visit(cx);
+        cx.update_window(window,|_,w,cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a",cx);
+            w.input("date",cx);
+            assert!(w.try_find("choose-number-column").is_none());
+            w.click("choose-date-column",cx);
+            assert_eq!(w.find("column-name").value(),Some("Date"));
+            assert_eq!(w.find("column-width").value(),Some("160"));
+            assert_eq!(w.find("column-change-type").label(),Some("Date · Change type"));
+            w.click("column-cancel",cx);
+            table.update(cx,|table,cx| {
+                let groups=serde_json::from_value(serde_json::json!([{"id":"g-a","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":[{"id":Uuid::from_u128(59),"title":"Ink","revision":1},{"id":Uuid::from_u128(61),"title":"Sketch","revision":1}]}])).unwrap();
+                table.read=MainTableRead::from_response(groups,7,1,true,true).unwrap();
+                table.mount(w,cx);
+                let mut read=snapshot(160);
+                read.columns[1].kind=ColumnKind::Date;read.columns[1].title="Date".into();
+                read.cells[0].value=CellValue::Date(Some(DateValue::new("2026-11-03".into(),Some("14:05:00".into()))));
+                read.cells[1].value=CellValue::Date(Some(DateValue::new("2026-11-29".into(),None)));
+                table.accept_columns(read,w,cx);
+            });
+        }).unwrap();
+        cx.run_until_parked();
+        let column = Uuid::from_u128(501);
+        let summary = format!("number-total-g-a-{column}");
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find(summary.clone()).label(), Some("3 - 29 Nov, 2026"));
+            w.click(format!("text-cell-{column}-{}", Uuid::from_u128(59)), cx);
+            w.press("secondary-a", cx);
+            w.input("12/31/2027", cx);
+            assert_eq!(w.find(summary.clone()).label(), Some("3 - 29 Nov, 2026"));
+            w.click(format!("date-cancel-{column}-{}", Uuid::from_u128(59)), cx);
+            table.update(cx, |table, cx| {
+                table.result_search = "sketch".into();
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(summary.clone()).label(), Some("29 Nov, 2026"));
+            table.update(cx, |table, cx| {
+                table.result_search.clear();
+                let mut read = table.columns.accepted.clone().unwrap();
+                read.cells[0].value =
+                    CellValue::Date(Some(DateValue::new("2025-12-31".into(), None)));
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(summary.clone()).label(),
+                Some("31 Dec, 2025 - 29 Nov, 2026")
+            );
+            table.update(cx, |table, cx| {
+                let mut read = table.columns.accepted.clone().unwrap();
+                for cell in &mut read.cells {
+                    cell.value = CellValue::Date(None);
+                }
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(summary).label(), Some("–"));
+        })
+        .unwrap();
     }
     #[gpui_kit::test]
     fn checkbox_column_picker_uses_existing_form_and_keeps_custom_name(cx: &mut TestAppContext) {

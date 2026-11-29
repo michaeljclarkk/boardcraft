@@ -23,7 +23,17 @@ use login::Login;
 use std::{net::Ipv4Addr, path::PathBuf, rc::Rc};
 use uuid::Uuid;
 
-gpui_kit::assets::icon_assets!(AndroidControlIcons, [Check, Minus]);
+gpui_kit::assets::icon_assets!(
+    AndroidControlIcons,
+    [
+        Check,
+        Minus,
+        Calendar,
+        ChevronLeft,
+        ChevronRight,
+        ChevronDown
+    ]
+);
 
 struct AndroidAssets;
 

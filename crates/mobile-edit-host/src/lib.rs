@@ -33,6 +33,8 @@ enum ApiError {
     Status(u16),
     NumberFormat,
     NumberInexact,
+    DateClock,
+    DateRange,
 }
 
 impl From<u16> for ApiError {
@@ -294,6 +296,8 @@ impl Host {
                     Err(error) => Response::from_data(match error {
                         ApiError::NumberFormat => br#"{"code":"number_format"}"#.to_vec(),
                         ApiError::NumberInexact => br#"{"code":"number_inexact"}"#.to_vec(),
+                        ApiError::DateClock => br#"{"code":"date_clock"}"#.to_vec(),
+                        ApiError::DateRange => br#"{"code":"date_range"}"#.to_vec(),
                         ApiError::Status(_) => unreachable!(),
                     })
                     .with_status_code(422)

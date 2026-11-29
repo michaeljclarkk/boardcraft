@@ -120,11 +120,30 @@ pub fn record_cell_change(
             columns::Error::Store(error) => store::ColumnError::Database(error),
         });
     }
-    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('text','number','checkbox') AND state=0 FOR SHARE",
+    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('text','number','checkbox','date') AND state=0 FOR SHARE",
         &[&board.as_uuid(),&column])?.ok_or(store::ColumnError::Missing)?.get(0);
-    if before != after {
-        let before = cell_caption(before);
-        let after = cell_caption(after);
+    let changes =
+        if let (store::CellValue::Date(before), store::CellValue::Date(after)) = (before, after) {
+            vec![
+                (
+                    before.as_ref().map_or("", |v| v.date.as_str()),
+                    after.as_ref().map_or("", |v| v.date.as_str()),
+                ),
+                (
+                    before
+                        .as_ref()
+                        .and_then(|v| v.time.as_deref())
+                        .unwrap_or(""),
+                    after.as_ref().and_then(|v| v.time.as_deref()).unwrap_or(""),
+                ),
+            ]
+        } else {
+            vec![(cell_caption(before), cell_caption(after))]
+        };
+    for (before, after) in changes
+        .into_iter()
+        .filter(|(before, after)| before != after)
+    {
         tx.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value,column_id)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             &[&board.as_uuid(),&item.as_uuid(),&revision,&actor,&actor_name,&field,&before,&after,&column])?;

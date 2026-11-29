@@ -35,7 +35,7 @@ pub use automation::{
     AutomationRun, AutomationTrigger, AutomationTriggerKind, RuleDisposition, SaveAutomationRule,
 };
 pub use columns::{
-    BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, TypedCell,
+    BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, DateValue, TypedCell,
     sum_number_texts,
 };
 pub use directory::DirectoryUser;
@@ -101,6 +101,8 @@ pub enum EditError {
     InvalidDraft,
     NumberFormat,
     NumberInexact,
+    DateClock,
+    DateRange,
     Conflict,
     Missing,
     HostFault,
@@ -108,7 +110,7 @@ pub enum EditError {
 }
 
 impl EditError {
-    /// Decode only the bounded Number validation frame carried by a 422 response.
+    /// Decode only the bounded typed validation frame carried by a 422 response.
     pub fn from_validation_body(body: &str) -> Self {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -121,6 +123,8 @@ impl EditError {
         match serde_json::from_str::<Frame<'_>>(body).map(|frame| frame.code) {
             Ok("number_format") => Self::NumberFormat,
             Ok("number_inexact") => Self::NumberInexact,
+            Ok("date_clock") => Self::DateClock,
+            Ok("date_range") => Self::DateRange,
             _ => Self::InvalidDraft,
         }
     }

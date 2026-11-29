@@ -23,6 +23,394 @@ fn reconnect(config: &Config, schema: &str) -> Client {
 }
 
 #[test]
+fn date_automation_cascades_persist_only_final_values_and_rollback_together() {
+    use boardcraft_board::{
+        history,
+        store::{CellValue, DateValue},
+    };
+    let config = test_config();
+    let schema = format!("date_effects_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    db.batch_execute("CREATE TABLE accounts(id uuid PRIMARY KEY,username text NOT NULL,email text NOT NULL,role text NOT NULL,active boolean NOT NULL)").unwrap();
+    let board = BoardId::new(Uuid::from_u128(811)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(812)).unwrap();
+    let actor = Uuid::from_u128(813);
+    let first = Uuid::from_u128(814);
+    let clock = Uuid::from_u128(815);
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Sketch").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    db.execute(
+        "INSERT INTO accounts VALUES($1,'Review','review@example.test','owner',true)",
+        &[&actor],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_items SET created_at='2023-06-13T21:15:06Z' WHERE id=$1",
+        &[&item.as_uuid()],
+    )
+    .unwrap();
+    for (id, title, position) in [(first, "Date", 1i64), (clock, "Clock", 2)] {
+        db.execute("INSERT INTO board_columns(board_id,id,title,kind,position,width) VALUES($1,$2,$3,'date',$4,160)",&[&board.as_uuid(),&id,&title,&position]).unwrap();
+    }
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,date_value,time_value,revision) VALUES($1,$2,$3,'date','2023-07-01','09:15:07',1)",&[&board.as_uuid(),&clock,&item.as_uuid()]).unwrap();
+    for value in ["0000-01-01", "+123-01-01", "1900-02-29"] {
+        let invalid: automation::Definition = serde_json::from_value(serde_json::json!({
+            "trigger":{"kind":"column_changed","column_id":first.to_string(),"value":value},
+            "actions":[{"kind":"push_date","column_id":first.to_string(),"days":1}]
+        }))
+        .unwrap();
+        assert!(matches!(
+            automation::save(
+                &mut db,
+                board.as_uuid(),
+                &automation::SaveInput {
+                    id: format!("custom-{}", Uuid::from_u128(819).simple()),
+                    expected_revision: 0,
+                    name: "Invalid Date".into(),
+                    enabled: true,
+                    definition: invalid,
+                },
+                actor
+            ),
+            Err(automation::StoreError::Invalid(_))
+        ));
+    }
+    let definitions = [
+        serde_json::json!({"trigger":{"kind":"column_changed","column_id":"Name"},"actions":[{"kind":"set_date","column_id":first.to_string(),"date_basis":"item_creation","days":2}]}),
+        serde_json::json!({"trigger":{"kind":"column_changed","column_id":"Name"},"conditions":[{"column_id":clock.to_string(),"operator":"is_not","value":"2020-01-01"}],"actions":[{"kind":"push_date","column_id":clock.to_string(),"days":1}]}),
+        serde_json::json!({"trigger":{"kind":"column_changed","column_id":first.to_string(),"value":"2023-06-16"},"actions":[{"kind":"push_date","column_id":first.to_string(),"days":1}]}),
+        serde_json::json!({"trigger":{"kind":"column_changed","column_id":first.to_string(),"value":"2023-06-17"},"actions":[{"kind":"notify","recipient":"creator","message":"Date settled"}]}),
+    ];
+    for (ix, definition) in definitions.into_iter().enumerate() {
+        automation::save(
+            &mut db,
+            board.as_uuid(),
+            &automation::SaveInput {
+                id: format!("custom-{}", Uuid::from_u128(820 + ix as u128).simple()),
+                expected_revision: 0,
+                name: format!("Date rule {ix}"),
+                enabled: true,
+                definition: serde_json::from_value(definition).unwrap(),
+            },
+            actor,
+        )
+        .unwrap();
+    }
+    let change = |tx: &mut postgres::Transaction<'_>, title: &str, expected| {
+        let (saved, _, before) =
+            history::rename_item(tx, board, item, expected, title, actor, "Review").unwrap();
+        automation::apply(
+            tx,
+            board,
+            item,
+            automation::Event::renamed(actor, &before, &saved.title),
+        )
+    };
+    db.batch_execute("ALTER TABLE item_activity ADD CONSTRAINT reject_settled_date CHECK(after_value<>'2023-06-17') NOT VALID").unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        change(&mut tx, "Ink", 1),
+        Err(automation::EngineError::Database(_))
+    ));
+    tx.rollback().unwrap();
+    let row = db
+        .query_one(
+            "SELECT revision,title FROM board_items WHERE id=$1",
+            &[&item.as_uuid()],
+        )
+        .unwrap();
+    assert_eq!(row.get::<_, i64>(0), 1);
+    assert_eq!(row.get::<_, String>(1), "Sketch");
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM automation_runs", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM inbox_notifications", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    assert_eq!(
+        store::current_cell(&mut db, board, first, item)
+            .unwrap()
+            .value,
+        CellValue::Date(None)
+    );
+    db.batch_execute("ALTER TABLE item_activity DROP CONSTRAINT reject_settled_date")
+        .unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(change(&mut tx, "Ink", 1).unwrap(), 4);
+    tx.commit().unwrap();
+    assert_eq!(
+        store::current_cell(&mut db, board, first, item)
+            .unwrap()
+            .value,
+        CellValue::Date(Some(DateValue::new("2023-06-17".into(), None)))
+    );
+    assert_eq!(
+        store::current_cell(&mut db, board, clock, item)
+            .unwrap()
+            .value,
+        CellValue::Date(Some(DateValue::new(
+            "2023-07-02".into(),
+            Some("09:15:07".into())
+        )))
+    );
+    let entries = history::entries(&mut db.transaction().unwrap(), board, item).unwrap();
+    assert_eq!(entries.len(), 5);
+    assert_eq!(entries.iter().filter(|e| e.field == "Date").count(), 3);
+    assert!(entries.iter().all(|e| e.after != "2023-06-16"));
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM inbox_notifications", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        1
+    );
+    // A later cascade returns Date to its original value. Its intermediate date
+    // must never reach row triggers, clocks, stamps, or history.
+    let prior = db
+        .query_one(
+            "SELECT xmin::text,revision FROM item_cells WHERE column_id=$1",
+            &[&first],
+        )
+        .unwrap();
+    let xmin: String = prior.get(0);
+    assert_eq!(prior.get::<_, i64>(1), 2);
+    db.batch_execute("ALTER TABLE item_cells ADD CONSTRAINT reject_intermediate_date CHECK(date_value<>DATE '2023-06-16') NOT VALID").unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(change(&mut tx, "Wash", 2).unwrap(), 4);
+    tx.commit().unwrap();
+    let final_row = db
+        .query_one(
+            "SELECT xmin::text,revision FROM item_cells WHERE column_id=$1",
+            &[&first],
+        )
+        .unwrap();
+    assert_eq!(final_row.get::<_, String>(0), xmin);
+    assert_eq!(final_row.get::<_, i64>(1), 2);
+    assert_eq!(
+        db.query_one(
+            "SELECT revision FROM item_field_revisions WHERE item_id=$1 AND field=$2",
+            &[&item.as_uuid(), &format!("cell:{first}")]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        2
+    );
+    let entries = history::entries(&mut db.transaction().unwrap(), board, item).unwrap();
+    assert_eq!(entries.len(), 7);
+    assert_eq!(entries.iter().filter(|e| e.field == "Date").count(), 3);
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn date_pair_calendar_history_reconnect_and_rollback_are_atomic() {
+    use boardcraft_board::{
+        history,
+        store::{CellValue, ColumnError, ColumnKind, CreateColumn, DateValue},
+    };
+    let config = test_config();
+    let schema = format!("date_cells_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(801)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(802)).unwrap();
+    let date = Uuid::from_u128(803);
+    let empty = Uuid::from_u128(804);
+    let actor = Uuid::from_u128(805);
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Sketch").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let mut tx = db.transaction().unwrap();
+    for (id, title, board_revision, position) in [(date, "Date", 1, 1), (empty, "Empty date", 2, 2)]
+    {
+        store::create_column(
+            &mut tx,
+            board,
+            &CreateColumn {
+                id,
+                title: title.into(),
+                board_revision,
+                column_revision: 0,
+                position,
+                width: 160,
+                kind: ColumnKind::Date,
+            },
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    let write = |tx: &mut postgres::Transaction<'_>, column, value| {
+        let (saved, before) =
+            store::save_cell(tx, board, column, item, 1, CellValue::Date(value)).unwrap();
+        history::record_cell_change(
+            tx,
+            board,
+            column,
+            item,
+            saved.revision,
+            saved.was_created(),
+            &before,
+            &saved.value,
+            actor,
+            "Review",
+        )
+        .unwrap();
+        saved
+    };
+    let pair =
+        |date: &str, time: Option<&str>| Some(DateValue::new(date.into(), time.map(str::to_owned)));
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        write(&mut tx, date, pair("2026-11-29", Some("09:15:07"))).revision,
+        2
+    );
+    assert_eq!(
+        write(&mut tx, date, pair("2026-11-29", Some("09:15:07"))).revision,
+        2
+    );
+    tx.commit().unwrap();
+    let entries = history::entries(&mut db.transaction().unwrap(), board, item).unwrap();
+    assert_eq!(entries.len(), 4);
+    assert!(entries.iter().any(|e| e.after == "2026-11-29"));
+    assert!(entries.iter().any(|e| e.after == "09:15:07"));
+    assert_eq!(entries.iter().filter(|e| e.after == "[]").count(), 2);
+    let mut db = reconnect(&config, &schema);
+    assert_eq!(
+        store::current_cell(&mut db, board, date, item)
+            .unwrap()
+            .value,
+        CellValue::Date(pair("2026-11-29", Some("09:15:07")))
+    );
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        write(&mut tx, date, pair("2026-11-29", Some("00:00:00"))).revision,
+        3
+    );
+    assert_eq!(write(&mut tx, date, pair("2026-11-29", None)).revision, 4);
+    assert_eq!(write(&mut tx, date, None).revision, 5);
+    assert_eq!(write(&mut tx, date, None).revision, 5);
+    assert_eq!(write(&mut tx, empty, None).revision, 6);
+    assert_eq!(write(&mut tx, empty, None).revision, 6);
+    tx.commit().unwrap();
+    let entries = history::entries(&mut db.transaction().unwrap(), board, item).unwrap();
+    assert_eq!(entries.len(), 9);
+    assert_eq!(
+        entries.iter().filter(|e| e.field == "Empty date").count(),
+        2
+    );
+    for (date_text, clock, expected_clock, expected_range) in [
+        ("1900-02-29", None, false, false),
+        ("0000-01-01", None, false, false),
+        ("2026-11-29", Some("24:00:00"), false, false),
+        ("2026-11-29", Some("09:15"), false, false),
+        ("2026-11-29", Some("09:15:07.1"), false, false),
+        ("1991-10-27", Some("02:30:00"), true, false),
+        ("1992-03-01", Some("02:30:00"), true, false),
+        ("0001-01-01", Some("00:00:00"), false, true),
+    ] {
+        let mut tx = db.transaction().unwrap();
+        let error = store::save_cell(
+            &mut tx,
+            board,
+            date,
+            item,
+            1,
+            CellValue::Date(pair(date_text, clock)),
+        )
+        .unwrap_err();
+        assert!(
+            match error {
+                ColumnError::DateClock => expected_clock,
+                ColumnError::DateRange => expected_range,
+                ColumnError::Invalid => !expected_clock && !expected_range,
+                _ => false,
+            },
+            "{date_text} {clock:?}"
+        );
+        tx.rollback().unwrap();
+    }
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(write(&mut tx, date, pair("0001-01-01", None)).revision, 7);
+    tx.rollback().unwrap();
+    db.batch_execute("ALTER TABLE item_activity ADD CONSTRAINT reject_date_history CHECK(after_value<>'2026-12-01') NOT VALID").unwrap();
+    let mut tx = db.transaction().unwrap();
+    let (saved, before) = store::save_cell(
+        &mut tx,
+        board,
+        date,
+        item,
+        1,
+        CellValue::Date(pair("2026-12-01", Some("01:02:03"))),
+    )
+    .unwrap();
+    assert!(matches!(
+        history::record_cell_change(
+            &mut tx,
+            board,
+            date,
+            item,
+            saved.revision,
+            saved.was_created(),
+            &before,
+            &saved.value,
+            actor,
+            "Review"
+        ),
+        Err(ColumnError::Database(_))
+    ));
+    tx.rollback().unwrap();
+    assert_eq!(
+        store::current_cell(&mut db, board, date, item)
+            .unwrap()
+            .value,
+        CellValue::Date(None)
+    );
+    assert_eq!(
+        store::current_cell(&mut db, board, date, item)
+            .unwrap()
+            .revision,
+        6
+    );
+    assert_eq!(
+        history::entries(&mut db.transaction().unwrap(), board, item)
+            .unwrap()
+            .len(),
+        9
+    );
+    for payload in [
+        "date_value=DATE '0001-01-01',time_value=TIME '00:00:00'",
+        "date_value=NULL,time_value=TIME '01:00:00'",
+        "date_value=DATE '2026-11-29',time_value=TIME '01:00:00.1'",
+        "date_value=DATE '1992-03-01',time_value=TIME '02:30:00'",
+    ] {
+        assert!(
+            db.batch_execute(&format!(
+                "UPDATE item_cells SET {payload} WHERE column_id='{date}'"
+            ))
+            .is_err()
+        );
+    }
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() {
     use boardcraft_board::{
         history,

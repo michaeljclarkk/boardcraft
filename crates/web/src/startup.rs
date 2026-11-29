@@ -16,6 +16,7 @@ gpui_kit::assets::icon_assets!(
         LoaderCircle,
         Check,
         Minus,
+        Calendar,
         ChevronDown,
         ChevronLeft,
         ChevronRight,
