@@ -1,5 +1,5 @@
 //! Windows lifecycle and transport adapter for the one shared application UI.
-use boardcraft_mobile_edit_client::{Credentials, EditClient, EditError};
+use boardcraft_mobile_edit_client::{Credentials, EditClient, EditError, UserTimeFormat};
 use boardcraft_ui::{
     LoginForm, SignIn, SignInFailure, SignInSubmitted, UiPresentation,
     session::{NativeSessionTransport, Session},
@@ -14,6 +14,70 @@ use std::{
     },
 };
 use uuid::Uuid;
+
+#[cfg(windows)]
+fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTime {
+        _year: u16,
+        _month: u16,
+        _day_of_week: u16,
+        _day: u16,
+        hour: u16,
+        minute: u16,
+        _second: u16,
+        _millisecond: u16,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        #[link_name = "GetLocalTime"]
+        fn get_local_time(time: *mut SystemTime);
+        #[link_name = "GetLocaleInfoEx"]
+        fn get_locale_info(locale: *const u16, kind: u32, data: *mut u16, capacity: i32) -> i32;
+    }
+    let mut time = SystemTime::default();
+    let mut pattern = [0u16; 128];
+    // These buffers match SYSTEMTIME and the UTF-16 Windows locale API.
+    let count = unsafe {
+        get_local_time(&mut time);
+        get_locale_info(
+            std::ptr::null(),
+            0x1003, // LOCALE_STIMEFORMAT, including the user's override.
+            pattern.as_mut_ptr(),
+            pattern.len() as i32,
+        )
+    };
+    if count <= 1 || count as usize > pattern.len() {
+        return None;
+    }
+    let mut quoted = false;
+    let mut units = pattern[..count as usize - 1].iter().copied().peekable();
+    let format = loop {
+        let unit = units.next()?;
+        if unit == u16::from(b'\'') {
+            if units.peek() == Some(&unit) {
+                units.next();
+            } else {
+                quoted = !quoted;
+            }
+        } else if !quoted && unit == u16::from(b'H') {
+            break UserTimeFormat::TwentyFourHour;
+        } else if !quoted && unit == u16::from(b'h') {
+            break UserTimeFormat::TwelveHour;
+        }
+    };
+    Some((
+        time.hour.try_into().ok()?,
+        time.minute.try_into().ok()?,
+        format,
+    ))
+}
+
+#[cfg(not(windows))]
+fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
+    None
+}
 
 enum Screen {
     SignIn,
@@ -157,7 +221,7 @@ impl Connected {
             );
         }
         let transport = Rc::new(transport);
-        let session = Session::new(transport.clone());
+        let session = Session::new(transport.clone()).with_local_clock(local_clock);
         let destination = self.destination;
         let workspace = cx.new(|cx| {
             Workspace::new(

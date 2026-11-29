@@ -1,6 +1,6 @@
 //! Browser binding, history and transport adapter. Product screens live in boardcraft-ui.
 use crate::{binding, board_transport::BrowserSessionTransport, session};
-use boardcraft_mobile_edit_client::{Credentials, DISPOSABLE_VIEWER, EditError};
+use boardcraft_mobile_edit_client::{Credentials, DISPOSABLE_VIEWER, EditError, UserTimeFormat};
 use boardcraft_ui::{
     LoginForm, SignIn, SignInFailure, SignInSubmitted, UiPresentation,
     session::Session,
@@ -10,6 +10,27 @@ use gpui_kit::{component::button::Button, *};
 use std::rc::Rc;
 use uuid::Uuid;
 use wasm_bindgen::{JsCast, closure::Closure};
+
+fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
+    use web_sys::js_sys::{Array, Date, Intl, Object, Reflect};
+    let time = Date::new_0();
+    let options = Object::new();
+    if !Reflect::set(&options, &"hour".into(), &"numeric".into()).ok()? {
+        return None;
+    }
+    // Intl reports the browser's locale cycle, not every OS hour-cycle override.
+    let format = Intl::DateTimeFormat::new(&Array::new(), &options).resolved_options();
+    let hour12 = Reflect::get(&format, &"hour12".into()).ok()?.as_bool()?;
+    Some((
+        time.get_hours().try_into().ok()?,
+        time.get_minutes().try_into().ok()?,
+        if hour12 {
+            UserTimeFormat::TwelveHour
+        } else {
+            UserTimeFormat::TwentyFourHour
+        },
+    ))
+}
 
 enum Screen {
     Checking,
@@ -216,7 +237,7 @@ impl Shell {
             binding,
             cx.background_executor().clone(),
         ));
-        let session = Session::new(adapter.clone());
+        let session = Session::new(adapter.clone()).with_local_clock(local_clock);
         let destination = self.destination;
         let workspace = cx.new(|cx| {
             Workspace::new(

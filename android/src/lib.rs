@@ -7,7 +7,9 @@ mod session;
 mod session_record;
 mod session_store;
 
-use boardcraft_mobile_edit_client::{EditClient, EditError, MainTableRead, ServerAddress};
+use boardcraft_mobile_edit_client::{
+    EditClient, EditError, MainTableRead, ServerAddress, UserTimeFormat,
+};
 use boardcraft_ui::{
     UiPresentation,
     session::{NativeSessionTransport, Session},
@@ -110,7 +112,7 @@ impl BoardView {
         let transport = Rc::new(transport);
         let workspace = cx.new(|cx| {
             Workspace::new(
-                Session::new(transport.clone()),
+                Session::new(transport.clone()).with_local_clock(local_clock),
                 transport,
                 UiPresentation::Mobile,
                 destination,
@@ -250,6 +252,52 @@ impl Render for BoardView {
         }
         div().size_full().children(self.workspace.clone())
     }
+}
+
+fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
+    use ::jni::{JValue, jni_sig, jni_str};
+    jni::with_env(|env| {
+        let app = jni::activity(env)?;
+        let result: ::jni::errors::Result<_> = env.with_local_frame(8, |env| {
+            let calendar = env
+                .call_static_method(
+                    jni_str!("java/util/Calendar"),
+                    jni_str!("getInstance"),
+                    jni_sig!("()Ljava/util/Calendar;"),
+                    &[],
+                )?
+                .l()?;
+            let hour = env
+                .call_method(&calendar, jni_str!("get"), jni_sig!("(I)I"), &[11.into()])?
+                .i()?;
+            let minute = env
+                .call_method(&calendar, jni_str!("get"), jni_sig!("(I)I"), &[12.into()])?
+                .i()?;
+            let twenty_four = env
+                .call_static_method(
+                    jni_str!("android/text/format/DateFormat"),
+                    jni_str!("is24HourFormat"),
+                    jni_sig!("(Landroid/content/Context;)Z"),
+                    &[JValue::Object(&app)],
+                )?
+                .z()?;
+            Ok((hour, minute, twenty_four))
+        });
+        if result.is_err() {
+            env.exception_clear();
+        }
+        let (hour, minute, twenty_four) = result.map_err(|error| error.to_string())?;
+        Ok((
+            u8::try_from(hour).map_err(|error| error.to_string())?,
+            u8::try_from(minute).map_err(|error| error.to_string())?,
+            if twenty_four {
+                UserTimeFormat::TwentyFourHour
+            } else {
+                UserTimeFormat::TwelveHour
+            },
+        ))
+    })
+    .ok()
 }
 
 fn draft_directory(address: ServerAddress) -> Option<PathBuf> {

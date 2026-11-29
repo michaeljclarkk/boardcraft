@@ -12,6 +12,7 @@ use gpui_kit::{
         button::ButtonVariants,
         calendar::{Calendar, CalendarEvent, CalendarState, Date},
         popover::Popover,
+        time_field::{HourCycle, TimeFieldState, TimePrecision},
     },
     deferred, rems,
 };
@@ -161,6 +162,128 @@ fn date_selection_circle(id: SharedString) -> AnyElement {
         .into_any_element()
 }
 
+fn time_parts(raw: &str) -> Option<(u8, u8, u8)> {
+    let parts: Vec<_> = raw.split(':').collect();
+    if !(2..=3).contains(&parts.len())
+        || !parts
+            .iter()
+            .all(|part| part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return None;
+    }
+    let (hour, minute, second) = (
+        parts[0].parse().ok()?,
+        parts[1].parse().ok()?,
+        parts.get(2).map_or(Some(0), |part| part.parse().ok())?,
+    );
+    (hour < 24 && minute < 60 && second < 60).then_some((hour, minute, second))
+}
+fn time_trigger_caption(raw: &str, cycle: Option<UserTimeFormat>) -> String {
+    match (time_parts(raw), cycle) {
+        (Some((hour, minute, second)), Some(UserTimeFormat::TwelveHour)) => format!(
+            "{}:{minute:02}:{second:02} {}",
+            (hour + 11) % 12 + 1,
+            if hour < 12 { "AM" } else { "PM" }
+        ),
+        _ => raw.into(),
+    }
+}
+fn picker_digits(raw: &str) -> Option<u32> {
+    raw.chars().try_fold(0u32, |value, ch| {
+        // Android NumberPicker's accepted digit blocks, not all numeric Unicode.
+        let digit = [0x30, 0x660, 0x6f0, 0x966, 0x9e6, 0xce6]
+            .into_iter()
+            .find_map(|start| {
+                (start..start + 10)
+                    .contains(&(ch as u32))
+                    .then(|| ch as u32 - start)
+            })?;
+        value.checked_mul(10)?.checked_add(digit)
+    })
+}
+struct TimeWheel {
+    scroll: VirtualListScrollHandle,
+    min: u32,
+    max: u32,
+    wraps: bool,
+    scrolling: bool,
+    settle: Option<Task<()>>,
+    sizes: Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>,
+}
+impl TimeWheel {
+    fn count(&self) -> usize {
+        if self.wraps {
+            (self.max - self.min + 1) as usize * 101
+        } else {
+            4
+        }
+    }
+    fn index(&self, value: u32) -> usize {
+        if self.wraps {
+            (self.max - self.min + 1) as usize * 50 + (value - self.min) as usize
+        } else {
+            value as usize + 1
+        }
+    }
+    fn value(&self, row: usize) -> Option<u32> {
+        if self.wraps {
+            Some(row as u32 % (self.max - self.min + 1) + self.min)
+        } else {
+            (1..=2).contains(&row).then(|| row as u32 - 1)
+        }
+    }
+}
+struct TimeChooser {
+    id: u64,
+    candidate: Entity<TimeFieldState>,
+    cycle: UserTimeFormat,
+    inputs: Vec<Entity<InputState>>,
+    wheels: Vec<TimeWheel>,
+    focus: FocusHandle,
+    rem_size: gpui_kit::Pixels,
+    viewport: gpui_kit::Size<gpui_kit::Pixels>,
+    active_part: usize,
+    first_pointer_center: Option<usize>,
+    _events: Vec<Subscription>,
+}
+impl TimeChooser {
+    fn value(&self, part: usize, cx: &App) -> u32 {
+        let time = self.candidate.read(cx).time();
+        match part {
+            0 if self.cycle == UserTimeFormat::TwelveHour => (time.hour() as u32 + 11) % 12 + 1,
+            0 => time.hour() as u32,
+            1 => time.minute() as u32,
+            2 => time.second() as u32,
+            _ => time.hour() as u32 / 12,
+        }
+    }
+    fn text(&self, part: usize, cx: &App) -> String {
+        let value = self.value(part, cx);
+        if part == 3 {
+            if value == 0 { "AM".into() } else { "PM".into() }
+        } else if part == 0 {
+            value.to_string()
+        } else {
+            format!("{value:02}")
+        }
+    }
+    fn body_height(w: &Window) -> gpui_kit::Pixels {
+        (rems(17.25)
+            .to_pixels(w.rem_size())
+            .min(w.viewport_size().height - gpui_kit::px(32.))
+            - rems(6.).to_pixels(w.rem_size()))
+        .max(gpui_kit::px(0.))
+    }
+    fn center(&self, part: usize, w: &Window, cx: &App) {
+        let row = self.wheels[part].index(self.value(part, cx));
+        let height = rems(3.75).to_pixels(w.rem_size());
+        self.wheels[part].scroll.set_offset(gpui_kit::point(
+            gpui_kit::px(0.),
+            Self::body_height(w) / 2. - height * (row as f32 + 0.5),
+        ));
+    }
+}
+
 pub(super) enum TextEvent {
     Changed,
     AccessLost(EditError),
@@ -184,6 +307,10 @@ pub(super) struct TextCell {
     calendar_open: bool,
     calendar_focus: FocusHandle,
     calendar_years: Option<DateYears>,
+    time_picker: Option<TimeChooser>,
+    time_picker_id: u64,
+    time_trigger_cycle: Option<UserTimeFormat>,
+    time_text_fallback: bool,
     date_events: Vec<Subscription>,
     focus: FocusHandle,
     presentation: UiPresentation,
@@ -408,6 +535,10 @@ impl TextCell {
             calendar_open: false,
             calendar_focus: cx.focus_handle(),
             calendar_years: None,
+            time_picker: None,
+            time_picker_id: 0,
+            time_trigger_cycle: None,
+            time_text_fallback: false,
             date_events: Vec::new(),
             focus: cx.focus_handle().tab_stop(true),
             presentation: UiPresentation::default(),
@@ -551,11 +682,24 @@ impl TextCell {
         self.time_input = Some(time);
         self.calendar = Some(calendar);
     }
+    fn refresh_date_calendar(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.calendar.as_ref().unwrap().update(cx, |calendar, cx| {
+            let focus = calendar.focus_handle.clone();
+            let previous = calendar.date();
+            let view = calendar.view();
+            let mut refreshed = CalendarState::new(w, cx).year_range((1, 10000));
+            refreshed.focus_handle = focus;
+            refreshed.set_date(previous, w, cx);
+            refreshed.set_view(view);
+            *calendar = refreshed;
+        });
+    }
     fn open_date_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.editing || !self.editable || self.blocked {
             return;
         }
         self.ensure_date_inputs(w, cx);
+        self.refresh_date_calendar(w, cx);
         let raw = date_key(&self.input.read(cx).value()).and_then(|value| value.parse().ok());
         self.calendar.as_ref().unwrap().update(cx, |calendar, cx| {
             let candidate = raw.unwrap_or_else(|| calendar.today());
@@ -566,6 +710,258 @@ impl TextCell {
         self.calendar_open = true;
         self.calendar_focus.focus(w, cx);
         cx.notify();
+    }
+    fn open_time_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.editing || !self.editable || self.blocked {
+            return;
+        }
+        self.ensure_date_inputs(w, cx);
+        let raw = self.time_input.as_ref().unwrap().read(cx).value();
+        let clock = self.binding.local_clock();
+        let accepted = time_parts(&raw);
+        let Some((hour, minute)) = accepted
+            .map(|(hour, minute, _)| (hour, minute))
+            .or_else(|| clock.map(|(hour, minute, _)| (hour, minute)))
+        else {
+            self.time_text_fallback = true;
+            self.time_input
+                .as_ref()
+                .unwrap()
+                .update(cx, |input, cx| input.focus(w, cx));
+            cx.notify();
+            return;
+        };
+        let cycle = clock
+            .map(|(_, _, cycle)| cycle)
+            .unwrap_or(self.binding.user_presentation().time_format);
+        self.time_trigger_cycle = Some(cycle);
+        self.time_picker_id += 1;
+        let id = self.time_picker_id;
+        self.time_picker = None;
+        self.calendar_open = false;
+        let candidate = cx.new(|cx| {
+            let mut state = TimeFieldState::new(w, cx)
+                .precision(TimePrecision::Second)
+                .hour_cycle(if cycle == UserTimeFormat::TwelveHour {
+                    HourCycle::H12
+                } else {
+                    HourCycle::H23
+                });
+            state.set_time(format!("{hour:02}:{minute:02}:00").parse().unwrap(), w, cx);
+            state
+        });
+        let count = if cycle == UserTimeFormat::TwelveHour {
+            4
+        } else {
+            3
+        };
+        let mut picker = TimeChooser {
+            id,
+            candidate,
+            cycle,
+            inputs: Vec::new(),
+            wheels: Vec::new(),
+            focus: cx.focus_handle(),
+            rem_size: w.rem_size(),
+            viewport: w.viewport_size(),
+            active_part: 0,
+            first_pointer_center: None,
+            _events: Vec::new(),
+        };
+        for part in 0..count {
+            let (min, max, wraps) = match part {
+                0 if cycle == UserTimeFormat::TwelveHour => (1, 12, true),
+                0 => (0, 23, true),
+                1 | 2 => (0, 59, true),
+                _ => (0, 1, false),
+            };
+            let input = cx.new(|cx| {
+                InputState::new(w, cx)
+                    .default_value(picker.text(part, cx))
+                    .validate(move |raw, _| {
+                        if part == 3 {
+                            ["am", "pm"]
+                                .iter()
+                                .any(|label| label.starts_with(&raw.to_ascii_lowercase()))
+                        } else {
+                            raw.chars().count() <= max.to_string().len()
+                                && picker_digits(raw).is_some_and(|value| value <= max)
+                        }
+                    })
+            });
+            picker._events.push(
+                cx.subscribe_in(&input, w, move |cell, input, event, w, cx| {
+                    if !cell
+                        .time_picker
+                        .as_ref()
+                        .is_some_and(|picker| picker.id == id)
+                    {
+                        return;
+                    }
+                    match event {
+                        InputEvent::Focus => {
+                            cell.time_picker.as_mut().unwrap().active_part = part;
+                            input.update(cx, |input, cx| input.select_all(w, cx));
+                        }
+                        InputEvent::Change if part == 3 => {
+                            let raw = input.read(cx).value();
+                            if let Some(label) = ["AM", "PM"].into_iter().find(|label| {
+                                !raw.is_empty()
+                                    && label
+                                        .to_ascii_lowercase()
+                                        .starts_with(&raw.to_ascii_lowercase())
+                            }) {
+                                let length = raw.len();
+                                input.update(cx, |input, cx| {
+                                    input.set_value(label, w, cx);
+                                    input.set_selected_range(length..label.len(), cx);
+                                });
+                            }
+                        }
+                        InputEvent::Blur => {
+                            let picker = cell.time_picker.as_mut().unwrap();
+                            if picker.first_pointer_center == Some(part) {
+                                picker.first_pointer_center = None;
+                            }
+                            cell.commit_time_center(id, part, w, cx);
+                        }
+                        InputEvent::PressEnter { .. } => {
+                            cell.commit_time_center(id, part, w, cx);
+                            if let Some(picker) = &cell.time_picker {
+                                picker.focus.focus(w, cx);
+                            }
+                            cx.stop_propagation();
+                        }
+                        _ => {}
+                    }
+                }),
+            );
+            picker.inputs.push(input);
+            let mut wheel = TimeWheel {
+                scroll: VirtualListScrollHandle::new(),
+                min,
+                max,
+                wraps,
+                scrolling: false,
+                settle: None,
+                sizes: Rc::new(Vec::new()),
+            };
+            wheel.sizes = Rc::new(vec![
+                gpui_kit::size(
+                    gpui_kit::px(0.),
+                    rems(3.75).to_pixels(w.rem_size())
+                );
+                wheel.count()
+            ]);
+            picker.wheels.push(wheel);
+        }
+        for part in 0..count {
+            picker.center(part, w, cx);
+        }
+        picker.focus.focus(w, cx);
+        self.time_picker = Some(picker);
+        cx.notify();
+    }
+    fn update_time_part(
+        &mut self,
+        part: usize,
+        value: u32,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = &self.time_picker else {
+            return;
+        };
+        let time = picker.candidate.read(cx).time();
+        let (mut hour, mut minute, mut second) = (
+            time.hour() as u32,
+            time.minute() as u32,
+            time.second() as u32,
+        );
+        match part {
+            0 if picker.cycle == UserTimeFormat::TwelveHour => hour = value % 12 + hour / 12 * 12,
+            0 => hour = value,
+            1 => minute = value,
+            2 => second = value,
+            _ => hour = hour % 12 + value * 12,
+        }
+        if let Ok(time) = format!("{hour:02}:{minute:02}:{second:02}").parse() {
+            picker
+                .candidate
+                .update(cx, |candidate, cx| candidate.set_time(time, w, cx));
+        }
+    }
+    fn commit_time_center(&mut self, id: u64, part: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.time_picker.as_ref().filter(|picker| picker.id == id) else {
+            return;
+        };
+        let raw = picker.inputs[part].read(cx).value();
+        let previous = picker.value(part, cx);
+        let wheel = &picker.wheels[part];
+        let value = if wheel.scrolling || raw.is_empty() {
+            previous
+        } else if part == 3 {
+            if raw.to_ascii_lowercase().starts_with('p') {
+                1
+            } else {
+                0
+            }
+        } else {
+            let value = picker_digits(&raw).unwrap_or(previous);
+            if wheel.wraps {
+                (value as i64 - wheel.min as i64).rem_euclid((wheel.max - wheel.min + 1) as i64)
+                    as u32
+                    + wheel.min
+            } else {
+                value.clamp(wheel.min, wheel.max)
+            }
+        };
+        self.update_time_part(part, value, w, cx);
+        if let Some(picker) = &self.time_picker {
+            let text = picker.text(part, cx);
+            picker.inputs[part].update(cx, |input, cx| input.set_value(text, w, cx));
+            picker.center(part, w, cx);
+        }
+        cx.notify();
+    }
+    fn close_time_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.drop_time_picker();
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+    fn drop_time_picker(&mut self) {
+        self.time_picker = None;
+        self.time_picker_id += 1;
+    }
+    fn set_time_picker(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.editable || self.blocked || !self.editing {
+            return;
+        }
+        let Some(picker) = &self.time_picker else {
+            return;
+        };
+        let (id, count) = (picker.id, picker.inputs.len());
+        for part in 0..count {
+            self.commit_time_center(id, part, w, cx);
+        }
+        let value = if clear {
+            String::new()
+        } else {
+            self.time_picker
+                .as_ref()
+                .unwrap()
+                .candidate
+                .read(cx)
+                .time()
+                .strftime("%H:%M:%S")
+                .to_string()
+        };
+        let input = self.time_input.as_ref().unwrap();
+        if input.read(cx).value().as_ref() != value {
+            input.update(cx, |input, cx| input.set_value(value, w, cx));
+            self.retain(w, cx);
+        }
+        self.close_time_picker(w, cx);
     }
     fn close_date_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.calendar_open = false;
@@ -747,6 +1143,9 @@ impl TextCell {
         self.accepted.as_ref().map_or(0, |cell| cell.revision)
     }
     pub(super) fn unavailable(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.time_picker.is_some() {
+            self.close_time_picker(w, cx);
+        }
         if self.editing {
             self.unsubmitted = Some(RetainedValue {
                 value: self.current_raw(cx),
@@ -789,6 +1188,24 @@ impl TextCell {
         self.presentation = presentation;
         self.editable = editable;
         self.blocked = blocked;
+        if self.time_picker.is_some() && (!editable || blocked || !presentation.is_touch()) {
+            self.drop_time_picker();
+            let generation = self.time_picker_id;
+            let owner = cx.weak_entity();
+            let entity = cx.entity_id();
+            cx.defer(move |cx| {
+                cx.with_window(entity, |w, cx| {
+                    let _ = owner.update(cx, |cell, cx| {
+                        if cell.time_picker_id == generation
+                            && cell.time_picker.is_none()
+                            && cell.editing
+                        {
+                            cell.focus.focus(w, cx);
+                        }
+                    });
+                });
+            });
+        }
         cx.notify();
     }
     pub(super) fn pending(&self) -> bool {
@@ -905,6 +1322,7 @@ impl TextCell {
 
     fn open(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.kind == ColumnKind::Checkbox
+            || self.editing
             || !self.editable
             || self.blocked
             || (self.pending() && self.kind != ColumnKind::Date)
@@ -913,6 +1331,16 @@ impl TextCell {
         {
             return;
         }
+        self.drop_time_picker();
+        self.time_text_fallback = false;
+        self.time_trigger_cycle = if self.kind == ColumnKind::Date
+            && self.presentation.is_touch()
+            && self.binding.has_local_clock()
+        {
+            self.binding.local_clock().map(|(_, _, cycle)| cycle)
+        } else {
+            None
+        };
         self.editing = true;
         self.baseline = self
             .unsubmitted
@@ -951,7 +1379,9 @@ impl TextCell {
 
     pub(super) fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.kind == ColumnKind::Date && self.editing {
-            if self.calendar_open {
+            if self.time_picker.is_some() {
+                self.close_time_picker(w, cx);
+            } else if self.calendar_open {
                 self.close_date_picker(w, cx);
             } else {
                 self.close_date(true, w, cx);
@@ -990,6 +1420,7 @@ impl TextCell {
         }
         self.editing = false;
         self.calendar_open = false;
+        self.drop_time_picker();
         if return_focus {
             self.focus.focus(w, cx);
         }
@@ -998,6 +1429,7 @@ impl TextCell {
     fn discard_date(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.editing = false;
         self.calendar_open = false;
+        self.drop_time_picker();
         self.unsubmitted = None;
         self.error = None;
         self.retain(w, cx);
@@ -1042,6 +1474,7 @@ impl TextCell {
         if !self.editing || !self.editable || self.blocked || self.accepted.is_none() {
             return;
         }
+        self.drop_time_picker();
         let raw = if clear {
             serde_json::to_string(&DateDraft::default()).unwrap()
         } else {
@@ -1086,6 +1519,7 @@ impl TextCell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.drop_time_picker();
         self.intent_generation += 1;
         let generation = self.intent_generation;
         self.intent_preview = Some(value.clone());
@@ -1830,6 +2264,463 @@ impl TextCell {
         )
     }
 
+    fn step_time_part(&mut self, part: usize, delta: i32, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.editable || self.blocked || !self.editing {
+            return;
+        }
+        let Some(picker) = &self.time_picker else {
+            return;
+        };
+        let (id, count) = (picker.id, picker.inputs.len());
+        for center in 0..count {
+            self.commit_time_center(id, center, w, cx);
+        }
+        let picker = self.time_picker.as_ref().unwrap();
+        let wheel = &picker.wheels[part];
+        let value = picker.value(part, cx) as i64 + i64::from(delta);
+        let value = if wheel.wraps {
+            (value - i64::from(wheel.min)).rem_euclid(i64::from(wheel.max - wheel.min + 1))
+                + i64::from(wheel.min)
+        } else {
+            value.clamp(i64::from(wheel.min), i64::from(wheel.max))
+        } as u32;
+        self.update_time_part(part, value, w, cx);
+        let picker = self.time_picker.as_mut().unwrap();
+        picker.active_part = part;
+        picker.wheels[part].settle = None;
+        picker.wheels[part].scrolling = false;
+        let text = picker.text(part, cx);
+        picker.inputs[part].update(cx, |input, cx| input.set_value(text, w, cx));
+        picker.center(part, w, cx);
+        picker.focus.focus(w, cx);
+        cx.notify();
+    }
+
+    fn sample_time_wheel(
+        &mut self,
+        id: u64,
+        part: usize,
+        snap: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = self.time_picker.as_ref().filter(|picker| picker.id == id) else {
+            return;
+        };
+        let wheel = &picker.wheels[part];
+        let row_height = rems(3.75).to_pixels(w.rem_size());
+        let row = ((TimeChooser::body_height(w) / 2. - wheel.scroll.offset().y) / row_height - 0.5)
+            .round()
+            .max(0.) as usize;
+        let row = if wheel.wraps {
+            row.min(wheel.count() - 1)
+        } else {
+            row.clamp(1, 2)
+        };
+        let Some(value) = wheel.value(row) else {
+            return;
+        };
+        self.update_time_part(part, value, w, cx);
+        if snap {
+            let picker = self.time_picker.as_mut().unwrap();
+            picker.wheels[part].scrolling = false;
+            let text = picker.text(part, cx);
+            picker.inputs[part].update(cx, |input, cx| input.set_value(text, w, cx));
+            // Recenter into the middle repetition after the Kit gesture settles.
+            // Kit continues to own touch velocity, inertia and scroll clamping.
+            picker.center(part, w, cx);
+        }
+        cx.notify();
+    }
+
+    fn scroll_time_wheel(&mut self, id: u64, part: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.editable || self.blocked || !self.editing {
+            return;
+        }
+        let Some(picker) = self.time_picker.as_ref().filter(|picker| picker.id == id) else {
+            return;
+        };
+        if !picker.wheels[part].scrolling {
+            let height = rems(3.75).to_pixels(w.rem_size());
+            let expected = TimeChooser::body_height(w) / 2.
+                - height * (picker.wheels[part].index(picker.value(part, cx)) as f32 + 0.5);
+            let delta = picker.wheels[part].scroll.offset().y - expected;
+            let count = picker.inputs.len();
+            for center in 0..count {
+                self.commit_time_center(id, center, w, cx);
+            }
+            let picker = self.time_picker.as_mut().unwrap();
+            let offset = picker.wheels[part].scroll.offset();
+            picker.wheels[part]
+                .scroll
+                .set_offset(gpui_kit::point(offset.x, offset.y + delta));
+            picker.wheels[part].scrolling = true;
+            picker.active_part = part;
+            picker.focus.focus(w, cx);
+        }
+        self.sample_time_wheel(id, part, false, w, cx);
+        let delay = cx.background_executor().timer(Duration::from_millis(150));
+        let settle = cx.spawn_in(w, async move |cell, cx| {
+            delay.await;
+            let _ = cell.update_in(cx, |cell, w, cx| {
+                cell.sample_time_wheel(id, part, true, w, cx)
+            });
+        });
+        self.time_picker.as_mut().unwrap().wheels[part].settle = Some(settle);
+    }
+
+    fn time_wheel_rows(
+        &mut self,
+        id: u64,
+        part: usize,
+        range: std::ops::Range<usize>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(picker) = self.time_picker.as_ref().filter(|picker| picker.id == id) else {
+            return Vec::new();
+        };
+        let wheel = &picker.wheels[part];
+        let centered = wheel.index(picker.value(part, cx));
+        let editing = !wheel.scrolling;
+        range
+            .map(|row| {
+                if editing && row == centered {
+                    return div().h(rems(3.75)).into_any_element();
+                }
+                let Some(value) = wheel.value(row) else {
+                    return div().h(rems(3.75)).into_any_element();
+                };
+                let label = if part == 3 {
+                    if value == 0 { "AM".into() } else { "PM".into() }
+                } else if part == 0 {
+                    value.to_string()
+                } else {
+                    format!("{value:02}")
+                };
+                let height = rems(3.75).to_pixels(w.rem_size());
+                let visible_center =
+                    ((TimeChooser::body_height(w) / 2. - wheel.scroll.offset().y) / height - 0.5)
+                        .round()
+                        .max(0.) as usize;
+                let direction = match row.cmp(&visible_center) {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                };
+                Button::new(key(format!(
+                    "time-row-{id}-{part}-{row}-{}-{}",
+                    self.column, self.item
+                )))
+                .ghost()
+                .tab_stop(false)
+                .rounded_none()
+                .w_full()
+                .h(rems(3.75))
+                .p_0()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .accessibility_label(format!(
+                    "{} {}",
+                    ["Hour", "Minute", "Second", "Period"][part],
+                    label
+                ))
+                .child(if editing && row == centered {
+                    String::new()
+                } else {
+                    label
+                })
+                .on_click(cx.listener(move |cell, _, w, cx| {
+                    if cell
+                        .time_picker
+                        .as_ref()
+                        .is_some_and(|picker| picker.id == id)
+                    {
+                        cell.step_time_part(part, direction, w, cx);
+                    }
+                }))
+                .into_any_element()
+            })
+            .collect()
+    }
+
+    fn mobile_time_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let picker = self.time_picker.as_mut().unwrap();
+        if picker.rem_size != w.rem_size() || picker.viewport != w.viewport_size() {
+            picker.rem_size = w.rem_size();
+            picker.viewport = w.viewport_size();
+            for part in 0..picker.wheels.len() {
+                if picker.wheels[part].scrolling {
+                    let text = picker.text(part, cx);
+                    picker.inputs[part].update(cx, |input, cx| input.set_value(text, w, cx));
+                }
+                let wheel = &mut picker.wheels[part];
+                wheel.sizes = Rc::new(vec![
+                    gpui_kit::size(
+                        gpui_kit::px(0.),
+                        rems(3.75).to_pixels(w.rem_size())
+                    );
+                    wheel.count()
+                ]);
+                wheel.scrolling = false;
+                wheel.settle = None;
+                picker.center(part, w, cx);
+            }
+        }
+        let (id, focus, count) = (picker.id, picker.focus.clone(), picker.inputs.len());
+        let height = TimeChooser::body_height(w);
+        let columns = (0..count)
+            .map(|part| {
+                let picker = self.time_picker.as_ref().unwrap();
+                let wheel = &picker.wheels[part];
+                let scroll = wheel.scroll.clone();
+                let input = picker.inputs[part].clone();
+                let editing = !wheel.scrolling;
+                let active = input.read(cx).focus_handle(cx).is_focused(w);
+                div()
+                    .id(key(format!(
+                        "time-wheel-{part}-{}-{}",
+                        self.column, self.item
+                    )))
+                    .test_support()
+                    .relative()
+                    .min_w_0()
+                    .flex_1()
+                    .max_w(rems(4.))
+                    .mx(rems(0.25))
+                    .h(height)
+                    .when(active, |wheel| wheel.bg(cx.theme().muted))
+                    .on_scroll(
+                        cx.listener(move |cell, _, w, cx| cell.scroll_time_wheel(id, part, w, cx)),
+                    )
+                    .child(
+                        gpui_kit::component::v_virtual_list(
+                            cx.entity(),
+                            key(format!(
+                                "time-rows-{id}-{part}-{}-{}",
+                                self.column, self.item
+                            )),
+                            wheel.sizes.clone(),
+                            move |cell, range, w, cx| cell.time_wheel_rows(id, part, range, w, cx),
+                        )
+                        .track_scroll(&scroll)
+                        .size_full(),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(height / 2. - rems(1.5625).to_pixels(w.rem_size()))
+                            .left_0()
+                            .w_full()
+                            .h(rems(3.125))
+                            .border_t_1()
+                            .border_b_1()
+                            .border_color(cx.theme().muted_foreground)
+                            .capture_any_mouse_down(cx.listener(
+                                move |cell, event: &gpui_kit::MouseDownEvent, w, cx| {
+                                    if event.button == gpui_kit::MouseButton::Left
+                                        && let Some(picker) = cell
+                                            .time_picker
+                                            .as_mut()
+                                            .filter(|picker| picker.id == id)
+                                    {
+                                        picker.first_pointer_center = (!picker.inputs[part]
+                                            .read(cx)
+                                            .focus_handle(cx)
+                                            .is_focused(w))
+                                        .then_some(part);
+                                    }
+                                },
+                            ))
+                            .on_mouse_up(
+                                gpui_kit::MouseButton::Left,
+                                cx.listener(move |cell, _, w, cx| {
+                                    if let Some(picker) =
+                                        cell.time_picker.as_mut().filter(|picker| picker.id == id)
+                                        && picker.first_pointer_center.take() == Some(part)
+                                        && picker.inputs[part].read(cx).selected_range().is_empty()
+                                    {
+                                        picker.inputs[part]
+                                            .update(cx, |input, cx| input.select_all(w, cx));
+                                    }
+                                }),
+                            )
+                            .when(editing, |frame| {
+                                frame.child(
+                                    Input::new(&input)
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .id(key(format!(
+                                            "time-center-{part}-{}-{}",
+                                            self.column, self.item
+                                        )))
+                                        .aria_label(["Hour", "Minute", "Second", "Period"][part])
+                                        .w_full()
+                                        .h_full()
+                                        .px_0()
+                                        .text_sm()
+                                        .text_align(gpui_kit::TextAlign::Center),
+                                )
+                            }),
+                    )
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        let mut body = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(height)
+            .min_h_0();
+        for (part, column) in columns.into_iter().enumerate() {
+            if part == 1 || part == 2 {
+                body = body.child(div().flex_none().text_xs().child(":"));
+            }
+            body = body.child(column);
+        }
+        let window_fraction = if w.viewport_size().width > w.viewport_size().height {
+            0.65
+        } else {
+            0.95
+        };
+        let width = (w.viewport_size().width * window_fraction - rems(2.).to_pixels(w.rem_size()))
+            .max(gpui_kit::px(0.));
+        let panel = div()
+            .id(key(format!("time-picker-{}-{}", self.column, self.item)))
+            .test_support()
+            .track_focus(&focus)
+            .flex()
+            .flex_col()
+            .w(width)
+            .max_w(w.viewport_size().width - gpui_kit::px(16.))
+            .h(height + rems(6.).to_pixels(w.rem_size()))
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .rounded(cx.theme().radius)
+            .shadow_lg()
+            .occlude()
+            .overflow_hidden()
+            .capture_key_down(cx.listener(|cell, event: &gpui_kit::KeyDownEvent, w, cx| {
+                match event.keystroke.key.as_str() {
+                    "up" | "down" => {
+                        let part = cell.time_picker.as_ref().unwrap().active_part;
+                        cell.step_time_part(
+                            part,
+                            if event.keystroke.key == "up" { -1 } else { 1 },
+                            w,
+                            cx,
+                        );
+                        w.prevent_default();
+                        cx.stop_propagation();
+                    }
+                    "escape" => {
+                        cell.close_time_picker(w, cx);
+                        w.prevent_default();
+                        cx.stop_propagation();
+                    }
+                    _ => (),
+                }
+            }))
+            .child(
+                div()
+                    .h(rems(2.375))
+                    .flex_none()
+                    .px(rems(0.3125))
+                    .flex()
+                    .items_center()
+                    .border_b_2()
+                    .border_color(gpui_kit::rgb(0x33B5E5))
+                    .text_size(rems(1.25))
+                    .text_color(gpui_kit::rgb(0x33B5E5))
+                    .child("Set time"),
+            )
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_center()
+                    .px(rems(0.75))
+                    .gap(rems(0.25))
+                    .child(
+                        Button::new(key(format!(
+                            "time-picker-clear-{}-{}",
+                            self.column, self.item
+                        )))
+                        .ghost()
+                        .text_sm()
+                        .text_color(mobile_date_accent())
+                        .w(rems(4.))
+                        .min_w_0()
+                        .label("Clear")
+                        .on_click(cx.listener(|cell, _, w, cx| cell.set_time_picker(true, w, cx))),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new(key(format!(
+                            "time-picker-cancel-{}-{}",
+                            self.column, self.item
+                        )))
+                        .ghost()
+                        .text_sm()
+                        .text_color(mobile_date_accent())
+                        .w(rems(4.))
+                        .min_w_0()
+                        .label("Cancel")
+                        .on_click(cx.listener(|cell, _, w, cx| cell.close_time_picker(w, cx))),
+                    )
+                    .child(
+                        Button::new(key(format!(
+                            "time-picker-set-{}-{}",
+                            self.column, self.item
+                        )))
+                        .ghost()
+                        .text_sm()
+                        .text_color(mobile_date_accent())
+                        .w(rems(4.))
+                        .min_w_0()
+                        .label("Set")
+                        .on_click(cx.listener(|cell, _, w, cx| cell.set_time_picker(false, w, cx))),
+                    ),
+            );
+        let close_owner = cx.weak_entity();
+        let set_owner = close_owner.clone();
+        gpui_kit::base::Dialog::new(cx)
+            .layer(gpui_kit::base::POPUP_PRIORITY, true)
+            .focus_handle(self.calendar_focus.clone())
+            .accessibility_label("Set time")
+            .open(true)
+            .on_open_change(move |shown, _, w, cx| {
+                if !shown {
+                    let _ = close_owner.update(cx, |cell, cx| {
+                        if cell
+                            .time_picker
+                            .as_ref()
+                            .is_some_and(|picker| picker.id == id)
+                        {
+                            cell.close_time_picker(w, cx);
+                        }
+                    });
+                }
+            })
+            .on_ok(move |_, w, cx| {
+                let _ = set_owner.update(cx, |cell, cx| {
+                    if cell
+                        .time_picker
+                        .as_ref()
+                        .is_some_and(|picker| picker.id == id)
+                    {
+                        cell.set_time_picker(false, w, cx);
+                    }
+                });
+                true
+            })
+            .backdrop(div().size_full().bg(cx.theme().overlay.alpha(0.6)))
+            .popup(panel)
+            .into_any_element()
+    }
+
     fn mobile_date_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let calendar = self.calendar.as_ref().unwrap().clone();
         let candidate = calendar.read(cx).date().start().unwrap();
@@ -2263,6 +3154,7 @@ impl TextCell {
                 let _ = calendar_owner.update(cx, |cell, cx| {
                     cell.calendar_open = *shown;
                     if *shown {
+                        cell.refresh_date_calendar(w, cx);
                         let date = Date::Single(
                             date_key(&cell.input.read(cx).value())
                                 .and_then(|value| value.parse().ok()),
@@ -2327,7 +3219,7 @@ impl TextCell {
             )
             .capture_action(
                 cx.listener(|cell, _: &gpui_kit::component::input::Enter, w, cx| {
-                    if !cell.calendar_open {
+                    if !cell.calendar_open && cell.time_picker.is_none() {
                         cell.apply_date(false, w, cx);
                         cx.stop_propagation();
                     }
@@ -2411,22 +3303,64 @@ impl TextCell {
                             .child("Time (optional, Australia/Brisbane)"),
                     )
                     .child(
-                        Input::new(self.time_input.as_ref().unwrap())
-                            .small()
-                            .id(key(format!("date-time-{}-{}", self.column, self.item)))
-                            .aria_label("Time (optional, Australia/Brisbane)")
-                            .disabled(!self.editable || self.blocked)
-                            .when(self.presentation.is_touch(), |input| input.large())
-                            .map(|input| {
-                                Styled::h(
-                                    input,
-                                    rems(if self.presentation.is_touch() {
-                                        2.75
+                        if self.presentation.is_touch()
+                            && self.binding.has_local_clock()
+                            && !self.time_text_fallback
+                        {
+                            let raw = self.time_input.as_ref().unwrap().read(cx).value();
+                            Button::new(key(format!("date-time-{}-{}", self.column, self.item)))
+                                .outline()
+                                .w_full()
+                                .h(rems(2.75))
+                                .justify_start()
+                                .accessibility_label(format!(
+                                    "Time (optional, Australia/Brisbane): {}",
+                                    if raw.is_empty() {
+                                        "Empty".into()
                                     } else {
-                                        1.375
-                                    }),
+                                        time_trigger_caption(&raw, self.time_trigger_cycle)
+                                    }
+                                ))
+                                .disabled(!self.editable || self.blocked)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .w_full()
+                                        .min_w_0()
+                                        .child(div().min_w_0().truncate().child(
+                                            time_trigger_caption(&raw, self.time_trigger_cycle),
+                                        ))
+                                        .child(
+                                            gpui_kit::component::Icon::new(IconName::ChevronDown)
+                                                .size_4(),
+                                        ),
                                 )
-                            }),
+                                .on_click(
+                                    cx.listener(|cell, _, w, cx| cell.open_time_picker(w, cx)),
+                                )
+                                .into_any_element()
+                        } else {
+                            Input::new(self.time_input.as_ref().unwrap())
+                                .small()
+                                .id(key(format!("date-time-{}-{}", self.column, self.item)))
+                                .aria_label("Time (optional, Australia/Brisbane)")
+                                .disabled(!self.editable || self.blocked)
+                                .when(self.presentation.is_touch(), |input| input.large())
+                                .map(|input| {
+                                    Styled::h(
+                                        input,
+                                        rems(if self.presentation.is_touch() {
+                                            2.75
+                                        } else {
+                                            1.375
+                                        }),
+                                    )
+                                })
+                                .into_any_element()
+                        },
                     ),
             );
         if self.accepted_revision() > self.baseline {
@@ -2511,6 +3445,10 @@ impl TextCell {
         if self.presentation.is_touch() && self.calendar_open {
             panel
                 .child(self.mobile_date_picker(w, cx))
+                .into_any_element()
+        } else if self.presentation.is_touch() && self.time_picker.is_some() {
+            panel
+                .child(self.mobile_time_picker(w, cx))
                 .into_any_element()
         } else {
             panel.into_any_element()
@@ -2718,7 +3656,10 @@ impl Render for TextCell {
             return lane.child(
                 Popover::new(key(format!("date-popup-{}-{}", self.column, self.item)))
                     .open(self.editing)
-                    .overlay_closable(!(self.presentation.is_touch() && self.calendar_open))
+                    .overlay_closable(
+                        !(self.presentation.is_touch()
+                            && (self.calendar_open || self.time_picker.is_some())),
+                    )
                     .p_0()
                     .track_focus(&focus)
                     .on_open_change(move |shown, w, cx| {
@@ -3083,6 +4024,835 @@ mod tests {
     }
     fn date_id(control: &str) -> String {
         format!("date-{control}-{}-{}", ids().0, ids().1)
+    }
+    fn time_id(control: &str) -> String {
+        format!("time-{control}-{}-{}", ids().0, ids().1)
+    }
+    #[gpui_kit::test]
+    fn date_mobile_time_pending_center_tab_and_set_retain_only_time_until_apply(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let writes = Rc::new(Cell::new(0));
+        let reads = Rc::new(Cell::new(0));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                let mut read = date_snapshot();
+                read.cells[0].value = CellValue::Date(Some(DateValue::new(
+                    "2026-11-22".into(),
+                    Some("13:15:07".into()),
+                )));
+                let calls = reads.clone();
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                )
+                .with_local_clock(move || {
+                    calls.set(calls.get() + 1);
+                    Some((9, 30, UserTimeFormat::TwelveHour))
+                });
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(reads.get(), 1);
+            assert!(
+                w.find(date_id("time"))
+                    .label()
+                    .unwrap()
+                    .contains("1:15:07 PM")
+            );
+            w.click(date_id("time"), cx);
+            assert_eq!(reads.get(), 2);
+            assert!(
+                cell.read(cx)
+                    .time_picker
+                    .as_ref()
+                    .unwrap()
+                    .focus
+                    .is_focused(w)
+            );
+            assert_eq!(w.find(time_id("center-2")).value(), Some("00"));
+            assert_eq!(
+                cell.read(cx)
+                    .time_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                "13:15:07"
+            );
+            w.click(time_id("center-2"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find(time_id("center-2")).focused(), Some(true));
+            assert_eq!(
+                cell.read(cx).time_picker.as_ref().unwrap().inputs[2]
+                    .read(cx)
+                    .selected_range(),
+                0..2
+            );
+            w.input("42", cx);
+            assert_eq!(w.find(time_id("center-2")).value(), Some("42"));
+            w.click(time_id("center-2"), cx);
+            assert!(
+                cell.read(cx).time_picker.as_ref().unwrap().inputs[2]
+                    .read(cx)
+                    .selected_range()
+                    .is_empty()
+            );
+            assert_eq!(
+                cell.read(cx)
+                    .time_picker
+                    .as_ref()
+                    .unwrap()
+                    .candidate
+                    .read(cx)
+                    .time()
+                    .second(),
+                0
+            );
+            w.press("tab", cx);
+            assert_eq!(w.find(time_id("center-3")).focused(), Some(true));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                cell.read(cx)
+                    .time_picker
+                    .as_ref()
+                    .unwrap()
+                    .candidate
+                    .read(cx)
+                    .time()
+                    .second(),
+                42
+            );
+            w.click(time_id("picker-set"), cx);
+            assert!(cell.read(cx).editing);
+            assert!(cell.read(cx).time_picker.is_none());
+            assert_eq!(cell.read(cx).input.read(cx).value().as_ref(), "11/22/2026");
+            assert_eq!(
+                cell.read(cx)
+                    .time_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                "13:15:42"
+            );
+            assert_eq!(writes.get(), 0);
+            assert!(!cell.read(cx).pending());
+            let draft: Draft =
+                serde_json::from_str(cell.read(cx).wanted.as_deref().unwrap()).unwrap();
+            let pair: DateDraft = serde_json::from_str(&draft.value).unwrap();
+            assert_eq!(
+                (pair.date.as_str(), pair.time.as_str()),
+                ("11/22/2026", "13:15:42")
+            );
+            w.click(date_id("apply"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 1);
+    }
+    #[gpui_kit::test]
+    fn date_mobile_time_cancel_outside_escape_clear_and_noop_keep_raw_pair_and_journal(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let writes = Rc::new(Cell::new(0));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                let mut read = date_snapshot();
+                read.cells[0].value = CellValue::Date(Some(DateValue::new(
+                    "2026-11-22".into(),
+                    Some("13:15:07".into()),
+                )));
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                )
+                .with_local_clock(|| Some((9, 30, UserTimeFormat::TwelveHour)));
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            for close in ["cancel", "escape", "outside"] {
+                w.click(date_id("time"), cx);
+                assert_eq!(w.find(time_id("center-2")).value(), Some("00"));
+                w.click(time_id("center-2"), cx);
+                w.input("42", cx);
+                match close {
+                    "cancel" => w.click(time_id("picker-cancel"), cx),
+                    "escape" => w.press("escape", cx),
+                    _ => {
+                        let point = gpui_kit::point(gpui_kit::px(4.), gpui_kit::px(4.));
+                        w.pointer_down(point, gpui_kit::MouseButton::Left, cx);
+                        w.pointer_up(point, gpui_kit::MouseButton::Left, cx);
+                    }
+                }
+                assert!(cell.read(cx).time_picker.is_none());
+                assert!(cell.read(cx).editing);
+                assert_eq!(
+                    cell.read(cx)
+                        .time_input
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .value()
+                        .as_ref(),
+                    "13:15:07"
+                );
+                assert!(cell.read(cx).wanted.is_none());
+            }
+            w.click(date_id("time"), cx);
+            w.click(time_id("picker-set"), cx);
+            assert_eq!(
+                cell.read(cx)
+                    .time_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                "13:15:00"
+            );
+            let journal = cell.read(cx).wanted.clone();
+            let baseline = cell.read(cx).baseline;
+            w.click(date_id("time"), cx);
+            w.click(time_id("picker-set"), cx);
+            assert_eq!(cell.read(cx).wanted, journal);
+            assert_eq!(cell.read(cx).baseline, baseline);
+            w.click(date_id("time"), cx);
+            w.click(time_id("picker-clear"), cx);
+            assert_eq!(cell.read(cx).input.read(cx).value().as_ref(), "11/22/2026");
+            assert!(
+                cell.read(cx)
+                    .time_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .is_empty()
+            );
+            let empty_journal = cell.read(cx).wanted.clone();
+            w.click(date_id("time"), cx);
+            w.click(time_id("picker-clear"), cx);
+            assert_eq!(cell.read(cx).wanted, empty_journal);
+            assert_eq!(writes.get(), 0);
+            w.click(date_id("cancel"), cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn date_mobile_time_clock_is_fresh_per_open_and_unavailable_empty_clock_keeps_typing(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let clock = Rc::new(Cell::new(Some((13, 15, UserTimeFormat::TwelveHour))));
+        let reads = Rc::new(Cell::new(0));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                let mut read = date_snapshot();
+                read.cells[0].value =
+                    CellValue::Date(Some(DateValue::new("2026-11-22".into(), None)));
+                let (clock, reads) = (clock.clone(), reads.clone());
+                table.binding = session::Session::with_column_snapshot_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                )
+                .with_local_clock(move || {
+                    reads.set(reads.get() + 1);
+                    clock.get()
+                });
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(reads.get(), 1);
+            w.render_frame(cx);
+            assert_eq!(reads.get(), 1);
+            w.click(date_id("time"), cx);
+            assert_eq!(reads.get(), 2);
+            assert_eq!(w.find(time_id("center-0")).value(), Some("1"));
+            assert_eq!(w.find(time_id("center-1")).value(), Some("15"));
+            assert_eq!(w.find(time_id("center-2")).value(), Some("00"));
+            assert_eq!(w.find(time_id("center-3")).value(), Some("PM"));
+            w.click(time_id("picker-cancel"), cx);
+            clock.set(Some((23, 59, UserTimeFormat::TwentyFourHour)));
+            w.click(date_id("time"), cx);
+            assert_eq!(reads.get(), 3);
+            assert_eq!(w.find(time_id("center-0")).value(), Some("23"));
+            assert_eq!(w.find(time_id("center-1")).value(), Some("59"));
+            assert!(w.try_find(time_id("center-3")).is_none());
+            w.click(time_id("picker-cancel"), cx);
+            clock.set(None);
+            w.click(date_id("time"), cx);
+            assert_eq!(reads.get(), 4);
+            assert!(cell.read(cx).time_picker.is_none());
+            assert_eq!(w.find(date_id("time")).focused(), Some(true));
+            w.input("09:14:23", cx);
+            assert_eq!(
+                cell.read(cx)
+                    .time_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                "09:14:23"
+            );
+            w.press("escape", cx);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(reads.get(), 5);
+            assert!(!cell.read(cx).time_text_fallback);
+            w.click(date_id("time"), cx);
+            assert_eq!(reads.get(), 6);
+            assert_eq!(w.find(time_id("center-0")).value(), Some("9"));
+            assert_eq!(w.find(time_id("center-1")).value(), Some("14"));
+            assert_eq!(w.find(time_id("center-2")).value(), Some("00"));
+            assert!(w.try_find(time_id("center-3")).is_none());
+            w.click(time_id("picker-cancel"), cx);
+            w.click(date_id("cancel"), cx);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(reads.get(), 7);
+            assert!(
+                cell.read(cx)
+                    .time_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .is_empty()
+            );
+            w.click(date_id("cancel"), cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn date_mobile_time_center_filters_empty_restore_and_independent_wrap_have_no_carry(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                let mut read = date_snapshot();
+                read.cells[0].value = CellValue::Date(Some(DateValue::new(
+                    "2026-11-22".into(),
+                    Some("23:59:07".into()),
+                )));
+                table.binding = session::Session::with_column_snapshot_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                )
+                .with_local_clock(|| Some((9, 30, UserTimeFormat::TwelveHour)));
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.click(date_id("time"), cx);
+            w.click(time_id("center-2"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.input("60", cx);
+            assert_eq!(w.find(time_id("center-2")).value(), Some("6"));
+            w.press("secondary-a", cx);
+            w.input("42", cx);
+            w.press("tab", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(time_id("center-2"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.press("backspace", cx);
+            assert_eq!(w.find(time_id("center-2")).value(), Some(""));
+            assert_eq!(
+                cell.read(cx)
+                    .time_picker
+                    .as_ref()
+                    .unwrap()
+                    .candidate
+                    .read(cx)
+                    .time()
+                    .second(),
+                42
+            );
+            w.press("tab", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find(time_id("center-2")).value(), Some("42"));
+            w.click(time_id("center-0"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.input("0", cx);
+            w.press("tab", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find(time_id("center-0")).value(), Some("12"));
+            assert_eq!(
+                cell.read(cx)
+                    .time_picker
+                    .as_ref()
+                    .unwrap()
+                    .candidate
+                    .read(cx)
+                    .time()
+                    .hour(),
+                12
+            );
+            w.click(time_id("center-3"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.input("a", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find(time_id("center-3")).value(), Some("AM"));
+            w.press("tab", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                cell.read(cx)
+                    .time_picker
+                    .as_ref()
+                    .unwrap()
+                    .candidate
+                    .read(cx)
+                    .time()
+                    .hour(),
+                0
+            );
+            w.click(time_id("center-1"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.input("٥٩", cx);
+            w.press("tab", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find(time_id("center-1")).value(), Some("59"));
+            w.scroll(
+                time_id("wheel-1"),
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(-60.),
+                )),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let time = cell
+                .read(cx)
+                .time_picker
+                .as_ref()
+                .unwrap()
+                .candidate
+                .read(cx)
+                .time();
+            assert_eq!((time.hour(), time.minute(), time.second()), (0, 0, 42));
+            w.click(time_id("center-3"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.press("up", cx);
+            w.press("up", cx);
+            assert_eq!(w.find(time_id("center-3")).value(), Some("AM"));
+            w.press("down", cx);
+            w.press("down", cx);
+            assert_eq!(w.find(time_id("center-3")).value(), Some("PM"));
+            let time = cell
+                .read(cx)
+                .time_picker
+                .as_ref()
+                .unwrap()
+                .candidate
+                .read(cx)
+                .time();
+            assert_eq!((time.hour(), time.minute(), time.second()), (12, 0, 42));
+            assert_eq!(
+                cell.read(cx)
+                    .time_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                "23:59:07"
+            );
+            assert!(cell.read(cx).wanted.is_none());
+            w.click(time_id("picker-cancel"), cx);
+            w.click(date_id("cancel"), cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn date_mobile_time_wheel_pan_resize_and_zoom_keep_centers_and_actions_reachable(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(360.), gpui_kit::px(640.)),
+        );
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                let mut read = date_snapshot();
+                read.cells[0].value = CellValue::Date(Some(DateValue::new(
+                    "2026-11-22".into(),
+                    Some("13:15:07".into()),
+                )));
+                table.binding = session::Session::with_column_snapshot_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                )
+                .with_local_clock(|| Some((9, 30, UserTimeFormat::TwelveHour)));
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        let before_resize = cx
+            .update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                w.scroll(
+                    "content-scroll",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(-244.),
+                        gpui_kit::px(0.),
+                    )),
+                    cx,
+                );
+                let bounds = w.find(trigger(ids().1)).bounds();
+                let frozen = w.find(format!("name-cell-{}", ids().1)).bounds();
+                let point = gpui_kit::point(
+                    (bounds.left() + gpui_kit::px(12.)).max(frozen.right() + gpui_kit::px(8.)),
+                    bounds.center().y,
+                );
+                w.pointer_down(point, gpui_kit::MouseButton::Left, cx);
+                w.pointer_up(point, gpui_kit::MouseButton::Left, cx);
+                w.click(date_id("time"), cx);
+                let card = w.find(time_id("picker")).bounds();
+                assert!((card.size.width - gpui_kit::px(310.)).abs() <= gpui_kit::px(1.));
+                assert_eq!(card.size.height, gpui_kit::px(276.));
+                assert!((card.center().x - gpui_kit::px(180.)).abs() <= gpui_kit::px(0.5));
+                for part in 0..4 {
+                    let center = w.find(time_id(&format!("center-{part}"))).bounds();
+                    assert!(center.left() >= card.left() && center.right() <= card.right());
+                }
+                let wheel = w.find(time_id("wheel-2")).bounds();
+                let point = gpui_kit::point(wheel.center().x, wheel.top() + gpui_kit::px(20.));
+                w.pointer_down(point, gpui_kit::MouseButton::Left, cx);
+                w.pointer_up(point, gpui_kit::MouseButton::Left, cx);
+                w.scroll(
+                    time_id("wheel-2"),
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(0.),
+                        gpui_kit::px(-180.),
+                    )),
+                    cx,
+                );
+                assert!(cell.read(cx).time_picker.as_ref().unwrap().wheels[2].scrolling);
+                w.click(time_id("center-0"), cx);
+                w.input("2", cx);
+                cell.read(cx)
+                    .time_picker
+                    .as_ref()
+                    .unwrap()
+                    .candidate
+                    .read(cx)
+                    .time()
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(360.), gpui_kit::px(380.)),
+        );
+        cx.update(|cx| {
+            gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(20.))
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let card = w.find(time_id("picker")).bounds();
+            assert!(card.left() >= gpui_kit::px(8.) && card.right() <= gpui_kit::px(352.));
+            assert!(card.top() >= gpui_kit::px(8.) && card.bottom() <= gpui_kit::px(372.));
+            for part in 0..4 {
+                let center = w.find(time_id(&format!("center-{part}"))).bounds();
+                assert!(center.left() >= card.left() && center.right() <= card.right());
+                assert!(center.top() >= card.top() && center.bottom() <= card.bottom());
+            }
+            for action in ["clear", "cancel", "set"] {
+                let button = w.find(time_id(&format!("picker-{action}")));
+                assert!(button.visible());
+                assert!(
+                    button.bounds().left() >= card.left()
+                        && button.bounds().right() <= card.right()
+                );
+                assert!(button.bounds().bottom() <= card.bottom());
+            }
+            let candidate = cell
+                .read(cx)
+                .time_picker
+                .as_ref()
+                .unwrap()
+                .candidate
+                .read(cx)
+                .time();
+            assert_eq!(candidate, before_resize);
+            assert_eq!(w.find(time_id("center-0")).value(), Some("2"));
+            assert_eq!(
+                w.find(time_id("center-2")).value(),
+                Some(format!("{:02}", candidate.second()).as_str())
+            );
+            assert_eq!((candidate.hour(), candidate.minute()), (13, 15));
+            assert_ne!(candidate.second(), 0);
+            assert_eq!(
+                cell.read(cx)
+                    .time_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                "13:15:07"
+            );
+            assert!(cell.read(cx).wanted.is_none());
+            w.click(time_id("picker-set"), cx);
+            assert!(cell.read(cx).time_picker.is_none());
+            assert!(cell.read(cx).editing);
+            assert_eq!(
+                cell.read(cx)
+                    .time_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                format!("14:15:{:02}", candidate.second())
+            );
+        })
+        .unwrap();
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(360.), gpui_kit::px(640.)),
+        );
+        cx.update(|cx| {
+            gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(16.))
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(date_id("cancel"), cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn date_mobile_time_access_changes_and_late_centers_cannot_mutate_raw_or_new_picker(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                let mut read = date_snapshot();
+                read.cells[0].value = CellValue::Date(Some(DateValue::new(
+                    "2026-11-22".into(),
+                    Some("13:15:07".into()),
+                )));
+                table.binding = session::Session::with_column_snapshot_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                )
+                .with_local_clock(|| Some((9, 30, UserTimeFormat::TwelveHour)));
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        let (old_input, old_id, calendar, focus) = cx
+            .update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                w.click(trigger(ids().1), cx);
+                let calendar = cell.read(cx).calendar.as_ref().unwrap().clone();
+                let focus = calendar.read(cx).focus_handle.clone();
+                w.click(date_id("input"), cx);
+                assert_eq!(
+                    cell.read(cx).calendar.as_ref().unwrap().entity_id(),
+                    calendar.entity_id()
+                );
+                assert_eq!(calendar.read(cx).focus_handle, focus);
+                w.click(date_id("picker-cancel"), cx);
+                w.click(date_id("time"), cx);
+                let picker = cell.read(cx).time_picker.as_ref().unwrap();
+                let (input, id) = (picker.inputs[2].clone(), picker.id);
+                w.click(time_id("center-2"), cx);
+                w.input("42", cx);
+                cell.update(cx, |cell, cx| {
+                    cell.configure(UiPresentation::Mobile, false, false, cx)
+                });
+                (input, id, calendar, focus)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(cell.read(cx).time_picker.is_none());
+            assert!(cell.read(cx).focus.is_focused(w));
+            assert_eq!(w.find(date_id("time")).disabled(), Some(true));
+            w.click(date_id("time"), cx);
+            assert!(cell.read(cx).time_picker.is_none());
+            assert!(cell.read(cx).wanted.is_none());
+            cell.update(cx, |cell, cx| {
+                cell.configure(UiPresentation::Mobile, true, false, cx)
+            });
+            w.render_frame(cx);
+            w.click(date_id("time"), cx);
+            let current_id = cell.read(cx).time_picker.as_ref().unwrap().id;
+            assert_ne!(current_id, old_id);
+            old_input.update(cx, |input, cx| {
+                input.set_value("59", w, cx);
+                cx.emit(InputEvent::Blur);
+            });
+            assert_eq!(
+                cell.read(cx)
+                    .time_picker
+                    .as_ref()
+                    .unwrap()
+                    .candidate
+                    .read(cx)
+                    .time()
+                    .second(),
+                0
+            );
+            assert_eq!(
+                cell.read(cx)
+                    .time_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                "13:15:07"
+            );
+            cell.update(cx, |cell, cx| {
+                cell.configure(UiPresentation::Mobile, true, true, cx)
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(cell.read(cx).time_picker.is_none());
+            assert!(cell.read(cx).focus.is_focused(w));
+            cell.update(cx, |cell, cx| {
+                cell.configure(UiPresentation::Mobile, true, false, cx)
+            });
+            w.render_frame(cx);
+            w.click(date_id("time"), cx);
+            w.click(time_id("center-2"), cx);
+            w.input("42", cx);
+            cell.update(cx, |cell, cx| cell.unavailable(w, cx));
+            assert!(cell.read(cx).time_picker.is_none());
+            assert!(!cell.read(cx).editing);
+            let raw: DateDraft =
+                serde_json::from_str(&cell.read(cx).unsubmitted.as_ref().unwrap().value).unwrap();
+            assert_eq!(
+                (raw.date.as_str(), raw.time.as_str()),
+                ("11/22/2026", "13:15:07")
+            );
+            assert_eq!(
+                cell.read(cx).calendar.as_ref().unwrap().entity_id(),
+                calendar.entity_id()
+            );
+            assert_eq!(calendar.read(cx).focus_handle, focus);
+        })
+        .unwrap();
     }
     fn date_year_cursor(cell: &Entity<TextCell>, cx: &App) -> Option<i32> {
         cell.read(cx).calendar_years.as_ref().unwrap().cursor
