@@ -100,10 +100,12 @@ pub struct Session {
     user_presentation: Rc<RefCell<Option<(Uuid, UserPresentation)>>>,
     local_clock: Option<Rc<LocalClock>>,
     screen_color_picker: Option<Rc<ScreenColorPicker>>,
+    external_url_opener: Option<Rc<ExternalUrlOpener>>,
 }
 
 type LocalClock = dyn Fn() -> Option<(u8, u8, UserTimeFormat)>;
 type ScreenColorPicker = dyn Fn() -> LocalBoxFuture<'static, Option<String>>;
+type ExternalUrlOpener = dyn Fn(&str);
 type EditBarrier = Shared<LocalBoxFuture<'static, ()>>;
 #[derive(Default)]
 struct BoardEdits {
@@ -188,6 +190,7 @@ impl Session {
             user_presentation: Rc::new(RefCell::new(None)),
             local_clock: None,
             screen_color_picker: None,
+            external_url_opener: None,
         }
     }
 
@@ -222,6 +225,20 @@ impl Session {
 
     pub(crate) fn has_screen_color_picker(&self) -> bool {
         self.screen_color_picker.is_some()
+    }
+
+    /// Supplies browser/OS URL opening while shared controls own the allowed destination.
+    pub fn with_external_url_opener(mut self, open: impl Fn(&str) + 'static) -> Self {
+        self.external_url_opener = Some(Rc::new(open));
+        self
+    }
+
+    pub(crate) fn open_external_url(&self, url: &str, cx: &mut gpui_kit::App) {
+        if let Some(open) = &self.external_url_opener {
+            open(url);
+        } else {
+            cx.open_url(url);
+        }
     }
 
     pub(crate) fn pick_screen_color(&self) -> Option<LocalBoxFuture<'static, Option<String>>> {

@@ -1205,6 +1205,226 @@ fn browser_typed_rating_requires_explicit_typed_values_and_keeps_accepted_scale(
 }
 
 #[test]
+fn browser_typed_link_requires_complete_pairs_and_preserves_nullable_labels() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, EditError, LinkValue, TypedCell,
+    };
+    use selection::SELECTED;
+    use serde_json::json;
+    use uuid::Uuid;
+    let f = Fixture::start();
+    let password = Uuid::new_v4().to_string();
+    let owner = f.seed_account("link-owner", &password, Role::Owner);
+    let catalog = selection::Catalog::new(&f, owner);
+    let host = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let authority = format!("127.0.0.1:{}", host.port);
+    let origin = format!("http://{authority}");
+    let login = send(
+        host.port,
+        "POST",
+        "/web/api/session",
+        &authority,
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"link-owner","password":password}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let pair = [("Cookie", cookie), ("Boardcraft-Web", binding.as_str())];
+    let headers = [pair[0], pair[1], ("Origin", origin.as_str())];
+    let path = format!("/web/api/navigation/columns/{SELECTED}");
+    let read = || {
+        let response = send(host.port, "GET", &path, &authority, &pair, "");
+        assert_eq!(response.status, 200);
+        serde_json::from_str::<ColumnTable>(&response.body)
+            .unwrap()
+            .checked()
+            .unwrap()
+    };
+    let column = Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: read().board_revision,
+        column_revision: 0,
+        title: "Link".into(),
+        kind: ColumnKind::Link,
+        position: 1,
+        width: 160,
+    };
+    assert_eq!(
+        send(
+            host.port,
+            "POST",
+            &path,
+            &authority,
+            &headers,
+            &serde_json::to_string(&input).unwrap()
+        )
+        .status,
+        200
+    );
+    let item = Uuid::from_u128(61);
+    let cell_path = format!("{path}/{column}/{item}");
+    let raw_write = |body: &str| send(host.port, "PUT", &cell_path, &authority, &headers, body);
+    for value in [
+        json!({"kind":"link"}),
+        json!({"kind":"link","value":"https://example.invalid"}),
+        json!({"kind":"link","value":false}),
+        json!({"kind":"link","value":1}),
+        json!({"kind":"link","value":{"url":"x"}}),
+        json!({"kind":"link","value":{"label":null}}),
+        json!({"kind":"link","value":{"url":null,"label":null}}),
+        json!({"kind":"link","value":{"url":"x","label":1}}),
+        json!({"kind":"link","value":{"url":"x","label":null,"date":"2026-11-30"}}),
+        json!({"kind":"link","value":null,"label":"mixed"}),
+    ] {
+        assert_eq!(
+            raw_write(&json!({"revision":1,"value":value}).to_string()).status,
+            400
+        );
+    }
+    for body in [
+        r#"{"revision":1,"value":{"kind":"link","value":{"url":"x","url":"y","label":null}}}"#,
+        r#"{"revision":1,"value":{"kind":"link","value":{"url":"x","label":null,"label":"y"}}}"#,
+        r#"{"revision":1,"value":{"kind":"link","value":null,"value":{"url":"x","label":null}}}"#,
+    ] {
+        assert_eq!(raw_write(body).status, 400);
+    }
+    let write = |revision, url: Option<&str>, label: Option<&str>| {
+        raw_write(
+            &serde_json::to_string(&CellEdit {
+                revision,
+                value: CellValue::Link(
+                    url.map(|url| LinkValue::new(url.into(), label.map(str::to_owned))),
+                ),
+            })
+            .unwrap(),
+        )
+    };
+    let selected = write(1, Some("javascript:alert(1)"), Some(""));
+    assert_eq!(selected.status, 200);
+    let selected = serde_json::from_str::<TypedCell>(&selected.body)
+        .unwrap()
+        .checked()
+        .unwrap();
+    assert_eq!(
+        (selected.revision, selected.value.clone()),
+        (
+            2,
+            CellValue::Link(Some(LinkValue::new(
+                "javascript:alert(1)".into(),
+                Some(String::new())
+            )))
+        )
+    );
+    assert_eq!(
+        serde_json::from_str::<TypedCell>(&write(1, Some("javascript:alert(1)"), None).body)
+            .unwrap(),
+        selected
+    );
+    let token = boardcraft_account::sign_in(&f.schema.config, "link-owner", &password).unwrap();
+    let native = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let history = native.item_activity(SELECTED, item).unwrap();
+    assert_eq!(history.len(), 4);
+    assert_eq!(
+        history
+            .iter()
+            .filter(|v| v.before.is_empty() && v.after.is_empty())
+            .count(),
+        1
+    );
+    let url = " https://Example.invalid/Exact?A=1&b=2\t ";
+    let changed = write(1, Some(url), None);
+    assert_eq!(changed.status, 200);
+    let changed = serde_json::from_str::<TypedCell>(&changed.body)
+        .unwrap()
+        .checked()
+        .unwrap();
+    assert_eq!(
+        (changed.revision, changed.value.clone()),
+        (3, CellValue::Link(Some(LinkValue::new(url.into(), None))))
+    );
+    assert_eq!(
+        serde_json::from_str::<TypedCell>(&write(1, Some(url), Some("")).body).unwrap(),
+        changed
+    );
+    assert!(read().cells.contains(&changed));
+    assert_eq!(native.item_activity(SELECTED, item).unwrap().len(), 6);
+    for (url, label) in [
+        (" \t\u{0085}".to_owned(), None),
+        ("x".repeat(8193), None),
+        ("x".into(), Some("x".repeat(1001))),
+    ] {
+        let rejected = write(1, Some(&url), label.as_deref());
+        assert_eq!(rejected.status, 422);
+        assert_eq!(
+            EditError::from_validation_body(&rejected.body),
+            EditError::InvalidDraft
+        );
+    }
+    assert_eq!(write(4, None, None).status, 409);
+    assert_eq!(
+        raw_write(&json!({"revision":1,"value":{"kind":"date","value":null}}).to_string()).status,
+        422
+    );
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair[..1], "").status,
+        401
+    );
+    assert_eq!(
+        send(
+            host.port,
+            "PUT",
+            &cell_path,
+            &authority,
+            &pair,
+            &json!({"revision":1,"value":{"kind":"link","value":null}}).to_string()
+        )
+        .status,
+        403
+    );
+    let cleared = write(1, None, None);
+    assert_eq!(cleared.status, 200);
+    let cleared = serde_json::from_str::<TypedCell>(&cleared.body).unwrap();
+    assert_eq!(
+        (cleared.revision, cleared.value.clone()),
+        (4, CellValue::Link(None))
+    );
+    assert_eq!(
+        serde_json::from_str::<TypedCell>(&write(1, None, None).body).unwrap(),
+        cleared
+    );
+    let boundary_url = "x".repeat(8192);
+    let boundary_label = "r".repeat(1000);
+    let boundary = send(
+        host.port,
+        "PUT",
+        &format!("{path}/{column}/{}", Uuid::from_u128(73)),
+        &authority,
+        &headers,
+        &serde_json::to_string(&CellEdit {
+            revision: 1,
+            value: CellValue::Link(Some(LinkValue::new(boundary_url, Some(boundary_label)))),
+        })
+        .unwrap(),
+    );
+    assert_eq!(boundary.status, 200);
+    assert!(
+        serde_json::from_str::<TypedCell>(&boundary.body)
+            .unwrap()
+            .checked()
+            .is_ok()
+    );
+    assert_eq!(read(), native.read_columns(SELECTED).unwrap());
+    catalog.membership(&f, false);
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair, "").status,
+        403
+    );
+    assert_eq!(write(1, Some("https://example.invalid"), None).status, 403);
+}
+
+#[test]
 fn browser_typed_color_picker_requires_exact_frames_and_preserves_case_changes() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, EditError, TypedCell,

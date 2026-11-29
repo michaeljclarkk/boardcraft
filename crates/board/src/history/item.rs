@@ -120,26 +120,43 @@ pub fn record_cell_change(
             columns::Error::Store(error) => store::ColumnError::Database(error),
         });
     }
-    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('text','long_text','color_picker','number','rating','checkbox','date') AND state=0 FOR SHARE",
+    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('text','long_text','color_picker','link','number','rating','checkbox','date') AND state=0 FOR SHARE",
         &[&board.as_uuid(),&column])?.ok_or(store::ColumnError::Missing)?.get(0);
-    let changes =
-        if let (store::CellValue::Date(before), store::CellValue::Date(after)) = (before, after) {
-            vec![
-                (
-                    before.as_ref().map_or("", |v| v.date.as_str()),
-                    after.as_ref().map_or("", |v| v.date.as_str()),
-                ),
-                (
+    let changes = if let (store::CellValue::Date(before), store::CellValue::Date(after)) =
+        (before, after)
+    {
+        vec![
+            (
+                Some(before.as_ref().map_or("", |v| v.date.as_str())),
+                Some(after.as_ref().map_or("", |v| v.date.as_str())),
+            ),
+            (
+                Some(
                     before
                         .as_ref()
                         .and_then(|v| v.time.as_deref())
                         .unwrap_or(""),
-                    after.as_ref().and_then(|v| v.time.as_deref()).unwrap_or(""),
                 ),
-            ]
-        } else {
-            vec![(cell_caption(before), cell_caption(after))]
-        };
+                Some(after.as_ref().and_then(|v| v.time.as_deref()).unwrap_or("")),
+            ),
+        ]
+    } else if let (store::CellValue::Link(before), store::CellValue::Link(after)) = (before, after)
+    {
+        // Capture nullable properties before projecting them to visible text.
+        // A real URL change can also capture null -> empty label as Empty -> Empty.
+        vec![
+            (
+                before.as_ref().map(store::LinkValue::url),
+                after.as_ref().map(store::LinkValue::url),
+            ),
+            (
+                before.as_ref().and_then(store::LinkValue::label),
+                after.as_ref().and_then(store::LinkValue::label),
+            ),
+        ]
+    } else {
+        vec![(Some(cell_caption(before)), Some(cell_caption(after)))]
+    };
     let created_empty_text =
         created && matches!(after, store::CellValue::LongText(Some(value)) if value.is_empty());
     for (before, after) in changes
@@ -148,8 +165,8 @@ pub fn record_cell_change(
     {
         // Compare full values before clipping: a changed tail still creates
         // activity even when the two captured prefixes are identical.
-        let before = activity_value(before)?;
-        let after = activity_value(after)?;
+        let before = activity_value(before.unwrap_or(""))?;
+        let after = activity_value(after.unwrap_or(""))?;
         tx.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value,column_id)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             &[&board.as_uuid(),&item.as_uuid(),&revision,&actor,&actor_name,&field,&before,&after,&column])?;

@@ -34,7 +34,8 @@ gpui_kit::assets::icon_assets!(
         Calendar,
         ChevronLeft,
         ChevronRight,
-        ChevronDown
+        ChevronDown,
+        SquarePen
     ]
 );
 

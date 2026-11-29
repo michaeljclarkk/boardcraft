@@ -34,6 +34,12 @@ fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
     ))
 }
 
+fn open_external_url(url: &str) {
+    if let Some(window) = web_sys::window() {
+        let _ = window.open_with_url_and_target_and_features(url, "_blank", "noopener,noreferrer");
+    }
+}
+
 fn has_screen_color_picker() -> bool {
     web_sys::window().is_some_and(|window| {
         window.is_secure_context()
@@ -293,7 +299,9 @@ impl Shell {
             binding,
             cx.background_executor().clone(),
         ));
-        let session = Session::new(adapter.clone()).with_local_clock(local_clock);
+        let session = Session::new(adapter.clone())
+            .with_local_clock(local_clock)
+            .with_external_url_opener(open_external_url);
         let session = if has_screen_color_picker() {
             session.with_screen_color_picker(pick_screen_color)
         } else {

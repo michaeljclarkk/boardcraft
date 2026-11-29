@@ -35,8 +35,8 @@ pub use automation::{
     AutomationRun, AutomationTrigger, AutomationTriggerKind, RuleDisposition, SaveAutomationRule,
 };
 pub use columns::{
-    BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, DateValue, TypedCell,
-    UserDateFormat, UserPresentation, UserTimeFormat, sum_number_texts,
+    BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, DateValue, LinkValue,
+    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, sum_number_texts,
 };
 pub use directory::DirectoryUser;
 pub use group_fields::GroupFields;

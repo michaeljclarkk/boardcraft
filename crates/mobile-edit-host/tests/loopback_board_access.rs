@@ -1234,6 +1234,217 @@ fn typed_rating_columns_keep_stars_scale_history_and_reopened_values() {
 }
 
 #[test]
+fn typed_link_pairs_preserve_raw_fields_noops_activity_events_and_atomic_reopen() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, CreateColumn, EditClient, EditError, LinkValue,
+        SaveAutomationRule,
+    };
+    use selection::{SELECTED, SIBLING, Selection};
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let initial = c.read_columns(SELECTED).unwrap();
+    let column = uuid::Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: initial.board_revision,
+        column_revision: 0,
+        title: "Link".into(),
+        kind: ColumnKind::Link,
+        position: 1,
+        width: 160,
+    };
+    assert_eq!(
+        c.create_column(SELECTED, &input),
+        Err(EditError::PermissionDenied)
+    );
+    f.connect()
+        .execute(
+            "UPDATE accounts SET role='owner' WHERE username='reader'",
+            &[],
+        )
+        .unwrap();
+    let created = c.create_column(SELECTED, &input).unwrap();
+    assert!(
+        created
+            .columns
+            .iter()
+            .any(|v| v.id == column && v.kind == ColumnKind::Link)
+    );
+    let item = uuid::Uuid::from_u128(61);
+    let save = |revision, url: Option<&str>, label: Option<&str>| {
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision,
+                value: CellValue::Link(
+                    url.map(|url| LinkValue::new(url.into(), label.map(str::to_owned))),
+                ),
+            },
+        )
+    };
+    let clear = save(1, None, None).unwrap();
+    assert_eq!(
+        (clear.revision, clear.value.clone()),
+        (2, CellValue::Link(None))
+    );
+    assert_eq!(save(1, None, None).unwrap(), clear);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap().len(), 2);
+    let url = "  JAVASCRIPT:alert(1)\t";
+    let first = save(1, Some(url), None).unwrap();
+    assert_eq!(
+        (first.revision, first.value.clone()),
+        (3, CellValue::Link(Some(LinkValue::new(url.into(), None))))
+    );
+    assert_eq!(first.value.content(), Some(url));
+    assert_eq!(save(1, Some(url), Some("")).unwrap(), first);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap().len(), 3);
+    let url = " https://Example.invalid/Exact?A=1&b=2 \t";
+    let changed = save(1, Some(url), Some("")).unwrap();
+    assert_eq!(changed.revision, 4);
+    assert_eq!(
+        changed.value,
+        CellValue::Link(Some(LinkValue::new(url.into(), Some(String::new()))))
+    );
+    let history = c.item_activity(SELECTED, item).unwrap();
+    let entries: Vec<_> = history.iter().filter(|v| v.revision == 4).collect();
+    assert_eq!(entries.len(), 2);
+    assert!(
+        entries
+            .iter()
+            .any(|v| v.before.is_empty() && v.after.is_empty())
+    );
+    assert_eq!(save(1, Some(url), None).unwrap(), changed);
+    let catalog = c.automation_catalog(SELECTED).unwrap();
+    let definition = catalog
+        .columns
+        .iter()
+        .find(|v| v.id == column.to_string())
+        .unwrap();
+    assert_eq!(definition.kind, "link");
+    assert!(definition.choices.is_empty());
+    let status = initial.columns[0].id;
+    let recipe = SaveAutomationRule {
+        id: format!("custom-{}", uuid::Uuid::new_v4().simple()),
+        expected_revision: 0,
+        name: "Link label completes item".into(),
+        enabled: true,
+        definition: serde_json::from_value(serde_json::json!({
+            "trigger":{"kind":"column_changed","column_id":column},
+            "conditions":[{"column_id":column,"operator":"is_not_empty"}],
+            "actions":[{"kind":"change_status","column_id":status,"value":"done"}]
+        }))
+        .unwrap(),
+    };
+    c.save_automation_rule(SELECTED, &recipe).unwrap();
+    let label = "  Label\t\r\n😀  ";
+    let labeled = save(1, Some(url), Some(label)).unwrap();
+    assert_eq!(
+        (labeled.revision, labeled.value.clone()),
+        (
+            5,
+            CellValue::Link(Some(LinkValue::new(url.into(), Some(label.into()))))
+        )
+    );
+    assert!(
+        c.read_status(SELECTED)
+            .unwrap()
+            .cells
+            .iter()
+            .any(|v| v.item_id == item && v.revision == 5 && v.value.as_deref() == Some("done"))
+    );
+    let runs = c.automation_history(SELECTED, None, 0).unwrap();
+    let run = runs.runs.iter().find(|v| v.rule_id == recipe.id).unwrap();
+    let snapshot: serde_json::Value = serde_json::from_str(&run.trigger_snapshot).unwrap();
+    assert_eq!(snapshot["trigger"]["before"], serde_json::json!([url, ""]));
+    assert_eq!(
+        snapshot["trigger"]["after"],
+        serde_json::json!([url, label])
+    );
+    assert_eq!(run.item_revision, labeled.revision);
+    let accepted = c.read_columns(SELECTED).unwrap();
+    let history = c.item_activity(SELECTED, item).unwrap();
+    assert!(accepted.cells.contains(&labeled));
+    assert_eq!(
+        history
+            .iter()
+            .filter(|v| v.revision == 5 && v.field == "Link")
+            .count(),
+        1
+    );
+    for (url, label) in [
+        (String::new(), None),
+        (" \t\u{0085}\u{3000}".into(), None),
+        ("x".repeat(8193), None),
+        ("x".into(), Some("😀".repeat(501))),
+    ] {
+        assert_eq!(
+            save(1, Some(&url), label.as_deref()),
+            Err(EditError::InvalidDraft)
+        );
+    }
+    assert_eq!(save(0, None, None), Err(EditError::Conflict));
+    assert_eq!(save(6, None, None), Err(EditError::Conflict));
+    assert_eq!(
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Text(Some("x".into()))
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(
+        c.save_cell(
+            SIBLING,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Link(None)
+            }
+        ),
+        Err(EditError::Missing)
+    );
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
+    f.connect()
+        .batch_execute("ALTER TABLE item_activity ADD CHECK (after_value <> 'rollback-link-label')")
+        .unwrap();
+    assert!(
+        save(
+            1,
+            Some("https://rollback.invalid"),
+            Some("rollback-link-label")
+        )
+        .is_err()
+    );
+    assert_eq!(c.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
+    let reopened = boardcraft_mobile_edit_host::Host::start_with_navigation(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let fresh = EditClient::with_bearer(reopened.port, s.token.encoded()).unwrap();
+    assert_eq!(fresh.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(fresh.item_activity(SELECTED, item).unwrap(), history);
+    s.membership(&f, false);
+    assert_eq!(
+        fresh.read_columns(SELECTED),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(
+        save(1, Some("https://example.invalid"), None),
+        Err(EditError::PermissionDenied)
+    );
+}
+
+#[test]
 fn typed_color_picker_preserves_case_events_history_and_atomic_reopened_values() {
     use boardcraft_mobile_edit_client::{
         AutomationConditionOperator, CellEdit, CellValue, ColumnKind, CreateColumn, EditClient,

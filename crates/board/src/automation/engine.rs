@@ -111,6 +111,7 @@ struct ItemState {
     statuses: HashMap<String, String>,
     texts: HashMap<String, String>,
     dates: HashMap<String, crate::store::DateValue>,
+    links: HashMap<String, crate::store::LinkValue>,
 }
 
 fn load_item(
@@ -153,6 +154,21 @@ fn load_item(
         AND s.kind='date' AND s.state=0 AND c.date_value IS NOT NULL",
         &[&board.as_uuid(),&item.as_uuid()],
     )?.into_iter().map(|row| (row.get::<_,Uuid>(0).to_string(),crate::store::DateValue::new(row.get(1),row.get(2)))).collect();
+    let links = db
+        .query(
+            "SELECT c.column_id,c.link_url,c.link_text FROM item_cells c
+        JOIN board_columns s ON s.id=c.column_id WHERE c.board_id=$1 AND c.item_id=$2
+        AND s.kind='link' AND s.state=0 AND c.link_url IS NOT NULL",
+            &[&board.as_uuid(), &item.as_uuid()],
+        )?
+        .into_iter()
+        .map(|row| {
+            (
+                row.get::<_, Uuid>(0).to_string(),
+                crate::store::LinkValue::new(row.get(1), row.get(2)),
+            )
+        })
+        .collect();
     Ok(ItemState {
         id: item.as_uuid().to_string(),
         title: row.get(0),
@@ -162,6 +178,7 @@ fn load_item(
         statuses,
         texts,
         dates,
+        links,
     })
 }
 
@@ -181,6 +198,15 @@ fn item_values(item: &ItemState) -> HashMap<String, Vec<String>> {
             std::iter::once(value.date.clone())
                 .chain(value.time.clone())
                 .collect(),
+        );
+    }
+    for (column, value) in &item.links {
+        values.insert(
+            column.clone(),
+            vec![
+                value.url().to_owned(),
+                value.label().unwrap_or("").to_owned(),
+            ],
         );
     }
     values

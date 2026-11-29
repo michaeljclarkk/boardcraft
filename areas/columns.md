@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 35
+percent: 36
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: Link/160 creation and one shared300×171 URL/label editor now use distinct raw pair storage, UTF-16 validation, nullable property history and the existing retained journal/FIFO lane. Enter/outside/trigger save; focused Escape discards; rejected outside focus does not make global Escape dismiss. Label-only validation, accepted destination clear, unsupported plain captions, separate Open/edit controls, raw tooltip and keyboard/read-only behavior are implemented. Windows actually created the column; browser Open used a separate tab; Android cold-recovered an unsent pair and cleared the accepted destination/label. Live comparison corrected4px popup gap,21px inputs,1px focused border, fill/radius and normal error typography. A pending-reopen regression was reproduced and fixed in the same owner; final Link8 passes. Final50812 ran all clients together, retained all rejected values without writes, cold/reloaded and explicitly retried. Windows/Chrome established the pending-reopen/Label-only path; Android's attempted reopen arrived after failure. Actual UI restoration/fresh reads and Android Activity agree with SQL: Sketch23/Ink15/history56, preserved other cells/clocks/total10.25. Columns35→36%, Foundation65→66%; native Open integration, single-line TAB/maxlength differences, Android pending timing, full geometry/key/Back/rotation and prior table/realtime/ownership gaps remain. Continue Email within the full Foundation task.
 
 2026-11-30: Color picker/160 now uses distinct exact hex/null storage and one shared swatch/editor. Empty display is black without a write; empty Apply explicitly saves black, Clear saves null, outside retains and Cancel discards fresh raw. Desktop RGB/HSL/HEX/well and Mobile suggestions/HSV compose existing Kit controls in the same TextCell owner. Mobile preview/Set/Cancel/outside remain separate from outer Apply. The browser supplies only an optional, cancelable screen-color facility; repeated requests and late results are guarded. Live Android caught row spacing, border and label-collision differences; corrected public-control composition preserves48/36 frames/ink,56px rows, equal tracks,16px Chosen text and blue14px switcher. On common49471, custom #295712, clear, cyan, unchanged Apply, all-client rejection, cold/reload retention and deliberate Retry settled both null at Sketch18/Ink6/history28. Fresh reads and Android Activity agree; other cells/clocks/total10.25 are intact. Color8, Date27, Long text8, Session1 and all three builds pass. Columns34→35%, Foundation64→65%; desktop source popup/live screen sampling, native capability, active HEX uppercase styling, complete chooser/table/activity geometry, realtime and native key/Back/rotation remain gaps.
 
