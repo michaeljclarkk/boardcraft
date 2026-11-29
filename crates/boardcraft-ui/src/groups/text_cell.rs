@@ -13,6 +13,8 @@ struct Draft {
     revision: i64,
     failed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     previous_failure: Option<RetainedValue>,
     #[serde(default)]
     item_name: String,
@@ -24,6 +26,8 @@ struct Draft {
 struct RetainedValue {
     value: String,
     revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
 }
 
 pub(super) enum TextEvent {
@@ -79,6 +83,7 @@ const NUMBER_ERROR: &str =
 const NUMBER_FORMAT_ERROR: &str =
     "Use a plain decimal number with a dot separator, or preserve the value in a Text column.";
 const NUMBER_INEXACT_ERROR: &str = "This number cannot be represented exactly without rounding. Preserve it in a Text column to keep every digit.";
+const RETAINED_FAILURE: &str = "This change could not be confirmed. Your draft is retained.";
 fn plain_number(value: &str) -> bool {
     let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
     let (whole, fractional) = unsigned
@@ -225,6 +230,7 @@ impl TextCell {
             self.unsubmitted = Some(RetainedValue {
                 value: self.input.read(cx).value().to_string(),
                 revision: self.baseline,
+                reason: None,
             });
             self.editing = false;
             self.retain(w, cx);
@@ -321,6 +327,7 @@ impl TextCell {
                             Some(RetainedValue {
                                 value: draft.value.clone(),
                                 revision: draft.revision,
+                                reason: draft.reason,
                             })
                         } else {
                             draft.previous_failure
@@ -330,6 +337,7 @@ impl TextCell {
                             .then(|| RetainedValue {
                                 value: draft.value.clone(),
                                 revision: draft.revision,
+                                reason: None,
                             });
                         self.editing = !draft.failed
                             && self.accepted.is_some()
@@ -340,8 +348,11 @@ impl TextCell {
                         if self.title.is_empty() || self.accepted.is_none() {
                             self.title = draft.column_title;
                         }
-                        self.error = self.failed.then(|| {
-                            "This change could not be confirmed. Your draft is retained.".into()
+                        self.error = self.failed_value.as_ref().map(|failure| {
+                            failure
+                                .reason
+                                .clone()
+                                .unwrap_or_else(|| RETAINED_FAILURE.into())
                         });
                         if self.editing {
                             self.input.update(cx, |input, cx| input.focus(w, cx));
@@ -396,6 +407,12 @@ impl TextCell {
         self.editing = false;
         self.unsubmitted = None;
         if self.failed {
+            self.error = self.failed_value.as_ref().map(|failure| {
+                failure
+                    .reason
+                    .clone()
+                    .unwrap_or_else(|| RETAINED_FAILURE.into())
+            });
             self.retain(w, cx);
         } else {
             self.error = None;
@@ -414,11 +431,13 @@ impl TextCell {
             self.unsubmitted = Some(RetainedValue {
                 value: self.input.read(cx).value().to_string(),
                 revision: self.baseline,
+                reason: None,
             });
         }
         let pending = (self.saving && self.kind != ColumnKind::Checkbox).then(|| RetainedValue {
             value: self.input.read(cx).value().to_string(),
             revision: self.baseline,
+            reason: None,
         });
         let failure = pending.or_else(|| self.failed_value.clone());
         let journal = if let Some(draft) = &self.unsubmitted {
@@ -427,6 +446,7 @@ impl TextCell {
                 value: draft.value.clone(),
                 revision: draft.revision,
                 failed: false,
+                reason: None,
                 previous_failure: failure,
                 item_name: self.name.clone(),
                 column_title: self.title.clone(),
@@ -437,6 +457,7 @@ impl TextCell {
                 value: failure.value,
                 revision: failure.revision,
                 failed: true,
+                reason: failure.reason,
                 previous_failure: None,
                 item_name: self.name.clone(),
                 column_title: self.title.clone(),
@@ -682,11 +703,7 @@ impl TextCell {
             }
             Err(error) => {
                 self.failed = true;
-                self.failed_value = Some(RetainedValue {
-                    value: self.input.read(cx).value().to_string(),
-                    revision: self.baseline,
-                });
-                self.error = Some(match error {
+                let reason: String = match error {
                     EditError::NumberFormat => NUMBER_FORMAT_ERROR,
                     EditError::NumberInexact => NUMBER_INEXACT_ERROR,
                     EditError::InvalidDraft if self.kind == ColumnKind::Number => "This number could not be saved. Your draft is retained.",
@@ -696,7 +713,13 @@ impl TextCell {
                     EditError::Missing => "This column or item is unavailable. Your draft is retained.",
                     EditError::Transport => "The server could not be reached. Retry when the connection is restored.",
                     _ => "This change could not be confirmed. Your draft is retained.",
-                }.into());
+                }.into();
+                self.failed_value = Some(RetainedValue {
+                    value: self.input.read(cx).value().to_string(),
+                    revision: self.baseline,
+                    reason: Some(reason.clone()),
+                });
+                self.error = Some(reason);
                 if access_error(&error) {
                     self.editable = false;
                     cx.emit(TextEvent::AccessLost(error));
@@ -737,6 +760,7 @@ impl TextCell {
         let failure = self.failed_value.clone().unwrap_or(RetainedValue {
             value: self.input.read(cx).value().to_string(),
             revision: self.baseline,
+            reason: None,
         });
         let generation = self.checkbox_generation;
         let (binding, board, executor) = (
@@ -824,7 +848,10 @@ impl TextCell {
             "This cell draft could not be retained. Keep the editor open until it is saved."
         };
         let message = if self.failed {
-            self.error.as_deref().unwrap_or("Your draft is retained.")
+            self.failed_value
+                .as_ref()
+                .and_then(|failure| failure.reason.as_deref())
+                .unwrap_or(RETAINED_FAILURE)
         } else if self.unreadable {
             "A saved cell draft could not be read. Its saved contents have been kept."
         } else if self.storage_failed {
@@ -860,6 +887,7 @@ impl TextCell {
             div()
                 .id(key(format!("text-failure-{}-{}", self.column, self.item)))
                 .role(Role::Alert)
+                .aria_label(message.clone())
                 .test_support()
                 .flex()
                 .flex_wrap()
@@ -1215,6 +1243,10 @@ mod tests {
             assert_eq!(draft.kind, Some(ColumnKind::Checkbox));
             assert_eq!(draft.value, "false");
             assert!(draft.failed);
+            assert_eq!(
+                draft.reason.as_deref(),
+                Some("The server could not be reached. Retry when the connection is restored.")
+            );
             assert!(draft.previous_failure.is_none());
             w.click(checkbox.clone(), cx);
             assert!(!cell.read(cx).failed);
@@ -1238,7 +1270,33 @@ mod tests {
                 Some("This change could not be saved. Your choice is retained.")
             );
             assert_eq!(cell.read(cx).failed_value.as_ref().unwrap().value, "true");
+            assert_eq!(
+                cell.read(cx)
+                    .failed_value
+                    .as_ref()
+                    .unwrap()
+                    .reason
+                    .as_deref(),
+                Some("This change could not be saved. Your choice is retained.")
+            );
             assert!(w.try_find(input(item)).is_none());
+            let saved = cell.read(cx).wanted.clone();
+            cell.update(cx, |cell, cx| {
+                cell.finish_recovery(Ok(saved.clone()), w, cx)
+            });
+            w.render_frame(cx);
+            assert_eq!(cell.read(cx).wanted, saved);
+            assert_eq!(
+                cell.read(cx).error.as_deref(),
+                Some("This change could not be saved. Your choice is retained.")
+            );
+            assert!(!cell.read(cx).pending());
+            assert!(
+                w.find(format!("text-failure-{column}-{item}"))
+                    .label()
+                    .unwrap()
+                    .contains("Your choice is retained.")
+            );
             w.click(checkbox.clone(), cx);
             assert!(!cell.read(cx).failed);
             let generation = cell.read(cx).checkbox_generation;
@@ -1646,6 +1704,24 @@ mod tests {
                 assert_eq!(draft.kind, Some(ColumnKind::Number));
                 assert_eq!(draft.value, raw);
                 assert!(draft.failed);
+                assert_eq!(draft.reason.as_deref(), Some(message));
+                let saved = cell.read(cx).wanted.clone();
+                cell.update(cx, |cell, cx| {
+                    cell.finish_recovery(Ok(saved.clone()), w, cx)
+                });
+                assert_eq!(cell.read(cx).error.as_deref(), Some(message));
+                assert_eq!(
+                    cell.read(cx)
+                        .failed_value
+                        .as_ref()
+                        .unwrap()
+                        .reason
+                        .as_deref(),
+                    Some(message)
+                );
+                assert_eq!(cell.read(cx).wanted, saved);
+                assert!(!cell.read(cx).editing);
+                assert!(!cell.read(cx).pending());
             })
             .unwrap();
         }
@@ -1744,9 +1820,11 @@ mod tests {
             value: " +.2500 ".into(),
             revision: 1,
             failed: false,
+            reason: None,
             previous_failure: Some(RetainedValue {
                 value: "79228162514264337593543950336".into(),
                 revision: 1,
+                reason: Some(NUMBER_FORMAT_ERROR.into()),
             }),
             item_name: "Ink".into(),
             column_title: "Numbers".into(),
@@ -1767,12 +1845,14 @@ mod tests {
             let cell = table.read(cx).columns.text[&(orphan, item)].clone();
             assert_eq!(cell.read(cx).kind, ColumnKind::Number);
             assert!(cell.read(cx).accepted.is_none());
+            assert_eq!(cell.read(cx).error.as_deref(), Some(NUMBER_FORMAT_ERROR));
             w.render_frame(cx);
             w.click(format!("text-dismiss-{orphan}-{item}"), cx);
             let draft: Draft =
                 serde_json::from_str(cell.read(cx).wanted.as_ref().unwrap()).unwrap();
             assert_eq!(draft.kind, Some(ColumnKind::Number));
             assert_eq!(draft.value, " +.2500 ");
+            assert!(draft.reason.is_none());
             assert!(draft.previous_failure.is_none());
             let mut read = crate::groups::columns::tests::number_snapshot(160);
             read.columns[1].id = orphan;
@@ -1789,6 +1869,72 @@ mod tests {
             w.press("escape", cx);
             assert_eq!(cell.read(cx).kind, ColumnKind::Number);
             assert!(!cell.read(cx).failed);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn number_fresh_validation_keeps_failed_reason_in_banner_and_cold_journal(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let (column, item) = ids();
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(crate::groups::columns::tests::number_snapshot(160), w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&(column, item)].clone());
+        cx.update_window(window, |_, w, cx| {
+            let raw = serde_json::to_string(&Draft {
+                kind: Some(ColumnKind::Number),
+                value: "0.00000000000000000000000000001".into(),
+                revision: 1,
+                failed: true,
+                reason: Some(NUMBER_INEXACT_ERROR.into()),
+                ..Default::default()
+            })
+            .unwrap();
+            cell.update(cx, |cell, cx| cell.finish_recovery(Ok(Some(raw)), w, cx));
+            w.render_frame(cx);
+            w.click(trigger(item), cx);
+            w.input("1,234", cx);
+            w.press("enter", cx);
+            assert_eq!(cell.read(cx).error.as_deref(), Some(NUMBER_ERROR));
+            assert!(w.find(format!("cell-error-{column}-{item}")).visible());
+            let notice = w.find(format!("text-failure-{column}-{item}"));
+            assert!(notice.label().unwrap().contains(NUMBER_INEXACT_ERROR));
+            assert!(!notice.label().unwrap().contains(NUMBER_ERROR));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let raw = cell.read(cx).wanted.clone().unwrap();
+            let draft: Draft = serde_json::from_str(&raw).unwrap();
+            assert_eq!(draft.value, "1,234");
+            assert!(draft.reason.is_none());
+            assert_eq!(
+                draft.previous_failure.as_ref().unwrap().reason.as_deref(),
+                Some(NUMBER_INEXACT_ERROR)
+            );
+            cell.update(cx, |cell, cx| {
+                cell.finish_recovery(Ok(Some(raw.clone())), w, cx)
+            });
+            w.render_frame(cx);
+            assert_eq!(cell.read(cx).wanted.as_deref(), Some(raw.as_str()));
+            assert_eq!(w.find(input(item)).value(), Some("1,234"));
+            assert_eq!(cell.read(cx).error.as_deref(), Some(NUMBER_INEXACT_ERROR));
+            assert!(!cell.read(cx).pending());
+            w.press("escape", cx);
+            let failed: Draft =
+                serde_json::from_str(cell.read(cx).wanted.as_deref().unwrap()).unwrap();
+            assert!(failed.failed);
+            assert_eq!(failed.reason.as_deref(), Some(NUMBER_INEXACT_ERROR));
+            assert_eq!(failed.value, "0.00000000000000000000000000001");
+            w.click(format!("text-dismiss-{column}-{item}"), cx);
+            assert!(cell.read(cx).wanted.is_none());
+            assert!(cell.read(cx).failed_value.is_none());
         })
         .unwrap();
     }
@@ -1950,6 +2096,17 @@ mod tests {
             let retained: Draft = serde_json::from_str(&stored).unwrap();
             assert_eq!(retained.value, "  retained  ");
             assert!(retained.failed);
+            assert_eq!(
+                retained.reason.as_deref(),
+                Some("The server could not be reached. Retry when the connection is restored.")
+            );
+            cell.update(cx, |cell, cx| {
+                cell.finish_recovery(Ok(Some(stored.clone())), w, cx)
+            });
+            assert_eq!(cell.read(cx).error, retained.reason);
+            assert_eq!(cell.read(cx).wanted.as_deref(), Some(stored.as_str()));
+            assert!(!cell.read(cx).editing);
+            assert!(!cell.read(cx).pending());
             assert_eq!(w.find(input(other)).focused(), Some(true));
             w.click(format!("text-retry-{column}-{item}"), cx);
             assert!(cell.read(cx).reading);
@@ -2010,12 +2167,22 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
+            assert!(!raw.contains("\"reason\""));
             cell.update(cx, |cell, cx| cell.finish_recovery(Ok(Some(raw)), w, cx));
             w.render_frame(cx);
             assert!(!cell.read(cx).editing);
             assert!(cell.read(cx).failed);
             assert!(!cell.read(cx).pending());
             assert!(cell.read(cx).request.is_none());
+            assert_eq!(cell.read(cx).error.as_deref(), Some(RETAINED_FAILURE));
+            assert!(
+                cell.read(cx)
+                    .failed_value
+                    .as_ref()
+                    .unwrap()
+                    .reason
+                    .is_none()
+            );
             assert!(w.find(format!("text-retry-{column}-{item}")).visible());
         })
         .unwrap();
@@ -2034,6 +2201,14 @@ mod tests {
             w.render_frame(cx);
             assert_ne!(w.find(trigger(item)).disabled(), Some(true));
             assert_eq!(cell.read(cx).stored.as_deref(), Some("corrupt bytes"));
+            let unknown =
+                r#"{"value":"Original","revision":1,"failed":true,"future_reason":"preserve me"}"#;
+            cell.update(cx, |cell, cx| {
+                cell.finish_recovery(Ok(Some(unknown.into())), w, cx)
+            });
+            assert!(cell.read(cx).unreadable);
+            assert_eq!(cell.read(cx).stored.as_deref(), Some(unknown));
+            assert_eq!(cell.read(cx).wanted.as_deref(), Some(unknown));
             w.click(trigger(item), cx);
             w.input("Replacement", cx);
             cell.update(cx, |cell, _| cell.storage_failed = true);
@@ -2083,6 +2258,10 @@ mod tests {
                 revision: 1,
                 failed: true,
                 previous_failure: None,
+                reason: Some(
+                    "The server could not be reached. Retry when the connection is restored."
+                        .into(),
+                ),
                 ..Default::default()
             })
             .unwrap();
@@ -2100,6 +2279,11 @@ mod tests {
                 serde_json::from_str(cell.read(cx).wanted.as_ref().unwrap()).unwrap();
             assert_eq!(journal.value, "Fresh draft");
             assert!(!journal.failed);
+            assert!(journal.reason.is_none());
+            assert_eq!(
+                journal.previous_failure.as_ref().unwrap().reason.as_deref(),
+                Some("The server could not be reached. Retry when the connection is restored.")
+            );
             assert_eq!(
                 journal.previous_failure.unwrap().value,
                 "Original failed text"
@@ -2110,6 +2294,10 @@ mod tests {
                 serde_json::from_str(cell.read(cx).wanted.as_ref().unwrap()).unwrap();
             assert!(journal.failed);
             assert_eq!(journal.value, "Original failed text");
+            assert_eq!(
+                journal.reason.as_deref(),
+                Some("The server could not be reached. Retry when the connection is restored.")
+            );
             w.click(format!("text-retry-{column}-{item}"), cx);
             assert!(cell.read(cx).reading);
         })
@@ -2123,6 +2311,21 @@ mod tests {
                 "Original failed text"
             );
             assert!(!cell.read(cx).pending());
+            assert_eq!(
+                cell.read(cx).error.as_deref(),
+                Some("Could not read the current value. Your draft is retained.")
+            );
+            let raw = cell.read(cx).wanted.clone();
+            let failure: Draft = serde_json::from_str(raw.as_deref().unwrap()).unwrap();
+            assert_eq!(
+                failure.reason.as_deref(),
+                Some("The server could not be reached. Retry when the connection is restored.")
+            );
+            cell.update(cx, |cell, cx| cell.finish_recovery(Ok(raw), w, cx));
+            assert_eq!(
+                cell.read(cx).error.as_deref(),
+                Some("The server could not be reached. Retry when the connection is restored.")
+            );
         })
         .unwrap();
     }
@@ -2142,9 +2345,11 @@ mod tests {
             value: "Independent unsubmitted text".into(),
             revision: 1,
             failed: false,
+            reason: None,
             previous_failure: Some(RetainedValue {
                 value: "Failed original text".into(),
                 revision: 1,
+                reason: None,
             }),
             item_name: "Captured Ink".into(),
             column_title: "Removed Notes".into(),
@@ -2155,6 +2360,7 @@ mod tests {
             value: "Another failed value".into(),
             revision: 2,
             failed: true,
+            reason: None,
             previous_failure: None,
             item_name: "Archived Sketch".into(),
             column_title: "Notes".into(),
