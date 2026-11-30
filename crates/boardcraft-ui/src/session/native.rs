@@ -175,6 +175,9 @@ impl BoardTransport for NativeSessionTransport {
     ) -> BoardFuture<TypedCell> {
         self.request(move |client| client.save_cell(board, column, item, &edit))
     }
+    fn run_button(&self, board: Uuid, column: Uuid, item: Uuid) -> BoardFuture<ColumnTable> {
+        self.request(move |client| client.run_button(board, column, item))
+    }
     fn table(&self, board: Uuid) -> BoardFuture<MainTableRead> {
         self.request(move |client| match client.read_main_table(board) {
             Err(EditError::Missing) => {

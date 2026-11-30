@@ -37,6 +37,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::CreationLog => "Creation log",
         ColumnKind::LastUpdated => "Last updated",
         ColumnKind::AutoNumber => "Auto number",
+        ColumnKind::Button => "Button",
         ColumnKind::Status => "Status",
     }
 }
@@ -171,6 +172,7 @@ impl Table {
                     | CellValue::CreationLog(_)
                     | CellValue::LastUpdated(_)
                     | CellValue::AutoNumber(_)
+                    | CellValue::Button(_)
                     | CellValue::Date(_)
             )
         });
@@ -209,6 +211,7 @@ impl Table {
                             | ColumnKind::CreationLog
                             | ColumnKind::LastUpdated
                             | ColumnKind::AutoNumber
+                            | ColumnKind::Button
                             | ColumnKind::Date
                     )
             }) else {
@@ -417,6 +420,7 @@ impl Table {
                 | ColumnKind::CreationLog
                 | ColumnKind::LastUpdated
                 | ColumnKind::AutoNumber
+                | ColumnKind::Button
                 | ColumnKind::Date => self.columns.text.get(&(column.id, item)).map_or_else(
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
@@ -1125,6 +1129,8 @@ impl Table {
         let last_updated_popup = popup.clone();
         let auto_number_owner = owner.clone();
         let auto_number_popup = popup.clone();
+        let button_owner = owner.clone();
+        let button_popup = popup.clone();
         let date_owner = owner.clone();
         let date_popup = popup.clone();
         let long_text_owner = owner.clone();
@@ -1865,6 +1871,34 @@ impl Table {
                         )
                 },
             )
+            .when(!query.is_empty() && "button".contains(&query), |picker| {
+                picker
+                    .child(
+                        div()
+                            .id("button-column-section")
+                            .role(Role::Heading)
+                            .aria_label("More columns")
+                            .test_support()
+                            .text_sm()
+                            .child("More columns"),
+                    )
+                    .child(
+                        Button::new("choose-button-column")
+                            .label("Button")
+                            .w_full()
+                            .on_click(move |_, w, cx| {
+                                let _ = button_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                                let _ = button_owner.update(cx, |table, cx| {
+                                    table.open_column_form(w, cx);
+                                    if let Some(editor) = &table.columns.editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.choose_kind(ColumnKind::Button, w, cx)
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+            })
             .when(
                 !"text".contains(&query)
                     && !"numbers".contains(&query)
@@ -1887,7 +1921,8 @@ impl Table {
                     && !"item id".contains(&query)
                     && !"creation log".contains(&query)
                     && !"last updated".contains(&query)
-                    && !"auto number".contains(&query),
+                    && !"auto number".contains(&query)
+                    && !"button".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
             .into_any_element()
@@ -3028,6 +3063,24 @@ impl Render for ColumnEditor {
                             )
                     },
                 )
+                .when(!query.is_empty() && "button".contains(&query), |picker| {
+                    picker
+                        .child(
+                            div()
+                                .id("button-column-section")
+                                .role(Role::Heading)
+                                .aria_label("More columns")
+                                .test_support()
+                                .child("More columns"),
+                        )
+                        .child(
+                            Button::new("choose-button-column")
+                                .label("Button")
+                                .on_click(cx.listener(|editor, _, w, cx| {
+                                    editor.choose_kind(ColumnKind::Button, w, cx)
+                                })),
+                        )
+                })
                 .when(
                     !"text".contains(&query)
                         && !"numbers".contains(&query)
@@ -3050,7 +3103,8 @@ impl Render for ColumnEditor {
                         && !"item id".contains(&query)
                         && !"creation log".contains(&query)
                         && !"last updated".contains(&query)
-                        && !"auto number".contains(&query),
+                        && !"auto number".contains(&query)
+                        && !"button".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
         }
@@ -3645,6 +3699,33 @@ pub(super) mod tests {
             assert_eq!(
                 w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),
                 Some("Auto number for Ink: 2")
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn button_column_shows_the_action_text(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            w.input("button", cx);
+            w.click("choose-button-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Button"));
+            w.click("column-cancel", cx);
+            let mut read = snapshot(160);
+            read.columns[1].kind = ColumnKind::Button;
+            read.columns[1].title = "Button".into();
+            read.cells[0].value = CellValue::Button("Click me".into());
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("cell-button-00000000-0000-0000-0000-00000000003b-00000000-0000-0000-0000-0000000001f5").label(),
+                Some("Click me")
             );
         })
         .unwrap();

@@ -53,6 +53,9 @@ pub trait BoardTransport: AutomationTransport {
     fn set_column_state(&self, _: Uuid, _: Uuid, _: SetColumnState) -> BoardFuture<ColumnTable> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn run_button(&self, _: Uuid, _: Uuid, _: Uuid) -> BoardFuture<ColumnTable> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn save_cell(&self, _: Uuid, _: Uuid, _: Uuid, _: CellEdit) -> BoardFuture<TypedCell> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -560,6 +563,15 @@ pub(crate) async fn set_column_state(
         .transport
         .set_column_state(board, column, input.clone())
         .await
+}
+pub(crate) async fn run_button(
+    binding: &Session,
+    board: Uuid,
+    column: Uuid,
+    item: Uuid,
+    _: &BackgroundExecutor,
+) -> Result<ColumnTable, EditError> {
+    binding.transport.run_button(board, column, item).await
 }
 pub(crate) async fn save_cell(
     binding: &Session,

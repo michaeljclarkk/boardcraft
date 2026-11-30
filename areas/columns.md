@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 55
+percent: 56
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: Button/160 stores the action text (default "Click me") and color (#0073ea) on the column. `read_columns` synthesizes one button per active item; writes are rejected. The shared UI button calls the new `run_button` transport, the host runs the ButtonClicked automation event and returns the refreshed table, and the cell reloads via Changed. Button store1, client1, shared UI1 and full UI218/2 pre-existing picker-name failures pass. The button settings editor (text/color) and a live automation run remain recorded gaps. Columns55→56%, Foundation85→86%. Remaining typed columns, Button settings/live run, double-click editing and the full type grid stay open.
 
 2026-11-30: Auto number/160 is a read-only derived rank. `read_columns` computes per-group or across-board ranks/sizes with window functions and synthesizes `prefix + number`; writes are rejected and the shared UI forces it read-only. The settings columns exist (prefix/default per-group/ascending) but the column settings editor is not exposed yet (recorded). The shared DTO/host are implemented. Auto number store1, client1, shared UI1 and full UI217/2 pre-existing picker-name failures pass. Columns54→55%, Foundation84→85%. Remaining typed columns, the Auto number settings editor, live reads, double-click editing and the full type grid stay open.
 

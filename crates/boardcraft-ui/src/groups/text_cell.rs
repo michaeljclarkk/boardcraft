@@ -1137,6 +1137,7 @@ pub(super) struct TextCell {
     blocked: bool,
     editing: bool,
     saving: bool,
+    running: bool,
     reading: bool,
     loaded: bool,
     unreadable: bool,
@@ -1494,6 +1495,7 @@ impl TextCell {
             blocked: false,
             editing: false,
             saving: false,
+            running: false,
             reading: false,
             loaded: false,
             unreadable: false,
@@ -3585,6 +3587,7 @@ impl TextCell {
                 | ColumnKind::CreationLog
                 | ColumnKind::LastUpdated
                 | ColumnKind::AutoNumber
+                | ColumnKind::Button
         ) || self.editing
             || !self.editable
             || self.blocked
@@ -5021,6 +5024,40 @@ impl TextCell {
         self.send_pending(w, cx);
     }
 
+    fn run_button(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Button
+            || !self.editable
+            || self.blocked
+            || self.running
+            || self.accepted.is_none()
+        {
+            return;
+        }
+        self.running = true;
+        self.error = None;
+        let (binding, board, column, item, executor) = (
+            self.binding.clone(),
+            self.board,
+            self.column,
+            self.item,
+            cx.background_executor().clone(),
+        );
+        self.request = Some(cx.spawn_in(w, async move |cell, cx| {
+            let result = session::run_button(&binding, board, column, item, &executor).await;
+            let _ = cell.update_in(cx, |cell, w, cx| {
+                cell.running = false;
+                match result {
+                    Ok(_) => cx.emit(TextEvent::Changed),
+                    Err(_) => {
+                        cell.error = Some("Could not run the button. Try again.".into());
+                        let _ = w;
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
     fn choose_vote(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.kind == ColumnKind::Vote {
             let (voters, checked) = match self.accepted.as_ref().map(|cell| &cell.value) {
@@ -11643,6 +11680,21 @@ impl Render for TextCell {
                             cell.choose_checkbox(*checked, w, cx)
                         })),
                 );
+        }
+        if self.kind == ColumnKind::Button {
+            let text = match self.accepted.as_ref().map(|cell| &cell.value) {
+                Some(CellValue::Button(text)) if !text.is_empty() => text.clone(),
+                _ => "Click me".into(),
+            };
+            return lane.justify_center().child(
+                Button::new(key(format!("cell-button-{}-{}", self.item, self.column)))
+                    .label(text)
+                    .disabled(!self.editable || self.blocked || !self.loaded || self.running)
+                    .when(self.presentation.is_touch(), |button| {
+                        button.min_w(rems(2.75)).min_h(rems(2.75))
+                    })
+                    .on_click(cx.listener(|cell, _, w, cx| cell.run_button(w, cx))),
+            );
         }
         if self.kind == ColumnKind::Vote {
             let (voters, checked) = self.intent_preview.as_ref().map_or_else(

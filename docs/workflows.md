@@ -1,5 +1,16 @@
 # Workflow and gap register
 
+**2026-11-30 - Button column.** Migration45 adds the Button kind with default text "Click me" and color #0073ea. `read_columns` synthesizes one button cell per active item; writes are rejected. The shared UI button calls a new `run_button` transport (native HTTP and wasm fetch) to `POST /navigation/columns/{board}/{column}/{item}/run`; the host validates the kind, runs the ButtonClicked automation event and returns the refreshed table, and the cell emits Changed to reload.
+
+| Check | Observed result |
+|---|---|
+| Store | Button store1: synthesized "Click me" for both items, `save_cell` rejects with `Invalid`; other cells preserved. |
+| Client | Button client1: wire round-trip and malformed-frame rejection. |
+| Shared UI | Button UI1: picker section, default Button/160 and an action button label; full UI218 passed/2 pre-existing picker-name failures. |
+| Host/run | The run route and ButtonClicked event are implemented; a live automation run was not captured and is recorded. |
+
+Foundation85→86%, Columns55→56%. Remaining typed columns, the Button settings editor/live run, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
+
 **2026-11-30 - Auto number column.** Migration44 adds the read-only Auto number kind with default prefix "", per-group and ascending settings. `read_columns` computes per-group or across-board ranks/sizes with window functions and synthesizes `prefix + number`; writes are rejected and the shared UI forces it read-only. The settings columns exist but the settings editor is a recorded gap.
 
 | Check | Observed result |

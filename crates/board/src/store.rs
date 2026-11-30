@@ -479,6 +479,16 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         tx.batch_execute(include_str!("../migrations/0044_auto_number_cells.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (44)", &[])?;
     }
+    if tx
+        .query_opt(
+            "SELECT version FROM rustday_migrations WHERE version=45",
+            &[],
+        )?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0045_button_cells.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (45)", &[])?;
+    }
     tx.commit()
 }
 
