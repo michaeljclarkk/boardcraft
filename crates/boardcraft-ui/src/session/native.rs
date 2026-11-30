@@ -189,6 +189,9 @@ impl BoardTransport for NativeSessionTransport {
     fn list_users(&self, query: String) -> BoardFuture<Vec<DirectoryUser>> {
         self.request(move |client| client.list_users(&query))
     }
+    fn list_tags(&self, board: Uuid, query: String) -> BoardFuture<Vec<String>> {
+        self.request(move |client| client.list_tags(board, &query))
+    }
     fn table(&self, board: Uuid) -> BoardFuture<MainTableRead> {
         self.request(move |client| match client.read_main_table(board) {
             Err(EditError::Missing) => {

@@ -38,10 +38,10 @@ pub use columns::{
     BoardColumn, CellEdit, CellValue, ColumnKind, ColumnState, ColumnTable, CountryValue,
     CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue, EmailValue, LinkValue,
     LocationValue, PeopleValue, PhoneValue, ReorderColumns, SaveDropdownOptions, SetColumnState,
-    TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue,
-    sum_number_texts,
+    TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
+    VoteValue, sum_number_texts,
 };
-pub use directory::DirectoryUser;
+pub use directory::{DirectoryUser, encode_query};
 pub use group_fields::GroupFields;
 pub use item_placement::ItemReorder;
 pub use main_table::MainTableRead;
@@ -119,6 +119,7 @@ pub enum EditError {
     DocFormat,
     VoteVoters,
     PeopleVoters,
+    TagsFormat,
     TextLimit,
     LinkFormat,
     Conflict,
@@ -156,6 +157,7 @@ impl EditError {
             Ok("doc_format") => Self::DocFormat,
             Ok("vote_voters") => Self::VoteVoters,
             Ok("people_voters") => Self::PeopleVoters,
+            Ok("tags_format") => Self::TagsFormat,
             Ok("text_limit") => Self::TextLimit,
             Ok("link_format") => Self::LinkFormat,
             _ => Self::InvalidDraft,

@@ -67,6 +67,9 @@ pub trait BoardTransport: AutomationTransport {
     fn list_users(&self, _: String) -> BoardFuture<Vec<DirectoryUser>> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn list_tags(&self, _: Uuid, _: String) -> BoardFuture<Vec<String>> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn save_cell(&self, _: Uuid, _: Uuid, _: Uuid, _: CellEdit) -> BoardFuture<TypedCell> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -593,6 +596,14 @@ pub(crate) async fn list_users(
     _: &BackgroundExecutor,
 ) -> Result<Vec<DirectoryUser>, EditError> {
     binding.transport.list_users(query.to_owned()).await
+}
+pub(crate) async fn list_tags(
+    binding: &Session,
+    board: Uuid,
+    query: &str,
+    _: &BackgroundExecutor,
+) -> Result<Vec<String>, EditError> {
+    binding.transport.list_tags(board, query.to_owned()).await
 }
 pub(crate) async fn run_button(
     binding: &Session,

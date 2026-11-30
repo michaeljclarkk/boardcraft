@@ -15,19 +15,47 @@ pub struct DirectoryUser {
 
 #[cfg(not(target_family = "wasm"))]
 impl super::EditClient {
+    /// Tag suggestions are scoped and authorized by the host, with at most 50 results.
+    pub fn list_tags(&self, board: Uuid, query: &str) -> Result<Vec<String>, super::EditError> {
+        let url = format!(
+            "{}/navigation/tags/{board}?q={}",
+            self.origin(),
+            encode_query(query)
+        );
+        let mut response = self
+            .authorize(self.http.get(url))
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .call()
+            .map_err(super::request_error)?;
+        let status = response.status().as_u16();
+        if status == 422 {
+            return Err(super::columns::read_validation_error(response.body_mut()));
+        }
+        if (400..600).contains(&status) {
+            return Err(super::request_error(ureq::Error::StatusCode(status)));
+        }
+        super::decode(Ok(response))
+    }
+
     /// Blank lists the whole directory; the host applies the same substring rule.
     pub fn list_users(&self, query: &str) -> Result<Vec<DirectoryUser>, super::EditError> {
         let url = if query.is_empty() {
             format!("{}/navigation/users", self.origin())
         } else {
-            format!("{}/navigation/users?q={}", self.origin(), encode(query))
+            format!(
+                "{}/navigation/users?q={}",
+                self.origin(),
+                encode_query(query)
+            )
         };
         super::decode(self.authorize(self.http.get(url)).call())
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
-fn encode(raw: &str) -> String {
+/// Encode an exact directory or tag search as one query value on every transport.
+pub fn encode_query(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for byte in raw.bytes() {
         match byte {

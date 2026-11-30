@@ -35,6 +35,7 @@ pub enum ColumnKind {
     Button,
     People,
     Dropdown,
+    Tags,
     Number,
     Rating,
     Checkbox,
@@ -66,6 +67,7 @@ impl ColumnKind {
             Self::Button => "button",
             Self::People => "people",
             Self::Dropdown => "dropdown",
+            Self::Tags => "tags",
             Self::Number => "number",
             Self::Rating => "rating",
             Self::Checkbox => "checkbox",
@@ -97,6 +99,7 @@ impl ColumnKind {
             "button" => Ok(Self::Button),
             "people" => Ok(Self::People),
             "dropdown" => Ok(Self::Dropdown),
+            "tags" => Ok(Self::Tags),
             "number" => Ok(Self::Number),
             "rating" => Ok(Self::Rating),
             "checkbox" => Ok(Self::Checkbox),
@@ -130,6 +133,7 @@ pub enum CellValue {
     Button(String),
     People(Option<PeopleValue>),
     Dropdown(Option<DropdownValue>),
+    Tags(Option<TagsValue>),
     Number(Option<String>),
     Rating(Option<String>),
     Checkbox(Option<bool>),
@@ -161,6 +165,7 @@ impl CellValue {
             Self::Button(_) => ColumnKind::Button,
             Self::People(_) => ColumnKind::People,
             Self::Dropdown(_) => ColumnKind::Dropdown,
+            Self::Tags(_) => ColumnKind::Tags,
             Self::Number(_) => ColumnKind::Number,
             Self::Rating(_) => ColumnKind::Rating,
             Self::Checkbox(_) => ColumnKind::Checkbox,
@@ -204,6 +209,9 @@ impl CellValue {
             Self::Dropdown(value) => value
                 .as_ref()
                 .and_then(|value| value.label_ids().first().map(String::as_str)),
+            Self::Tags(value) => value
+                .as_ref()
+                .and_then(|value| value.tags().first().map(String::as_str)),
         }
     }
 }
@@ -412,6 +420,22 @@ impl DropdownValue {
     }
 }
 
+/// Ordered freeform tag spellings, not configured option identities.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TagsValue {
+    tags: Vec<String>,
+}
+
+impl TagsValue {
+    pub fn new(tags: Vec<String>) -> Self {
+        Self { tags }
+    }
+
+    pub fn tags(&self) -> &[String] {
+        &self.tags
+    }
+}
+
 /// One configured Dropdown option. Archived options stay readable but are not offered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DropdownOption {
@@ -587,6 +611,7 @@ pub enum ColumnError {
     VoteVoters,
     PeopleVoters,
     DropdownOptions,
+    TagsFormat,
     TextLimit,
     DateClock,
     DateRange,
@@ -847,6 +872,7 @@ pub fn create_column(
                 | ColumnKind::Button
                 | ColumnKind::People
                 | ColumnKind::Dropdown
+                | ColumnKind::Tags
                 | ColumnKind::Number
                 | ColumnKind::Rating
                 | ColumnKind::Checkbox
@@ -1226,6 +1252,11 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
                 .filter(|ids| !ids.is_empty())
                 .map(DropdownValue::new),
         ),
+        ColumnKind::Tags => CellValue::Tags(
+            row.get::<_, Option<Vec<String>>>(19)
+                .filter(|tags| !tags.is_empty())
+                .map(TagsValue::new),
+        ),
         ColumnKind::ItemId => unreachable!(),
         ColumnKind::CreationLog
         | ColumnKind::LastUpdated
@@ -1348,6 +1379,10 @@ pub fn save_cell(
         _ => None,
     };
     let option_ids = match &value {
+        CellValue::Tags(Some(value)) => {
+            validate_tags(value.tags())?;
+            (!value.tags().is_empty()).then(|| value.tags().to_vec())
+        }
         CellValue::Dropdown(Some(value)) => {
             if value.label_ids().is_empty() {
                 None
@@ -1575,6 +1610,7 @@ pub fn save_cell(
         CellValue::Vote(_) => None,
         CellValue::People(_) => None,
         CellValue::Dropdown(_) => None,
+        CellValue::Tags(_) => None,
         CellValue::ItemId(_)
         | CellValue::CreationLog(_)
         | CellValue::LastUpdated(_)
@@ -1794,6 +1830,9 @@ fn scalar_value(
                 .map(DropdownValue::new)
                 .filter(|value| !value.label_ids().is_empty()),
         ),
+        ColumnKind::Tags => {
+            CellValue::Tags(options.filter(|tags| !tags.is_empty()).map(TagsValue::new))
+        }
         ColumnKind::ItemId => unreachable!(),
         ColumnKind::CreationLog
         | ColumnKind::LastUpdated
@@ -1808,6 +1847,80 @@ fn scalar_value(
         ColumnKind::Week => CellValue::Week(value),
         ColumnKind::Status => CellValue::Status(value),
     }
+}
+
+fn validate_tags(tags: &[String]) -> Result<(), ColumnError> {
+    let mut seen = HashSet::new();
+    if tags.len() > 250
+        || tags.iter().any(|tag| {
+            tag.trim().is_empty()
+                || tag.encode_utf16().count() > 100
+                || tag != tag.trim()
+                || tag.starts_with('#')
+                || tag.chars().any(char::is_control)
+                || !seen.insert(ordinal_ignore_case_key(tag))
+        })
+    {
+        return Err(ColumnError::TagsFormat);
+    }
+    Ok(())
+}
+
+// OrdinalIgnoreCase uses simple invariant uppercase, never expansions (ß != ss)
+// or non-ASCII-to-ASCII compatibility folding (ı != i, ſ != s).
+fn ordinal_ignore_case_key(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| {
+            // Rust's full uppercase expands Greek prosgegrammeni; ordinal casing
+            // uses their single precomposed uppercase forms instead.
+            let simple = match ch {
+                '\u{1f80}'..='\u{1f87}' | '\u{1f90}'..='\u{1f97}' | '\u{1fa0}'..='\u{1fa7}' => {
+                    char::from_u32(ch as u32 + 8)
+                }
+                '\u{1fb3}' => Some('\u{1fbc}'),
+                '\u{1fc3}' => Some('\u{1fcc}'),
+                '\u{1ff3}' => Some('\u{1ffc}'),
+                _ => None,
+            };
+            if let Some(simple) = simple {
+                return simple;
+            }
+            let mut uppercase = ch.to_uppercase();
+            let first = uppercase.next().unwrap_or(ch);
+            if uppercase.next().is_none() && first.is_ascii() == ch.is_ascii() {
+                first
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+/// Read suggestions only from the already-authorized board scope supplied by the host.
+pub fn list_tags(
+    db: &mut impl GenericClient,
+    visible_boards: &[Uuid],
+    query: &str,
+) -> Result<Vec<String>, ColumnError> {
+    if query.encode_utf16().count() > 100 {
+        return Err(ColumnError::TagsFormat);
+    }
+    Ok(db
+        .query(
+            "SELECT min(tag) FROM item_cells c
+         JOIN board_items i ON (i.board_id,i.id)=(c.board_id,c.item_id) AND i.state=0
+         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) AND g.active
+         JOIN board_columns col ON (col.board_id,col.id)=(c.board_id,c.column_id)
+              AND col.kind='tags' AND col.state=0
+         CROSS JOIN LATERAL unnest(c.label_ids) tag
+         WHERE c.board_id=ANY($1) AND strpos(lower(tag),lower($2))>0
+         GROUP BY lower(tag) ORDER BY lower(tag) LIMIT 50",
+            &[&visible_boards, &query],
+        )?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect())
 }
 
 fn validate_date(db: &mut impl GenericClient, value: &DateValue) -> Result<(), ColumnError> {
@@ -2034,6 +2147,24 @@ fn number_can_round(source: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{exact_number, number_can_round};
+
+    #[test]
+    fn tags_validate_ordinal_case_without_compatibility_or_expansion_folding() {
+        for tags in [vec!["Alpha", "ALPHA"], vec!["σ", "ς"], vec!["ᾀ", "ᾈ"]] {
+            let tags: Vec<String> = tags.into_iter().map(str::to_owned).collect();
+            assert!(matches!(
+                super::validate_tags(&tags),
+                Err(super::ColumnError::TagsFormat)
+            ));
+        }
+        let distinct: Vec<String> = ["ß", "ss", "ı", "i", "ſ", "s"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert!(super::validate_tags(&distinct).is_ok());
+        assert!(super::validate_tags(&["😀".repeat(50)]).is_ok());
+        assert!(super::validate_tags(&["😀".repeat(51)]).is_err());
+    }
 
     #[test]
     fn numbers_keep_every_digit_and_representable_scale() {

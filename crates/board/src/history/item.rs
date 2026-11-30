@@ -120,7 +120,7 @@ pub fn record_cell_change(
             columns::Error::Store(error) => store::ColumnError::Database(error),
         });
     }
-    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('text','long_text','color_picker','link','email','phone','hour','country','week','location','timeline','world_clock','doc','vote','people','dropdown','number','rating','checkbox','date') AND state=0 FOR SHARE",
+    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('text','long_text','color_picker','link','email','phone','hour','country','week','location','timeline','world_clock','doc','vote','people','dropdown','tags','number','rating','checkbox','date') AND state=0 FOR SHARE",
         &[&board.as_uuid(),&column])?.ok_or(store::ColumnError::Missing)?.get(0);
     let vote_before = match before {
         store::CellValue::Vote(Some(value)) => value.voters().join(","),
@@ -145,6 +145,18 @@ pub fn record_cell_change(
     let dropdown_after = match after {
         store::CellValue::Dropdown(Some(value)) => value.label_ids().join(","),
         _ => String::new(),
+    };
+    let tags_before = match before {
+        store::CellValue::Tags(value) => Some(tags_activity_value(
+            value.as_ref().map_or(&[], store::TagsValue::tags),
+        )),
+        _ => None,
+    };
+    let tags_after = match after {
+        store::CellValue::Tags(value) => Some(tags_activity_value(
+            value.as_ref().map_or(&[], store::TagsValue::tags),
+        )),
+        _ => None,
     };
     let changes = if let (store::CellValue::Date(before), store::CellValue::Date(after)) =
         (before, after)
@@ -276,6 +288,20 @@ pub fn record_cell_change(
             Some(dropdown_before.as_str()),
             Some(dropdown_after.as_str()),
         )]
+    } else if matches!(
+        (before, after),
+        (store::CellValue::Tags(_), store::CellValue::Tags(_))
+    ) {
+        // LabelIds is one exact JSON array property. Joining loses membership
+        // boundaries (e.g. ["a,b"] versus ["a","b"]) and must not decide no-ops.
+        vec![(
+            if created {
+                None
+            } else {
+                tags_before.as_deref()
+            },
+            tags_after.as_deref(),
+        )]
     } else {
         vec![(Some(cell_caption(before)), Some(cell_caption(after)))]
     };
@@ -296,11 +322,52 @@ pub fn record_cell_change(
     if created {
         // Added source cells also capture their two default empty collections.
         // Each is its own activity entry, even when the scalar itself is null.
+        // Tags already captured LabelIds above; only its default People array remains.
+        let empty_collections: i32 = if matches!(after, store::CellValue::Tags(_)) {
+            1
+        } else {
+            2
+        };
         tx.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value,column_id)
-            SELECT $1,$2,$3,$4,$5,$6,'','[]',$7 FROM generate_series(1,2)",
-            &[&board.as_uuid(),&item.as_uuid(),&revision,&actor,&actor_name,&field,&column])?;
+            SELECT $1,$2,$3,$4,$5,$6,'','[]',$7 FROM generate_series(1,$8)",
+            &[&board.as_uuid(),&item.as_uuid(),&revision,&actor,&actor_name,&field,&column,&empty_collections])?;
     }
     Ok(())
+}
+
+// Match System.Text.Json's default array spelling, including its Basic Latin
+// encoder. Captures are compared in full before the existing 1,000-unit clip.
+fn tags_activity_value(tags: &[String]) -> String {
+    use std::fmt::Write;
+    let mut json = String::from("[");
+    for (index, tag) in tags.iter().enumerate() {
+        if index > 0 {
+            json.push(',');
+        }
+        json.push('"');
+        for ch in tag.chars() {
+            match ch {
+                '\\' => json.push_str("\\\\"),
+                '\u{08}' => json.push_str("\\b"),
+                '\u{09}' => json.push_str("\\t"),
+                '\u{0a}' => json.push_str("\\n"),
+                '\u{0c}' => json.push_str("\\f"),
+                '\u{0d}' => json.push_str("\\r"),
+                ' '..='~' if !matches!(ch, '"' | '\'' | '&' | '+' | '<' | '>' | '`') => {
+                    json.push(ch)
+                }
+                _ => {
+                    let mut units = [0u16; 2];
+                    for unit in ch.encode_utf16(&mut units) {
+                        let _ = write!(json, "\\u{unit:04X}");
+                    }
+                }
+            }
+        }
+        json.push('"');
+    }
+    json.push(']');
+    json
 }
 
 fn activity_value(value: &str) -> Result<&str, store::ColumnError> {

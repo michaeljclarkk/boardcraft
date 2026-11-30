@@ -54,6 +54,9 @@ fn reason(error: &EditError) -> &'static str {
         }
         EditError::VoteVoters => "Choose valid voters for this board.",
         EditError::PeopleVoters => "Choose valid people for this board.",
+        EditError::TagsFormat => {
+            "Choose up to 250 distinct tags. Use 1–100 characters per tag without a leading #, surrounding spaces or control characters."
+        }
         EditError::HostFault
         | EditError::NumberFormat
         | EditError::NumberInexact

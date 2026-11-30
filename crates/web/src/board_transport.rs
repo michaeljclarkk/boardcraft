@@ -157,6 +157,10 @@ impl BoardTransport for BrowserSessionTransport {
         let s = self.clone();
         Box::pin(async move { session::list_users(&s.binding, &query, &s.executor).await })
     }
+    fn list_tags(&self, board: Uuid, query: String) -> BoardFuture<Vec<String>> {
+        let s = self.clone();
+        Box::pin(async move { session::list_tags(&s.binding, board, &query, &s.executor).await })
+    }
     fn table(&self, board: Uuid) -> BoardFuture<MainTableRead> {
         let s = self.clone();
         Box::pin(async move { session::table(&s.binding, board, &s.executor).await })

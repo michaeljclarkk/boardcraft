@@ -40,6 +40,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::Button => "Button",
         ColumnKind::People => "People",
         ColumnKind::Dropdown => "Dropdown",
+        ColumnKind::Tags => "Tags",
         ColumnKind::Status => "Status",
     }
 }
@@ -177,6 +178,7 @@ impl Table {
                     | CellValue::Button(_)
                     | CellValue::People(_)
                     | CellValue::Dropdown(_)
+                    | CellValue::Tags(_)
                     | CellValue::Date(_)
             )
         });
@@ -218,6 +220,7 @@ impl Table {
                             | ColumnKind::Button
                             | ColumnKind::People
                             | ColumnKind::Dropdown
+                            | ColumnKind::Tags
                             | ColumnKind::Date
                     )
             }) else {
@@ -433,6 +436,7 @@ impl Table {
                 | ColumnKind::Button
                 | ColumnKind::People
                 | ColumnKind::Dropdown
+                | ColumnKind::Tags
                 | ColumnKind::Date => self.columns.text.get(&(column.id, item)).map_or_else(
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
@@ -1114,6 +1118,9 @@ impl Table {
             && !self.text_pending(cx);
         Popover::new(key(format!("add-column-picker-{group}")))
             .open(self.columns.picker.as_deref() == Some(&group))
+            // The Popup wrapper, not its percentage-sized Button child, owns
+            // the trailing board-row slot's anchor and pointer hit area.
+            .trigger_style(gpui_kit::StyleRefinement::default().w_full().h_full())
             .on_open_change(move |shown, w, cx| {
                 let _ = open.update(cx, |table, cx| {
                     if *shown {
@@ -1207,6 +1214,8 @@ impl Table {
         let people_popup = popup.clone();
         let dropdown_owner = owner.clone();
         let dropdown_popup = popup.clone();
+        let tags_owner = owner.clone();
+        let tags_popup = popup.clone();
         let date_owner = owner.clone();
         let date_popup = popup.clone();
         let long_text_owner = owner.clone();
@@ -2031,6 +2040,34 @@ impl Table {
                             }),
                     )
             })
+            .when(!query.is_empty() && "tags".contains(&query), |picker| {
+                picker
+                    .child(
+                        div()
+                            .id("tags-column-section")
+                            .role(Role::Heading)
+                            .aria_label("More columns")
+                            .test_support()
+                            .text_sm()
+                            .child("More columns"),
+                    )
+                    .child(
+                        Button::new("choose-tags-column")
+                            .label("Tags")
+                            .w_full()
+                            .on_click(move |_, w, cx| {
+                                let _ = tags_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                                let _ = tags_owner.update(cx, |table, cx| {
+                                    table.open_column_form(w, cx);
+                                    if let Some(editor) = &table.columns.editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.choose_kind(ColumnKind::Tags, w, cx)
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+            })
             .when(
                 !"text".contains(&query)
                     && !"numbers".contains(&query)
@@ -2056,7 +2093,8 @@ impl Table {
                     && !"auto number".contains(&query)
                     && !"button".contains(&query)
                     && !"people".contains(&query)
-                    && !"dropdown".contains(&query),
+                    && !"dropdown".contains(&query)
+                    && !"tags".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
             .into_any_element()
@@ -3499,6 +3537,22 @@ impl Render for ColumnEditor {
                                 })),
                         )
                 })
+                .when(!query.is_empty() && "tags".contains(&query), |picker| {
+                    picker
+                        .child(
+                            div()
+                                .id("tags-column-section")
+                                .role(Role::Heading)
+                                .aria_label("More columns")
+                                .test_support()
+                                .child("More columns"),
+                        )
+                        .child(Button::new("choose-tags-column").label("Tags").on_click(
+                            cx.listener(|editor, _, w, cx| {
+                                editor.choose_kind(ColumnKind::Tags, w, cx)
+                            }),
+                        ))
+                })
                 .when(
                     !"text".contains(&query)
                         && !"numbers".contains(&query)
@@ -3524,7 +3578,8 @@ impl Render for ColumnEditor {
                         && !"auto number".contains(&query)
                         && !"button".contains(&query)
                         && !"people".contains(&query)
-                        && !"dropdown".contains(&query),
+                        && !"dropdown".contains(&query)
+                        && !"tags".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
         }
@@ -4229,6 +4284,54 @@ pub(super) mod tests {
             );
         })
         .unwrap();
+    }
+    #[gpui_kit::test]
+    fn tags_column_both_pickers_and_summary_use_the_shared_cell(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let trigger = w.find("add-column-g-a").bounds();
+            let header = w
+                .find("column-header-g-a-00000000-0000-0000-0000-0000000001f5")
+                .bounds();
+            assert!(trigger.size.width >= rems(4.25).to_pixels(w.rem_size()));
+            assert!((trigger.size.height - header.size.height).abs() <= gpui_kit::px(1.));
+            w.click_at(
+                "add-column-g-a",
+                gpui_kit::point(gpui_kit::px(2.), gpui_kit::px(2.)),
+                cx,
+            );
+            w.input("tags", cx);
+            assert_eq!(w.find("tags-column-section").label(), Some("More columns"));
+            w.click("choose-tags-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Tags"));
+            assert_eq!(w.find("column-width").value(), Some("160"));
+            w.click("column-change-type", cx);
+            w.click("column-search", cx);
+            w.press("secondary-a", cx);
+            w.input("tags", cx);
+            w.click("choose-tags-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Tags"));
+            w.click("column-cancel", cx);
+            let mut read = snapshot(240);
+            read.columns[1].kind = ColumnKind::Tags;
+            read.columns[1].title = "Tags".into();
+            for cell in &mut read.cells {
+                cell.value = CellValue::Tags(None);
+            }
+            read.cells[0].value =
+                CellValue::Tags(Some(boardcraft_mobile_edit_client::TagsValue::new(vec![
+                    "Alpha".into(),
+                    "Beta".into(),
+                ])));
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(), Some("Tags for Ink: Alpha, Beta"));
+        }).unwrap();
     }
     #[gpui_kit::test]
     fn column_menu_lists_hidden_columns_and_shows_them(cx: &mut TestAppContext) {

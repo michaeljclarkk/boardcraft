@@ -114,6 +114,31 @@ pub(super) fn list_visible_boards(
         .collect())
 }
 
+/// Suggestions search all visible Main boards, not just the navigation page.
+/// Keep both visibility predicates identical to navigation and authorization.
+pub(super) fn list_tag_source_boards(
+    tx: &mut Transaction<'_>,
+    account: &Account,
+    target: BoardId,
+) -> Result<Vec<uuid::Uuid>, u16> {
+    let sql = format!(
+        "SELECT b.board_id FROM board_policies b
+         JOIN workspaces w ON w.id=b.workspace_id
+         JOIN board_policies target ON target.board_id=$2
+         WHERE {} AND {}
+         AND (b.board_id=target.board_id OR (b.kind='main' AND target.kind='main'))
+         ORDER BY b.board_id",
+        board_visible(""),
+        workspace_visible("")
+    );
+    Ok(tx
+        .query(&sql, &[&account.id, &target.as_uuid()])
+        .map_err(navigation_unavailable)?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect())
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
     ScopedRead,
