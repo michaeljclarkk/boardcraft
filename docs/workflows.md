@@ -1,5 +1,16 @@
 # Workflow and gap register
 
+**2026-11-30 - Vote typed column.** Migration41 adds a `people` voter array. The host projects `checked` per actor and toggles the acting account on save; the store rejects non-UUID/duplicate voters with `vote_voters`, captures the voter list as activity and keeps the first-created arrays. The client/host/shared UI carry `vote` with a `👍 count` toggle button.
+
+| Check | Observed result |
+|---|---|
+| Store | Vote store1: one/two/zero voters, duplicate/non-UUID rejection without writes, atomic history; other cells preserved. |
+| Client | Vote client1: wire round-trip and malformed-frame/snapshot rejection. |
+| Shared UI | Vote UI1: picker "More columns" section, default Vote/160 and a zero-count button; full UI214 passed/2 pre-existing picker-name failures. |
+| Live | Not captured in this slice; a live toggle and SQL read remain unobserved and recorded. |
+
+Foundation81→82%, Columns51→52%. Remaining typed columns, live Vote, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
+
 **2026-11-30 - Doc typed column.** Migration40 stores a title in the label and HTML content in the text payload; the store enforces the 240/100,000 UTF-16 limits with `doc_format`, and activity captures title/content independently with the first-created arrays. The client/host/shared UI carry `doc` with Title and Content fields, Apply/Clear/Cancel, retained recovery and the title/Untitled document summary; the reference's rich-text rendering is a recorded gap.
 
 | Check | Observed result |

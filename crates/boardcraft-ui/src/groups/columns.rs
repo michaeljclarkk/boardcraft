@@ -32,6 +32,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::Timeline => "Timeline",
         ColumnKind::WorldClock => "World clock",
         ColumnKind::Doc => "monday Doc",
+        ColumnKind::Vote => "Vote",
         ColumnKind::Status => "Status",
     }
 }
@@ -161,6 +162,7 @@ impl Table {
                     | CellValue::Timeline(_)
                     | CellValue::WorldClock(_)
                     | CellValue::Doc(_)
+                    | CellValue::Vote(_)
                     | CellValue::Date(_)
             )
         });
@@ -194,6 +196,7 @@ impl Table {
                             | ColumnKind::Timeline
                             | ColumnKind::WorldClock
                             | ColumnKind::Doc
+                            | ColumnKind::Vote
                             | ColumnKind::Date
                     )
             }) else {
@@ -397,6 +400,7 @@ impl Table {
                 | ColumnKind::Timeline
                 | ColumnKind::WorldClock
                 | ColumnKind::Doc
+                | ColumnKind::Vote
                 | ColumnKind::Date => self.columns.text.get(&(column.id, item)).map_or_else(
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
@@ -1095,6 +1099,8 @@ impl Table {
         let world_clock_popup = popup.clone();
         let doc_owner = owner.clone();
         let doc_popup = popup.clone();
+        let vote_owner = owner.clone();
+        let vote_popup = popup.clone();
         let date_owner = owner.clone();
         let date_popup = popup.clone();
         let long_text_owner = owner.clone();
@@ -1650,6 +1656,50 @@ impl Table {
                             }),
                     )
             })
+            .when(!query.is_empty() && "vote".contains(&query), |picker| {
+                picker
+                    .when(
+                        !"rating".contains(&query)
+                            && !"color picker".contains(&query)
+                            && !"link".contains(&query)
+                            && !"country".contains(&query)
+                            && !"email".contains(&query)
+                            && !"phone".contains(&query)
+                            && !"hour".contains(&query)
+                            && !"week".contains(&query)
+                            && !"location".contains(&query)
+                            && !"timeline".contains(&query)
+                            && !"world clock".contains(&query)
+                            && !"doc".contains(&query),
+                        |picker| {
+                            picker.child(
+                                div()
+                                    .id("vote-column-section")
+                                    .role(Role::Heading)
+                                    .aria_label("More columns")
+                                    .test_support()
+                                    .text_sm()
+                                    .child("More columns"),
+                            )
+                        },
+                    )
+                    .child(
+                        Button::new("choose-vote-column")
+                            .label("Vote")
+                            .w_full()
+                            .on_click(move |_, w, cx| {
+                                let _ = vote_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                                let _ = vote_owner.update(cx, |table, cx| {
+                                    table.open_column_form(w, cx);
+                                    if let Some(editor) = &table.columns.editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.choose_kind(ColumnKind::Vote, w, cx)
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+            })
             .when(
                 !"text".contains(&query)
                     && !"numbers".contains(&query)
@@ -1667,7 +1717,8 @@ impl Table {
                     && !"location".contains(&query)
                     && !"timeline".contains(&query)
                     && !"world clock".contains(&query)
-                    && !"doc".contains(&query),
+                    && !"doc".contains(&query)
+                    && !"vote".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
             .into_any_element()
@@ -2678,6 +2729,38 @@ impl Render for ColumnEditor {
                                 })),
                         )
                 })
+                .when(!query.is_empty() && "vote".contains(&query), |picker| {
+                    picker
+                        .when(
+                            !"rating".contains(&query)
+                                && !"color picker".contains(&query)
+                                && !"link".contains(&query)
+                                && !"country".contains(&query)
+                                && !"email".contains(&query)
+                                && !"phone".contains(&query)
+                                && !"hour".contains(&query)
+                                && !"week".contains(&query)
+                                && !"location".contains(&query)
+                                && !"timeline".contains(&query)
+                                && !"world clock".contains(&query)
+                                && !"doc".contains(&query),
+                            |picker| {
+                                picker.child(
+                                    div()
+                                        .id("vote-column-section")
+                                        .role(Role::Heading)
+                                        .aria_label("More columns")
+                                        .test_support()
+                                        .child("More columns"),
+                                )
+                            },
+                        )
+                        .child(Button::new("choose-vote-column").label("Vote").on_click(
+                            cx.listener(|editor, _, w, cx| {
+                                editor.choose_kind(ColumnKind::Vote, w, cx)
+                            }),
+                        ))
+                })
                 .when(
                     !"text".contains(&query)
                         && !"numbers".contains(&query)
@@ -2695,7 +2778,8 @@ impl Render for ColumnEditor {
                         && !"location".contains(&query)
                         && !"timeline".contains(&query)
                         && !"world clock".contains(&query)
-                        && !"doc".contains(&query),
+                        && !"doc".contains(&query)
+                        && !"vote".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
         }
@@ -3166,6 +3250,40 @@ pub(super) mod tests {
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window,|_,w,cx|{w.render_frame(cx);assert_eq!(w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),Some("monday Doc for Ink: Untitled document"));}).unwrap();
+    }
+    #[gpui_kit::test]
+    fn vote_column_defaults_search_group_and_zero_button(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            assert!(w.try_find("choose-vote-column").is_none());
+            w.input("vote", cx);
+            assert_eq!(w.find("vote-column-section").label(), Some("More columns"));
+            w.click("choose-vote-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Vote"));
+            assert_eq!(w.find("column-width").value(), Some("160"));
+            assert_eq!(
+                w.find("column-change-type").label(),
+                Some("Vote · Change type")
+            );
+            w.click("column-cancel", cx);
+            let mut read = snapshot(160);
+            read.columns[1].kind = ColumnKind::Vote;
+            read.columns[1].title = "Vote".into();
+            for cell in &mut read.cells {
+                cell.value = CellValue::Vote(None);
+            }
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let button = w.find("cell-vote-00000000-0000-0000-0000-00000000003b-00000000-0000-0000-0000-0000000001f5");
+            assert_eq!(button.label(), Some("Vote for Ink, 0 votes"));
+        })
+        .unwrap();
     }
     #[gpui_kit::test]
     fn column_menu_lists_hidden_columns_and_shows_them(cx: &mut TestAppContext) {

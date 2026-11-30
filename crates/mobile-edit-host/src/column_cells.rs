@@ -5,7 +5,7 @@ use boardcraft_mobile_edit_client::{
     BoardColumn, CellEdit, CellValue, ColumnKind, ColumnState, ColumnTable, CountryValue,
     CreateColumn, DateValue, DocValue, EmailValue, LinkValue, LocationValue, PhoneValue,
     ReorderColumns, SetColumnState, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
-    UserTimeFormat,
+    UserTimeFormat, VoteValue,
 };
 use postgres::Client;
 use tiny_http::{Method, Request};
@@ -99,15 +99,24 @@ pub(super) fn route(
                 .query_one("SELECT username FROM accounts WHERE id=$1", &[&account.id])
                 .map_err(|_| 503u16)?
                 .get(0);
-            let (accepted, previous) = store::save_cell(
-                &mut tx,
-                board,
-                column,
-                item,
-                input.revision,
-                to_value(input.value),
-            )
-            .map_err(error)?;
+            let value = match &input.value {
+                CellValue::Vote(Some(vote)) => {
+                    let mut voters = vote.voters().to_vec();
+                    let actor = account.id.to_string();
+                    if vote.checked() {
+                        if !voters.contains(&actor) {
+                            voters.push(actor);
+                        }
+                    } else {
+                        voters.retain(|voter| voter != &actor);
+                    }
+                    store::CellValue::Vote(Some(store::VoteValue::new(voters)))
+                }
+                _ => to_value(input.value),
+            };
+            let (accepted, previous) =
+                store::save_cell(&mut tx, board, column, item, input.revision, value)
+                    .map_err(error)?;
             let before_values = values(&previous);
             let after_values = values(&accepted.value);
             if before_values != after_values {
@@ -148,8 +157,11 @@ pub(super) fn route(
                 &actor_name,
             )
             .map_err(error)?;
-            serde_json::to_vec(&cell(durable.with_accepted_scale(&accepted)))
-                .map_err(|_| ApiError::Status(503))
+            serde_json::to_vec(&cell_with_actor(
+                durable.with_accepted_scale(&accepted),
+                account.id,
+            ))
+            .map_err(|_| ApiError::Status(503))
         }
     }?;
     tx.commit().map_err(|_| 503u16)?;
@@ -191,7 +203,11 @@ fn table(
                 revision: column.revision,
             })
             .collect(),
-        cells: read.cells.into_iter().map(cell).collect(),
+        cells: read
+            .cells
+            .into_iter()
+            .map(|cell| cell_with_actor(cell, actor_id))
+            .collect(),
         hidden_columns: read
             .hidden_columns
             .into_iter()
@@ -207,12 +223,12 @@ fn table(
     })
     .map_err(|_| ApiError::Status(503))
 }
-fn cell(cell: store::TypedCell) -> TypedCell {
+fn cell_with_actor(cell: store::TypedCell, actor: Uuid) -> TypedCell {
     TypedCell {
         column_id: cell.column_id,
         item_id: cell.item_id,
         revision: cell.revision,
-        value: from_value(cell.value),
+        value: from_value(cell.value, actor),
     }
 }
 fn values(value: &store::CellValue) -> Vec<String> {
@@ -281,6 +297,10 @@ fn values(value: &store::CellValue) -> Vec<String> {
             .iter()
             .flat_map(|value| [value.title().to_owned(), value.html().to_owned()])
             .collect(),
+        store::CellValue::Vote(value) => value
+            .iter()
+            .flat_map(|value| value.voters().iter().cloned())
+            .collect(),
     }
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
@@ -303,6 +323,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::Timeline => store::ColumnKind::Timeline,
         ColumnKind::WorldClock => store::ColumnKind::WorldClock,
         ColumnKind::Doc => store::ColumnKind::Doc,
+        ColumnKind::Vote => store::ColumnKind::Vote,
     }
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
@@ -325,6 +346,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::Timeline => ColumnKind::Timeline,
         store::ColumnKind::WorldClock => ColumnKind::WorldClock,
         store::ColumnKind::Doc => ColumnKind::Doc,
+        store::ColumnKind::Vote => ColumnKind::Vote,
     }
 }
 fn to_value(value: CellValue) -> store::CellValue {
@@ -372,9 +394,12 @@ fn to_value(value: CellValue) -> store::CellValue {
                 store::DocValue::new(value.title().to_owned(), value.html().to_owned())
             }))
         }
+        CellValue::Vote(value) => store::CellValue::Vote(
+            value.map(|value| store::VoteValue::new(value.voters().to_vec())),
+        ),
     }
 }
-fn from_value(value: store::CellValue) -> CellValue {
+fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
     match value {
         store::CellValue::Text(value) => CellValue::Text(value),
         store::CellValue::LongText(value) => CellValue::LongText(value),
@@ -419,6 +444,13 @@ fn from_value(value: store::CellValue) -> CellValue {
         store::CellValue::Doc(value) => CellValue::Doc(
             value.map(|value| DocValue::new(value.title().to_owned(), value.html().to_owned())),
         ),
+        store::CellValue::Vote(value) => CellValue::Vote(value.map(|value| {
+            let checked = value
+                .voters()
+                .iter()
+                .any(|voter| voter == &actor.to_string());
+            VoteValue::new(value.voters().to_vec(), checked)
+        })),
     }
 }
 fn error(error: store::ColumnError) -> ApiError {
@@ -443,6 +475,7 @@ fn error(error: store::ColumnError) -> ApiError {
         store::ColumnError::TimelineRange => ApiError::TimelineRange,
         store::ColumnError::WorldClockZone => ApiError::WorldClockZone,
         store::ColumnError::DocFormat => ApiError::DocFormat,
+        store::ColumnError::VoteVoters => ApiError::VoteVoters,
         store::ColumnError::TextLimit => ApiError::TextLimit,
         store::ColumnError::HistoryEncoding => ApiError::Status(500),
         store::ColumnError::Conflict => ApiError::Status(409),

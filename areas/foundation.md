@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 81
+percent: 82
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -39,6 +39,8 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: migration41 adds Vote with a `people` voter array. The host projects `checked` per actor from the voters and toggles the acting account on save; the store rejects non-UUID/duplicate voters with `vote_voters`, captures the voter list as activity and keeps the first-created arrays. The client/host carry a `vote` DTO and the shared UI adds Vote under More columns with a `👍 count` button that toggles the actor's vote. Checks: Vote store1 (one/two/zero voters, duplicate/non-UUID rejection, atomic history), client1 wire/round-trip, shared UI1 picker/zero-count button, full UI214 passed/2 pre-existing picker-name failures, rustfmt and the desktop build. A live toggle and a live SQL read were not captured and are recorded. Foundation81→82%, Columns51→52%. Remaining typed columns, live Vote, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 
 2026-11-30: migration40 adds Doc on the existing text/label pair (`text_value` content, `link_text` title) while preserving every earlier kind, cell and history row. The store requires a title up to 240 and content up to 100,000 UTF-16 units and rejects with `doc_format`; activity captures title/content independently and first-created cells keep their two default arrays. The client/host carry a `doc` DTO and the shared UI adds monday Doc under More columns with a Title field, a Content textarea, Apply/Clear/Cancel, the changed-elsewhere notice and the title/Untitled document summary. The reference's rich-text document rendering and formatting controls are not ported yet and are recorded as a gap. Checks: Doc store1 (title+HTML, clear, oversized rejections, atomic history), client1 wire/round-trip, shared UI2 picker/editor, full UI213 passed/2 pre-existing picker-name failures, rustfmt and the desktop build. Foundation80→81%, Columns50→51%. Remaining typed columns, rich-text Doc, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 

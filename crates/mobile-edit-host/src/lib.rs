@@ -46,6 +46,7 @@ enum ApiError {
     TimelineRange,
     WorldClockZone,
     DocFormat,
+    VoteVoters,
     TextLimit,
     LinkFormat,
 }
@@ -324,6 +325,7 @@ impl Host {
                         ApiError::TimelineRange => br#"{"code":"timeline_range"}"#.to_vec(),
                         ApiError::WorldClockZone => br#"{"code":"world_clock_zone"}"#.to_vec(),
                         ApiError::DocFormat => br#"{"code":"doc_format"}"#.to_vec(),
+                        ApiError::VoteVoters => br#"{"code":"vote_voters"}"#.to_vec(),
                         ApiError::TextLimit => br#"{"code":"text_limit"}"#.to_vec(),
                         ApiError::LinkFormat => br#"{"code":"link_format"}"#.to_vec(),
                         ApiError::Status(_) => unreachable!(),
