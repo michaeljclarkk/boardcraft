@@ -1617,7 +1617,18 @@ impl Render for ColumnMenu {
                 )
             })
             .unwrap_or((false, false));
-        div()
+        let hidden = self
+            .owner
+            .read_with(cx, |table, _| {
+                table
+                    .columns
+                    .accepted
+                    .as_ref()
+                    .map(|read| read.hidden_columns.clone())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        let mut body = div()
             .id("column-menu-dialog")
             .role(Role::Dialog)
             .aria_label("Column menu")
@@ -1701,7 +1712,26 @@ impl Render for ColumnMenu {
                             .owner
                             .update(cx, |table, cx| table.open_column_removal(id, w, cx));
                     })),
-            )
+            );
+        if !hidden.is_empty() {
+            body = body.child(div().text_sm().child("Hidden columns:"));
+            for column in hidden {
+                let id = column.id;
+                let label = format!("Show {}", column.title);
+                body = body.child(
+                    Button::new(key(format!("column-menu-show-{id}")))
+                        .label(label)
+                        .w_full()
+                        .on_click(cx.listener(move |menu, _, w, cx| {
+                            w.close_dialog(cx);
+                            let _ = menu
+                                .owner
+                                .update(cx, |table, cx| table.restore_column(id, w, cx));
+                        })),
+                );
+            }
+        }
+        body.into_any_element()
     }
 }
 
@@ -2680,6 +2710,39 @@ pub(super) mod tests {
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window,|_,w,cx|{w.render_frame(cx);assert!(w.try_find("number-total-g-a-00000000-0000-0000-0000-0000000001f5").is_none());assert_eq!(w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),Some("Country for Ink: Empty"));}).unwrap();
+    }
+    #[gpui_kit::test]
+    fn column_menu_lists_hidden_columns_and_shows_them(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let mut read = table.columns.accepted.clone().unwrap();
+                let index = read
+                    .columns
+                    .iter()
+                    .position(|column| column.id == Uuid::from_u128(501))
+                    .unwrap();
+                let column = read.columns.remove(index);
+                read.hidden_columns.push(column);
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            w.click("column-menu-g-a-00000000-0000-0000-0000-0000000001f4", cx);
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("column-menu-show-00000000-0000-0000-0000-0000000001f5")
+                    .label(),
+                Some("Show Notes")
+            );
+            w.click("column-menu-show-00000000-0000-0000-0000-0000000001f5", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(table.read(cx).columns.undo_error);
+        })
+        .unwrap();
     }
     #[gpui_kit::test]
     fn column_hide_action_and_hidden_columns_notice_offer_show(cx: &mut TestAppContext) {
