@@ -29,6 +29,8 @@ pub enum ColumnKind {
     Doc,
     Vote,
     ItemId,
+    CreationLog,
+    LastUpdated,
     Number,
     Rating,
     Checkbox,
@@ -54,6 +56,8 @@ impl ColumnKind {
             Self::Doc => "doc",
             Self::Vote => "vote",
             Self::ItemId => "item_id",
+            Self::CreationLog => "creation_log",
+            Self::LastUpdated => "last_updated",
             Self::Number => "number",
             Self::Rating => "rating",
             Self::Checkbox => "checkbox",
@@ -79,6 +83,8 @@ impl ColumnKind {
             "doc" => Ok(Self::Doc),
             "vote" => Ok(Self::Vote),
             "item_id" => Ok(Self::ItemId),
+            "creation_log" => Ok(Self::CreationLog),
+            "last_updated" => Ok(Self::LastUpdated),
             "number" => Ok(Self::Number),
             "rating" => Ok(Self::Rating),
             "checkbox" => Ok(Self::Checkbox),
@@ -106,6 +112,8 @@ pub enum CellValue {
     Doc(Option<DocValue>),
     Vote(Option<VoteValue>),
     ItemId(String),
+    CreationLog(String),
+    LastUpdated(String),
     Number(Option<String>),
     Rating(Option<String>),
     Checkbox(Option<bool>),
@@ -131,6 +139,8 @@ impl CellValue {
             Self::Doc(_) => ColumnKind::Doc,
             Self::Vote(_) => ColumnKind::Vote,
             Self::ItemId(_) => ColumnKind::ItemId,
+            Self::CreationLog(_) => ColumnKind::CreationLog,
+            Self::LastUpdated(_) => ColumnKind::LastUpdated,
             Self::Number(_) => ColumnKind::Number,
             Self::Rating(_) => ColumnKind::Rating,
             Self::Checkbox(_) => ColumnKind::Checkbox,
@@ -165,6 +175,7 @@ impl CellValue {
                 .as_ref()
                 .and_then(|value| value.voters().first().map(String::as_str)),
             Self::ItemId(value) => Some(value),
+            Self::CreationLog(value) | Self::LastUpdated(value) => Some(value),
         }
     }
 }
@@ -543,7 +554,7 @@ pub fn read_columns(
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
-        WHERE c.board_id=$1 AND c.state=0 AND c.kind<>'item_id' AND i.state=0 AND g.active
+        WHERE c.board_id=$1 AND c.state=0 AND c.kind NOT IN ('item_id','creation_log','last_updated') AND i.state=0 AND g.active
         ORDER BY c.position,c.id,g.position,g.id,i.position,i.id",
             &[&board.as_uuid()],
         )?
@@ -575,6 +586,46 @@ pub fn read_columns(
                     item_id: *item_id,
                     revision: *revision,
                     value: CellValue::ItemId(item_id.to_string()),
+                    stored_revision: None,
+                    created: false,
+                });
+            }
+        }
+    }
+    if columns.iter().any(|column| {
+        matches!(
+            column.kind,
+            ColumnKind::CreationLog | ColumnKind::LastUpdated
+        )
+    }) {
+        let items: Vec<(Uuid, i64, String, String)> = db
+            .query(
+                "SELECT i.id,i.revision,
+                        COALESCE(i.created_by::text,'') || ' · ' || COALESCE(to_char(i.created_at,'YYYY-MM-DD HH24:MI'),''),
+                        COALESCE((SELECT l.actor_name || ' · ' || to_char(l.occurred_at,'YYYY-MM-DD HH24:MI')
+                                  FROM item_activity l
+                                  WHERE l.item_id=i.id AND l.board_id=i.board_id
+                                  ORDER BY l.revision DESC, l.occurred_at DESC LIMIT 1), '')
+                 FROM board_items i
+                 JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
+                 WHERE i.board_id=$1 AND i.state=0 AND g.active",
+                &[&board.as_uuid()],
+            )?
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+            .collect();
+        for column in columns.iter() {
+            for (item_id, revision, created, updated) in &items {
+                let value = match column.kind {
+                    ColumnKind::CreationLog => CellValue::CreationLog(created.clone()),
+                    ColumnKind::LastUpdated => CellValue::LastUpdated(updated.clone()),
+                    _ => continue,
+                };
+                cells.push(TypedCell {
+                    column_id: column.id,
+                    item_id: *item_id,
+                    revision: *revision,
+                    value,
                     stored_revision: None,
                     created: false,
                 });
@@ -618,6 +669,8 @@ pub fn create_column(
                 | ColumnKind::Doc
                 | ColumnKind::Vote
                 | ColumnKind::ItemId
+                | ColumnKind::CreationLog
+                | ColumnKind::LastUpdated
                 | ColumnKind::Number
                 | ColumnKind::Rating
                 | ColumnKind::Checkbox
@@ -858,6 +911,7 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
             CellValue::Vote(row.get::<_, Option<Vec<String>>>(18).map(VoteValue::new))
         }
         ColumnKind::ItemId => unreachable!(),
+        ColumnKind::CreationLog | ColumnKind::LastUpdated => unreachable!(),
         ColumnKind::Status => CellValue::Status(row.get(5)),
     };
     let stored_revision = if matches!(value.kind(), ColumnKind::Number | ColumnKind::Rating) {
@@ -1164,7 +1218,9 @@ pub fn save_cell(
         CellValue::Timeline(_) => None,
         CellValue::Doc(value) => value.map(|value| value.html),
         CellValue::Vote(_) => None,
-        CellValue::ItemId(_) => return Err(ColumnError::Invalid),
+        CellValue::ItemId(_) | CellValue::CreationLog(_) | CellValue::LastUpdated(_) => {
+            return Err(ColumnError::Invalid);
+        }
         CellValue::Status(_) => unreachable!(),
     };
     if kind == ColumnKind::Rating
@@ -1364,6 +1420,7 @@ fn scalar_value(
         }
         ColumnKind::Vote => CellValue::Vote(voters.map(VoteValue::new)),
         ColumnKind::ItemId => unreachable!(),
+        ColumnKind::CreationLog | ColumnKind::LastUpdated => unreachable!(),
         ColumnKind::Number => CellValue::Number(value),
         ColumnKind::Rating => CellValue::Rating(value),
         ColumnKind::Checkbox => CellValue::Checkbox(checked),
