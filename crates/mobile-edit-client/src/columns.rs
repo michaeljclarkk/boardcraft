@@ -629,6 +629,20 @@ pub struct ReorderColumns {
     pub column_ids: Vec<Uuid>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnState {
+    Active,
+    Deleted,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetColumnState {
+    pub board_revision: i64,
+    pub state: ColumnState,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CellEdit {
@@ -687,6 +701,27 @@ impl crate::EditClient {
             .map(|column| column.id)
             .collect::<Vec<_>>();
         if expected.as_slice() != input.column_ids.as_slice() {
+            return Err(EditError::Transport);
+        }
+        Ok(table)
+    }
+    /// Hide or restore one column; its values stay in place for recovery.
+    pub fn set_column_state(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        input: &SetColumnState,
+    ) -> Result<ColumnTable, EditError> {
+        let table: ColumnTable = crate::decode(
+            self.authorize(self.http.post(format!(
+                "{}/navigation/columns/{board}/{column}/state",
+                self.origin()
+            )))
+            .send_json(input),
+        )?;
+        let table = table.checked()?;
+        let present = table.columns.iter().any(|entry| entry.id == column);
+        if present != (input.state == ColumnState::Active) {
             return Err(EditError::Transport);
         }
         Ok(table)
@@ -1104,6 +1139,30 @@ mod tests {
             serde_json::from_str::<CellValue>(r#"{"kind":"hour","value":"12:00","value":null}"#)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn column_state_wire_accepts_only_active_or_deleted() {
+        for (state, wire) in [
+            (ColumnState::Deleted, json!("deleted")),
+            (ColumnState::Active, json!("active")),
+        ] {
+            let input = SetColumnState {
+                board_revision: 5,
+                state,
+            };
+            let value = to_value(&input).unwrap();
+            assert_eq!(value["state"], wire);
+            assert_eq!(value["board_revision"], json!(5));
+            assert_eq!(from_value::<SetColumnState>(value).unwrap().state, state);
+        }
+        for invalid in [
+            json!({"board_revision": 5}),
+            json!({"board_revision": 5, "state": "archived"}),
+            json!({"board_revision": 5, "state": "deleted", "extra": true}),
+        ] {
+            assert!(from_value::<SetColumnState>(invalid).is_err());
+        }
     }
 
     #[test]

@@ -560,6 +560,50 @@ pub fn reorder_columns(
     Ok(())
 }
 
+/// Soft-delete or restore one column; its cells and history stay in place.
+pub fn change_column_state(
+    db: &mut postgres::Transaction<'_>,
+    board: BoardId,
+    column: Uuid,
+    baseline: i64,
+    active: bool,
+) -> Result<(), ColumnError> {
+    let revision: i64 = db
+        .query_opt(
+            "SELECT revision FROM boards WHERE id=$1 FOR UPDATE",
+            &[&board.as_uuid()],
+        )?
+        .ok_or(ColumnError::Missing)?
+        .get(0);
+    if baseline < 1 {
+        return Err(ColumnError::Invalid);
+    }
+    if baseline != revision {
+        return Err(ColumnError::Conflict);
+    }
+    let state = db
+        .query_opt(
+            "SELECT state FROM board_columns WHERE board_id=$1 AND id=$2 FOR UPDATE",
+            &[&board.as_uuid(), &column],
+        )?
+        .ok_or(ColumnError::Missing)?
+        .get::<_, i16>(0);
+    let expected: i16 = if active { 2 } else { 0 };
+    let next: i16 = if active { 0 } else { 2 };
+    if state != expected {
+        return Err(ColumnError::Missing);
+    }
+    db.execute(
+        "UPDATE board_columns SET state=$3, revision=revision+1 WHERE board_id=$1 AND id=$2",
+        &[&board.as_uuid(), &column, &next],
+    )?;
+    db.execute(
+        "UPDATE boards SET revision=revision+1 WHERE id=$1",
+        &[&board.as_uuid()],
+    )?;
+    Ok(())
+}
+
 fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
     let value = match ColumnKind::read(row.get(3))? {
         ColumnKind::Text => CellValue::Text(row.get(4)),

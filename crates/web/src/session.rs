@@ -1,9 +1,9 @@
 //! Same-origin transport; the host alone holds the account bearer.
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BOARD_ACCESS_HEADER,
-    CellEdit, ColumnTable, CreateColumn, EditError, MainTableGroup, MainTableRead, NameEdit,
-    ReorderColumns, SaveAutomationRule, SavedItem, SavedView, StatusCell, StatusEdit, StatusTable,
-    TableCommand, TypedCell, ViewFilters,
+    CellEdit, ColumnState, ColumnTable, CreateColumn, EditError, MainTableGroup, MainTableRead,
+    NameEdit, ReorderColumns, SaveAutomationRule, SavedItem, SavedView, SetColumnState, StatusCell,
+    StatusEdit, StatusTable, TableCommand, TypedCell, ViewFilters,
 };
 use futures::{FutureExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
@@ -261,6 +261,28 @@ pub(super) async fn reorder_columns(
         .map(|column| column.id)
         .collect::<Vec<_>>();
     if expected != input.column_ids {
+        return Err(EditError::Transport);
+    }
+    Ok(table)
+}
+pub(super) async fn set_column_state(
+    binding: &str,
+    board: Uuid,
+    column: Uuid,
+    input: &SetColumnState,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ColumnTable, EditError> {
+    let (table, _) = request::<ColumnTable>(
+        binding,
+        "POST",
+        &format!("/navigation/columns/{board}/{column}/state"),
+        body(input)?,
+        executor,
+    )
+    .await?;
+    let table = table.checked()?;
+    let present = table.columns.iter().any(|entry| entry.id == column);
+    if present != (input.state == ColumnState::Active) {
         return Err(EditError::Transport);
     }
     Ok(table)

@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+**2026-11-30 - Foundation column delete and restore.** Delete column is a recoverable soft delete. The owner menu opens a shared confirmation with the source copy ("<name> will be hidden. Existing values are retained. Restore it from Archived & deleted content."), Cancel and Delete column. Confirming posts the column state at the accepted board revision; the store validates the revision/active state, sets state=2, bumps column/board revisions and keeps every cell and history row. The board drops the column and shows "<name> was removed." with Undo/Dismiss; Undo posts state=active.
+
+| Check | Observed result |
+|---|---|
+| Android | Viewer 54758: the Week column's Delete column opened the exact confirmation copy; confirming stored state=2 with the saved Week cell retained (schema `mobile_test_db8ec2b629ad48ae83cc8e6f9676c3fd`). The same run exposed an in-place refresh that left the deleted header visible; the success path now updates through the owning table and reloads. The post-fix in-place removal and Undo were not re-observed before the host expired. |
+| Windows/Chrome | The live header menu intermittently ignored pointer activation in this build, so delete was not exercised live on these clients. |
+| Tests | Delete UI1 (copy, Cancel, Undo notice), full UI201 passed/2 pre-existing picker-name failures, PostgreSQL25 (delete/restore keeps cells and history; stale and repeated-delete rejection), client42, rustfmt and all three builds. |
+
+Foundation75→76%, Columns45→46%. Hide column, double-click-to-edit and the full type grid remain open.
+
 **2026-11-30 - Foundation column move left/right.** Owner column menus now offer Move column left/right over one board-level reorder. The client posts the complete visible order at the accepted board revision; the store validates the exact id set, renumbers positions and bumps column/board revisions atomically, leaving cells and history untouched. The menu disables left at the first column and right at the last; a failed order shows "Could not move the column." with Reload columns.
 
 | Check | Observed result |

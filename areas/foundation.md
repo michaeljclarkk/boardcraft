@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 75
+percent: 76
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -33,10 +33,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Persist Monday Week keys with day/sunday summaries, week steps and retained shared editing
 - [x] Rename and resize an existing column from its settings dialog without touching cells or history
 - [x] Move a column left or right as one owner reorder without touching cells
+- [x] Hide a deleted column while keeping its values and history, and restore it from the undo notice
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: column delete is a recoverable soft delete. The owner menu offers Delete column, which opens a shared confirmation with the source copy ("<name> will be hidden. Existing values are retained. Restore it from Archived & deleted content."), Cancel and Delete column. Confirming posts the column state at the accepted board revision; the store locks the board, validates the revision and active state, sets state=2, bumps the column and board revisions, and leaves every cell and history row in place. The shared board then removes the column, shows "<name> was removed." with Undo/Dismiss, and Undo posts the active state at the new revision. The live Android run exposed an in-place update that left the deleted header visible; the success path now updates through the owning table and reloads, and the focused UI test covers the copy, cancel and undo notice. Actual Android on viewer 54758 showed the confirmation copy and Delete column wrote state=2 with its Week cell retained in schema mobile_test_db8ec2b629ad48ae83cc8e6f9676c3fd; the post-fix in-place removal and Undo were not re-observed before that host expired. Windows menu pointer activation remained intermittent, so Windows/Chrome delete are stored coverage only for now. Hide column, double-click editing and the full type grid remain open. Checks: delete UI1, full UI201/2 pre-existing picker-name failures, PostgreSQL25, client42, rustfmt and all three builds. Foundation75→76%, Columns45→46%.
 
 2026-11-30: Owner column menus now offer Move column left/right using one board-level reorder: the client sends the full visible column order at the accepted board revision, the store locks the board, validates the exact id set, renumbers positions and bumps each column and the board revision, and the host returns the new table without touching cells or history. The menu disables left for the first column and right for the last, and a failed order shows "Could not move the column." with Reload columns. Actual Windows browse on viewer 61698 created Week after Status and moved Week right (headers became Week then Status; schema mobile_test_05c0782cd1f642caae1bc992c3738376 showed Week position0/Status1, both revision2, board revision6). Actual Android on the same board opened the Week menu with Move left disabled, moved Week right and showed Status first. The live menu occasionally ignored a pointer click at this revision, so a live move-left after the swap was not observed; the UI test covers both boundaries and the store test covers both directions, stale revisions, partial/duplicate id lists and untouched cells. The "..." trigger remains text rather than the source icon; Hide column, Delete column, double-click editing and the full type grid remain open. Checks: shared reorder UI1, full UI200/2 pre-existing picker-name failures, PostgreSQL24, rustfmt and all three builds. Foundation74→75%, Columns44→45%.
 
