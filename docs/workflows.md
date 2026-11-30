@@ -1,5 +1,16 @@
 # Workflow and gap register
 
+**2026-11-30 - Doc typed column.** Migration40 stores a title in the label and HTML content in the text payload; the store enforces the 240/100,000 UTF-16 limits with `doc_format`, and activity captures title/content independently with the first-created arrays. The client/host/shared UI carry `doc` with Title and Content fields, Apply/Clear/Cancel, retained recovery and the title/Untitled document summary; the reference's rich-text rendering is a recorded gap.
+
+| Check | Observed result |
+|---|---|
+| Store | Doc store1: title+HTML saves, clear reaches null, oversized title/content reject without writes, atomic history; other cells preserved. |
+| Client | Doc client1: wire round-trip and malformed-frame/snapshot rejection. |
+| Shared UI | Doc UI2: picker "More columns" section and default monday Doc/160; the editor seeds the title and exposes the content area plus Apply/Clear value/Cancel; full UI213 passed/2 pre-existing picker-name failures. |
+| Live | Not captured in this slice; a live creation and SQL read remain unobserved and recorded. |
+
+Foundation80→81%, Columns50→51%. Remaining typed columns, rich-text Doc, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
+
 **2026-11-30 - World clock typed column.** Migration39 stores a recognized IANA zone id in the text payload; the store accepts `UTC` or a `pg_timezone_names` entry and rejects anything else with `world_clock_zone`. The client/host/shared UI carry `world_clock` with a single Time zone field, Apply/Clear/Cancel, retained recovery and the zone summary; the reference's live zone clock is a recorded gap.
 
 | Check | Observed result |

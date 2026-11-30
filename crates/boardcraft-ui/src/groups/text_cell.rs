@@ -1,8 +1,9 @@
 //! One retained Text editor, shared by every board presentation.
 use super::*;
 use boardcraft_mobile_edit_client::{
-    CellEdit, CellValue, ColumnKind, CountryValue, DateValue, EmailValue, LinkValue, LocationValue,
-    PhoneValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
+    CellEdit, CellValue, ColumnKind, CountryValue, DateValue, DocValue, EmailValue, LinkValue,
+    LocationValue, PhoneValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
+    UserTimeFormat,
 };
 use gpui_kit::{
     AnyElement,
@@ -85,6 +86,12 @@ struct LocationDraft {
 struct TimelineDraft {
     start: String,
     end: String,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocDraft {
+    title: String,
+    content: String,
 }
 fn destination_kind(kind: ColumnKind) -> bool {
     matches!(
@@ -204,6 +211,40 @@ fn timeline_summary(value: Option<&TimelineValue>, presentation: &UserPresentati
         let end = date_summary(Some(&end_value), presentation);
         format!("{start} – {end}")
     })
+}
+fn doc_pair(value: Option<&CellValue>) -> DocDraft {
+    match value {
+        Some(CellValue::Doc(Some(value))) => DocDraft {
+            title: value.title().to_owned(),
+            content: value.html().to_owned(),
+        },
+        _ => DocDraft::default(),
+    }
+}
+fn doc_raw(value: Option<&CellValue>) -> String {
+    serde_json::to_string(&doc_pair(value)).unwrap()
+}
+fn doc_value(raw: &str) -> Result<CellValue, ()> {
+    let draft: DocDraft = serde_json::from_str(raw).map_err(|_| ())?;
+    if draft.title.is_empty() && draft.content.is_empty() {
+        return Ok(CellValue::Doc(None));
+    }
+    Ok(CellValue::Doc(Some(DocValue::new(
+        draft.title,
+        draft.content,
+    ))))
+}
+fn doc_summary(value: Option<&DocValue>) -> String {
+    value.map_or_else(
+        || "Untitled document".into(),
+        |value| {
+            if value.title().is_empty() {
+                "Untitled document".into()
+            } else {
+                value.title().to_owned()
+            }
+        },
+    )
 }
 fn ecma_trim(value: &str) -> &str {
     value.trim_matches(|ch|matches!(ch,'\u{0009}'..='\u{000d}'|'\u{0020}'|'\u{00a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'|'\u{feff}'))
@@ -1238,6 +1279,7 @@ const LOCATION_COORDINATE_ERROR: &str =
     "Latitude must be between -90 and 90 and longitude between -180 and 180.";
 const TIMELINE_RANGE_ERROR: &str =
     "Choose both timeline dates with the end on or after the start, or clear both dates.";
+const DOC_FORMAT_ERROR: &str = "Document values require a Doc column, a title up to 240 characters and content up to 100,000 characters.";
 const RETAINED_FAILURE: &str = "This change could not be confirmed. Your draft is retained.";
 fn plain_number(value: &str) -> bool {
     let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
@@ -1330,6 +1372,8 @@ impl TextCell {
                     cell.apply_timeline(false, w, cx);
                 } else if cell.kind == ColumnKind::WorldClock {
                     cell.apply_world_clock(false, w, cx);
+                } else if cell.kind == ColumnKind::Doc {
+                    cell.apply_doc(false, w, cx);
                 } else if cell.kind == ColumnKind::Week {
                     cell.apply_week(false, w, cx);
                 } else if cell.kind != ColumnKind::LongText {
@@ -1359,6 +1403,7 @@ impl TextCell {
                         | ColumnKind::Location
                         | ColumnKind::Timeline
                         | ColumnKind::WorldClock
+                        | ColumnKind::Doc
                 ) =>
             {
                 cell.submit(false, w, cx)
@@ -1383,6 +1428,7 @@ impl TextCell {
                         | ColumnKind::Location
                         | ColumnKind::Timeline
                         | ColumnKind::WorldClock
+                        | ColumnKind::Doc
                 ) {
                     cell.submit(false, w, cx);
                 }
@@ -1548,6 +1594,14 @@ impl TextCell {
         {
             return Err(());
         }
+        if draft.kind == Some(ColumnKind::Doc)
+            && (serde_json::from_str::<DocDraft>(&draft.value).is_err()
+                || draft.previous_failure.as_ref().is_some_and(|failure| {
+                    serde_json::from_str::<DocDraft>(&failure.value).is_err()
+                }))
+        {
+            return Err(());
+        }
         if draft.kind.is_some_and(destination_kind)
             && (serde_json::from_str::<DestinationDraft>(&draft.value).is_err()
                 || draft
@@ -1585,6 +1639,8 @@ impl TextCell {
             location_raw(self.accepted.as_ref().map(|cell| &cell.value))
         } else if self.kind == ColumnKind::Timeline {
             timeline_raw(self.accepted.as_ref().map(|cell| &cell.value))
+        } else if self.kind == ColumnKind::Doc {
+            doc_raw(self.accepted.as_ref().map(|cell| &cell.value))
         } else if self.kind == ColumnKind::Date {
             let value = self.accepted_date();
             serde_json::to_string(&DateDraft {
@@ -1664,18 +1720,35 @@ impl TextCell {
                     .map_or_else(String::new, |input| input.read(cx).value().to_string()),
             })
             .unwrap()
+        } else if self.kind == ColumnKind::Doc {
+            serde_json::to_string(&DocDraft {
+                title: self.input.read(cx).value().to_string(),
+                content: self
+                    .long_text
+                    .as_ref()
+                    .map_or_else(String::new, |state| state.read(cx).value().to_string()),
+            })
+            .unwrap()
         } else {
             self.input.read(cx).value().to_string()
         }
     }
     fn ensure_long_text(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.kind != ColumnKind::LongText || self.long_text.is_some() {
+        if !matches!(self.kind, ColumnKind::LongText | ColumnKind::Doc) || self.long_text.is_some()
+        {
             return;
         }
-        let value = self
-            .unsubmitted
-            .as_ref()
-            .map_or_else(|| self.accepted_raw(), |draft| draft.value.clone());
+        let value = if self.kind == ColumnKind::Doc {
+            self.unsubmitted
+                .as_ref()
+                .and_then(|draft| serde_json::from_str::<DocDraft>(&draft.value).ok())
+                .unwrap_or_else(|| doc_pair(self.accepted.as_ref().map(|cell| &cell.value)))
+                .content
+        } else {
+            self.unsubmitted
+                .as_ref()
+                .map_or_else(|| self.accepted_raw(), |draft| draft.value.clone())
+        };
         let state = cx.new(|cx| {
             TextareaState::new(w, cx)
                 // The frame supplies the initial six rows and resizable height.
@@ -3195,6 +3268,15 @@ impl TextCell {
                     .unwrap()
                     .update(cx, |input, cx| input.set_value(draft.end, w, cx));
             }
+        } else if self.kind == ColumnKind::Doc {
+            self.ensure_long_text(w, cx);
+            if let Ok(draft) = serde_json::from_str::<DocDraft>(raw) {
+                self.input
+                    .update(cx, |input, cx| input.set_value(draft.title, w, cx));
+                if let Some(area) = &self.long_text {
+                    area.update(cx, |state, cx| state.set_value(draft.content, w, cx));
+                }
+            }
         } else if self.kind == ColumnKind::LongText {
             self.ensure_long_text(w, cx);
             self.long_text
@@ -3511,7 +3593,7 @@ impl TextCell {
                 .clone()
                 .or_else(|| self.accepted.as_ref().map(|c| c.value.clone()));
         }
-        if self.kind == ColumnKind::LongText {
+        if matches!(self.kind, ColumnKind::LongText | ColumnKind::Doc) {
             self.long_text_height = 6.75;
             self.long_text_visit += 1;
             self.long_text_resize_start = Rc::new(std::cell::Cell::new(None));
@@ -4251,6 +4333,8 @@ impl TextCell {
             week_value(raw).map_err(|()| WEEK_START_ERROR)
         } else if self.kind == ColumnKind::Timeline {
             timeline_value(raw).map_err(|()| TIMELINE_RANGE_ERROR)
+        } else if self.kind == ColumnKind::Doc {
+            doc_value(raw).map_err(|()| DOC_FORMAT_ERROR)
         } else if self.kind == ColumnKind::WorldClock {
             Ok(CellValue::WorldClock(
                 (!raw.is_empty()).then(|| raw.to_owned()),
@@ -4318,6 +4402,8 @@ impl TextCell {
             week_value(raw).ok().as_ref() == Some(value)
         } else if self.kind == ColumnKind::Timeline {
             timeline_value(raw).ok().as_ref() == Some(value)
+        } else if self.kind == ColumnKind::Doc {
+            doc_value(raw).ok().as_ref() == Some(value)
         } else if self.kind == ColumnKind::WorldClock {
             value.kind() == self.kind && raw == value.content().unwrap_or_default()
         } else if self.kind == ColumnKind::Location {
@@ -4442,6 +4528,50 @@ impl TextCell {
             .as_ref()
             .or(self.accepted.as_ref().map(|cell| &cell.value))
             == Some(&value)
+        {
+            self.retain(w, cx);
+        } else {
+            self.unsubmitted = Some(RetainedValue {
+                value: raw.clone(),
+                revision: self.baseline,
+                reason: None,
+            });
+            self.begin_scalar(raw, value, self.baseline, w, cx);
+        }
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+    fn apply_doc(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Doc
+            || !self.editing
+            || !self.editable
+            || self.blocked
+            || self.accepted.is_none()
+        {
+            return;
+        }
+        self.ensure_long_text(w, cx);
+        let raw = if clear {
+            doc_raw(None)
+        } else {
+            self.current_raw(cx)
+        };
+        let value = match self.scalar_value(&raw) {
+            Ok(value) => value,
+            Err(error) => {
+                self.error = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        self.editing = false;
+        self.unsubmitted = None;
+        self.error = None;
+        if self
+            .intent_preview
+            .as_ref()
+            .or(self.accepted.as_ref().map(|cell| &cell.value))
+            .is_some_and(|value| self.scalar_matches(&raw, value))
         {
             self.retain(w, cx);
         } else {
@@ -10415,6 +10545,168 @@ impl TextCell {
             )
             .into_any_element()
     }
+    fn doc_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.ensure_long_text(w, cx);
+        let touch = self.presentation.is_touch();
+        let focus_color = cx.theme().ring;
+        let title_focused =
+            self.editable && !self.blocked && self.input.read(cx).focus_handle(cx).is_focused(w);
+        let mut panel = div()
+            .id(key(format!("doc-editor-{}-{}", self.column, self.item)))
+            .role(Role::Dialog)
+            .aria_label(format!("Edit {} for {}", self.title, self.name))
+            .test_support()
+            .when(touch, |panel| panel.track_focus(&self.focus))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .min_w_0()
+            .w((w.viewport_size().width - gpui_kit::px(16.)).min(gpui_kit::px(360.)))
+            .max_h(gpui_kit::px(380.))
+            .overflow_y_scroll()
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Escape, w, cx| {
+                    cell.close_scalar(true, w, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Enter, w, cx| {
+                    cell.apply_doc(false, w, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .py(rems(0.375))
+                    .min_w_0()
+                    .child(div().text_sm().line_height(rems(1.)).child("Title"))
+                    .child(
+                        Input::new(&self.input)
+                            .small()
+                            .id(key(format!("doc-title-{}-{}", self.column, self.item)))
+                            .aria_label(format!("Title for {}", self.title))
+                            .disabled(!self.editable || self.blocked)
+                            .w_full()
+                            .rounded(rems(0.25))
+                            .focus_bordered(false)
+                            .when(title_focused, |input| input.border_color(focus_color))
+                            .when(touch, |input| input.large())
+                            .map(|input| Styled::h(input, rems(if touch { 2.75 } else { 1.375 }))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .py(rems(0.375))
+                    .min_w_0()
+                    .child(div().text_sm().line_height(rems(1.)).child("Content"))
+                    .child(
+                        div()
+                            .id(key(format!("doc-content-{}-{}", self.column, self.item)))
+                            .test_support()
+                            .relative()
+                            .w_full()
+                            .min_w_0()
+                            .h(rems(self.long_text_height))
+                            .child(
+                                Textarea::new(self.long_text.as_ref().unwrap())
+                                    .small()
+                                    .aria_label(format!("Content for {}", self.title))
+                                    .disabled(!self.editable || self.blocked)
+                                    .w_full()
+                                    .min_w_0()
+                                    .h(rems(self.long_text_height))
+                                    .min_h_0()
+                                    .text_sm()
+                                    .line_height(rems(1.)),
+                            ),
+                    ),
+            );
+        if self.accepted_revision() > self.baseline {
+            let latest = self
+                .accepted
+                .as_ref()
+                .map(|cell| match &cell.value {
+                    CellValue::Doc(value) => doc_summary(value.as_ref()),
+                    _ => String::new(),
+                })
+                .unwrap_or_default();
+            let message = format!(
+                "Changed while you were editing. Latest saved: {}. Your draft is unchanged.",
+                if latest.is_empty() { "Empty" } else { &latest }
+            );
+            panel = panel.child(
+                div()
+                    .id(key(format!("doc-changed-{}-{}", self.column, self.item)))
+                    .role(Role::Status)
+                    .test_support()
+                    .text_sm()
+                    .child(message.clone().test_text(message)),
+            );
+        }
+        if let Some(error) = &self.error {
+            panel = panel.child(
+                div()
+                    .id(key(format!("doc-error-{}-{}", self.column, self.item)))
+                    .role(Role::Alert)
+                    .test_support()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone()),
+            );
+        }
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        Button::new(key(format!("doc-apply-{}-{}", self.column, self.item)))
+                            .label("Apply")
+                            .disabled(!self.editable || self.blocked)
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .when(touch, |button| button.min_h(rems(2.75)))
+                            .on_click(cx.listener(|cell, _, w, cx| cell.apply_doc(false, w, cx))),
+                    )
+                    .child(
+                        Button::new(key(format!("doc-clear-{}-{}", self.column, self.item)))
+                            .label("Clear value")
+                            .disabled(!self.editable || self.blocked)
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .when(touch, |button| button.min_h(rems(2.75)))
+                            .on_click(cx.listener(|cell, _, w, cx| cell.apply_doc(true, w, cx))),
+                    )
+                    .child(
+                        Button::new(key(format!("doc-cancel-{}-{}", self.column, self.item)))
+                            .label("Cancel")
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .when(touch, |button| button.min_h(rems(2.75)))
+                            .on_click(cx.listener(|cell, _, w, cx| cell.discard_scalar(w, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
     fn world_clock_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let touch = self.presentation.is_touch();
         let focused =
@@ -11327,6 +11619,7 @@ impl Render for TextCell {
                 | ColumnKind::Location
                 | ColumnKind::Timeline
                 | ColumnKind::WorldClock
+                | ColumnKind::Doc
                 | ColumnKind::Week
         ) {
             let value = if matches!(self.kind, ColumnKind::Country | ColumnKind::Week) {
@@ -11353,6 +11646,7 @@ impl Render for TextCell {
                     timeline_summary(value.as_ref(), &self.binding.user_presentation())
                 }
                 Some(CellValue::WorldClock(value)) => value.clone().unwrap_or_default(),
+                Some(CellValue::Doc(value)) => doc_summary(value.as_ref()),
                 Some(CellValue::Week(value)) => {
                     value.as_deref().map_or_else(String::new, |monday| {
                         week_summary(monday, self.binding.user_presentation().date_format)
@@ -11473,6 +11767,8 @@ impl Render for TextCell {
                                 cell.timeline_editor(w, cx)
                             } else if cell.kind == ColumnKind::WorldClock {
                                 cell.world_clock_editor(w, cx)
+                            } else if cell.kind == ColumnKind::Doc {
+                                cell.doc_editor(w, cx)
                             } else if cell.kind == ColumnKind::Week {
                                 cell.week_editor(w, cx)
                             } else {
@@ -11741,6 +12037,25 @@ mod tests {
     }
     fn world_clock_id(part: &str) -> String {
         format!("world-clock-{part}-{}-{}", ids().0, ids().1)
+    }
+    fn doc_snapshot(
+        title: Option<&str>,
+        content: Option<&str>,
+    ) -> boardcraft_mobile_edit_client::ColumnTable {
+        let mut read = crate::groups::columns::tests::snapshot(160);
+        read.columns[1].kind = ColumnKind::Doc;
+        read.columns[1].title = "monday Doc".into();
+        for cell in &mut read.cells {
+            cell.value = CellValue::Doc(None);
+        }
+        read.cells[0].value =
+            CellValue::Doc(title.map(|title| {
+                DocValue::new(title.to_owned(), content.unwrap_or_default().to_owned())
+            }));
+        read
+    }
+    fn doc_id(part: &str) -> String {
+        format!("doc-{part}-{}-{}", ids().0, ids().1)
     }
     fn week_snapshot(monday: Option<&str>) -> boardcraft_mobile_edit_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
@@ -12162,6 +12477,44 @@ mod tests {
             assert_eq!(w.find(world_clock_id("apply")).label(), Some("Apply"));
             assert_eq!(w.find(world_clock_id("clear")).label(), Some("Clear value"));
             assert_eq!(w.find(world_clock_id("cancel")).label(), Some("Cancel"));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 0);
+    }
+    #[gpui_kit::test]
+    fn doc_editor_title_and_content_fields_and_actions(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        let writes = Rc::new(Cell::new(0));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = doc_snapshot(Some("Spec"), Some("<p>Hello world</p>"));
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(w.find(doc_id("title")).value(), Some("Spec"));
+            assert_eq!(
+                w.find(doc_id("title")).label(),
+                Some("Title for monday Doc")
+            );
+            assert!(w.try_find(doc_id("content")).is_some());
+            assert_eq!(w.find(doc_id("apply")).label(), Some("Apply"));
+            assert_eq!(w.find(doc_id("clear")).label(), Some("Clear value"));
+            assert_eq!(w.find(doc_id("cancel")).label(), Some("Cancel"));
         })
         .unwrap();
         cx.run_until_parked();

@@ -6374,3 +6374,118 @@ fn world_clock_keeps_recognized_zones_and_atomic_history() {
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+fn doc_keeps_title_and_content_and_atomic_history() {
+    use boardcraft_board::history;
+    use store::{CellValue, ColumnError, ColumnKind, CreateColumn, DocValue};
+    let config = test_config();
+    let schema = format!("doc_cells_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(1_981)).unwrap();
+    let sketch = ItemId::new(Uuid::from_u128(1_982)).unwrap();
+    let ink = ItemId::new(Uuid::from_u128(1_983)).unwrap();
+    let actor = Uuid::from_u128(1_985);
+    let doc = Uuid::from_u128(1_999);
+    let mut seed = Board::new(board);
+    seed.add_item(sketch, "Sketch").unwrap();
+    seed.add_item(ink, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1",
+            &[&board.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,kind,value,revision) VALUES($1,$2,$3,'status','done',1)",
+        &[&board.as_uuid(), &status, &sketch.as_uuid()],
+    )
+    .unwrap();
+    let definition = CreateColumn {
+        id: doc,
+        board_revision: 1,
+        column_revision: 0,
+        title: "monday Doc".into(),
+        kind: ColumnKind::Doc,
+        position: 1,
+        width: 160,
+    };
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    tx.commit().unwrap();
+    let write = |tx: &mut postgres::Transaction<'_>,
+                 item,
+                 value: Option<DocValue>|
+     -> Result<store::TypedCell, ColumnError> {
+        let (saved, previous) = store::save_cell(tx, board, doc, item, 1, CellValue::Doc(value))?;
+        let durable = store::current_cell(tx, board, doc, item)?;
+        history::record_cell_change(
+            tx,
+            board,
+            doc,
+            item,
+            saved.revision,
+            saved.was_created(),
+            &previous,
+            &durable.value,
+            actor,
+            "Review",
+        )?;
+        Ok(durable)
+    };
+    let mut tx = db.transaction().unwrap();
+    let saved = write(
+        &mut tx,
+        sketch,
+        Some(DocValue::new(
+            "Spec".into(),
+            "<p>Hello <strong>world</strong></p>".into(),
+        )),
+    )
+    .unwrap();
+    assert_eq!(saved.revision, 2);
+    assert!(matches!(saved.value, CellValue::Doc(Some(_))));
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let cleared = write(&mut tx, sketch, None).unwrap();
+    assert!(matches!(cleared.value, CellValue::Doc(None)));
+    tx.commit().unwrap();
+    for value in [
+        DocValue::new("x".repeat(241), String::new()),
+        DocValue::new("Spec".into(), "x".repeat(100_001)),
+    ] {
+        let mut tx = db.transaction().unwrap();
+        assert!(matches!(
+            write(&mut tx, ink, Some(value)),
+            Err(ColumnError::DocFormat)
+        ));
+        tx.rollback().unwrap();
+    }
+    let rows: i64 = db
+        .query_one(
+            "SELECT count(*) FROM item_cells WHERE column_id=$1",
+            &[&doc],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(rows, 1);
+    let history: i64 = db
+        .query_one(
+            "SELECT count(*) FROM item_activity WHERE column_id=$1",
+            &[&doc],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(history, 6);
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}

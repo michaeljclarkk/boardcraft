@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 80
+percent: 81
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -39,6 +39,8 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: migration40 adds Doc on the existing text/label pair (`text_value` content, `link_text` title) while preserving every earlier kind, cell and history row. The store requires a title up to 240 and content up to 100,000 UTF-16 units and rejects with `doc_format`; activity captures title/content independently and first-created cells keep their two default arrays. The client/host carry a `doc` DTO and the shared UI adds monday Doc under More columns with a Title field, a Content textarea, Apply/Clear/Cancel, the changed-elsewhere notice and the title/Untitled document summary. The reference's rich-text document rendering and formatting controls are not ported yet and are recorded as a gap. Checks: Doc store1 (title+HTML, clear, oversized rejections, atomic history), client1 wire/round-trip, shared UI2 picker/editor, full UI213 passed/2 pre-existing picker-name failures, rustfmt and the desktop build. Foundation80→81%, Columns50→51%. Remaining typed columns, rich-text Doc, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 
 2026-11-30: migration39 adds WorldClock as a text-payload kind holding a recognized IANA zone id. The store accepts `UTC` or a name present in PostgreSQL's `pg_timezone_names` and rejects anything else with `world_clock_zone`; the client/host carry a `world_clock` DTO and the shared UI adds World clock under More columns with a single Time zone field, Apply/Clear/Cancel, the changed-elsewhere notice and the zone summary. The reference's live zone clock is not rendered yet and is recorded as a gap. Checks: WorldClock store1 (Australia/Brisbane, UTC, unrecognized-zone rejection, clear, atomic history), client1 wire/round-trip, shared UI2 picker/editor, full UI211 passed/2 pre-existing picker-name failures, rustfmt and the desktop build. Foundation79→80%, Columns49→50%. Remaining typed columns, the live zone clock, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 

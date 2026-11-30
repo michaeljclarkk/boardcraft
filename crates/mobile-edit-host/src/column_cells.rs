@@ -3,8 +3,9 @@ use crate::{ApiError, ApiResult, access, read_json, read_json_limit};
 use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use boardcraft_mobile_edit_client::{
     BoardColumn, CellEdit, CellValue, ColumnKind, ColumnState, ColumnTable, CountryValue,
-    CreateColumn, DateValue, EmailValue, LinkValue, LocationValue, PhoneValue, ReorderColumns,
-    SetColumnState, TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
+    CreateColumn, DateValue, DocValue, EmailValue, LinkValue, LocationValue, PhoneValue,
+    ReorderColumns, SetColumnState, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
+    UserTimeFormat,
 };
 use postgres::Client;
 use tiny_http::{Method, Request};
@@ -276,6 +277,10 @@ fn values(value: &store::CellValue) -> Vec<String> {
             .iter()
             .flat_map(|value| [value.start().to_owned(), value.end().to_owned()])
             .collect(),
+        store::CellValue::Doc(value) => value
+            .iter()
+            .flat_map(|value| [value.title().to_owned(), value.html().to_owned()])
+            .collect(),
     }
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
@@ -297,6 +302,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::Location => store::ColumnKind::Location,
         ColumnKind::Timeline => store::ColumnKind::Timeline,
         ColumnKind::WorldClock => store::ColumnKind::WorldClock,
+        ColumnKind::Doc => store::ColumnKind::Doc,
     }
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
@@ -318,6 +324,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::Location => ColumnKind::Location,
         store::ColumnKind::Timeline => ColumnKind::Timeline,
         store::ColumnKind::WorldClock => ColumnKind::WorldClock,
+        store::ColumnKind::Doc => ColumnKind::Doc,
     }
 }
 fn to_value(value: CellValue) -> store::CellValue {
@@ -360,6 +367,11 @@ fn to_value(value: CellValue) -> store::CellValue {
             store::TimelineValue::new(value.start().to_owned(), value.end().to_owned())
         })),
         CellValue::WorldClock(value) => store::CellValue::WorldClock(value),
+        CellValue::Doc(value) => {
+            store::CellValue::Doc(value.map(|value| {
+                store::DocValue::new(value.title().to_owned(), value.html().to_owned())
+            }))
+        }
     }
 }
 fn from_value(value: store::CellValue) -> CellValue {
@@ -404,6 +416,9 @@ fn from_value(value: store::CellValue) -> CellValue {
             value.map(|value| TimelineValue::new(value.start().to_owned(), value.end().to_owned())),
         ),
         store::CellValue::WorldClock(value) => CellValue::WorldClock(value),
+        store::CellValue::Doc(value) => CellValue::Doc(
+            value.map(|value| DocValue::new(value.title().to_owned(), value.html().to_owned())),
+        ),
     }
 }
 fn error(error: store::ColumnError) -> ApiError {
@@ -427,6 +442,7 @@ fn error(error: store::ColumnError) -> ApiError {
         store::ColumnError::LocationCoordinate => ApiError::LocationCoordinate,
         store::ColumnError::TimelineRange => ApiError::TimelineRange,
         store::ColumnError::WorldClockZone => ApiError::WorldClockZone,
+        store::ColumnError::DocFormat => ApiError::DocFormat,
         store::ColumnError::TextLimit => ApiError::TextLimit,
         store::ColumnError::HistoryEncoding => ApiError::Status(500),
         store::ColumnError::Conflict => ApiError::Status(409),
