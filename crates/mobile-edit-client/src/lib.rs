@@ -38,7 +38,7 @@ pub use columns::{
     BoardColumn, CellEdit, CellValue, ColumnKind, ColumnState, ColumnTable, CountryValue,
     CreateColumn, DateValue, DocValue, EmailValue, LinkValue, LocationValue, PhoneValue,
     ReorderColumns, SetColumnState, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
-    UserTimeFormat, sum_number_texts,
+    UserTimeFormat, VoteValue, sum_number_texts,
 };
 pub use directory::DirectoryUser;
 pub use group_fields::GroupFields;
@@ -116,6 +116,7 @@ pub enum EditError {
     TimelineRange,
     WorldClockZone,
     DocFormat,
+    VoteVoters,
     TextLimit,
     LinkFormat,
     Conflict,
@@ -151,6 +152,7 @@ impl EditError {
             Ok("timeline_range") => Self::TimelineRange,
             Ok("world_clock_zone") => Self::WorldClockZone,
             Ok("doc_format") => Self::DocFormat,
+            Ok("vote_voters") => Self::VoteVoters,
             Ok("text_limit") => Self::TextLimit,
             Ok("link_format") => Self::LinkFormat,
             _ => Self::InvalidDraft,

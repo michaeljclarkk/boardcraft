@@ -3,7 +3,7 @@ use super::*;
 use boardcraft_mobile_edit_client::{
     CellEdit, CellValue, ColumnKind, CountryValue, DateValue, DocValue, EmailValue, LinkValue,
     LocationValue, PhoneValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
-    UserTimeFormat,
+    UserTimeFormat, VoteValue,
 };
 use gpui_kit::{
     AnyElement,
@@ -4998,6 +4998,19 @@ impl TextCell {
         self.send_pending(w, cx);
     }
 
+    fn choose_vote(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == ColumnKind::Vote {
+            let (voters, checked) = match self.accepted.as_ref().map(|cell| &cell.value) {
+                Some(CellValue::Vote(Some(value))) => (value.voters().to_vec(), value.checked()),
+                _ => (Vec::new(), false),
+            };
+            self.choose_direct(
+                CellValue::Vote(Some(VoteValue::new(voters, !checked))),
+                w,
+                cx,
+            );
+        }
+    }
     fn choose_checkbox(&mut self, checked: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.kind == ColumnKind::Checkbox {
             self.choose_direct(CellValue::Checkbox(Some(checked)), w, cx);
@@ -5013,8 +5026,10 @@ impl TextCell {
         }
     }
     fn choose_direct(&mut self, value: CellValue, w: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.kind, ColumnKind::Checkbox | ColumnKind::Rating)
-            || value.kind() != self.kind
+        if !matches!(
+            self.kind,
+            ColumnKind::Checkbox | ColumnKind::Rating | ColumnKind::Vote
+        ) || value.kind() != self.kind
             || !self.editable
             || self.blocked
             || !self.loaded
@@ -11605,6 +11620,42 @@ impl Render for TextCell {
                             cell.choose_checkbox(*checked, w, cx)
                         })),
                 );
+        }
+        if self.kind == ColumnKind::Vote {
+            let (voters, checked) = self.intent_preview.as_ref().map_or_else(
+                || match self.accepted.as_ref().map(|cell| &cell.value) {
+                    Some(CellValue::Vote(Some(value))) => {
+                        (value.voters().to_vec(), value.checked())
+                    }
+                    _ => (Vec::new(), false),
+                },
+                |value| match value {
+                    CellValue::Vote(Some(value)) => (value.voters().to_vec(), value.checked()),
+                    _ => (Vec::new(), false),
+                },
+            );
+            let count = voters.len();
+            return lane.justify_center().child(
+                Button::new(key(format!("cell-vote-{}-{}", self.item, self.column)))
+                    .ghost()
+                    .accessibility_label(format!(
+                        "{} {}, {} {}",
+                        if checked {
+                            "Remove vote from"
+                        } else {
+                            "Vote for"
+                        },
+                        self.name,
+                        count,
+                        if count == 1 { "vote" } else { "votes" }
+                    ))
+                    .disabled(!self.editable || self.blocked || !self.loaded)
+                    .when(self.presentation.is_touch(), |button| {
+                        button.min_w(rems(2.75)).min_h(rems(2.75))
+                    })
+                    .on_click(cx.listener(|cell, _, w, cx| cell.choose_vote(w, cx)))
+                    .child(format!("👍 {count}")),
+            );
         }
         if matches!(
             self.kind,

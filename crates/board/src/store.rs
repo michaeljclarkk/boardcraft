@@ -8,7 +8,7 @@ pub(crate) use columns::set_date_automatic;
 pub use columns::{
     BoardColumn, CellValue, ColumnError, ColumnKind, ColumnState, ColumnTable, CountryValue,
     CreateColumn, DateValue, DocValue, EmailValue, LinkValue, LocationValue, PhoneValue,
-    TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
+    TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue,
     change_column_state, create_column, current_cell, read_columns, read_user_presentation,
     reorder_columns, save_cell,
 };
@@ -438,6 +438,16 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
     {
         tx.batch_execute(include_str!("../migrations/0040_doc_cells.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (40)", &[])?;
+    }
+    if tx
+        .query_opt(
+            "SELECT version FROM rustday_migrations WHERE version=41",
+            &[],
+        )?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0041_vote_cells.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (41)", &[])?;
     }
     tx.commit()
 }

@@ -25,6 +25,7 @@ pub enum ColumnKind {
     Timeline,
     WorldClock,
     Doc,
+    Vote,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +207,28 @@ impl DocValue {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct VoteValue {
+    voters: Vec<String>,
+    checked: bool,
+}
+
+impl VoteValue {
+    pub fn new(voters: Vec<String>, checked: bool) -> Self {
+        Self { voters, checked }
+    }
+
+    pub fn voters(&self) -> &[String] {
+        &self.voters
+    }
+
+    pub fn checked(&self) -> bool {
+        self.checked
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UserDateFormat {
@@ -273,6 +296,7 @@ pub enum CellValue {
     Timeline(Option<TimelineValue>),
     WorldClock(Option<String>),
     Doc(Option<DocValue>),
+    Vote(Option<VoteValue>),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -290,6 +314,7 @@ impl<'de> Deserialize<'de> for CellValue {
             Location(LocationValue),
             Timeline(TimelineValue),
             Doc(DocValue),
+            Vote(VoteValue),
             Null(()),
         }
         #[derive(Deserialize)]
@@ -318,6 +343,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Timeline, Payload::Timeline(value)) => Ok(Self::Timeline(Some(value))),
             (ColumnKind::WorldClock, Payload::Text(value)) => Ok(Self::WorldClock(Some(value))),
             (ColumnKind::Doc, Payload::Doc(value)) => Ok(Self::Doc(Some(value))),
+            (ColumnKind::Vote, Payload::Vote(value)) => Ok(Self::Vote(Some(value))),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
             (ColumnKind::LongText, Payload::Null(())) => Ok(Self::LongText(None)),
             (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
@@ -335,6 +361,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Timeline, Payload::Null(())) => Ok(Self::Timeline(None)),
             (ColumnKind::WorldClock, Payload::Null(())) => Ok(Self::WorldClock(None)),
             (ColumnKind::Doc, Payload::Null(())) => Ok(Self::Doc(None)),
+            (ColumnKind::Vote, Payload::Null(())) => Ok(Self::Vote(None)),
             (ColumnKind::Hour, Payload::Null(())) => Ok(Self::Hour(None)),
             _ => Err(serde::de::Error::custom("value does not match column kind")),
         }
@@ -362,6 +389,7 @@ impl CellValue {
             Self::Timeline(_) => ColumnKind::Timeline,
             Self::WorldClock(_) => ColumnKind::WorldClock,
             Self::Doc(_) => ColumnKind::Doc,
+            Self::Vote(_) => ColumnKind::Vote,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -384,6 +412,9 @@ impl CellValue {
             Self::Timeline(value) => value.as_ref().map(TimelineValue::start),
             Self::WorldClock(value) => value.as_deref(),
             Self::Doc(value) => value.as_ref().map(DocValue::title),
+            Self::Vote(value) => value
+                .as_ref()
+                .and_then(|value| value.voters().first().map(String::as_str)),
         }
     }
 
@@ -532,6 +563,7 @@ impl TypedCell {
                 CellValue::Location(Some(value)) => valid_location(value),
                 CellValue::Timeline(Some(value)) => valid_timeline(value),
                 CellValue::Doc(Some(value)) => valid_doc(value),
+                CellValue::Vote(Some(value)) => valid_vote(value),
                 _ => true,
             }
     }
@@ -592,6 +624,14 @@ fn valid_timeline(value: &TimelineValue) -> bool {
 
 fn valid_doc(value: &DocValue) -> bool {
     value.title().encode_utf16().count() <= 240 && value.html().encode_utf16().count() <= 100_000
+}
+
+fn valid_vote(value: &VoteValue) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    value
+        .voters()
+        .iter()
+        .all(|voter| Uuid::parse_str(voter).is_ok_and(|id| seen.insert(id)) && !voter.is_empty())
 }
 
 fn valid_link_value(value: &LinkValue) -> bool {
@@ -1649,6 +1689,63 @@ mod tests {
             assert_eq!(
                 TypedCell {
                     value: CellValue::Doc(Some(value)),
+                    ..cell.clone()
+                }
+                .checked(),
+                Err(EditError::Transport)
+            );
+        }
+    }
+
+    #[test]
+    fn vote_pair_round_trips_and_rejects_malformed_frames() {
+        assert_eq!(to_value(ColumnKind::Vote).unwrap(), json!("vote"));
+        for value in [
+            None,
+            Some(VoteValue::new(vec![Uuid::from_u128(1).to_string()], true)),
+            Some(VoteValue::new(Vec::new(), false)),
+        ] {
+            let cell = CellValue::Vote(value.clone());
+            assert_eq!(cell.kind(), ColumnKind::Vote);
+            assert_eq!(
+                cell.content(),
+                value
+                    .as_ref()
+                    .and_then(|value| value.voters().first().map(String::as_str))
+            );
+            let wire = to_value(&cell).unwrap();
+            assert_eq!(wire["kind"], json!("vote"));
+            assert_eq!(from_value::<CellValue>(wire).unwrap(), cell);
+        }
+        for wire in [
+            json!({"kind":"vote"}),
+            json!({"kind":"vote","value":true}),
+            json!({"kind":"vote","value":{"checked":true}}),
+            json!({"kind":"vote","value":{"voters":[],"checked":null}}),
+            json!({"kind":"vote","value":{"voters":[],"checked":true,"x":1}}),
+            json!({"kind":"doc","value":{"voters":[],"checked":true}}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
+        }
+        let cell = TypedCell {
+            column_id: Uuid::from_u128(81),
+            item_id: Uuid::from_u128(82),
+            revision: 1,
+            value: CellValue::Vote(None),
+        };
+        for value in [
+            VoteValue::new(vec!["not-a-uuid".to_owned()], true),
+            VoteValue::new(
+                vec![
+                    Uuid::from_u128(1).to_string(),
+                    Uuid::from_u128(1).to_string(),
+                ],
+                true,
+            ),
+        ] {
+            assert_eq!(
+                TypedCell {
+                    value: CellValue::Vote(Some(value)),
                     ..cell.clone()
                 }
                 .checked(),

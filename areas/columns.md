@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 51
+percent: 52
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: Vote/160 stores a `people` voter array; the host projects `checked` per actor and toggles the acting account on save, and the store rejects non-UUID/duplicate voters with `vote_voters` while capturing the voter list as activity. The shared DTO/host and the shared UI picker/`👍 count` button are implemented. Vote store1, client1, shared UI1 and full UI214/2 pre-existing picker-name failures pass. A live toggle/SQL read was not captured. Columns51→52%, Foundation81→82%. Remaining typed columns, live Vote, double-click editing and the full type grid stay open.
 
 2026-11-30: monday Doc/160 stores a title in the label and HTML content in the text payload. The store enforces the 240/100,000 UTF-16 limits with `doc_format`, and activity captures title/content independently with the first-created arrays. The shared DTO/host and the shared UI picker/editor (Title + Content textarea, Apply/Clear/Cancel) are implemented; the reference's rich-text rendering is a recorded gap. Doc store1, client1, shared UI2 and full UI213/2 pre-existing picker-name failures pass. Columns50→51%, Foundation80→81%. Remaining typed columns, rich-text Doc, double-click editing and the full type grid stay open.
 
