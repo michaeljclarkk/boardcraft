@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 74
+percent: 75
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -32,10 +32,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Persist uppercase Country code/name pairs with atomic history and retained shared editing
 - [x] Persist Monday Week keys with day/sunday summaries, week steps and retained shared editing
 - [x] Rename and resize an existing column from its settings dialog without touching cells or history
+- [x] Move a column left or right as one owner reorder without touching cells
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: Owner column menus now offer Move column left/right using one board-level reorder: the client sends the full visible column order at the accepted board revision, the store locks the board, validates the exact id set, renumbers positions and bumps each column and the board revision, and the host returns the new table without touching cells or history. The menu disables left for the first column and right for the last, and a failed order shows "Could not move the column." with Reload columns. Actual Windows browse on viewer 61698 created Week after Status and moved Week right (headers became Week then Status; schema mobile_test_05c0782cd1f642caae1bc992c3738376 showed Week position0/Status1, both revision2, board revision6). Actual Android on the same board opened the Week menu with Move left disabled, moved Week right and showed Status first. The live menu occasionally ignored a pointer click at this revision, so a live move-left after the swap was not observed; the UI test covers both boundaries and the store test covers both directions, stale revisions, partial/duplicate id lists and untouched cells. The "..." trigger remains text rather than the source icon; Hide column, Delete column, double-click editing and the full type grid remain open. Checks: shared reorder UI1, full UI200/2 pre-existing picker-name failures, PostgreSQL24, rustfmt and all three builds. Foundation74→75%, Columns44→45%.
 
 2026-11-30: existing columns now open a shared "Column settings" dialog from the header menu (Column settings/Rename column). The form prefills the accepted name and width, shows the type read-only with the source note, and saves through the existing idempotent create/update store path with the accepted column and board revisions; a conflict retains the draft and offers the latest board, and a matching save reloads without changing cells or history. The store now permits updating an existing Status column while still refusing new Status definitions. Actual Windows browse on viewer 53977 renamed Status to Stage and resized it to 200 (schema mobile_test_4cdd3e36955749cf8d46c0e38abdf708, column revision2, board revision5, zero cells/activity); Chrome on viewer 62661 renamed it to Phase/180 (schema mobile_test_d7981a6983904c67a921c077d45e3d8a, column revision2) and reloaded the new header; Android on viewer 52039 opened the same menu and settings, saved Track (schema mobile_test_94f699d19f024d3186143c293648b62e, column revision2) and read it back after force-stop/relaunch. The menu trigger renders as "..." text rather than the source icon. Move left/right, Hide and Delete column, double-click-to-edit and the full type grid remain open. Checks: shared settings UI1, full UI199/2 pre-existing picker-name failures, PostgreSQL23 (settings update preserves cells/history, stale/kind/blank rejection and Status update), rustfmt and all three builds. Foundation73→74%, Columns43→44%.
 

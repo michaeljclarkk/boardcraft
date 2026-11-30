@@ -2,7 +2,7 @@
 use super::text_cell::{TextCell, TextEvent};
 use super::*;
 use boardcraft_mobile_edit_client::{
-    BoardColumn, CellValue, ColumnKind, ColumnTable, CreateColumn, UserDateFormat,
+    BoardColumn, CellValue, ColumnKind, ColumnTable, CreateColumn, ReorderColumns, UserDateFormat,
 };
 use gpui_kit::{
     AnyElement, ScrollHandle,
@@ -37,6 +37,7 @@ pub(super) struct Columns {
     pub(super) editor: Option<Entity<ColumnEditor>>,
     pub(super) picker: Option<String>,
     pub(super) menu: Option<(String, Uuid)>,
+    pub(super) order_error: bool,
     pub(super) picker_scroll: ScrollHandle,
     pub(super) refresh_needed: bool,
     loading: bool,
@@ -60,6 +61,7 @@ impl Columns {
             editor: None,
             picker: None,
             menu: None,
+            order_error: false,
             picker_scroll: ScrollHandle::new(),
             refresh_needed: false,
             loading: false,
@@ -203,6 +205,7 @@ impl Table {
         self.columns.error = false;
         self.columns.loading = false;
         self.columns.menu = None;
+        self.columns.order_error = false;
         self.columns.accepted = Some(read);
         self.configure_text_cells(cx);
         self.discover_cell_drafts(w, cx);
@@ -466,9 +469,17 @@ impl Table {
     ) -> AnyElement {
         let owner = cx.weak_entity();
         let settings_popup = popup.clone();
-        let rename_popup = popup;
+        let rename_popup = popup.clone();
+        let left_popup = popup.clone();
+        let right_popup = popup;
         let settings_owner = owner.clone();
-        let rename_owner = owner;
+        let rename_owner = owner.clone();
+        let left_owner = owner.clone();
+        let right_owner = owner;
+        let columns = self.ordered_columns();
+        let index = columns.iter().position(|column| column.id == id);
+        let can_left = index.is_some_and(|index| index > 0);
+        let can_right = index.is_some_and(|index| index + 1 < columns.len());
         div()
             .id(key(format!("column-menu-{group}")))
             .role(Role::Dialog)
@@ -499,7 +510,89 @@ impl Table {
                             .update(cx, |table, cx| table.open_column_settings(id, w, cx));
                     }),
             )
+            .child(
+                Button::new(key(format!("column-move-left-{group}")))
+                    .label("Move column left")
+                    .w_full()
+                    .disabled(!can_left)
+                    .on_click(move |_, w, cx| {
+                        let _ = left_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                        let _ = left_owner.update(cx, |table, cx| table.move_column(id, -1, w, cx));
+                    }),
+            )
+            .child(
+                Button::new(key(format!("column-move-right-{group}")))
+                    .label("Move column right")
+                    .w_full()
+                    .disabled(!can_right)
+                    .on_click(move |_, w, cx| {
+                        let _ = right_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                        let _ = right_owner.update(cx, |table, cx| table.move_column(id, 1, w, cx));
+                    }),
+            )
             .into_any_element()
+    }
+    pub(super) fn move_column(
+        &mut self,
+        id: Uuid,
+        direction: i64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self.columns.accepted.clone() else {
+            return;
+        };
+        if !self.read.is_manageable() || !snapshot.can_manage || self.busy() {
+            return;
+        }
+        let mut order = snapshot
+            .columns
+            .iter()
+            .map(|column| column.id)
+            .collect::<Vec<_>>();
+        let Some(index) = order.iter().position(|column| *column == id) else {
+            return;
+        };
+        let next = index as i64 + direction;
+        if next < 0 || next as usize >= order.len() {
+            return;
+        }
+        order.swap(index, next as usize);
+        self.columns.menu = None;
+        self.columns.order_error = false;
+        let input = ReorderColumns {
+            board_revision: snapshot.board_revision,
+            column_ids: order,
+        };
+        let (binding, board, executor) = (
+            self.binding.clone(),
+            self.board,
+            cx.background_executor().clone(),
+        );
+        let table = cx.weak_entity();
+        cx.spawn_in(w, async move |_, cx| {
+            let result = session::reorder_columns(&binding, board, &input, &executor).await;
+            let _ = table.update_in(cx, |table, w, cx| {
+                match result {
+                    Ok(read) => {
+                        table.accept_columns(read, w, cx);
+                        table.reconcile = true;
+                    }
+                    Err(error) => {
+                        table.columns.order_error = true;
+                        if matches!(
+                            error,
+                            EditError::PermissionDenied | EditError::SessionRejected
+                        ) {
+                            cx.emit(AccessLost(error));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
     pub(super) fn blank_column_cells(&self, mut row: crate::BoardRow) -> crate::BoardRow {
         let columns = self.ordered_columns();
@@ -699,6 +792,24 @@ impl Table {
                     .child("Could not load columns.")
                     .child(
                         Button::new("reload-columns")
+                            .label("Reload columns")
+                            .disabled(self.columns.loading)
+                            .on_click(cx.listener(|table, _, w, cx| table.load_columns(w, cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if self.columns.order_error {
+            notices.push(
+                div()
+                    .id("column-order-error")
+                    .role(Role::Status)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child("Could not move the column.")
+                    .child(
+                        Button::new("reload-column-order")
                             .label("Reload columns")
                             .disabled(self.columns.loading)
                             .on_click(cx.listener(|table, _, w, cx| table.load_columns(w, cx))),
@@ -2174,6 +2285,39 @@ pub(super) mod tests {
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window,|_,w,cx|{w.render_frame(cx);assert!(w.try_find("number-total-g-a-00000000-0000-0000-0000-0000000001f5").is_none());assert_eq!(w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),Some("Country for Ink: Empty"));}).unwrap();
+    }
+    #[gpui_kit::test]
+    fn column_menu_move_actions_follow_boundaries_and_surface_a_failed_order(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = visit(cx);
+        let first = "column-menu-g-a-00000000-0000-0000-0000-0000000001f4";
+        let second = "column-menu-g-a-00000000-0000-0000-0000-0000000001f5";
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(first, cx);
+            w.render_frame(cx);
+            assert_eq!(w.find("column-move-left-g-a").disabled(), Some(true));
+            assert_ne!(w.find("column-move-right-g-a").disabled(), Some(true));
+            w.click(first, cx);
+            w.render_frame(cx);
+            w.click(second, cx);
+            w.render_frame(cx);
+            assert_ne!(w.find("column-move-left-g-a").disabled(), Some(true));
+            assert_eq!(w.find("column-move-right-g-a").disabled(), Some(true));
+            w.click(first, cx);
+            w.render_frame(cx);
+            w.click("column-move-right-g-a", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("reload-column-order").is_some());
+            assert!(table.read(cx).columns.order_error);
+            assert!(table.read(cx).columns.menu.is_none());
+        })
+        .unwrap();
     }
     #[gpui_kit::test]
     fn column_settings_rename_prefills_type_name_width_and_revision(cx: &mut TestAppContext) {

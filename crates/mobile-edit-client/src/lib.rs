@@ -36,8 +36,8 @@ pub use automation::{
 };
 pub use columns::{
     BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CountryValue, CreateColumn,
-    DateValue, EmailValue, LinkValue, PhoneValue, TypedCell, UserDateFormat, UserPresentation,
-    UserTimeFormat, sum_number_texts,
+    DateValue, EmailValue, LinkValue, PhoneValue, ReorderColumns, TypedCell, UserDateFormat,
+    UserPresentation, UserTimeFormat, sum_number_texts,
 };
 pub use directory::DirectoryUser;
 pub use group_fields::GroupFields;

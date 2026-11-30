@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+**2026-11-30 - Foundation column move left/right.** Owner column menus now offer Move column left/right over one board-level reorder. The client posts the complete visible order at the accepted board revision; the store validates the exact id set, renumbers positions and bumps column/board revisions atomically, leaving cells and history untouched. The menu disables left at the first column and right at the last; a failed order shows "Could not move the column." with Reload columns.
+
+| Check | Observed result |
+|---|---|
+| Windows | Viewer 61698: created Week after Status, opened Week's menu and chose Move column right; headers became Week then Status. SQL schema `mobile_test_05c0782cd1f642caae1bc992c3738376` showed Week at position0, Status at1, both revision2, with the Review board at revision6. |
+| Android | Same board: the Week menu showed Move column left disabled and Move column right enabled; choosing right left Status first in every group. The "..." menu intermittently ignored pointer taps, so a live move-left after this swap was not observed. |
+| Tests | Shared reorder UI1 (first/last disabled states, failed order notice), PostgreSQL24 (both directions, stale/partial/duplicate rejection, cells untouched), full UI200 passed/2 pre-existing picker-name failures, rustfmt and all three builds. |
+
+Foundation74→75%, Columns44→45%. The trigger is "..." text instead of the source icon; Hide column, Delete column, double-click-to-edit and the full type grid remain open.
+
 **2026-11-30 - Foundation column settings rename/resize.** Every Owner column header now has a "..." menu with Column settings and Rename column. The shared dialog prefills the accepted name/width, shows the type read-only, saves with the accepted column/board revisions, retains conflict drafts for latest-board review, and reloads without touching cells or history. Status columns can be renamed/resized; new Status definitions remain refused.
 
 | Check | Observed result |

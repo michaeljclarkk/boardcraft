@@ -1,5 +1,6 @@
 use crate::{BoardId, ItemId};
 use postgres::GenericClient;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 mod email;
@@ -507,6 +508,51 @@ pub fn create_column(
     }
     db.execute("INSERT INTO board_columns(board_id,id,title,kind,position,width) VALUES($1,$2,$3,$4,$5,$6)",
         &[&board.as_uuid(),&input.id,&title,&input.kind.as_str(),&input.position,&input.width])?;
+    db.execute(
+        "UPDATE boards SET revision=revision+1 WHERE id=$1",
+        &[&board.as_uuid()],
+    )?;
+    Ok(())
+}
+
+/// Reorder every visible column as one owner operation under the board lock.
+pub fn reorder_columns(
+    db: &mut postgres::Transaction<'_>,
+    board: BoardId,
+    baseline: i64,
+    ids: &[Uuid],
+) -> Result<(), ColumnError> {
+    let revision: i64 = db
+        .query_opt(
+            "SELECT revision FROM boards WHERE id=$1 FOR UPDATE",
+            &[&board.as_uuid()],
+        )?
+        .ok_or(ColumnError::Missing)?
+        .get(0);
+    if baseline < 1 {
+        return Err(ColumnError::Invalid);
+    }
+    if baseline != revision {
+        return Err(ColumnError::Conflict);
+    }
+    let current = db
+        .query(
+            "SELECT id FROM board_columns WHERE board_id=$1 AND state=0 ORDER BY position,id",
+            &[&board.as_uuid()],
+        )?
+        .into_iter()
+        .map(|row| row.get::<_, Uuid>(0))
+        .collect::<Vec<_>>();
+    let mut remaining: HashSet<Uuid> = current.into_iter().collect();
+    if ids.len() != remaining.len() || !ids.iter().all(|id| remaining.remove(id)) {
+        return Err(ColumnError::Conflict);
+    }
+    db.execute(
+        "UPDATE board_columns c SET position=o.n-1, revision=c.revision+1
+         FROM unnest($2::uuid[]) WITH ORDINALITY o(id,n)
+         WHERE c.board_id=$1 AND c.id=o.id",
+        &[&board.as_uuid(), &ids],
+    )?;
     db.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
         &[&board.as_uuid()],
