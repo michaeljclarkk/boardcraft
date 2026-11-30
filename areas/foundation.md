@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 85
+percent: 86
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -39,6 +39,8 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: migration45 adds the Button column with default text "Click me" and color #0073ea. `read_columns` synthesizes one button cell per active item; writes are rejected. The shared UI renders a clickable button that calls a new `run_button` transport (native HTTP and wasm fetch) to `POST /navigation/columns/{board}/{column}/{item}/run`; the host validates the column kind, runs the ButtonClicked automation event and returns the refreshed table, and the cell emits Changed to reload. The button settings editor (text/color) and a live automation run are recorded gaps. Checks: Button store1 (synthesized text, write rejection), client1 wire round-trip, shared UI1 picker/action label, full UI218 passed/2 pre-existing picker-name failures, rustfmt and the locked desktop/wasm builds. Foundation85→86%, Columns55→56%. Remaining typed columns, the Button settings editor/live run, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 
 2026-11-30: migration44 adds the read-only Auto number column with default prefix "", per-group and ascending settings. `read_columns` computes the item rank/size with window functions (across board or within group, descending supported by the settings columns) and synthesizes `prefix + number`; writes are rejected and the shared UI forces it read-only. The settings columns exist but the column settings editor for prefix/across-board/descending is not exposed yet and is recorded. The client/host carry an `auto_number` DTO. Checks: Auto number store1 (per-group 1/2 ranks, write rejection), client1 wire round-trip, shared UI1 picker/read-only rank, full UI217 passed/2 pre-existing picker-name failures, rustfmt and the desktop build. Foundation84→85%, Columns54→55%. Remaining typed columns, the Auto number settings editor, live reads, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 

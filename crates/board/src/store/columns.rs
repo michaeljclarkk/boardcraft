@@ -32,6 +32,7 @@ pub enum ColumnKind {
     CreationLog,
     LastUpdated,
     AutoNumber,
+    Button,
     Number,
     Rating,
     Checkbox,
@@ -60,6 +61,7 @@ impl ColumnKind {
             Self::CreationLog => "creation_log",
             Self::LastUpdated => "last_updated",
             Self::AutoNumber => "auto_number",
+            Self::Button => "button",
             Self::Number => "number",
             Self::Rating => "rating",
             Self::Checkbox => "checkbox",
@@ -88,6 +90,7 @@ impl ColumnKind {
             "creation_log" => Ok(Self::CreationLog),
             "last_updated" => Ok(Self::LastUpdated),
             "auto_number" => Ok(Self::AutoNumber),
+            "button" => Ok(Self::Button),
             "number" => Ok(Self::Number),
             "rating" => Ok(Self::Rating),
             "checkbox" => Ok(Self::Checkbox),
@@ -118,6 +121,7 @@ pub enum CellValue {
     CreationLog(String),
     LastUpdated(String),
     AutoNumber(String),
+    Button(String),
     Number(Option<String>),
     Rating(Option<String>),
     Checkbox(Option<bool>),
@@ -146,6 +150,7 @@ impl CellValue {
             Self::CreationLog(_) => ColumnKind::CreationLog,
             Self::LastUpdated(_) => ColumnKind::LastUpdated,
             Self::AutoNumber(_) => ColumnKind::AutoNumber,
+            Self::Button(_) => ColumnKind::Button,
             Self::Number(_) => ColumnKind::Number,
             Self::Rating(_) => ColumnKind::Rating,
             Self::Checkbox(_) => ColumnKind::Checkbox,
@@ -182,6 +187,7 @@ impl CellValue {
             Self::ItemId(value) => Some(value),
             Self::CreationLog(value) | Self::LastUpdated(value) => Some(value),
             Self::AutoNumber(value) => Some(value),
+            Self::Button(value) => Some(value),
         }
     }
 }
@@ -560,7 +566,7 @@ pub fn read_columns(
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
-        WHERE c.board_id=$1 AND c.state=0 AND c.kind NOT IN ('item_id','creation_log','last_updated','auto_number') AND i.state=0 AND g.active
+        WHERE c.board_id=$1 AND c.state=0 AND c.kind NOT IN ('item_id','creation_log','last_updated','auto_number','button') AND i.state=0 AND g.active
         ORDER BY c.position,c.id,g.position,g.id,i.position,i.id",
             &[&board.as_uuid()],
         )?
@@ -700,6 +706,42 @@ pub fn read_columns(
             }
         }
     }
+    if columns
+        .iter()
+        .any(|column| column.kind == ColumnKind::Button)
+    {
+        let settings: Vec<(Uuid, String)> = db
+            .query(
+                "SELECT id, button_text FROM board_columns
+                 WHERE board_id=$1 AND kind='button' AND state=0",
+                &[&board.as_uuid()],
+            )?
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        let items: Vec<(Uuid, i64)> = db
+            .query(
+                "SELECT i.id,i.revision FROM board_items i JOIN board_groups g
+                 ON (g.board_id,g.id)=(i.board_id,i.group_id)
+                 WHERE i.board_id=$1 AND i.state=0 AND g.active",
+                &[&board.as_uuid()],
+            )?
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        for (column_id, text) in settings {
+            for (item_id, revision) in &items {
+                cells.push(TypedCell {
+                    column_id,
+                    item_id: *item_id,
+                    revision: *revision,
+                    value: CellValue::Button(text.clone()),
+                    stored_revision: None,
+                    created: false,
+                });
+            }
+        }
+    }
     Ok(ColumnTable {
         board_revision,
         columns,
@@ -740,6 +782,7 @@ pub fn create_column(
                 | ColumnKind::CreationLog
                 | ColumnKind::LastUpdated
                 | ColumnKind::AutoNumber
+                | ColumnKind::Button
                 | ColumnKind::Number
                 | ColumnKind::Rating
                 | ColumnKind::Checkbox
@@ -980,7 +1023,10 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
             CellValue::Vote(row.get::<_, Option<Vec<String>>>(18).map(VoteValue::new))
         }
         ColumnKind::ItemId => unreachable!(),
-        ColumnKind::CreationLog | ColumnKind::LastUpdated | ColumnKind::AutoNumber => {
+        ColumnKind::CreationLog
+        | ColumnKind::LastUpdated
+        | ColumnKind::AutoNumber
+        | ColumnKind::Button => {
             unreachable!()
         }
         ColumnKind::Status => CellValue::Status(row.get(5)),
@@ -1292,7 +1338,8 @@ pub fn save_cell(
         CellValue::ItemId(_)
         | CellValue::CreationLog(_)
         | CellValue::LastUpdated(_)
-        | CellValue::AutoNumber(_) => {
+        | CellValue::AutoNumber(_)
+        | CellValue::Button(_) => {
             return Err(ColumnError::Invalid);
         }
         CellValue::Status(_) => unreachable!(),
@@ -1494,7 +1541,10 @@ fn scalar_value(
         }
         ColumnKind::Vote => CellValue::Vote(voters.map(VoteValue::new)),
         ColumnKind::ItemId => unreachable!(),
-        ColumnKind::CreationLog | ColumnKind::LastUpdated | ColumnKind::AutoNumber => {
+        ColumnKind::CreationLog
+        | ColumnKind::LastUpdated
+        | ColumnKind::AutoNumber
+        | ColumnKind::Button => {
             unreachable!()
         }
         ColumnKind::Number => CellValue::Number(value),

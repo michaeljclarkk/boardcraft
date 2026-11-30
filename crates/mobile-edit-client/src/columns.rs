@@ -30,6 +30,7 @@ pub enum ColumnKind {
     CreationLog,
     LastUpdated,
     AutoNumber,
+    Button,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +306,7 @@ pub enum CellValue {
     CreationLog(String),
     LastUpdated(String),
     AutoNumber(String),
+    Button(String),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -356,6 +358,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::CreationLog, Payload::Text(value)) => Ok(Self::CreationLog(value)),
             (ColumnKind::LastUpdated, Payload::Text(value)) => Ok(Self::LastUpdated(value)),
             (ColumnKind::AutoNumber, Payload::Text(value)) => Ok(Self::AutoNumber(value)),
+            (ColumnKind::Button, Payload::Text(value)) => Ok(Self::Button(value)),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
             (ColumnKind::LongText, Payload::Null(())) => Ok(Self::LongText(None)),
             (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
@@ -406,6 +409,7 @@ impl CellValue {
             Self::CreationLog(_) => ColumnKind::CreationLog,
             Self::LastUpdated(_) => ColumnKind::LastUpdated,
             Self::AutoNumber(_) => ColumnKind::AutoNumber,
+            Self::Button(_) => ColumnKind::Button,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -434,6 +438,7 @@ impl CellValue {
             Self::ItemId(value) => Some(value.as_str()),
             Self::CreationLog(value) | Self::LastUpdated(value) => Some(value.as_str()),
             Self::AutoNumber(value) => Some(value.as_str()),
+            Self::Button(value) => Some(value.as_str()),
         }
     }
 
@@ -586,6 +591,7 @@ impl TypedCell {
                 CellValue::ItemId(value) => !value.is_empty() && Uuid::parse_str(value).is_ok(),
                 CellValue::CreationLog(_) | CellValue::LastUpdated(_) => true,
                 CellValue::AutoNumber(_) => true,
+                CellValue::Button(_) => true,
                 _ => true,
             }
     }
@@ -881,6 +887,22 @@ impl crate::EditClient {
             return Err(EditError::Transport);
         }
         Ok(table)
+    }
+    /// Run a button column's automations for one item.
+    pub fn run_button(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+    ) -> Result<ColumnTable, EditError> {
+        let table: ColumnTable = crate::decode(
+            self.authorize(self.http.post(format!(
+                "{}/navigation/columns/{board}/{column}/{item}/run",
+                self.origin()
+            )))
+            .send_json(()),
+        )?;
+        table.checked()
     }
     /// Reorder the whole visible column list at the accepted board revision.
     pub fn reorder_columns(
@@ -1855,6 +1877,24 @@ mod tests {
         for wire in [
             json!({"kind":"auto_number"}),
             json!({"kind":"auto_number","value":true}),
+            json!({"kind":"vote","value":"1"}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
+        }
+    }
+
+    #[test]
+    fn button_round_trips_the_text() {
+        assert_eq!(to_value(ColumnKind::Button).unwrap(), json!("button"));
+        let value = CellValue::Button("Click me".into());
+        assert_eq!(value.kind(), ColumnKind::Button);
+        assert_eq!(value.content(), Some("Click me"));
+        let wire = to_value(&value).unwrap();
+        assert_eq!(wire["kind"], json!("button"));
+        assert_eq!(from_value::<CellValue>(wire).unwrap(), value);
+        for wire in [
+            json!({"kind":"button"}),
+            json!({"kind":"button","value":true}),
             json!({"kind":"vote","value":"1"}),
         ] {
             assert!(from_value::<CellValue>(wire).is_err());

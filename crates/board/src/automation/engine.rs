@@ -60,6 +60,18 @@ impl Event {
         )
     }
 
+    pub fn button_clicked(actor: Uuid, column: &str) -> Self {
+        Self {
+            kind: TriggerKind::ButtonClicked,
+            column_id: Some(column.into()),
+            before: Vec::new(),
+            after: Vec::new(),
+            recipients: Vec::new(),
+            actor,
+            source: None,
+        }
+    }
+
     /// Structured scalar events preserve both Date and optional Time values.
     pub fn column_values_changed(
         actor: Uuid,

@@ -30,6 +30,7 @@ pub(super) fn route(
         Reorder(ReorderColumns),
         State(Uuid, SetColumnState),
         Save(Uuid, ItemId, CellEdit),
+        Run(Uuid, ItemId),
     }
     let action = match (req.method(), parts.next(), parts.next(), parts.next()) {
         (&Method::Get, None, None, None) => Action::Read,
@@ -42,6 +43,10 @@ pub(super) fn route(
             column.parse().map_err(|_| 404u16)?,
             item.parse().ok().and_then(ItemId::new).ok_or(404u16)?,
             read_json_limit(req, 1_200_000)?,
+        ),
+        (&Method::Post, Some(column), Some(item), Some("run")) => Action::Run(
+            column.parse().map_err(|_| 404u16)?,
+            item.parse().ok().and_then(ItemId::new).ok_or(404u16)?,
         ),
         _ => return Err(404.into()),
     };
@@ -57,6 +62,7 @@ pub(super) fn route(
                 access::Operation::SelectedOwner
             }
             Action::Save(..) => access::Operation::SelectedWrite,
+            Action::Run(..) => access::Operation::SelectedWrite,
         },
     )?;
     let body = match action {
@@ -162,6 +168,36 @@ pub(super) fn route(
                 account.id,
             ))
             .map_err(|_| ApiError::Status(503))
+        }
+        Action::Run(column, item) => {
+            let kind: String = tx
+                .query_opt(
+                    "SELECT kind FROM board_columns WHERE board_id=$1 AND id=$2 AND state=0",
+                    &[&board.as_uuid(), &column],
+                )
+                .map_err(|_| 503u16)?
+                .ok_or(404u16)?
+                .get(0);
+            if kind != "button" {
+                return Err(422.into());
+            }
+            automation::apply(
+                &mut tx,
+                board,
+                item,
+                automation::Event::button_clicked(account.id, &column.to_string()),
+            )
+            .map_err(|error| match error {
+                automation::EngineError::Rejected(message) => {
+                    log::warn!("button rejected: {message}");
+                    422u16
+                }
+                automation::EngineError::Database(error) => {
+                    log::error!("button automation sqlstate={:?}", error.code());
+                    503u16
+                }
+            })?;
+            table(&mut tx, board, account.id, true)
         }
     }?;
     tx.commit().map_err(|_| 503u16)?;
@@ -306,6 +342,7 @@ fn values(value: &store::CellValue) -> Vec<String> {
             vec![value.clone()]
         }
         store::CellValue::AutoNumber(value) => vec![value.clone()],
+        store::CellValue::Button(value) => vec![value.clone()],
     }
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
@@ -333,6 +370,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::CreationLog => store::ColumnKind::CreationLog,
         ColumnKind::LastUpdated => store::ColumnKind::LastUpdated,
         ColumnKind::AutoNumber => store::ColumnKind::AutoNumber,
+        ColumnKind::Button => store::ColumnKind::Button,
     }
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
@@ -360,6 +398,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::CreationLog => ColumnKind::CreationLog,
         store::ColumnKind::LastUpdated => ColumnKind::LastUpdated,
         store::ColumnKind::AutoNumber => ColumnKind::AutoNumber,
+        store::ColumnKind::Button => ColumnKind::Button,
     }
 }
 fn to_value(value: CellValue) -> store::CellValue {
@@ -414,6 +453,7 @@ fn to_value(value: CellValue) -> store::CellValue {
         CellValue::CreationLog(value) => store::CellValue::CreationLog(value),
         CellValue::LastUpdated(value) => store::CellValue::LastUpdated(value),
         CellValue::AutoNumber(value) => store::CellValue::AutoNumber(value),
+        CellValue::Button(value) => store::CellValue::Button(value),
     }
 }
 fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
@@ -472,6 +512,7 @@ fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
         store::CellValue::CreationLog(value) => CellValue::CreationLog(value),
         store::CellValue::LastUpdated(value) => CellValue::LastUpdated(value),
         store::CellValue::AutoNumber(value) => CellValue::AutoNumber(value),
+        store::CellValue::Button(value) => CellValue::Button(value),
     }
 }
 fn error(error: store::ColumnError) -> ApiError {

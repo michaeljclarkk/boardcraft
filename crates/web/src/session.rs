@@ -293,6 +293,23 @@ pub(super) async fn set_column_state(
     }
     Ok(table)
 }
+pub(super) async fn run_button(
+    binding: &str,
+    board: Uuid,
+    column: Uuid,
+    item: Uuid,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ColumnTable, EditError> {
+    let (table, _) = request::<ColumnTable>(
+        binding,
+        "POST",
+        &format!("/navigation/columns/{board}/{column}/{item}/run"),
+        body(&())?,
+        executor,
+    )
+    .await?;
+    table.checked()
+}
 pub(super) async fn save_cell(
     binding: &str,
     board: Uuid,

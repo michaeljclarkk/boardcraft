@@ -6815,3 +6815,62 @@ fn auto_number_reads_group_rank_and_rejects_writes() {
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+fn button_reads_settings_and_rejects_writes() {
+    use store::{CellValue, ColumnError, ColumnKind, CreateColumn};
+    let config = test_config();
+    let schema = format!("button_cells_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(2_481)).unwrap();
+    let sketch = ItemId::new(Uuid::from_u128(2_482)).unwrap();
+    let ink = ItemId::new(Uuid::from_u128(2_483)).unwrap();
+    let mut seed = Board::new(board);
+    seed.add_item(sketch, "Sketch").unwrap();
+    seed.add_item(ink, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let definition = CreateColumn {
+        id: Uuid::from_u128(2_499),
+        board_revision: 1,
+        column_revision: 0,
+        title: "Button".into(),
+        kind: ColumnKind::Button,
+        position: 1,
+        width: 160,
+    };
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    tx.commit().unwrap();
+    let read = store::read_columns(&mut db, board).unwrap();
+    let labels: Vec<String> = read
+        .cells
+        .iter()
+        .filter(|cell| cell.column_id == definition.id)
+        .filter_map(|cell| match &cell.value {
+            CellValue::Button(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels, vec!["Click me".to_owned(), "Click me".to_owned()]);
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::save_cell(
+            &mut tx,
+            board,
+            definition.id,
+            sketch,
+            1,
+            CellValue::Button("Click me".into()),
+        ),
+        Err(ColumnError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
