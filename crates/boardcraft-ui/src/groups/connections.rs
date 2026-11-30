@@ -512,6 +512,24 @@ impl ConnectionPicker {
                             })),
                     ),
             );
+        if let Some(text) = self
+            .preview
+            .original_text
+            .as_ref()
+            .filter(|text| !text.is_empty())
+        {
+            let text = format!("Original text: {text}");
+            body = body.child(
+                div()
+                    .id("connection-original-text")
+                    .test_support()
+                    .aria_label(text.clone())
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .mb_3()
+                    .child(text),
+            );
+        }
         let boards = self
             .column
             .connection_config
@@ -980,8 +998,17 @@ impl Render for ConnectionPicker {
                 .first()
                 .is_some_and(|link| link.available);
         let prompt = !readonly_empty && (self.open || self.hovered || self.focus.is_focused(w));
+        let original_text = self
+            .preview
+            .original_text
+            .as_deref()
+            .filter(|text| !text.is_empty());
         let summary = self.preview.links.first().map_or_else(
-            || if prompt { "Connect item" } else { "-" }.to_owned(),
+            || {
+                original_text
+                    .unwrap_or(if prompt { "Connect item" } else { "-" })
+                    .to_owned()
+            },
             |link| link.item_name.clone(),
         );
         let summary = div()
@@ -990,6 +1017,7 @@ impl Render for ConnectionPicker {
                 self.column.id, self.item
             )))
             .test_support()
+            .aria_label(summary.clone())
             .relative()
             .flex_1()
             .min_w_0()
@@ -998,6 +1026,10 @@ impl Render for ConnectionPicker {
             .text_size(rems(0.8125))
             .text_center()
             .truncate()
+            .when(
+                self.preview.total_count == 0 && original_text.is_some(),
+                |summary| summary.text_color(cx.theme().muted_foreground),
+            )
             .when(!readonly_empty, |summary| {
                 summary
                     .pl(rems(0.875))
@@ -1015,6 +1047,15 @@ impl Render for ConnectionPicker {
                             .bg(cx.theme().info),
                     )
             })
+            .when(
+                self.preview.total_count == 0 && original_text.is_some(),
+                |summary| {
+                    let text = format!("Original text: {}", original_text.unwrap_or_default());
+                    summary.tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(w, cx)
+                    })
+                },
+            )
             .child(summary);
         let summary = div()
             .flex()
@@ -1338,6 +1379,53 @@ impl Render for ConnectionSettings {
 mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, test::TestWindowExt};
+
+    #[gpui_kit::test]
+    fn connections_original_text_fallback_note_links_and_readonly_empty(cx: &mut TestAppContext) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(window, |_, w, cx| {
+            let mut read = snapshot(true);
+            for cell in &mut read.cells {
+                cell.value = CellValue::ConnectBoards(
+                    ConnectionCell::new(1, 1, Vec::new(), 0, false)
+                        .with_original_text(Some("  Ink; Sketch  ".into())),
+                );
+            }
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            let summary = format!("connection-summary-{}-{}", ids().0, ids().1);
+            assert_eq!(w.find(summary.clone()).label(), Some("  Ink; Sketch  "));
+            w.click(trigger(), cx);
+            let picker = table.read(cx).columns.connections[&ids()].clone();
+            ready(&picker, cx);
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("connection-original-text").label(),
+                Some("Original text:   Ink; Sketch  ")
+            );
+            w.click("connection-close", cx);
+            picker.update(cx, |picker, cx| {
+                picker.preview = ConnectionCell::new(1, 1, vec![link(801, "Ink")], 1, false)
+                    .with_original_text(Some("Unmatched source".into()));
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(summary.clone()).label(), Some("Ink"));
+            picker.update(cx, |picker, cx| {
+                picker.editable = false;
+                picker.preview = ConnectionCell::new(1, 1, Vec::new(), 0, false)
+                    .with_original_text(Some("Source only".into()));
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(summary).label(), Some("Source only"));
+            assert_eq!(w.find(trigger()).disabled(), Some(true));
+            w.click(trigger(), cx);
+            assert!(!picker.read(cx).is_open());
+        })
+        .unwrap();
+    }
 
     pub(super) fn ids() -> (Uuid, Uuid) {
         (Uuid::from_u128(501), Uuid::from_u128(59))

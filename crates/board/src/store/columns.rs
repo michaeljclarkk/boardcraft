@@ -605,6 +605,7 @@ pub struct CreateColumn {
 pub enum ColumnError {
     Missing,
     Invalid,
+    ConnectionTextConfirmation,
     NumberFormat,
     NumberInexact,
     RatingRange,

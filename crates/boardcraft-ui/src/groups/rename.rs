@@ -58,6 +58,7 @@ fn reason(error: &EditError) -> &'static str {
             "Choose up to 250 distinct tags. Use 1–100 characters per tag without a leading #, surrounding spaces or control characters."
         }
         EditError::HostFault
+        | EditError::ConnectionTextConfirmation
         | EditError::NumberFormat
         | EditError::NumberInexact
         | EditError::LinkFormat

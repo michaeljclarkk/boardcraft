@@ -254,12 +254,18 @@ fn preview_value(data: &ConnectionPreview, column: &BoardColumn, format: UserDat
                 .collect::<Vec<_>>()
                 .join(" ")
         }),
-        CellValue::ConnectBoards(value) => value
-            .links
-            .iter()
-            .map(|link| link.item_name.as_str())
-            .collect::<Vec<_>>()
-            .join(", "),
+        CellValue::ConnectBoards(value) => {
+            if value.links.is_empty() {
+                value.original_text.clone().unwrap_or_default()
+            } else {
+                value
+                    .links
+                    .iter()
+                    .map(|link| link.item_name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        }
     }
 }
 
@@ -799,6 +805,16 @@ mod tests {
                 CellValue::LastUpdated("2026-11-22T13:35:00Z".into())
             ),
             "2026-11-22T13:35:00Z"
+        );
+        assert_eq!(
+            formatted(
+                &mut data,
+                CellValue::ConnectBoards(
+                    ConnectionCell::new(1, 1, Vec::new(), 0, false)
+                        .with_original_text(Some("  Ink; unmatched  ".into()))
+                )
+            ),
+            "  Ink; unmatched  "
         );
     }
 

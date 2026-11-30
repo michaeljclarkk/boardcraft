@@ -33,6 +33,7 @@ type ApiResult<E = u16> = Result<(Vec<u8>, Option<ReadMetadata>), E>;
 #[derive(Clone, Copy)]
 enum ApiError {
     Status(u16),
+    ConnectionTextConfirmation,
     NumberFormat,
     NumberInexact,
     DateClock,
@@ -333,6 +334,9 @@ impl Host {
                         Response::from_data(Vec::new()).with_status_code(status)
                     }
                     Err(error) => Response::from_data(match error {
+                        ApiError::ConnectionTextConfirmation => {
+                            br#"{"code":"preserve_connection_text"}"#.to_vec()
+                        }
                         ApiError::NumberFormat => br#"{"code":"number_format"}"#.to_vec(),
                         ApiError::NumberInexact => br#"{"code":"number_inexact"}"#.to_vec(),
                         ApiError::DateClock => br#"{"code":"date_clock"}"#.to_vec(),

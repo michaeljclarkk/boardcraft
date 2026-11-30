@@ -10,8 +10,10 @@ use boardcraft_mobile_edit_client::{
 use gpui_kit::{
     AnyElement, ScrollHandle,
     component::{
+        Selectable,
         button::ButtonVariants,
         popover::{Popover, PopoverState},
+        scroll::ScrollableElement,
     },
     rems,
 };
@@ -48,6 +50,45 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::Status => "Status",
     }
 }
+
+// Source settings order includes unported kinds as disabled choices.
+const SETTINGS_COLUMN_TYPES: [(&str, Option<ColumnKind>); 35] = [
+    ("Status", Some(ColumnKind::Status)),
+    ("Text", Some(ColumnKind::Text)),
+    ("People", Some(ColumnKind::People)),
+    ("Dropdown", Some(ColumnKind::Dropdown)),
+    ("Date", Some(ColumnKind::Date)),
+    ("Numbers", Some(ColumnKind::Number)),
+    ("Files", Some(ColumnKind::Files)),
+    ("monday Doc", Some(ColumnKind::Doc)),
+    ("Connect boards", Some(ColumnKind::ConnectBoards)),
+    ("Timeline", Some(ColumnKind::Timeline)),
+    ("Checkbox", Some(ColumnKind::Checkbox)),
+    ("Formula", None),
+    ("Extract info", None),
+    ("Dependency", None),
+    ("Long text", Some(ColumnKind::LongText)),
+    ("Link", Some(ColumnKind::Link)),
+    ("Location", Some(ColumnKind::Location)),
+    ("Country", Some(ColumnKind::Country)),
+    ("Email", Some(ColumnKind::Email)),
+    ("Phone", Some(ColumnKind::Phone)),
+    ("Hour", Some(ColumnKind::Hour)),
+    ("Color picker", Some(ColumnKind::ColorPicker)),
+    ("Rating", Some(ColumnKind::Rating)),
+    ("Week", Some(ColumnKind::Week)),
+    ("World clock", Some(ColumnKind::WorldClock)),
+    ("Item ID", Some(ColumnKind::ItemId)),
+    ("Creation log", Some(ColumnKind::CreationLog)),
+    ("Last updated", Some(ColumnKind::LastUpdated)),
+    ("Time tracking", None),
+    ("Button", Some(ColumnKind::Button)),
+    ("Auto number", Some(ColumnKind::AutoNumber)),
+    ("Vote", Some(ColumnKind::Vote)),
+    ("Progress tracking", None),
+    ("Mirror", None),
+    ("Tags", Some(ColumnKind::Tags)),
+];
 
 pub(super) struct Columns {
     pub(super) accepted: Option<ColumnTable>,
@@ -202,6 +243,11 @@ impl Table {
         });
         self.accept_files_cells(&read, w, cx);
         self.accept_connection_cells(&read, w, cx);
+        self.columns.text.retain(|(column, _), _| {
+            !read.columns.iter().any(|accepted| {
+                accepted.id == *column && accepted.kind == ColumnKind::ConnectBoards
+            })
+        });
         for (id, cell) in &self.columns.text {
             if !read
                 .cells
@@ -2867,6 +2913,9 @@ pub(super) struct ColumnEditor {
     id: Uuid,
     column_revision: i64,
     kind: ColumnKind,
+    original_kind: Option<ColumnKind>,
+    preserve_text_on_connect: bool,
+    focus: FocusHandle,
     name: Entity<InputState>,
     width: Entity<InputState>,
     search: Entity<InputState>,
@@ -2918,6 +2967,9 @@ impl ColumnEditor {
             id: Uuid::new_v4(),
             column_revision: 0,
             kind: ColumnKind::Text,
+            original_kind: None,
+            preserve_text_on_connect: false,
+            focus: cx.focus_handle(),
             name,
             width,
             search,
@@ -2940,7 +2992,7 @@ impl ColumnEditor {
                 .update(cx, |table, cx| table.finish_column_form(w, cx));
         }
     }
-    /// Fill the existing column settings form; the type stays read-only.
+    /// Fill existing settings, retaining the opening kind for conversion validation.
     fn prepare_settings(
         &mut self,
         column: Uuid,
@@ -2958,6 +3010,8 @@ impl ColumnEditor {
         self.id = accepted.id;
         self.column_revision = accepted.revision;
         self.kind = accepted.kind;
+        self.original_kind = Some(accepted.kind);
+        self.preserve_text_on_connect = false;
         if accepted.kind == ColumnKind::ConnectBoards {
             self.connections
                 .update(cx, |settings, cx| settings.prepare(Some(accepted), w, cx));
@@ -2973,16 +3027,35 @@ impl ColumnEditor {
         cx.notify();
     }
     fn choose_kind(&mut self, kind: ColumnKind, w: &mut Window, cx: &mut Context<Self>) {
-        // Source create/change-type catalog always applies the chosen kind's name.
-        self.name
-            .update(cx, |input, cx| input.set_value(kind_name(kind), w, cx));
+        if self.busy
+            || (self.editing
+                && !(self.original_kind == Some(ColumnKind::Text)
+                    && kind == ColumnKind::ConnectBoards))
+        {
+            return;
+        }
+        // Existing custom names survive conversion; canonical type names follow the chosen kind.
+        if !self.editing
+            || SETTINGS_COLUMN_TYPES
+                .iter()
+                .any(|(name, _)| self.name.read(cx).value() == *name)
+        {
+            self.name
+                .update(cx, |input, cx| input.set_value(kind_name(kind), w, cx));
+        }
+        let changed = self.kind != kind;
         self.kind = kind;
-        if kind == ColumnKind::ConnectBoards {
+        if kind == ColumnKind::ConnectBoards && changed {
             self.connections
                 .update(cx, |settings, cx| settings.prepare(None, w, cx));
         }
         self.choosing = false;
-        self.name.update(cx, |input, cx| input.focus(w, cx));
+        if self.editing && self.presentation.is_touch() {
+            // A type selection leaves text entry so the mobile IME can dismiss.
+            self.focus.focus(w, cx);
+        } else {
+            self.name.update(cx, |input, cx| input.focus(w, cx));
+        }
         cx.notify();
     }
     fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -3029,25 +3102,54 @@ impl ColumnEditor {
             width: width.unwrap(),
             connection_config: (self.kind == ColumnKind::ConnectBoards)
                 .then(|| self.connections.read(cx).config()),
+            preserve_text_on_connect: self.kind == ColumnKind::ConnectBoards
+                && self.preserve_text_on_connect,
         };
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
             cx.background_executor().clone(),
         );
-        self.request=Some(cx.spawn_in(w,async move|editor,cx|{
-            let result=session::create_column(&binding,board,&input,&executor).await;
-            let _=editor.update_in(cx,|editor,w,cx|{
-                editor.busy=false;
-                editor.connections.update(cx, |settings, cx| settings.set_disabled(false, cx));
-                match result{
-                    Ok(read)=>editor.accept_review(read,w,cx),
-                    Err(error)=>{editor.uncertain=error!=EditError::InvalidDraft;editor.error=Some(match error{EditError::InvalidDraft=>"The column could not be saved. Check its name and width.",EditError::Conflict=>"The board changed. Review the latest board before applying your retained draft.",_=>"The column could not be confirmed. Your draft is retained. Review the latest board before retrying."}.into());if matches!(error,EditError::PermissionDenied|EditError::SessionRejected){let _=editor.owner.update(cx,|_,cx|cx.emit(AccessLost(error)));}}
+        self.request = Some(cx.spawn_in(w, async move |editor, cx| {
+            let result = session::create_column(&binding, board, &input, &executor).await;
+            let _ = editor.update_in(cx, |editor, w, cx| {
+                editor.busy = false;
+                editor
+                    .connections
+                    .update(cx, |settings, cx| settings.set_disabled(false, cx));
+                match result {
+                    Ok(read) => editor.accept_review(read, w, cx),
+                    Err(error) => editor.fail_save(error, cx),
                 }
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+    fn fail_save(&mut self, error: EditError, cx: &mut Context<Self>) {
+        self.uncertain = !matches!(
+            error,
+            EditError::InvalidDraft | EditError::ConnectionTextConfirmation
+        );
+        self.error = Some(match error {
+            EditError::ConnectionTextConfirmation => "Confirm that the original text should be retained as a source note before configuring connections.",
+            EditError::InvalidDraft => "The column could not be saved. Check its name and width.",
+            EditError::Conflict => "The board changed. Review the latest board before applying your retained draft.",
+            _ => "The column could not be confirmed. Your draft is retained. Review the latest board before retrying.",
+        }.into());
+        if matches!(
+            error,
+            EditError::PermissionDenied | EditError::SessionRejected
+        ) {
+            let _ = self.owner.update(cx, |_, cx| cx.emit(AccessLost(error)));
+        }
+        cx.notify();
+    }
+    fn review_kind_compatible(&self, kind: ColumnKind) -> bool {
+        kind == self.kind
+            || (self.original_kind == Some(ColumnKind::Text)
+                && self.kind == ColumnKind::ConnectBoards
+                && kind == ColumnKind::Text)
     }
     fn review(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
@@ -3103,7 +3205,7 @@ impl ColumnEditor {
                 });
                 return;
             }
-            self.error = Some(if column.kind != self.kind {
+            self.error = Some(if !self.review_kind_compatible(column.kind) {
                 format!(
                     "This column was saved as {} and its type cannot be changed. Your draft is retained. Cancel and add a new {} column to use this type.",
                     kind_name(column.kind),
@@ -3125,6 +3227,8 @@ impl Render for ColumnEditor {
             let query = self.search.read(cx).value().trim().to_lowercase();
             return div()
                 .id("column-form-type-picker")
+                .test_support()
+                .track_focus(&self.focus)
                 .flex()
                 .flex_col()
                 .gap_3()
@@ -3796,32 +3900,64 @@ impl Render for ColumnEditor {
                 )
             })
             .when(self.editing, |body| {
+                let mut types = div().id("column-existing-type").role(Role::Group).aria_label("Column type").test_support().grid().grid_cols(if compact { 2 } else { 3 }).gap_2().my_3();
+                for (label, kind) in SETTINGS_COLUMN_TYPES {
+                    let enabled = self.original_kind == Some(ColumnKind::Text) && kind == Some(ColumnKind::ConnectBoards);
+                    types = types.child(Button::new(key(format!("column-type-{label}"))).accessibility_label(label).icon(match kind {
+                        Some(ColumnKind::People) => IconName::User,
+                        Some(ColumnKind::Date | ColumnKind::Timeline | ColumnKind::Week) => IconName::Calendar,
+                        Some(ColumnKind::Number | ColumnKind::AutoNumber | ColumnKind::ItemId) => IconName::Asterisk,
+                        Some(ColumnKind::Files | ColumnKind::Doc) => IconName::File,
+                        Some(ColumnKind::ConnectBoards | ColumnKind::Link) => IconName::ExternalLink,
+                        Some(ColumnKind::Checkbox | ColumnKind::Status) => IconName::Check,
+                        Some(ColumnKind::Rating | ColumnKind::Vote) => IconName::Star,
+                        Some(ColumnKind::Dropdown | ColumnKind::Tags) => IconName::ChevronDown,
+                        Some(ColumnKind::Country | ColumnKind::WorldClock) => IconName::Globe,
+                        Some(ColumnKind::Location) => IconName::Map,
+                        Some(ColumnKind::ColorPicker) => IconName::Palette,
+                        _ => IconName::FileText,
+                    }).child(div().flex_1().min_w_0().whitespace_normal().child(label)).selected(kind == Some(self.kind)).toggled(kind == Some(self.kind)).disabled(self.busy || !enabled).min_w_0().w_full().min_h(rems(3.)).px_3().text_sm().justify_start().on_click(cx.listener(move |editor, _, w, cx| {
+                        if let Some(kind) = kind { editor.choose_kind(kind,w,cx); }
+                    })));
+                }
                 body.child(
-                    div()
-                        .id("column-existing-type")
-                        .aria_label(format!("{} · Existing type", kind_name(self.kind)))
-                        .test_support()
-                        .text_sm()
-                        .child(format!("{} · Existing type", kind_name(self.kind))),
+                    types,
                 )
                 .child(
                     div()
                         .id("column-existing-note")
+                        .test_support()
+                        .aria_label(if self.original_kind == Some(ColumnKind::Text) {
+                            "You can configure this text column as Connect boards while retaining its original text. Other type changes require a new column."
+                        } else { "Existing values keep their column type." })
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("Existing values keep their column type."),
+                        .child(if self.original_kind == Some(ColumnKind::Text) {
+                            "You can configure this text column as Connect boards while retaining its original text. Other type changes require a new column."
+                        } else { "Existing values keep their column type." }),
                 )
             })
             .child("Width (pixels)")
             .child(input(&self.width, "column-width", "Width (pixels)"));
         if self.kind == ColumnKind::ConnectBoards {
             body = body.child(self.connections.clone());
+            if self.original_kind == Some(ColumnKind::Text) {
+                body = body.child(Checkbox::new("connection-preserve-text").label("Keep original text and link unique matching item names on the selected boards").checked(self.preserve_text_on_connect).disabled(self.busy).when(self.presentation.is_touch(), |checkbox| checkbox.min_h(rems(2.75))).on_click(cx.listener(|editor, checked, _, cx| { editor.preserve_text_on_connect = *checked; cx.notify(); })));
+            }
         }
-        if let Some(error) = &self.error {
-            body = body
+        let feedback = self.error.as_ref().map(|error| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .gap_2()
+                .px(if compact { rems(1.) } else { rems(1.5) })
+                .pt_3()
                 .child(
                     div()
                         .id("column-save-error")
+                        .test_support()
+                        .aria_label(error.clone())
                         .role(Role::Alert)
                         .text_color(cx.theme().danger)
                         .child(error.clone()),
@@ -3831,29 +3967,40 @@ impl Render for ColumnEditor {
                         .label("Review latest board")
                         .disabled(self.busy)
                         .on_click(cx.listener(|editor, _, w, cx| editor.review(w, cx))),
-                );
-        }
+                )
+        });
         if let Some(latest) = &self.latest {
             let incompatible = latest
                 .columns
                 .iter()
                 .find(|column| column.id == self.id)
-                .is_some_and(|column| column.kind != self.kind);
+                .is_some_and(|column| !self.review_kind_compatible(column.kind));
             body=body.child(div().id("column-latest").flex().flex_col().gap_2()
                 .child(format!("Latest board revision: {}. Review the accepted names below before applying your retained draft.",latest.board_revision))
                 .child(latest.columns.iter().map(|column|column.title.as_str()).collect::<Vec<_>>().join(" · "))
                 .children(latest.columns.iter().find(|column|column.id==self.id).map(|column|format!("Accepted column: {} · {} · Width {} pixels · Revision {}",column.title,kind_name(column.kind),column.width,column.revision)))
-                .child(Button::new("column-use-revision").label("Keep my draft and use this revision").disabled(self.busy || incompatible).on_click(cx.listener(|editor,_,_,cx|{if editor.latest.as_ref().is_some_and(|read|read.columns.iter().any(|column|column.id==editor.id && column.kind!=editor.kind)){return;}if let Some(read)=editor.latest.take(){editor.column_revision=read.columns.iter().find(|column|column.id==editor.id).map_or(0,|column|column.revision);editor.snapshot=read;editor.uncertain=false;editor.error=None;cx.notify();}}))));
+                .child(Button::new("column-use-revision").label("Keep my draft and use this revision").disabled(self.busy || incompatible).on_click(cx.listener(|editor,_,_,cx|{if editor.latest.as_ref().is_some_and(|read|read.columns.iter().any(|column|column.id==editor.id && !editor.review_kind_compatible(column.kind))){return;}if let Some(read)=editor.latest.take(){editor.column_revision=read.columns.iter().find(|column|column.id==editor.id).map_or(0,|column|column.revision);editor.snapshot=read;editor.uncertain=false;editor.error=None;cx.notify();}}))));
         }
         div()
             .id("column-form-content")
+            .test_support()
+            .track_focus(&self.focus)
             .flex()
             .flex_col()
-            .child(body)
+            .min_h_0()
+            .max_h(w.viewport_size().height - w.rem_size() * 9.)
+            .children(feedback)
+            .child(
+                body.flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .id("column-form-scroll"),
+            )
             .child(
                 div()
                     .id("column-form-actions")
                     .test_support()
+                    .flex_shrink_0()
                     .flex()
                     .justify_end()
                     .gap_3()
@@ -4680,10 +4827,7 @@ pub(super) mod tests {
             assert_eq!(w.find("column-name").value(), Some("Notes"));
             assert_eq!(w.find("column-width").value(), Some("240"));
             assert!(w.try_find("column-change-type").is_none());
-            assert_eq!(
-                w.find("column-existing-type").label(),
-                Some("Text · Existing type")
-            );
+            assert_eq!(w.find("column-existing-type").label(), Some("Column type"));
             assert_eq!(w.find("column-create").label(), Some("Save column"));
             w.click("column-cancel", cx);
             assert!(table.read(cx).columns.editor.is_none());
@@ -4729,6 +4873,121 @@ pub(super) mod tests {
         })
         .unwrap();
     }
+    #[gpui_kit::test]
+    fn text_connect_conversion_catalog_name_confirmation_and_review_keep_draft(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let editor = cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.double_click("column-title-g-a-00000000-0000-0000-0000-0000000001f5", cx);
+            let editor = table.read(cx).columns.editor.clone().unwrap();
+            for (label, _) in SETTINGS_COLUMN_TYPES {
+                let choice = w.find(format!("column-type-{label}"));
+                if label != "Connect boards" { assert_eq!(choice.disabled(), Some(true)); }
+            }
+            assert_eq!(w.find("column-type-Text").checked(), Some(true));
+            w.click("column-name", cx);
+            w.press("secondary-a", cx);
+            w.input("Contact notes", cx);
+            w.click("column-type-Connect boards", cx);
+            assert_eq!(editor.read(cx).kind, ColumnKind::ConnectBoards);
+            assert_eq!(w.find("column-name").value(), Some("Contact notes"));
+            assert_eq!(w.find("column-name").focused(), Some(true));
+            assert_eq!(w.find("connection-preserve-text").checked(), Some(false));
+            w.scroll("column-form-content", gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::Pixels::ZERO, -w.viewport_size().height * 4.)), cx);
+            w.click("connection-preserve-text", cx);
+            assert!(editor.read(cx).preserve_text_on_connect);
+            editor.update(cx, |editor, cx| editor.fail_save(EditError::ConnectionTextConfirmation, cx));
+            w.render_frame(cx);
+            assert!(!editor.read(cx).uncertain);
+            assert_eq!(w.find("column-save-error").label(), Some("Confirm that the original text should be retained as a source note before configuring connections."));
+            let mut latest = snapshot(240);
+            latest.board_revision = 9;
+            latest.columns[1].revision = 2;
+            editor.update(cx, |editor, cx| editor.accept_review(latest, w, cx));
+            w.render_frame(cx);
+            w.scroll("column-form-content", gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::Pixels::ZERO, -w.viewport_size().height * 4.)), cx);
+            w.click("column-use-revision", cx);
+            assert_eq!(editor.read(cx).snapshot.board_revision, 9);
+            assert_eq!(editor.read(cx).column_revision, 2);
+            assert!(!editor.read(cx).uncertain);
+            assert!(editor.read(cx).preserve_text_on_connect);
+            assert_eq!(editor.read(cx).name.read(cx).value(), "Contact notes");
+            editor
+        }).unwrap();
+        cx.update_window(window, |_, w, cx| {
+            let mut accepted = editor.read(cx).snapshot.clone();
+            accepted.columns[1].kind = ColumnKind::ConnectBoards;
+            accepted.columns[1].title = "Contact notes".into();
+            accepted.columns[1].connection_config =
+                Some(editor.read(cx).connections.read(cx).config());
+            for cell in &mut accepted.cells {
+                cell.value = CellValue::ConnectBoards(
+                    boardcraft_mobile_edit_client::ConnectionCell::new(1, 2, Vec::new(), 0, false)
+                        .with_original_text(Some("Ink".into())),
+                );
+            }
+            editor.update(cx, |editor, cx| editor.accept_review(accepted, w, cx));
+            assert!(table.read(cx).columns.editor.is_none());
+            assert!(
+                !table
+                    .read(cx)
+                    .columns
+                    .text
+                    .keys()
+                    .any(|(column, _)| *column == Uuid::from_u128(501))
+            );
+            assert!(
+                table
+                    .read(cx)
+                    .columns
+                    .connections
+                    .contains_key(&(Uuid::from_u128(501), Uuid::from_u128(59)))
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn text_connect_conversion_mobile_grid_and_canonical_name(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(360.), gpui_kit::px(820.)),
+        );
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                let mut read = snapshot(160);
+                read.columns[1].title = "Text".into();
+                table.accept_columns(read, w, cx);
+                table.open_column_settings(Uuid::from_u128(501), w, cx);
+            });
+            w.render_frame(cx);
+            let status = w.find("column-type-Status").bounds();
+            let text = w.find("column-type-Text").bounds();
+            let people = w.find("column-type-People").bounds();
+            assert_eq!(status.top(), text.top());
+            assert!(people.top() >= status.bottom());
+            assert!(status.size.height >= w.rem_size() * 2.75);
+            assert_eq!(w.find("column-name").focused(), Some(true));
+            assert_eq!(w.find("column-type-Text").checked(), Some(true));
+            w.click("column-type-Connect boards", cx);
+            let editor = table.read(cx).columns.editor.clone().unwrap();
+            assert_eq!(editor.read(cx).name.read(cx).value(), "Connect boards");
+            assert_eq!(w.find("column-name").focused(), Some(false));
+            assert!(editor.read(cx).focus.is_focused(w));
+            assert_eq!(w.find("column-type-Text").checked(), Some(false));
+            assert_eq!(w.find("column-type-Connect boards").checked(), Some(true));
+            assert_eq!(w.find("connection-preserve-text").checked(), Some(false));
+            w.click("column-cancel", cx);
+        })
+        .unwrap();
+    }
+
     #[gpui_kit::test]
     fn column_title_double_click_opens_the_settings_form(cx: &mut TestAppContext) {
         let (window, table) = visit(cx);

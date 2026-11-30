@@ -282,6 +282,8 @@ pub struct ConnectionCell {
     pub links: Vec<ConnectionLink>,
     pub total_count: u64,
     pub has_more: bool,
+    #[serde(default)]
+    pub original_text: Option<String>,
 }
 impl ConnectionCell {
     pub fn new(
@@ -297,7 +299,12 @@ impl ConnectionCell {
             links,
             total_count,
             has_more,
+            original_text: None,
         }
+    }
+    pub fn with_original_text(mut self, original_text: Option<String>) -> Self {
+        self.original_text = original_text;
+        self
     }
     pub fn checked(self) -> Result<Self, EditError> {
         let mut ids = HashSet::new();
@@ -509,6 +516,35 @@ mod tests {
         missing.as_object_mut().unwrap().remove("people");
         assert!(serde_json::from_value::<ConnectionPreview>(missing).is_err());
     }
+    #[test]
+    fn original_connection_text_keeps_exact_values_and_accepts_legacy_snapshots() {
+        let cell = ConnectionCell::new(3, 2, vec![], 0, false);
+        assert!(cell.original_text.is_none());
+        let mut legacy = serde_json::to_value(&cell).unwrap();
+        legacy.as_object_mut().unwrap().remove("original_text");
+        assert_eq!(
+            serde_json::from_value::<ConnectionCell>(legacy).unwrap(),
+            cell
+        );
+        for text in [
+            None,
+            Some(""),
+            Some(" \t\r\n"),
+            Some("  Sketch, Ink 😀\r\n"),
+        ] {
+            let retained = cell.clone().with_original_text(text.map(str::to_owned));
+            let restored: ConnectionCell =
+                serde_json::from_str(&serde_json::to_string(&retained).unwrap()).unwrap();
+            assert_eq!(restored.clone().checked().unwrap(), retained);
+            let value = crate::CellValue::ConnectBoards(restored);
+            assert_eq!(
+                serde_json::from_str::<crate::CellValue>(&serde_json::to_string(&value).unwrap())
+                    .unwrap(),
+                value
+            );
+        }
+    }
+
     #[test]
     fn connections_round_trip_and_reject_cross_kind_null_or_unmasked_unavailable() {
         let cell = ConnectionCell::new(

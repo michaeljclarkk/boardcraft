@@ -105,6 +105,7 @@ pub(super) fn route(
         ),
         Action::Create(input) => {
             let config = input.connection_config.clone();
+            let preserve_text = input.preserve_text_on_connect;
             if config.is_some() && input.kind != ColumnKind::ConnectBoards {
                 return Err(422.into());
             }
@@ -146,6 +147,7 @@ pub(super) fn route(
                     board,
                     &input,
                     &store::ConnectionConfig::new(config.board_ids, config.allow_multiple),
+                    preserve_text,
                 )
                 .map_err(error)?;
             } else {
@@ -645,8 +647,8 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
 }
 fn to_value(value: CellValue) -> store::CellValue {
     match value {
-        CellValue::ConnectBoards(value) => {
-            store::CellValue::ConnectBoards(store::ConnectionCell::new(
+        CellValue::ConnectBoards(value) => store::CellValue::ConnectBoards(
+            store::ConnectionCell::new(
                 value.item_revision,
                 value.column_revision,
                 value
@@ -663,8 +665,9 @@ fn to_value(value: CellValue) -> store::CellValue {
                     .collect(),
                 value.total_count,
                 value.has_more,
-            ))
-        }
+            )
+            .with_original_text(value.original_text),
+        ),
         CellValue::Files(count) => store::CellValue::Files(count),
         CellValue::Text(value) => store::CellValue::Text(value),
         CellValue::LongText(value) => store::CellValue::LongText(value),
@@ -730,8 +733,8 @@ fn to_value(value: CellValue) -> store::CellValue {
 }
 fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
     match value {
-        store::CellValue::ConnectBoards(value) => {
-            CellValue::ConnectBoards(boardcraft_mobile_edit_client::ConnectionCell::new(
+        store::CellValue::ConnectBoards(value) => CellValue::ConnectBoards(
+            boardcraft_mobile_edit_client::ConnectionCell::new(
                 value.item_revision,
                 value.column_revision,
                 value
@@ -748,8 +751,9 @@ fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
                     .collect(),
                 value.total_count,
                 value.has_more,
-            ))
-        }
+            )
+            .with_original_text(value.original_text),
+        ),
         store::CellValue::Files(count) => CellValue::Files(count),
         store::CellValue::Text(value) => CellValue::Text(value),
         store::CellValue::LongText(value) => CellValue::LongText(value),
@@ -821,6 +825,7 @@ fn error(error: store::ColumnError) -> ApiError {
     match error {
         store::ColumnError::Missing => ApiError::Status(404),
         store::ColumnError::Invalid => ApiError::Status(422),
+        store::ColumnError::ConnectionTextConfirmation => ApiError::ConnectionTextConfirmation,
         store::ColumnError::NumberFormat => ApiError::NumberFormat,
         store::ColumnError::NumberInexact => ApiError::NumberInexact,
         store::ColumnError::DateClock => ApiError::DateClock,
