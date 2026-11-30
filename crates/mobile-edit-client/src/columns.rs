@@ -927,6 +927,15 @@ pub struct CreateColumn {
     pub width: i64,
 }
 
+/// Replace a Dropdown column's options at the accepted revisions.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveDropdownOptions {
+    pub board_revision: i64,
+    pub column_revision: i64,
+    pub labels: Vec<DropdownOption>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReorderColumns {
@@ -983,6 +992,26 @@ impl crate::EditClient {
         )?;
         let table = table.checked()?;
         if !table.columns.iter().any(|column| column.id == input.id) {
+            return Err(EditError::Transport);
+        }
+        Ok(table)
+    }
+    /// Replace a Dropdown column's options at the accepted revisions.
+    pub fn save_dropdown_options(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        input: &SaveDropdownOptions,
+    ) -> Result<ColumnTable, EditError> {
+        let table: ColumnTable = crate::decode(
+            self.authorize(self.http.put(format!(
+                "{}/navigation/columns/{board}/{column}/options",
+                self.origin()
+            )))
+            .send_json(input),
+        )?;
+        let table = table.checked()?;
+        if !table.columns.iter().any(|entry| entry.id == column) {
             return Err(EditError::Transport);
         }
         Ok(table)

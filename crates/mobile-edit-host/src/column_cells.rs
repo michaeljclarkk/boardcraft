@@ -4,8 +4,8 @@ use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use boardcraft_mobile_edit_client::{
     BoardColumn, CellEdit, CellValue, ColumnKind, ColumnState, ColumnTable, CountryValue,
     CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue, EmailValue, LinkValue,
-    LocationValue, PeopleValue, PhoneValue, ReorderColumns, SetColumnState, TimelineValue,
-    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue,
+    LocationValue, PeopleValue, PhoneValue, ReorderColumns, SaveDropdownOptions, SetColumnState,
+    TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue,
 };
 use postgres::Client;
 use tiny_http::{Method, Request};
@@ -29,6 +29,7 @@ pub(super) fn route(
         Create(CreateColumn),
         Reorder(ReorderColumns),
         State(Uuid, SetColumnState),
+        Options(Uuid, SaveDropdownOptions),
         Save(Uuid, ItemId, CellEdit),
         Run(Uuid, ItemId),
     }
@@ -38,6 +39,9 @@ pub(super) fn route(
         (&Method::Post, Some("order"), None, None) => Action::Reorder(read_json(req)?),
         (&Method::Post, Some(column), Some("state"), None) => {
             Action::State(column.parse().map_err(|_| 404u16)?, read_json(req)?)
+        }
+        (&Method::Put, Some(column), Some("options"), None) => {
+            Action::Options(column.parse().map_err(|_| 404u16)?, read_json(req)?)
         }
         (&Method::Put, Some(column), Some(item), None) => Action::Save(
             column.parse().map_err(|_| 404u16)?,
@@ -58,7 +62,7 @@ pub(super) fn route(
         board,
         match &action {
             Action::Read => access::Operation::SelectedRead,
-            Action::Create(_) | Action::Reorder(_) | Action::State(..) => {
+            Action::Create(_) | Action::Reorder(_) | Action::State(..) | Action::Options(..) => {
                 access::Operation::SelectedOwner
             }
             Action::Save(..) => access::Operation::SelectedWrite,
@@ -98,6 +102,29 @@ pub(super) fn route(
             };
             store::change_column_state(&mut tx, board, column, input.board_revision, target)
                 .map_err(error)?;
+            table(&mut tx, board, account.id, true)
+        }
+        Action::Options(column, input) => {
+            let labels = input
+                .labels
+                .into_iter()
+                .map(|label| store::DropdownOption {
+                    id: label.id,
+                    name: label.name,
+                    color: label.color,
+                    position: label.position,
+                    archived: label.archived,
+                })
+                .collect::<Vec<_>>();
+            store::save_dropdown_options(
+                &mut tx,
+                board,
+                column,
+                input.board_revision,
+                input.column_revision,
+                &labels,
+            )
+            .map_err(error)?;
             table(&mut tx, board, account.id, true)
         }
         Action::Save(column, item, input) => {
