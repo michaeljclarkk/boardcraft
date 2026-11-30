@@ -6267,3 +6267,110 @@ fn timeline_keeps_start_end_and_atomic_history() {
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+fn world_clock_keeps_recognized_zones_and_atomic_history() {
+    use boardcraft_board::history;
+    use store::{CellValue, ColumnError, ColumnKind, CreateColumn};
+    let config = test_config();
+    let schema = format!("world_clock_cells_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(1_881)).unwrap();
+    let sketch = ItemId::new(Uuid::from_u128(1_882)).unwrap();
+    let ink = ItemId::new(Uuid::from_u128(1_883)).unwrap();
+    let actor = Uuid::from_u128(1_885);
+    let clock = Uuid::from_u128(1_899);
+    let mut seed = Board::new(board);
+    seed.add_item(sketch, "Sketch").unwrap();
+    seed.add_item(ink, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1",
+            &[&board.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,kind,value,revision) VALUES($1,$2,$3,'status','done',1)",
+        &[&board.as_uuid(), &status, &sketch.as_uuid()],
+    )
+    .unwrap();
+    let definition = CreateColumn {
+        id: clock,
+        board_revision: 1,
+        column_revision: 0,
+        title: "World clock".into(),
+        kind: ColumnKind::WorldClock,
+        position: 1,
+        width: 160,
+    };
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    tx.commit().unwrap();
+    let write = |tx: &mut postgres::Transaction<'_>,
+                 item,
+                 value: Option<String>|
+     -> Result<store::TypedCell, ColumnError> {
+        let (saved, previous) =
+            store::save_cell(tx, board, clock, item, 1, CellValue::WorldClock(value))?;
+        let durable = store::current_cell(tx, board, clock, item)?;
+        history::record_cell_change(
+            tx,
+            board,
+            clock,
+            item,
+            saved.revision,
+            saved.was_created(),
+            &previous,
+            &durable.value,
+            actor,
+            "Review",
+        )?;
+        Ok(durable)
+    };
+    let mut tx = db.transaction().unwrap();
+    let saved = write(&mut tx, sketch, Some("Australia/Brisbane".into())).unwrap();
+    assert_eq!(saved.revision, 2);
+    assert!(matches!(saved.value, CellValue::WorldClock(Some(_))));
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let utc = write(&mut tx, sketch, Some("UTC".into())).unwrap();
+    assert!(matches!(utc.value, CellValue::WorldClock(Some(_))));
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let cleared = write(&mut tx, sketch, None).unwrap();
+    assert!(matches!(cleared.value, CellValue::WorldClock(None)));
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        write(&mut tx, ink, Some("Not/AZone".into())),
+        Err(ColumnError::WorldClockZone)
+    ));
+    tx.rollback().unwrap();
+    let rows: i64 = db
+        .query_one(
+            "SELECT count(*) FROM item_cells WHERE column_id=$1",
+            &[&clock],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(rows, 1);
+    let history: i64 = db
+        .query_one(
+            "SELECT count(*) FROM item_activity WHERE column_id=$1",
+            &[&clock],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(history, 5);
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}

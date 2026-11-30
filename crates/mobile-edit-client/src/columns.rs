@@ -23,6 +23,7 @@ pub enum ColumnKind {
     Week,
     Location,
     Timeline,
+    WorldClock,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +248,7 @@ pub enum CellValue {
     Week(Option<String>),
     Location(Option<LocationValue>),
     Timeline(Option<TimelineValue>),
+    WorldClock(Option<String>),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -289,6 +291,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Week, Payload::Text(value)) => Ok(Self::Week(Some(value))),
             (ColumnKind::Location, Payload::Location(value)) => Ok(Self::Location(Some(value))),
             (ColumnKind::Timeline, Payload::Timeline(value)) => Ok(Self::Timeline(Some(value))),
+            (ColumnKind::WorldClock, Payload::Text(value)) => Ok(Self::WorldClock(Some(value))),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
             (ColumnKind::LongText, Payload::Null(())) => Ok(Self::LongText(None)),
             (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
@@ -304,6 +307,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Week, Payload::Null(())) => Ok(Self::Week(None)),
             (ColumnKind::Location, Payload::Null(())) => Ok(Self::Location(None)),
             (ColumnKind::Timeline, Payload::Null(())) => Ok(Self::Timeline(None)),
+            (ColumnKind::WorldClock, Payload::Null(())) => Ok(Self::WorldClock(None)),
             (ColumnKind::Hour, Payload::Null(())) => Ok(Self::Hour(None)),
             _ => Err(serde::de::Error::custom("value does not match column kind")),
         }
@@ -329,6 +333,7 @@ impl CellValue {
             Self::Week(_) => ColumnKind::Week,
             Self::Location(_) => ColumnKind::Location,
             Self::Timeline(_) => ColumnKind::Timeline,
+            Self::WorldClock(_) => ColumnKind::WorldClock,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -349,6 +354,7 @@ impl CellValue {
             Self::Week(value) => value.as_deref(),
             Self::Location(value) => value.as_ref().map(LocationValue::address),
             Self::Timeline(value) => value.as_ref().map(TimelineValue::start),
+            Self::WorldClock(value) => value.as_deref(),
         }
     }
 
@@ -1538,6 +1544,33 @@ mod tests {
                 .checked(),
                 Err(EditError::Transport)
             );
+        }
+    }
+
+    #[test]
+    fn world_clock_keeps_zone_text_and_round_trips_the_wire() {
+        assert_eq!(
+            to_value(ColumnKind::WorldClock).unwrap(),
+            json!("world_clock")
+        );
+        for value in [
+            None,
+            Some("Australia/Brisbane".to_owned()),
+            Some("UTC".to_owned()),
+        ] {
+            let cell = CellValue::WorldClock(value.clone());
+            assert_eq!(cell.kind(), ColumnKind::WorldClock);
+            assert_eq!(cell.content(), value.as_deref());
+            let wire = to_value(&cell).unwrap();
+            assert_eq!(wire["kind"], json!("world_clock"));
+            assert_eq!(from_value::<CellValue>(wire).unwrap(), cell);
+        }
+        for wire in [
+            json!({"kind":"world_clock"}),
+            json!({"kind":"world_clock","value":{"zone":"UTC"}}),
+            json!({"kind":"timeline","value":"UTC"}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
         }
     }
 

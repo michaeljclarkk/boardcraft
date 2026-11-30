@@ -1,5 +1,16 @@
 # Workflow and gap register
 
+**2026-11-30 - World clock typed column.** Migration39 stores a recognized IANA zone id in the text payload; the store accepts `UTC` or a `pg_timezone_names` entry and rejects anything else with `world_clock_zone`. The client/host/shared UI carry `world_clock` with a single Time zone field, Apply/Clear/Cancel, retained recovery and the zone summary; the reference's live zone clock is a recorded gap.
+
+| Check | Observed result |
+|---|---|
+| Store | WorldClock store1: Australia/Brisbane and UTC save, an unrecognized zone rejects without a write, clear reaches null, atomic history; other cells preserved. |
+| Client | WorldClock client1: wire round-trip and malformed-frame rejection. |
+| Shared UI | WorldClock UI2: picker "More columns" section and default World clock/160; the editor seeds the zone and exposes Apply/Clear value/Cancel; full UI211 passed/2 pre-existing picker-name failures. |
+| Live | Not captured in this slice; a live creation and SQL read remain unobserved and recorded. |
+
+Foundation79→80%, Columns49→50%. Remaining typed columns, the live zone clock, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
+
 **2026-11-30 - Timeline typed column.** Migration38 adds exact start/end civil dates; the store requires both dates or neither with the end on or after the start and a `timeline_range` rejection otherwise. Activity captures start/end independently with the first-created arrays, and the client/host/shared UI carry `timeline` with Start date/End date, Apply timeline/Clear timeline/Cancel, retained recovery and a formatted start–end summary.
 
 | Check | Observed result |

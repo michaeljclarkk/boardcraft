@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 49
+percent: 50
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: World clock/160 stores a recognized IANA zone id in the text payload. The store accepts `UTC` or a `pg_timezone_names` entry and rejects the rest with `world_clock_zone`; the shared DTO/host and the shared UI picker/editor/summary are implemented. WorldClock store1, client1, shared UI2 and full UI211/2 pre-existing picker-name failures pass. The reference's live zone clock is not rendered yet and is recorded. Columns49→50%, Foundation79→80%. Remaining typed columns, the live zone clock, double-click editing and the full type grid stay open.
 
 2026-11-30: Timeline/160 is a new typed column on exact start/end civil dates. The store/check constraints require both dates or neither, valid `YYYY-MM-DD` values and end on or after start (`timeline_range`), and capture start/end as independent history properties with the usual first-created arrays. The shared DTO/host expose `timeline` and the shared UI offers Timeline under More columns with Start date/End date, Apply timeline/Clear timeline/Cancel, the retained draft/recovery path and a formatted start–end summary. Timeline store1, client1, shared UI2 and full UI209/2 pre-existing picker-name failures pass. A live Timeline creation/cell save was not captured; that gap is recorded. Columns48→49%, Foundation78→79%. Remaining typed columns, double-click editing and the full type grid stay open.
 

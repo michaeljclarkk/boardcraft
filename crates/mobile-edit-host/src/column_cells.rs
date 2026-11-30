@@ -222,6 +222,7 @@ fn values(value: &store::CellValue) -> Vec<String> {
         | store::CellValue::Rating(value)
         | store::CellValue::Hour(value)
         | store::CellValue::ColorPicker(value) => value.iter().cloned().collect(),
+        store::CellValue::WorldClock(value) => value.iter().cloned().collect(),
         store::CellValue::LongText(value) => value
             .iter()
             .filter(|value| !value.is_empty())
@@ -295,6 +296,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::Week => store::ColumnKind::Week,
         ColumnKind::Location => store::ColumnKind::Location,
         ColumnKind::Timeline => store::ColumnKind::Timeline,
+        ColumnKind::WorldClock => store::ColumnKind::WorldClock,
     }
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
@@ -315,6 +317,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::Week => ColumnKind::Week,
         store::ColumnKind::Location => ColumnKind::Location,
         store::ColumnKind::Timeline => ColumnKind::Timeline,
+        store::ColumnKind::WorldClock => ColumnKind::WorldClock,
     }
 }
 fn to_value(value: CellValue) -> store::CellValue {
@@ -356,6 +359,7 @@ fn to_value(value: CellValue) -> store::CellValue {
         CellValue::Timeline(value) => store::CellValue::Timeline(value.map(|value| {
             store::TimelineValue::new(value.start().to_owned(), value.end().to_owned())
         })),
+        CellValue::WorldClock(value) => store::CellValue::WorldClock(value),
     }
 }
 fn from_value(value: store::CellValue) -> CellValue {
@@ -399,6 +403,7 @@ fn from_value(value: store::CellValue) -> CellValue {
         store::CellValue::Timeline(value) => CellValue::Timeline(
             value.map(|value| TimelineValue::new(value.start().to_owned(), value.end().to_owned())),
         ),
+        store::CellValue::WorldClock(value) => CellValue::WorldClock(value),
     }
 }
 fn error(error: store::ColumnError) -> ApiError {
@@ -421,6 +426,7 @@ fn error(error: store::ColumnError) -> ApiError {
         store::ColumnError::LocationFormat => ApiError::LocationFormat,
         store::ColumnError::LocationCoordinate => ApiError::LocationCoordinate,
         store::ColumnError::TimelineRange => ApiError::TimelineRange,
+        store::ColumnError::WorldClockZone => ApiError::WorldClockZone,
         store::ColumnError::TextLimit => ApiError::TextLimit,
         store::ColumnError::HistoryEncoding => ApiError::Status(500),
         store::ColumnError::Conflict => ApiError::Status(409),

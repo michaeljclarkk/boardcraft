@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 79
+percent: 80
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -39,6 +39,8 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: migration39 adds WorldClock as a text-payload kind holding a recognized IANA zone id. The store accepts `UTC` or a name present in PostgreSQL's `pg_timezone_names` and rejects anything else with `world_clock_zone`; the client/host carry a `world_clock` DTO and the shared UI adds World clock under More columns with a single Time zone field, Apply/Clear/Cancel, the changed-elsewhere notice and the zone summary. The reference's live zone clock is not rendered yet and is recorded as a gap. Checks: WorldClock store1 (Australia/Brisbane, UTC, unrecognized-zone rejection, clear, atomic history), client1 wire/round-trip, shared UI2 picker/editor, full UI211 passed/2 pre-existing picker-name failures, rustfmt and the desktop build. Foundation79→80%, Columns49→50%. Remaining typed columns, the live zone clock, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 
 2026-11-30: migration38 adds Timeline on `timeline_start`/`timeline_end` civil-date columns while preserving every earlier kind, cell and history row. The store requires both dates or neither, valid `YYYY-MM-DD` values with the end on or after the start, and a `timeline_range` rejection otherwise; activity captures start/end independently and first-created cells keep their two default arrays. The client/host carry a `timeline` DTO and the shared UI adds Timeline under More columns with Start date/End date fields, Apply timeline/Clear timeline/Cancel, the changed-elsewhere notice and a formatted start–end summary. Checks: Timeline store1 (first save, clear, rejected partial/reversed/invalid pairs; other cells preserved), client1 wire/round-trip, shared UI2 picker/editor, full UI209 passed/2 pre-existing picker-name failures, rustfmt and the desktop build. A live Timeline creation/cell save was not captured in this slice and is recorded. This credits the verified storage/client/UI only; Foundation78→79%, Columns48→49%. Remaining typed columns, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 

@@ -1328,6 +1328,8 @@ impl TextCell {
                     cell.apply_location(false, w, cx);
                 } else if cell.kind == ColumnKind::Timeline {
                     cell.apply_timeline(false, w, cx);
+                } else if cell.kind == ColumnKind::WorldClock {
+                    cell.apply_world_clock(false, w, cx);
                 } else if cell.kind == ColumnKind::Week {
                     cell.apply_week(false, w, cx);
                 } else if cell.kind != ColumnKind::LongText {
@@ -1356,6 +1358,7 @@ impl TextCell {
                         | ColumnKind::Week
                         | ColumnKind::Location
                         | ColumnKind::Timeline
+                        | ColumnKind::WorldClock
                 ) =>
             {
                 cell.submit(false, w, cx)
@@ -1379,6 +1382,7 @@ impl TextCell {
                         | ColumnKind::Week
                         | ColumnKind::Location
                         | ColumnKind::Timeline
+                        | ColumnKind::WorldClock
                 ) {
                     cell.submit(false, w, cx);
                 }
@@ -4247,6 +4251,10 @@ impl TextCell {
             week_value(raw).map_err(|()| WEEK_START_ERROR)
         } else if self.kind == ColumnKind::Timeline {
             timeline_value(raw).map_err(|()| TIMELINE_RANGE_ERROR)
+        } else if self.kind == ColumnKind::WorldClock {
+            Ok(CellValue::WorldClock(
+                (!raw.is_empty()).then(|| raw.to_owned()),
+            ))
         } else if self.kind == ColumnKind::Location {
             let draft: LocationDraft =
                 serde_json::from_str(raw).map_err(|_| LOCATION_FORMAT_ERROR)?;
@@ -4310,6 +4318,8 @@ impl TextCell {
             week_value(raw).ok().as_ref() == Some(value)
         } else if self.kind == ColumnKind::Timeline {
             timeline_value(raw).ok().as_ref() == Some(value)
+        } else if self.kind == ColumnKind::WorldClock {
+            value.kind() == self.kind && raw == value.content().unwrap_or_default()
         } else if self.kind == ColumnKind::Location {
             if value.kind() == self.kind
                 && let Ok(draft) = serde_json::from_str::<LocationDraft>(raw)
@@ -4432,6 +4442,42 @@ impl TextCell {
             .as_ref()
             .or(self.accepted.as_ref().map(|cell| &cell.value))
             == Some(&value)
+        {
+            self.retain(w, cx);
+        } else {
+            self.unsubmitted = Some(RetainedValue {
+                value: raw.clone(),
+                revision: self.baseline,
+                reason: None,
+            });
+            self.begin_scalar(raw, value, self.baseline, w, cx);
+        }
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+    fn apply_world_clock(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::WorldClock
+            || !self.editing
+            || !self.editable
+            || self.blocked
+            || self.accepted.is_none()
+        {
+            return;
+        }
+        let raw = if clear {
+            String::new()
+        } else {
+            self.current_raw(cx)
+        };
+        let value = self.scalar_value(&raw).unwrap();
+        self.editing = false;
+        self.unsubmitted = None;
+        self.error = None;
+        if self
+            .intent_preview
+            .as_ref()
+            .or(self.accepted.as_ref().map(|cell| &cell.value))
+            .is_some_and(|value| self.scalar_matches(&raw, value))
         {
             self.retain(w, cx);
         } else {
@@ -10369,6 +10415,162 @@ impl TextCell {
             )
             .into_any_element()
     }
+    fn world_clock_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let touch = self.presentation.is_touch();
+        let focused =
+            self.editable && !self.blocked && self.input.read(cx).focus_handle(cx).is_focused(w);
+        let focus_color = cx.theme().ring;
+        let mut panel = div()
+            .id(key(format!(
+                "world-clock-editor-{}-{}",
+                self.column, self.item
+            )))
+            .role(Role::Dialog)
+            .aria_label(format!("Edit {} for {}", self.title, self.name))
+            .test_support()
+            .when(touch, |panel| panel.track_focus(&self.focus))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .min_w_0()
+            .w((w.viewport_size().width - gpui_kit::px(16.)).min(gpui_kit::px(360.)))
+            .max_h(gpui_kit::px(380.))
+            .overflow_y_scroll()
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Escape, w, cx| {
+                    cell.close_scalar(true, w, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Enter, w, cx| {
+                    cell.apply_world_clock(false, w, cx);
+                    cx.stop_propagation();
+                }),
+            );
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .py(rems(0.375))
+                .min_w_0()
+                .child(div().text_sm().line_height(rems(1.)).child("Time zone"))
+                .child(
+                    Input::new(&self.input)
+                        .small()
+                        .id(key(format!(
+                            "world-clock-input-{}-{}",
+                            self.column, self.item
+                        )))
+                        .aria_label(format!("Time zone for {}", self.title))
+                        .disabled(!self.editable || self.blocked)
+                        .w_full()
+                        .rounded(rems(0.25))
+                        .focus_bordered(false)
+                        .when(focused, |input| input.border_color(focus_color))
+                        .when(touch, |input| input.large())
+                        .map(|input| Styled::h(input, rems(if touch { 2.75 } else { 1.375 }))),
+                ),
+        );
+        if self.accepted_revision() > self.baseline {
+            let latest = self
+                .accepted
+                .as_ref()
+                .map(|cell| match &cell.value {
+                    CellValue::WorldClock(value) => value.clone().unwrap_or_default(),
+                    _ => String::new(),
+                })
+                .unwrap_or_default();
+            let message = format!(
+                "Changed while you were editing. Latest saved: {}. Your draft is unchanged.",
+                if latest.is_empty() { "Empty" } else { &latest }
+            );
+            panel = panel.child(
+                div()
+                    .id(key(format!(
+                        "world-clock-changed-{}-{}",
+                        self.column, self.item
+                    )))
+                    .role(Role::Status)
+                    .test_support()
+                    .text_sm()
+                    .child(message.clone().test_text(message)),
+            );
+        }
+        if let Some(error) = &self.error {
+            panel = panel.child(
+                div()
+                    .id(key(format!(
+                        "world-clock-error-{}-{}",
+                        self.column, self.item
+                    )))
+                    .role(Role::Alert)
+                    .test_support()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone()),
+            );
+        }
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        Button::new(key(format!(
+                            "world-clock-apply-{}-{}",
+                            self.column, self.item
+                        )))
+                        .label("Apply")
+                        .disabled(!self.editable || self.blocked)
+                        .ghost()
+                        .w_full()
+                        .h(rems(1.125))
+                        .py_0()
+                        .text_sm()
+                        .when(touch, |button| button.min_h(rems(2.75)))
+                        .on_click(
+                            cx.listener(|cell, _, w, cx| cell.apply_world_clock(false, w, cx)),
+                        ),
+                    )
+                    .child(
+                        Button::new(key(format!(
+                            "world-clock-clear-{}-{}",
+                            self.column, self.item
+                        )))
+                        .label("Clear value")
+                        .disabled(!self.editable || self.blocked)
+                        .ghost()
+                        .w_full()
+                        .h(rems(1.125))
+                        .py_0()
+                        .text_sm()
+                        .when(touch, |button| button.min_h(rems(2.75)))
+                        .on_click(
+                            cx.listener(|cell, _, w, cx| cell.apply_world_clock(true, w, cx)),
+                        ),
+                    )
+                    .child(
+                        Button::new(key(format!(
+                            "world-clock-cancel-{}-{}",
+                            self.column, self.item
+                        )))
+                        .label("Cancel")
+                        .ghost()
+                        .w_full()
+                        .h(rems(1.125))
+                        .py_0()
+                        .text_sm()
+                        .when(touch, |button| button.min_h(rems(2.75)))
+                        .on_click(cx.listener(|cell, _, w, cx| cell.discard_scalar(w, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
     fn timeline_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.ensure_timeline_inputs(w, cx);
         let fields = [
@@ -11124,6 +11326,7 @@ impl Render for TextCell {
                 | ColumnKind::Country
                 | ColumnKind::Location
                 | ColumnKind::Timeline
+                | ColumnKind::WorldClock
                 | ColumnKind::Week
         ) {
             let value = if matches!(self.kind, ColumnKind::Country | ColumnKind::Week) {
@@ -11149,6 +11352,7 @@ impl Render for TextCell {
                 Some(CellValue::Timeline(value)) => {
                     timeline_summary(value.as_ref(), &self.binding.user_presentation())
                 }
+                Some(CellValue::WorldClock(value)) => value.clone().unwrap_or_default(),
                 Some(CellValue::Week(value)) => {
                     value.as_deref().map_or_else(String::new, |monday| {
                         week_summary(monday, self.binding.user_presentation().date_format)
@@ -11267,6 +11471,8 @@ impl Render for TextCell {
                                 cell.location_editor(w, cx)
                             } else if cell.kind == ColumnKind::Timeline {
                                 cell.timeline_editor(w, cx)
+                            } else if cell.kind == ColumnKind::WorldClock {
+                                cell.world_clock_editor(w, cx)
                             } else if cell.kind == ColumnKind::Week {
                                 cell.week_editor(w, cx)
                             } else {
@@ -11522,6 +11728,19 @@ mod tests {
     }
     fn timeline_id(part: &str) -> String {
         format!("timeline-{part}-{}-{}", ids().0, ids().1)
+    }
+    fn world_clock_snapshot(zone: Option<&str>) -> boardcraft_mobile_edit_client::ColumnTable {
+        let mut read = crate::groups::columns::tests::snapshot(160);
+        read.columns[1].kind = ColumnKind::WorldClock;
+        read.columns[1].title = "World clock".into();
+        for cell in &mut read.cells {
+            cell.value = CellValue::WorldClock(None);
+        }
+        read.cells[0].value = CellValue::WorldClock(zone.map(str::to_owned));
+        read
+    }
+    fn world_clock_id(part: &str) -> String {
+        format!("world-clock-{part}-{}-{}", ids().0, ids().1)
     }
     fn week_snapshot(monday: Option<&str>) -> boardcraft_mobile_edit_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
@@ -11899,6 +12118,50 @@ mod tests {
             assert_eq!(w.find(timeline_id("apply")).label(), Some("Apply timeline"));
             assert_eq!(w.find(timeline_id("clear")).label(), Some("Clear timeline"));
             assert_eq!(w.find(timeline_id("cancel")).label(), Some("Cancel"));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 0);
+    }
+    #[gpui_kit::test]
+    fn world_clock_editor_single_zone_field_and_actions(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        let writes = Rc::new(Cell::new(0));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = world_clock_snapshot(Some("Australia/Brisbane"));
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(
+                w.find(world_clock_id("editor")).bounds().size.width,
+                gpui_kit::px(360.)
+            );
+            assert_eq!(
+                w.find(world_clock_id("input")).value(),
+                Some("Australia/Brisbane")
+            );
+            assert_eq!(
+                w.find(world_clock_id("input")).label(),
+                Some("Time zone for World clock")
+            );
+            assert_eq!(w.find(world_clock_id("apply")).label(), Some("Apply"));
+            assert_eq!(w.find(world_clock_id("clear")).label(), Some("Clear value"));
+            assert_eq!(w.find(world_clock_id("cancel")).label(), Some("Cancel"));
         })
         .unwrap();
         cx.run_until_parked();
