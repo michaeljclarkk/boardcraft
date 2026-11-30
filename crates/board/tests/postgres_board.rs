@@ -5893,10 +5893,23 @@ fn column_delete_hides_the_column_and_keeps_values_and_history_for_restore() {
     let baseline = read.board_revision;
     let mut tx = db.transaction().unwrap();
     assert!(matches!(
-        store::change_column_state(&mut tx, board, column, baseline - 1, false),
+        store::change_column_state(
+            &mut tx,
+            board,
+            column,
+            baseline - 1,
+            store::ColumnState::Deleted
+        ),
         Err(ColumnError::Conflict)
     ));
-    store::change_column_state(&mut tx, board, column, baseline, false).unwrap();
+    store::change_column_state(
+        &mut tx,
+        board,
+        column,
+        baseline,
+        store::ColumnState::Deleted,
+    )
+    .unwrap();
     tx.commit().unwrap();
     let read = store::read_columns(&mut db, board).unwrap();
     assert_eq!(read.board_revision, baseline + 1);
@@ -5918,11 +5931,18 @@ fn column_delete_hides_the_column_and_keeps_values_and_history_for_restore() {
     );
     let mut tx = db.transaction().unwrap();
     assert!(matches!(
-        store::change_column_state(&mut tx, board, column, baseline + 1, false),
+        store::change_column_state(
+            &mut tx,
+            board,
+            column,
+            baseline + 1,
+            store::ColumnState::Deleted
+        ),
         Err(ColumnError::Missing)
     ));
     let baseline = read.board_revision;
-    store::change_column_state(&mut tx, board, column, baseline, true).unwrap();
+    store::change_column_state(&mut tx, board, column, baseline, store::ColumnState::Active)
+        .unwrap();
     tx.commit().unwrap();
     let read = store::read_columns(&mut db, board).unwrap();
     let restored = read
@@ -5938,6 +5958,50 @@ fn column_delete_hides_the_column_and_keeps_values_and_history_for_restore() {
             .map(|cell| cell.value.clone()),
         Some(CellValue::Text(Some("ink".into())))
     );
+    let baseline = read.board_revision;
+    let mut tx = db.transaction().unwrap();
+    store::change_column_state(&mut tx, board, column, baseline, store::ColumnState::Hidden)
+        .unwrap();
+    tx.commit().unwrap();
+    let read = store::read_columns(&mut db, board).unwrap();
+    assert_eq!(read.board_revision, baseline + 1);
+    assert!(!read.columns.iter().any(|entry| entry.id == column));
+    assert!(!read.cells.iter().any(|cell| cell.column_id == column));
+    let hidden = read
+        .hidden_columns
+        .iter()
+        .find(|entry| entry.id == column)
+        .expect("hidden column definition");
+    assert_eq!(hidden.revision, 4);
+    assert_eq!(
+        history::entries(&mut db.transaction().unwrap(), board, ink)
+            .unwrap()
+            .len(),
+        history_rows
+    );
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::change_column_state(
+            &mut tx,
+            board,
+            column,
+            baseline + 1,
+            store::ColumnState::Hidden
+        ),
+        Err(ColumnError::Missing)
+    ));
+    store::change_column_state(
+        &mut tx,
+        board,
+        column,
+        baseline + 1,
+        store::ColumnState::Active,
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let read = store::read_columns(&mut db, board).unwrap();
+    assert!(read.columns.iter().any(|entry| entry.id == column));
+    assert!(read.hidden_columns.is_empty());
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }

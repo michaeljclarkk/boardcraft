@@ -6,10 +6,10 @@ use crate::{Board, BoardId, Item, ItemId, RenameError, interactive_title};
 mod columns;
 pub(crate) use columns::set_date_automatic;
 pub use columns::{
-    BoardColumn, CellValue, ColumnError, ColumnKind, ColumnTable, CountryValue, CreateColumn,
-    DateValue, EmailValue, LinkValue, PhoneValue, TypedCell, UserDateFormat, UserPresentation,
-    UserTimeFormat, change_column_state, create_column, current_cell, read_columns,
-    read_user_presentation, reorder_columns, save_cell,
+    BoardColumn, CellValue, ColumnError, ColumnKind, ColumnState, ColumnTable, CountryValue,
+    CreateColumn, DateValue, EmailValue, LinkValue, PhoneValue, TypedCell, UserDateFormat,
+    UserPresentation, UserTimeFormat, change_column_state, create_column, current_cell,
+    read_columns, read_user_presentation, reorder_columns, save_cell,
 };
 mod group_fields;
 pub use group_fields::{create_group, edit_group};

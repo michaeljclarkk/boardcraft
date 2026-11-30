@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 46
+percent: 47
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: Hide column stores the board column state 1 at the accepted revision, keeps cells/history, lists the hidden definitions in a "Hidden columns" notice with per-column Show actions, and restores state 0. The header menu is now a modal Column menu dialog instead of an anchored popover because the popover content's pointer hit-testing on Windows routed clicks to the table underneath; that presentation deviation is recorded. UI and PostgreSQL tests cover the hide action, the hidden notice/Show path and state/revision validation; live hide/show was not observed. Columns46→47%, Foundation76→77%. Double-click editing, the full type grid and remaining typed columns stay open.
 
 2026-11-30: Delete column is now a recoverable soft delete. The owner menu opens the source confirmation, confirming sets state=2 at the accepted board revision, the store keeps all cells/history and bumps column/board revisions, and the shared board drops the column and shows "<name> was removed." with Undo/Dismiss; Undo restores state=0. The live Android run caught an in-place update that left the header visible; the success path now updates through the owning table and reloads. Android showed the confirmation copy and Delete column stored state=2 with the Week cell retained (schema mobile_test_db8ec2b629ad48ae83cc8e6f9676c3fd), but the post-fix in-place removal/Undo were not re-observed before the host expired. Windows/Chrome pointer activation of the menu remained intermittent. Columns45→46%, Foundation75→76%; Hide, double-click editing and the full type grid remain open.
 

@@ -581,6 +581,8 @@ pub struct ColumnTable {
     pub board_revision: i64,
     pub can_manage: bool,
     pub columns: Vec<BoardColumn>,
+    #[serde(default)]
+    pub hidden_columns: Vec<BoardColumn>,
     pub cells: Vec<TypedCell>,
 }
 
@@ -592,6 +594,12 @@ impl ColumnTable {
             || !(0..=i64::from(i32::MAX)).contains(&self.user_presentation.revision)
             || self.board_revision < 1
             || self.columns.iter().any(|column| {
+                column.id.is_nil()
+                    || column.revision < 1
+                    || !(48..=800).contains(&column.width)
+                    || columns.insert(column.id, column.kind).is_some()
+            })
+            || self.hidden_columns.iter().any(|column| {
                 column.id.is_nil()
                     || column.revision < 1
                     || !(48..=800).contains(&column.width)
@@ -633,6 +641,7 @@ pub struct ReorderColumns {
 #[serde(rename_all = "snake_case")]
 pub enum ColumnState {
     Active,
+    Hidden,
     Deleted,
 }
 
@@ -721,7 +730,13 @@ impl crate::EditClient {
         )?;
         let table = table.checked()?;
         let present = table.columns.iter().any(|entry| entry.id == column);
-        if present != (input.state == ColumnState::Active) {
+        let hidden = table.hidden_columns.iter().any(|entry| entry.id == column);
+        let valid = match input.state {
+            ColumnState::Active => present && !hidden,
+            ColumnState::Hidden => !present && hidden,
+            ColumnState::Deleted => !present && !hidden,
+        };
+        if !valid {
             return Err(EditError::Transport);
         }
         Ok(table)
@@ -950,6 +965,7 @@ mod tests {
                 width: 160,
                 revision: 1,
             }],
+            hidden_columns: Vec::new(),
             cells: vec![TypedCell {
                 column_id: Uuid::from_u128(2),
                 item_id: Uuid::from_u128(3),
@@ -1020,6 +1036,7 @@ mod tests {
                 width: 160,
                 revision: 1,
             }],
+            hidden_columns: Vec::new(),
             cells: vec![cell],
         };
         assert!(table(cell.clone()).checked().is_ok());
@@ -1142,9 +1159,10 @@ mod tests {
     }
 
     #[test]
-    fn column_state_wire_accepts_only_active_or_deleted() {
+    fn column_state_wire_accepts_only_active_hidden_or_deleted() {
         for (state, wire) in [
             (ColumnState::Deleted, json!("deleted")),
+            (ColumnState::Hidden, json!("hidden")),
             (ColumnState::Active, json!("active")),
         ] {
             let input = SetColumnState {
@@ -1594,6 +1612,7 @@ mod tests {
                 width: 160,
                 revision: 1,
             }],
+            hidden_columns: Vec::new(),
             cells: vec![cell],
         };
         assert!(table.clone().checked().is_ok());
@@ -1663,6 +1682,7 @@ mod tests {
                 width: 160,
                 revision: 1,
             }],
+            hidden_columns: Vec::new(),
             cells: vec![cell],
         };
         assert!(table(cell.clone()).checked().is_ok());
@@ -1830,6 +1850,7 @@ mod tests {
                 width: 160,
                 revision: 1,
             }],
+            hidden_columns: Vec::new(),
             cells: vec![cell],
         };
         assert!(table(cell.clone()).checked().is_ok());
@@ -1904,6 +1925,7 @@ mod tests {
                 width: 160,
                 revision: 1,
             }],
+            hidden_columns: Vec::new(),
             cells: vec![cell],
         };
         assert!(cell.clone().checked().is_ok());
@@ -2000,6 +2022,7 @@ mod tests {
             board_revision: 1,
             can_manage: false,
             columns: Vec::new(),
+            hidden_columns: Vec::new(),
             cells: Vec::new(),
         };
         let wire = to_value(&table).unwrap();

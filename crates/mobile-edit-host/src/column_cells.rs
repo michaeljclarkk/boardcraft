@@ -84,14 +84,13 @@ pub(super) fn route(
             table(&mut tx, board, account.id, true)
         }
         Action::State(column, input) => {
-            store::change_column_state(
-                &mut tx,
-                board,
-                column,
-                input.board_revision,
-                input.state == ColumnState::Active,
-            )
-            .map_err(error)?;
+            let target = match input.state {
+                ColumnState::Active => store::ColumnState::Active,
+                ColumnState::Hidden => store::ColumnState::Hidden,
+                ColumnState::Deleted => store::ColumnState::Deleted,
+            };
+            store::change_column_state(&mut tx, board, column, input.board_revision, target)
+                .map_err(error)?;
             table(&mut tx, board, account.id, true)
         }
         Action::Save(column, item, input) => {
@@ -192,6 +191,18 @@ fn table(
             })
             .collect(),
         cells: read.cells.into_iter().map(cell).collect(),
+        hidden_columns: read
+            .hidden_columns
+            .into_iter()
+            .map(|column| BoardColumn {
+                id: column.id,
+                title: column.title,
+                kind: from_kind(column.kind),
+                position: column.position,
+                width: column.width,
+                revision: column.revision,
+            })
+            .collect(),
     })
     .map_err(|_| ApiError::Status(503))
 }
