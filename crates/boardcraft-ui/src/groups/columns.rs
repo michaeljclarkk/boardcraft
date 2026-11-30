@@ -459,8 +459,10 @@ impl Table {
                     .accepted
                     .as_ref()
                     .is_some_and(|read| read.can_manage);
+            let id = column.id;
+            let title = column.title.clone();
             let mut header = div()
-                .id(key(format!("column-header-{group}-{}", column.id)))
+                .id(key(format!("column-header-{group}-{id}")))
                 .role(Role::ColumnHeader)
                 .test_support()
                 .w_full()
@@ -469,7 +471,21 @@ impl Table {
                 .items_center()
                 .justify_center()
                 .gap_1()
-                .child(column.title.clone());
+                .child(
+                    Button::new(key(format!("column-title-{group}-{id}")))
+                        .ghost()
+                        .rounded_none()
+                        .disabled(!can_manage)
+                        .accessibility_label(title.clone())
+                        .child(title)
+                        .on_click(cx.listener(
+                            move |table, event: &gpui_kit::ClickEvent, w, cx| {
+                                if event.click_count() == 2 || event.is_keyboard() {
+                                    table.open_column_settings(id, w, cx);
+                                }
+                            },
+                        )),
+                );
             if can_manage {
                 header = header.child(self.column_menu_button(&column, group, cx));
             }
@@ -4093,6 +4109,28 @@ pub(super) mod tests {
                 Some("Text · Existing type")
             );
             assert_eq!(w.find("column-create").label(), Some("Save column"));
+            w.click("column-cancel", cx);
+            assert!(table.read(cx).columns.editor.is_none());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn column_title_double_click_opens_the_settings_form(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        let id = Uuid::from_u128(501);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.double_click("column-title-g-a-00000000-0000-0000-0000-0000000001f5", cx);
+            w.render_frame(cx);
+            let editor = table
+                .read(cx)
+                .columns
+                .editor
+                .clone()
+                .expect("settings form");
+            assert!(editor.read(cx).editing);
+            assert_eq!(editor.read(cx).id, id);
+            assert_eq!(w.find("column-name").value(), Some("Notes"));
             w.click("column-cancel", cx);
             assert!(table.read(cx).columns.editor.is_none());
         })
