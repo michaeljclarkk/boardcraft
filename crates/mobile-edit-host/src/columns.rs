@@ -189,7 +189,7 @@ fn cell(c: columns::Cell) -> StatusCell {
         value: c.value,
     }
 }
-fn status(e: columns::Error) -> u16 {
+pub(super) fn status(e: columns::Error) -> u16 {
     match e {
         columns::Error::Missing => 404,
         columns::Error::Invalid => 422,

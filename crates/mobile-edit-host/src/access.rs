@@ -246,3 +246,34 @@ pub(super) fn authorize(
         .ok_or(403u16)?;
     Ok(can_edit)
 }
+
+/// Only explicit board people who still have current board/workspace visibility.
+/// Do not expand this into the account-wide directory on Main/open boards.
+pub(super) fn connection_people(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+) -> Result<Vec<boardcraft_mobile_edit_client::DirectoryUser>, u16> {
+    let sql = format!(
+        "SELECT a.id,a.username,a.email,a.role FROM accounts a
+         JOIN board_policies b ON b.board_id=$1
+         JOIN workspaces w ON w.id=b.workspace_id
+         WHERE a.active AND (b.creator_id=a.id OR EXISTS (
+             SELECT 1 FROM board_subscribers s WHERE s.board_id=b.board_id AND s.account_id=a.id))
+         AND {} AND {} ORDER BY lower(a.username),a.id LIMIT 200",
+        board_visible("").replace("$1", "a.id"),
+        workspace_visible("").replace("$1", "a.id"),
+    );
+    Ok(tx
+        .query(&sql, &[&board.as_uuid()])
+        .map_err(navigation_unavailable)?
+        .into_iter()
+        .map(|row| boardcraft_mobile_edit_client::DirectoryUser {
+            id: row.get(0),
+            username: row.get(1),
+            email: row.get(2),
+            role: row.get(3),
+            active: true,
+            teams: Vec::new(),
+        })
+        .collect())
+}

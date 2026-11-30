@@ -48,7 +48,8 @@ pub use columns::{
 };
 pub use connections::{
     ConnectionBoardChoice, ConnectionBoardPage, ConnectionCell, ConnectionConfig,
-    ConnectionItemChoice, ConnectionItemPage, ConnectionLink, SaveBoardConnections,
+    ConnectionItemChoice, ConnectionItemPage, ConnectionLink, ConnectionPreview,
+    SaveBoardConnections,
 };
 pub use directory::{DirectoryUser, encode_query};
 pub use group_fields::GroupFields;

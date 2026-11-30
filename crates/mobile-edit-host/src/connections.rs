@@ -2,7 +2,8 @@
 use crate::{ApiError, ApiResult, access, read_json};
 use boardcraft_board::{BoardId, ItemId, store};
 use boardcraft_mobile_edit_client::{
-    ConnectionCell, ConnectionItemChoice, ConnectionItemPage, ConnectionLink, SaveBoardConnections,
+    ColumnKind, ConnectionCell, ConnectionItemChoice, ConnectionItemPage, ConnectionLink,
+    ConnectionPreview, SaveBoardConnections, StatusChoice, StatusLabels,
 };
 use postgres::Client;
 use tiny_http::{Method, Request};
@@ -93,12 +94,24 @@ pub(super) fn route(
         .and_then(BoardId::new)
         .ok_or(404u16)?;
     enum Action {
+        Preview(ItemId),
         Boards(Query),
         Items(Uuid, Query),
         Read(Uuid, ItemId),
         Save(Uuid, ItemId, SaveBoardConnections),
     }
     let action = match (req.method(), parts.as_slice()) {
+        (&Method::Get, [_, "preview", item]) if raw.is_empty() => {
+            if req.body_length().unwrap_or(0) != 0
+                || req
+                    .headers()
+                    .iter()
+                    .any(|header| header.field.equiv("Transfer-Encoding"))
+            {
+                return Err(400.into());
+            }
+            Action::Preview(item.parse().ok().and_then(ItemId::new).ok_or(404u16)?)
+        }
         (&Method::Get, [_, "boards"]) => Action::Boards(query(raw, false)?),
         (&Method::Get, [_, column, "items"]) => {
             Action::Items(column.parse().map_err(|_| 404u16)?, query(raw, true)?)
@@ -127,6 +140,30 @@ pub(super) fn route(
         },
     )?;
     let body = match action {
+        Action::Preview(item) => {
+            // SelectedRead above is evaluated on every request/retry, before names.
+            let row = tx.query_opt(
+                "SELECT b.name,i.title,g.id,g.name,g.colour FROM board_policies b
+                 JOIN board_items i ON i.board_id=b.board_id
+                 JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
+                 WHERE b.board_id=$1 AND i.id=$2 AND i.state=0 AND g.active
+                 FOR SHARE OF b,i,g", &[&board.as_uuid(), &item.as_uuid()]
+            ).map_err(|_| 503u16)?.ok_or(404u16)?;
+            let columns = crate::column_cells::read_table(&mut tx, board, account.id, false, Some(item))?;
+            let mut status_labels = Vec::new();
+            for column in &columns.columns {
+                if column.kind == ColumnKind::Status {
+                    let choices = boardcraft_board::columns::read_status_labels(&mut tx, board, column.id)
+                        .map_err(crate::columns::status)?.into_iter().map(|choice| StatusChoice {
+                            key: choice.key, label: choice.label, color: choice.color,
+                        }).collect();
+                    status_labels.push(StatusLabels { actor_id: account.id, column_id: column.id, choices, can_edit: false });
+                }
+            }
+            let people = access::connection_people(&mut tx, board)?;
+            serde_json::to_vec(&ConnectionPreview::new(board.as_uuid(), item.as_uuid(),
+                row.get(0), row.get(1), row.get(2), row.get(3), row.get(4), columns, status_labels, people))
+        }
         Action::Boards(query) => {
             serde_json::to_vec(&access::connection_board_page(&mut tx, account.id, &query.search, query.offset)?)
         }

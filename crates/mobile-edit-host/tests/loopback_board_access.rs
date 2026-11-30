@@ -4,6 +4,243 @@ mod browser_transport;
 mod status_labels;
 
 #[test]
+fn connection_preview_native_browser_read_only_fields_full_links_and_current_access() {
+    use boardcraft_account::Role;
+    use boardcraft_mobile_edit_client::{CellValue, ConnectionPreview, EditClient, EditError};
+    use selection::{HIDDEN, SELECTED, SIBLING, Selection};
+    use uuid::Uuid;
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    selection::seed_groups(&f);
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let item = Uuid::from_u128(62);
+    let links = Uuid::from_u128(9901);
+    let text = Uuid::from_u128(9902);
+    let hidden_column = Uuid::from_u128(9903);
+    let private_link = Uuid::from_u128(9904);
+    let visible_links: Vec<_> = (0..8).map(|n| Uuid::from_u128(9910 + n)).collect();
+    let status = c.read_status(SIBLING).unwrap().column_id;
+    let mut db = f.connect();
+    db.execute(
+        "UPDATE accounts SET role='viewer' WHERE username='reader'",
+        &[],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_policies SET name='Target board policy' WHERE board_id=$1",
+        &[&SIBLING],
+    )
+    .unwrap();
+    db.execute("UPDATE board_groups SET name='Target group',colour='#123aBc' WHERE board_id=$1 AND id='g-70'", &[&SIBLING]).unwrap();
+    db.execute("INSERT INTO board_columns(board_id,id,title,kind,position,connected_board_ids) VALUES($1,$2,'Related','connect_boards',3,$3)", &[&SIBLING, &links, &vec![SELECTED, HIDDEN]]).unwrap();
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position) VALUES($1,$2,'Notes','text',2)",
+        &[&SIBLING, &text],
+    )
+    .unwrap();
+    db.execute("INSERT INTO board_columns(board_id,id,title,kind,position,state) VALUES($1,$2,'Hidden notes','text',4,1)", &[&SIBLING, &hidden_column]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,revision) VALUES($1,$2,$3,'text','Typed target notes',1)", &[&SIBLING, &text, &item]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,value,revision) VALUES($1,$2,$3,'status','done',1)", &[&SIBLING, &status, &item]).unwrap();
+    db.execute("UPDATE status_labels SET label='Reviewed target',color='#456789' WHERE column_id=$1 AND key='done'", &[&status]).unwrap();
+    for target in &visible_links {
+        db.execute("INSERT INTO board_items(id,board_id,group_id,title,position) VALUES($1,$2,'g-90','Linked target',10)", &[target, &SELECTED]).unwrap();
+        db.execute("INSERT INTO item_connections(board_id,column_id,item_id,target_item_id) VALUES($1,$2,$3,$4)", &[&SIBLING, &links, &item, target]).unwrap();
+    }
+    db.execute("INSERT INTO board_items(id,board_id,group_id,title,position) VALUES($1,$2,'main','Secret linked title',0)", &[&private_link, &HIDDEN]).unwrap();
+    db.execute("INSERT INTO item_connections(board_id,column_id,item_id,target_item_id) VALUES($1,$2,$3,$4)", &[&SIBLING, &links, &item, &private_link]).unwrap();
+    // An unrelated account must never be sent as part of the board people list.
+    let outsider = f.seed_account(
+        "preview-outsider",
+        &Uuid::new_v4().to_string(),
+        Role::Member,
+    );
+    let preview = c.connection_preview(SIBLING, item).unwrap();
+    assert_eq!(
+        (
+            &*preview.board_name,
+            &*preview.item_name,
+            &*preview.group_id,
+            &*preview.group_name,
+            &*preview.group_color
+        ),
+        (
+            "Target board policy",
+            "Outline",
+            "g-70",
+            "Target group",
+            "#123aBc"
+        )
+    );
+    assert!(!preview.columns.can_manage);
+    assert!(preview.columns.hidden_columns.is_empty());
+    assert!(
+        !preview
+            .columns
+            .columns
+            .iter()
+            .any(|column| column.id == hidden_column)
+    );
+    assert!(
+        preview
+            .columns
+            .cells
+            .iter()
+            .all(|cell| cell.item_id == item)
+    );
+    assert!(
+        preview
+            .columns
+            .cells
+            .iter()
+            .any(|cell| cell.column_id == text
+                && cell.value == CellValue::Text(Some("Typed target notes".into())))
+    );
+    let CellValue::ConnectBoards(connected) = &preview
+        .columns
+        .cells
+        .iter()
+        .find(|cell| cell.column_id == links)
+        .unwrap()
+        .value
+    else {
+        panic!("typed Connect boards value")
+    };
+    assert_eq!(connected.links.len(), 9); // Never the grid's five-chip summary.
+    assert_eq!(connected.total_count, 9);
+    assert!(!connected.has_more);
+    assert!(
+        connected
+            .links
+            .iter()
+            .any(|link| link.item_id == private_link
+                && !link.available
+                && link.item_name == "Unavailable item")
+    );
+    assert_eq!(preview.status_labels.len(), 1);
+    assert!(
+        preview.status_labels[0]
+            .choices
+            .iter()
+            .any(|choice| choice.key == "done"
+                && choice.label == "Reviewed target"
+                && choice.color == "#456789")
+    );
+    assert!(
+        preview
+            .people
+            .iter()
+            .any(|person| person.username == "reader")
+    );
+    assert!(!preview.people.iter().any(|person| person.id == outsider));
+    assert_eq!(
+        c.connection_preview(SELECTED, item),
+        Err(EditError::Missing)
+    );
+    assert_eq!(
+        c.connection_preview(HIDDEN, private_link),
+        Err(EditError::PermissionDenied)
+    );
+
+    let password = Uuid::new_v4().to_string();
+    let browser_actor = f.seed_account("preview-browser", &password, Role::Viewer);
+    db.execute("INSERT INTO workspace_members(workspace_id,account_id) SELECT workspace_id,$2 FROM board_policies WHERE board_id=$1", &[&SIBLING, &browser_actor]).unwrap();
+    db.execute(
+        "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2)",
+        &[&SIBLING, &browser_actor],
+    )
+    .unwrap();
+    let web = boardcraft_mobile_edit_host::Host::start_web_api(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let authority = format!("127.0.0.1:{}", web.port);
+    let origin = format!("http://{authority}");
+    let login = browser_transport::send(
+        web.port,
+        "POST",
+        "/web/api/session",
+        &authority,
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &serde_json::json!({"identifier":"preview-browser","password":password}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.unwrap().split(';').next().unwrap().to_owned();
+    let fields = [
+        ("Origin", origin.as_str()),
+        ("Cookie", cookie.as_str()),
+        ("Boardcraft-Web", binding.as_str()),
+    ];
+    let path = format!("/web/api/navigation/connections/{SIBLING}/preview/{item}");
+    let reply = browser_transport::send(web.port, "GET", &path, &authority, &fields, "");
+    assert_eq!(reply.status, 200);
+    let browser: ConnectionPreview = serde_json::from_str(&reply.body).unwrap();
+    let browser = browser.checked(SIBLING, item).unwrap();
+    assert_eq!(browser.columns.actor_id, browser_actor);
+    assert_eq!(browser.board_name, preview.board_name);
+    assert_eq!(
+        browser
+            .columns
+            .cells
+            .iter()
+            .find(|cell| cell.column_id == text),
+        preview
+            .columns
+            .cells
+            .iter()
+            .find(|cell| cell.column_id == text)
+    );
+    assert!(!reply.body.contains("Secret linked title"));
+    assert!(!reply.body.contains("preview-outsider"));
+    for (suffix, body, expected) in [("?search=x", "", 404), ("", "{}", 400)] {
+        assert_eq!(
+            browser_transport::send(
+                web.port,
+                "GET",
+                &format!("{path}{suffix}"),
+                &authority,
+                &fields,
+                body
+            )
+            .status,
+            expected
+        );
+    }
+    for change in [
+        "UPDATE board_items SET state=1 WHERE id=$1",
+        "UPDATE board_groups SET active=false WHERE board_id=(SELECT board_id FROM board_items WHERE id=$1) AND id='g-70'",
+    ] {
+        db.execute(change, &[&item]).unwrap();
+        assert_eq!(c.connection_preview(SIBLING, item), Err(EditError::Missing));
+        assert_eq!(
+            browser_transport::send(web.port, "GET", &path, &authority, &fields, "").status,
+            404
+        );
+        db.execute("UPDATE board_items SET state=0 WHERE id=$1", &[&item])
+            .unwrap();
+        db.execute(
+            "UPDATE board_groups SET active=true WHERE board_id=$1 AND id='g-70'",
+            &[&SIBLING],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "DELETE FROM board_subscribers WHERE board_id=$1",
+        &[&SIBLING],
+    )
+    .unwrap();
+    assert_eq!(
+        c.connection_preview(SIBLING, item),
+        Err(EditError::PermissionDenied)
+    );
+    let denied = browser_transport::send(web.port, "GET", &path, &authority, &fields, "");
+    assert_eq!(denied.status, 403);
+    assert!(!denied.body.contains("Outline"));
+    assert!(!denied.body.contains("Target board policy"));
+}
+
+#[test]
 fn connections_http_board_search_pages_beyond_navigation_cap_and_checks_bounds() {
     use boardcraft_mobile_edit_client::EditClient;
     use selection::{HIDDEN, SELECTED, Selection};

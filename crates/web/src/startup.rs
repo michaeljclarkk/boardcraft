@@ -37,7 +37,15 @@ gpui_kit::assets::icon_assets!(
         Settings2,
         ListFilter,
         Trash,
-        ArrowRight
+        ArrowRight,
+        Asterisk,
+        User,
+        ExternalLink,
+        Star,
+        Palette,
+        Globe,
+        Map,
+        FileText
     ]
 );
 

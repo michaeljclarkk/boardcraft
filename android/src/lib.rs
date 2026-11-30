@@ -43,7 +43,15 @@ gpui_kit::assets::icon_assets!(
         ChevronLeft,
         ChevronRight,
         ChevronDown,
-        SquarePen
+        SquarePen,
+        Asterisk,
+        User,
+        ExternalLink,
+        Star,
+        Palette,
+        Globe,
+        Map,
+        FileText
     ]
 );
 

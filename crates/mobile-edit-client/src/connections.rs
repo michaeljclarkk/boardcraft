@@ -1,5 +1,5 @@
 //! Connect boards wire contract shared by every shell.
-use crate::EditError;
+use crate::{CellValue, ColumnKind, ColumnTable, DirectoryUser, EditError, StatusLabels};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -127,6 +127,133 @@ impl ConnectionItemPage {
         Ok(self)
     }
 }
+/// Authorized, read-only snapshot of one active linked item. Values remain typed
+/// so every shell uses the shared UI's formatting and presentation rules.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ConnectionPreview {
+    pub board_id: Uuid,
+    pub item_id: Uuid,
+    pub board_name: String,
+    pub item_name: String,
+    pub group_id: String,
+    pub group_name: String,
+    pub group_color: String,
+    pub columns: ColumnTable,
+    pub status_labels: Vec<StatusLabels>,
+    pub people: Vec<DirectoryUser>,
+}
+impl ConnectionPreview {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Constructs the explicit, authorized linked-item wire snapshot"
+    )]
+    pub fn new(
+        board_id: Uuid,
+        item_id: Uuid,
+        board_name: String,
+        item_name: String,
+        group_id: String,
+        group_name: String,
+        group_color: String,
+        columns: ColumnTable,
+        status_labels: Vec<StatusLabels>,
+        people: Vec<DirectoryUser>,
+    ) -> Self {
+        Self {
+            board_id,
+            item_id,
+            board_name,
+            item_name,
+            group_id,
+            group_name,
+            group_color,
+            columns,
+            status_labels,
+            people,
+        }
+    }
+
+    pub fn checked(mut self, board: Uuid, item: Uuid) -> Result<Self, EditError> {
+        self.columns = self.columns.checked()?;
+        let mut labels = HashSet::new();
+        let mut people = HashSet::new();
+        let valid_color = |value: &str| {
+            value.len() == 7
+                && value.starts_with('#')
+                && value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+        };
+        if board.is_nil()
+            || item.is_nil()
+            || self.board_id != board
+            || self.item_id != item
+            || self.group_id.is_empty()
+            || !valid_color(&self.group_color)
+            || self.columns.can_manage
+            || !self.columns.hidden_columns.is_empty()
+            || self
+                .columns
+                .columns
+                .windows(2)
+                .any(|pair| (pair[0].position, pair[0].id) > (pair[1].position, pair[1].id))
+            || self.columns.cells.len() != self.columns.columns.len()
+            || self.columns.cells.iter().any(|cell| {
+                cell.item_id != item
+                    || self
+                        .columns
+                        .cells
+                        .first()
+                        .is_some_and(|first| first.revision != cell.revision)
+                    || match &cell.value {
+                        CellValue::ConnectBoards(value) => self
+                            .columns
+                            .columns
+                            .iter()
+                            .find(|column| column.id == cell.column_id)
+                            .is_none_or(|column| column.revision != value.column_revision),
+                        _ => false,
+                    }
+            })
+            || self.status_labels.iter().any(|palette| {
+                let mut keys = HashSet::new();
+                palette.actor_id != self.columns.actor_id
+                    || palette.can_edit
+                    || !labels.insert(palette.column_id)
+                    || !self.columns.columns.iter().any(|column| {
+                        column.id == palette.column_id && column.kind == ColumnKind::Status
+                    })
+                    || palette.choices.iter().any(|choice| {
+                        choice.key.is_empty()
+                            || !valid_color(&choice.color)
+                            || !keys.insert(choice.key.as_str())
+                    })
+            })
+            || self
+                .columns
+                .columns
+                .iter()
+                .any(|column| column.kind == ColumnKind::Status && !labels.contains(&column.id))
+            || self.columns.cells.iter().any(|cell| match &cell.value {
+                CellValue::Status(Some(value)) => !self.status_labels.iter().any(|palette| {
+                    palette.column_id == cell.column_id
+                        && palette.choices.iter().any(|choice| &choice.key == value)
+                }),
+                _ => false,
+            })
+            || self.people.len() > 200
+            || self.people.iter().any(|person| {
+                person.id.is_nil()
+                    || !person.active
+                    || !people.insert(person.id)
+                    || !matches!(person.role.as_str(), "owner" | "member" | "viewer")
+            })
+        {
+            return Err(EditError::Transport);
+        }
+        Ok(self)
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -211,6 +338,20 @@ impl SaveBoardConnections {
 
 #[cfg(not(target_family = "wasm"))]
 impl crate::EditClient {
+    pub fn connection_preview(
+        &self,
+        board: Uuid,
+        item: Uuid,
+    ) -> Result<ConnectionPreview, EditError> {
+        let preview: ConnectionPreview = crate::decode(
+            self.authorize(self.http.get(format!(
+                "{}/navigation/connections/{board}/preview/{item}",
+                self.origin()
+            )))
+            .call(),
+        )?;
+        preview.checked(board, item)
+    }
     pub fn connection_boards(
         &self,
         board: Uuid,
@@ -279,6 +420,95 @@ impl crate::EditClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_round_trip_rejects_wrong_scope_revisions_and_foreign_fields() {
+        use crate::{BoardColumn, StatusChoice, TypedCell, UserPresentation};
+        let board = Uuid::from_u128(1);
+        let item = Uuid::from_u128(2);
+        let actor = Uuid::from_u128(3);
+        let column = Uuid::from_u128(4);
+        let preview = ConnectionPreview::new(
+            board,
+            item,
+            "Review".into(),
+            "Outline".into(),
+            "main".into(),
+            "Work".into(),
+            "#579bfc".into(),
+            ColumnTable {
+                actor_id: actor,
+                user_presentation: UserPresentation::default(),
+                board_revision: 1,
+                can_manage: false,
+                columns: vec![BoardColumn {
+                    id: column,
+                    title: "Status".into(),
+                    kind: ColumnKind::Status,
+                    position: 0,
+                    width: 180,
+                    revision: 1,
+                    labels: vec![],
+                    connection_config: None,
+                    connected_boards: vec![],
+                }],
+                hidden_columns: vec![],
+                cells: vec![TypedCell {
+                    column_id: column,
+                    item_id: item,
+                    revision: 2,
+                    value: CellValue::Status(Some("done".into())),
+                }],
+            },
+            vec![StatusLabels {
+                actor_id: actor,
+                column_id: column,
+                can_edit: false,
+                choices: vec![StatusChoice {
+                    key: "done".into(),
+                    label: "Finished".into(),
+                    color: "#00c875".into(),
+                }],
+            }],
+            vec![],
+        );
+        let wire = serde_json::to_value(&preview).unwrap();
+        let decoded: ConnectionPreview = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(decoded.checked(board, item).unwrap(), preview);
+        assert_eq!(
+            preview.clone().checked(board, Uuid::from_u128(5)),
+            Err(EditError::Transport)
+        );
+        for change in [
+            "item", "revision", "palette", "actor", "missing", "editable", "hidden", "color",
+        ] {
+            let mut invalid = preview.clone();
+            match change {
+                "item" => invalid.columns.cells[0].item_id = Uuid::from_u128(9),
+                "revision" => invalid.columns.cells[0].revision = 0,
+                "palette" => invalid.status_labels[0].column_id = Uuid::from_u128(9),
+                "actor" => invalid.status_labels[0].actor_id = Uuid::from_u128(9),
+                "missing" => invalid.status_labels.clear(),
+                "editable" => invalid.columns.can_manage = true,
+                "hidden" => invalid
+                    .columns
+                    .hidden_columns
+                    .push(invalid.columns.columns[0].clone()),
+                "color" => invalid.group_color = "red".into(),
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                invalid.checked(board, item),
+                Err(EditError::Transport),
+                "{change}"
+            );
+        }
+        let mut extra = wire.clone();
+        extra["other_item"] = serde_json::json!(item);
+        assert!(serde_json::from_value::<ConnectionPreview>(extra).is_err());
+        let mut missing = wire;
+        missing.as_object_mut().unwrap().remove("people");
+        assert!(serde_json::from_value::<ConnectionPreview>(missing).is_err());
+    }
     #[test]
     fn connections_round_trip_and_reject_cross_kind_null_or_unmasked_unavailable() {
         let cell = ConnectionCell::new(

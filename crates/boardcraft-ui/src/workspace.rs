@@ -1,7 +1,7 @@
 //! The signed-in application. Every host mounts this same retained view.
 use crate::{
     ActivityContent, BoardHeader, BoardTabs, InboxContent, NotificationAction, UiPresentation,
-    groups::{AccessLost, OpenActivity, Table, TableHome},
+    groups::{AccessLost, OpenActivity, OpenBoard, Table, TableHome},
     navigation::{Navigation, NavigationEvent},
     session::{self, Session},
 };
@@ -236,6 +236,11 @@ impl Workspace {
         self.events.push(
             cx.subscribe_in(table, w, |view, _, event: &OpenActivity, w, cx| {
                 view.open_activity(event.board, event.item, event.title.clone(), w, cx)
+            }),
+        );
+        self.events.push(
+            cx.subscribe_in(table, w, |view, _, event: &OpenBoard, w, cx| {
+                view.navigate(Some(event.0), w, cx)
             }),
         );
     }

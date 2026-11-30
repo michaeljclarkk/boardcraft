@@ -7,11 +7,29 @@ use boardcraft_mobile_edit_client::{
     StatusEdit, StatusTable, TableCommand, TypedCell, UploadColumnFile, ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
-    ConnectionBoardPage, ConnectionCell, ConnectionItemPage, SaveBoardConnections,
+    ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
+    SaveBoardConnections,
 };
 use futures::{FutureExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
+
+pub(super) async fn connection_preview(
+    binding: &str,
+    board: Uuid,
+    item: Uuid,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ConnectionPreview, EditError> {
+    let (preview, _): (ConnectionPreview, _) = request(
+        binding,
+        "GET",
+        &format!("/navigation/connections/{board}/preview/{item}"),
+        None,
+        executor,
+    )
+    .await?;
+    preview.checked(board, item)
+}
 
 pub(super) async fn connection_boards(
     binding: &str,

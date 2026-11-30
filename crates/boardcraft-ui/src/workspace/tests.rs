@@ -125,6 +125,26 @@ fn visit(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Visit>) {
 }
 
 #[gpui_kit::test]
+fn linked_preview_board_destination_uses_shared_workspace_navigation(cx: &mut TestAppContext) {
+    let (window, visit) = visit(cx);
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let target = Uuid::from_u128(202);
+    cx.update_window(window, |_, _, cx| {
+        let table = workspace.read(cx).table.clone().unwrap();
+        table.update(cx, |_, cx| cx.emit(OpenBoard(target)));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Board));
+        assert_eq!(workspace.read(cx).destination, Some(target));
+        assert!(workspace.read(cx).pending_item.is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn workspace_takes_focus_from_the_removed_sign_in_field(cx: &mut TestAppContext) {
     let (window, visit) = visit(cx);
     cx.update_window(window, |_, window, cx| {

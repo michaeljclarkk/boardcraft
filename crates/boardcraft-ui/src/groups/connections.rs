@@ -10,10 +10,13 @@ use gpui_kit::{
     component::{FocusableExt, Selectable, button::ButtonVariants, popover::Popover},
     rems,
 };
+mod preview;
+use preview::LinkedItemPreview;
 
 pub(super) enum ConnectionEvent {
     Changed,
     Configure(Uuid),
+    OpenBoard(Uuid),
     AccessLost(EditError),
 }
 impl EventEmitter<ConnectionEvent> for ConnectionPicker {}
@@ -52,6 +55,7 @@ pub(super) struct ConnectionPicker {
     reader: Option<Task<()>>,
     finder: Option<Task<()>>,
     request: Option<Task<()>>,
+    linked_preview: Option<Entity<LinkedItemPreview>>,
     _search: Subscription,
     _focus: Vec<Subscription>,
 }
@@ -139,6 +143,7 @@ impl ConnectionPicker {
             reader: None,
             finder: None,
             request: None,
+            linked_preview: None,
             _search: events,
             _focus: vec![focused, blurred],
         }
@@ -161,10 +166,10 @@ impl ConnectionPicker {
         self.busy || self.failed
     }
     pub(super) fn has_work(&self) -> bool {
-        self.open || self.pending()
+        self.is_open() || self.pending()
     }
     pub(super) fn is_open(&self) -> bool {
-        self.open
+        self.open || self.linked_preview.is_some()
     }
     fn selection_disabled(&self) -> bool {
         !self.editable
@@ -184,11 +189,18 @@ impl ConnectionPicker {
         }
     }
     fn show(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.open
+        if self.is_open()
             || self.blocked
             || !self.available
             || (!self.editable && self.preview.total_count == 0)
         {
+            return;
+        }
+        if !self.editable
+            && self.preview.total_count == 1
+            && let Some(link) = self.preview.links.first().filter(|link| link.available)
+        {
+            self.open_preview(link.clone(), self.focus.clone(), w, cx);
             return;
         }
         self.open = true;
@@ -206,6 +218,12 @@ impl ConnectionPicker {
         cx.notify();
     }
     pub(super) fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.linked_preview.take().is_some() {
+            w.close_dialog(cx);
+            self.focus.focus(w, cx);
+            cx.notify();
+            return true;
+        }
         if !self.open {
             return false;
         }
@@ -418,7 +436,7 @@ impl ConnectionPicker {
         }));
         cx.notify();
     }
-    fn content(&self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn content(&self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let touch = self.presentation.is_touch();
         let disabled = self.selection_disabled();
         let width = (w.viewport_size().width - w.rem_size() * 1.5).min(w.rem_size() * 25.);
@@ -707,6 +725,16 @@ impl ConnectionPicker {
                 .collect::<Vec<_>>();
             for link in &shown {
                 let id = link.item_id;
+                let opener = w
+                    .use_keyed_state(
+                        key(format!("connection-preview-opener-{id}")),
+                        cx,
+                        |_, cx| cx.focus_handle().tab_stop(true),
+                    )
+                    .read(cx)
+                    .clone();
+                let link = (*link).clone();
+                let name = link.item_name.clone();
                 linked = linked.child(
                     div()
                         .id(key(format!("connection-linked-{id}")))
@@ -730,11 +758,21 @@ impl ConnectionPicker {
                                 .bg(cx.theme().info),
                         )
                         .child(
-                            div()
+                            Button::new(key(format!("connection-preview-open-{id}")))
+                                .ghost()
+                                .small()
+                                .track_focus(&opener)
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
-                                .child(link.item_name.clone()),
+                                .justify_start()
+                                .px_0()
+                                .accessibility_label(format!("Preview {}", name))
+                                .disabled(!link.available || self.pending())
+                                .when(touch, |button| button.min_h(rems(2.75)))
+                                .child(div().truncate().child(name.clone()))
+                                .on_click(cx.listener(move |picker, _, w, cx| {
+                                    picker.open_preview(link.clone(), opener.clone(), w, cx);
+                                })),
                         )
                         .when(self.editable, |row| {
                             row.child(
@@ -742,10 +780,7 @@ impl ConnectionPicker {
                                     .ghost()
                                     .small()
                                     .icon(IconName::Close)
-                                    .accessibility_label(format!(
-                                        "Remove connection to {}",
-                                        link.item_name
-                                    ))
+                                    .accessibility_label(format!("Remove connection to {}", name))
                                     .disabled(disabled)
                                     .on_click(cx.listener(move |picker, _, w, cx| {
                                         if picker.selection_disabled() {
@@ -937,6 +972,13 @@ impl Render for ConnectionPicker {
         let owner = cx.weak_entity();
         let change = owner.clone();
         let readonly_empty = !self.editable && self.preview.total_count == 0;
+        let readonly_unavailable = !self.editable
+            && self.preview.total_count == 1
+            && !self
+                .preview
+                .links
+                .first()
+                .is_some_and(|link| link.available);
         let prompt = !readonly_empty && (self.open || self.hovered || self.focus.is_focused(w));
         let summary = self.preview.links.first().map_or_else(
             || if prompt { "Connect item" } else { "-" }.to_owned(),
@@ -994,7 +1036,7 @@ impl Render for ConnectionPicker {
             self.column.id, self.item
         )))
         .open(self.open)
-        .overlay_closable(!self.pending())
+        .overlay_closable(!self.pending() && self.linked_preview.is_none())
         .p_0()
         .trigger_style(gpui_kit::StyleRefinement::default().w_full().h_full())
         .track_focus(&self.search.read(cx).focus_handle(cx))
@@ -1002,7 +1044,7 @@ impl Render for ConnectionPicker {
             let _ = change.update(cx, |picker, cx| {
                 if *open {
                     picker.show(w, cx);
-                } else {
+                } else if picker.linked_preview.is_none() {
                     picker.cancel(w, cx);
                 }
             });
@@ -1025,7 +1067,7 @@ impl Render for ConnectionPicker {
                 self.column.title, self.name
             ))
             .child(summary)
-            .disabled(self.blocked || !self.available || readonly_empty)
+            .disabled(self.blocked || !self.available || readonly_empty || readonly_unavailable)
             .on_hover(cx.listener(|picker, hovered, _, cx| {
                 if picker.hovered != *hovered {
                     picker.hovered = *hovered;
@@ -1297,13 +1339,13 @@ mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, test::TestWindowExt};
 
-    fn ids() -> (Uuid, Uuid) {
+    pub(super) fn ids() -> (Uuid, Uuid) {
         (Uuid::from_u128(501), Uuid::from_u128(59))
     }
-    fn target() -> Uuid {
+    pub(super) fn target() -> Uuid {
         Uuid::from_u128(800)
     }
-    fn link(id: u128, name: &str) -> ConnectionLink {
+    pub(super) fn link(id: u128, name: &str) -> ConnectionLink {
         ConnectionLink::new(Uuid::from_u128(id), target(), name.into(), true)
     }
     fn choice(id: u128, name: &str) -> ConnectionItemChoice {
@@ -1317,7 +1359,7 @@ mod tests {
             "#0073ea".into(),
         )
     }
-    fn snapshot(multiple: bool) -> ColumnTable {
+    pub(super) fn snapshot(multiple: bool) -> ColumnTable {
         let mut read = super::super::columns::tests::snapshot(240);
         read.columns[1].kind = ColumnKind::ConnectBoards;
         read.columns[1].title = "Connect boards".into();
@@ -1338,7 +1380,7 @@ mod tests {
         }
         read
     }
-    fn ready(picker: &Entity<ConnectionPicker>, cx: &mut App) {
+    pub(super) fn ready(picker: &Entity<ConnectionPicker>, cx: &mut App) {
         picker.update(cx, |picker, cx| {
             picker.reader = None;
             picker.finder = None;
@@ -1351,7 +1393,7 @@ mod tests {
             cx.notify();
         });
     }
-    fn trigger() -> String {
+    pub(super) fn trigger() -> String {
         format!("connection-cell-{}-{}", ids().0, ids().1)
     }
 
@@ -1466,7 +1508,17 @@ mod tests {
         cx.update_window(window, |_, w, cx| {
             table.update(cx, |table, cx| {
                 table.set_presentation(UiPresentation::Mobile, cx);
-                table.accept_columns(snapshot(true), w, cx);
+                let mut read = snapshot(true);
+                for cell in &mut read.cells {
+                    cell.value = CellValue::ConnectBoards(ConnectionCell::new(
+                        1,
+                        1,
+                        vec![link(801, "Ink"), link(802, "Sketch")],
+                        2,
+                        false,
+                    ));
+                }
+                table.accept_columns(read, w, cx);
             });
             w.render_frame(cx);
             w.click(trigger(), cx);
@@ -1625,6 +1677,10 @@ impl Table {
                             ConnectionEvent::Configure(column) => {
                                 table.columns.connections_open = false;
                                 table.open_column_settings(*column, w, cx);
+                            }
+                            ConnectionEvent::OpenBoard(board) => {
+                                table.columns.connections_open = false;
+                                cx.emit(OpenBoard(*board));
                             }
                             ConnectionEvent::AccessLost(error) => cx.emit(AccessLost(*error)),
                         }
