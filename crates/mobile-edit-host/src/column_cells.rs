@@ -305,7 +305,33 @@ fn table(
     actor_id: Uuid,
     can_manage: bool,
 ) -> Result<Vec<u8>, ApiError> {
+    serde_json::to_vec(&read_table(tx, board, actor_id, can_manage, None)?)
+        .map_err(|_| ApiError::Status(503))
+}
+
+/// Reuse the authorized column mapping and masking for the linked-item preview.
+/// Only its active columns and target row leave this boundary; Connect values
+/// use the full 100-link read rather than the grid's five-chip summary.
+pub(super) fn read_table(
+    tx: &mut postgres::Transaction<'_>,
+    board: BoardId,
+    actor_id: Uuid,
+    can_manage: bool,
+    preview_item: Option<ItemId>,
+) -> Result<ColumnTable, ApiError> {
     let mut read = store::read_columns(tx, board).map_err(error)?;
+    if let Some(item) = preview_item {
+        read.hidden_columns.clear();
+        read.cells.retain(|cell| cell.item_id == item.as_uuid());
+        for cell in &mut read.cells {
+            if matches!(cell.value, store::CellValue::ConnectBoards(_)) {
+                let value = store::read_connection_cell(tx, board, cell.column_id, item)
+                    .map_err(crate::connections::error)?;
+                cell.revision = value.item_revision;
+                cell.value = store::CellValue::ConnectBoards(value);
+            }
+        }
+    }
     let mut target_ids: Vec<_> = read
         .columns
         .iter()
@@ -337,7 +363,7 @@ fn table(
         }
     }
     let presentation = store::read_user_presentation(tx, actor_id).map_err(error)?;
-    serde_json::to_vec(&ColumnTable {
+    Ok(ColumnTable {
         actor_id,
         user_presentation: UserPresentation::new(
             presentation.revision,
@@ -440,7 +466,6 @@ fn table(
             })
             .collect(),
     })
-    .map_err(|_| ApiError::Status(503))
 }
 fn cell_with_actor(cell: store::TypedCell, actor: Uuid) -> TypedCell {
     TypedCell {

@@ -14,7 +14,8 @@ use boardcraft_mobile_edit_client::{
     UploadColumnFile, ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
-    ConnectionBoardPage, ConnectionCell, ConnectionItemPage, SaveBoardConnections,
+    ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
+    SaveBoardConnections,
 };
 use gpui_kit::BackgroundExecutor;
 use std::{
@@ -218,6 +219,9 @@ impl AutomationTransport for NativeSessionTransport {
 }
 
 impl BoardTransport for NativeSessionTransport {
+    fn connection_preview(&self, board: Uuid, item: Uuid) -> BoardFuture<ConnectionPreview> {
+        self.request(move |client| client.connection_preview(board, item))
+    }
     fn connection_boards(
         &self,
         board: Uuid,

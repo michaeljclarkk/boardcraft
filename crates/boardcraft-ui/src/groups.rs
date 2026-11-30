@@ -53,6 +53,9 @@ pub struct OpenActivity {
     pub title: String,
 }
 impl EventEmitter<OpenActivity> for Table {}
+/// A board destination requested by a linked-item preview, not an item-details route.
+pub struct OpenBoard(pub Uuid);
+impl EventEmitter<OpenBoard> for Table {}
 pub struct TableHome;
 impl EventEmitter<TableHome> for Table {}
 struct Entry {

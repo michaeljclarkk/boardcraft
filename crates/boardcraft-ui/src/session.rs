@@ -9,7 +9,8 @@ use boardcraft_mobile_edit_client::{
     ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
-    ConnectionBoardPage, ConnectionCell, ConnectionItemPage, SaveBoardConnections,
+    ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
+    SaveBoardConnections,
 };
 use futures::{
     FutureExt,
@@ -74,6 +75,9 @@ pub struct StoredCellDraft {
 
 /// Shells implement I/O; screen state, controls and result handling stay shared.
 pub trait BoardTransport: AutomationTransport {
+    fn connection_preview(&self, _: Uuid, _: Uuid) -> BoardFuture<ConnectionPreview> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn connection_boards(&self, _: Uuid, _: String, _: u32) -> BoardFuture<ConnectionBoardPage> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -304,6 +308,9 @@ async fn admit_item_write(state: EditState, board: Uuid) -> Result<ItemWritePerm
 }
 
 impl Session {
+    pub fn connection_preview(&self, board: Uuid, item: Uuid) -> BoardFuture<ConnectionPreview> {
+        self.transport.connection_preview(board, item)
+    }
     pub fn connection_boards(
         &self,
         board: Uuid,

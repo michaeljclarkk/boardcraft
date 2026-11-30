@@ -87,6 +87,12 @@ impl AutomationTransport for BrowserSessionTransport {
     }
 }
 impl BoardTransport for BrowserSessionTransport {
+    fn connection_preview(&self, board: Uuid, item: Uuid) -> BoardFuture<ConnectionPreview> {
+        let s = self.clone();
+        Box::pin(
+            async move { session::connection_preview(&s.binding, board, item, &s.executor).await },
+        )
+    }
     fn connection_boards(
         &self,
         board: Uuid,
