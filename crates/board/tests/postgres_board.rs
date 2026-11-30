@@ -131,7 +131,7 @@ fn hour_upgrade_preserves_minute_text_and_atomic_history() {
         db.query_one("SELECT max(version) FROM rustday_migrations", &[])
             .unwrap()
             .get::<_, i32>(0),
-        35
+        36
     );
     let definition = CreateColumn {
         id: hour,
@@ -430,7 +430,7 @@ fn phone_upgrade_keeps_raw_number_country_and_atomic_history() {
         db.query_one("SELECT max(version) FROM rustday_migrations", &[])
             .unwrap()
             .get::<_, i32>(0),
-        35
+        36
     );
     let definition = CreateColumn {
         id: phone,
@@ -788,7 +788,7 @@ fn email_upgrade_preserves_nullable_labels_nfc_and_atomic_history() {
         db.query_one("SELECT max(version) FROM rustday_migrations", &[])
             .unwrap()
             .get::<_, i32>(0),
-        35
+        36
     );
     let definition = CreateColumn {
         id: email,
@@ -1176,7 +1176,7 @@ fn link_upgrade_retains_exact_pairs_nullable_history_and_atomic_recovery() {
         db.query_one("SELECT max(version) FROM rustday_migrations", &[])
             .unwrap()
             .get::<_, i32>(0),
-        35
+        36
     );
     let definition = CreateColumn {
         id: link,
@@ -1615,7 +1615,7 @@ fn color_picker_upgrade_exact_case_and_failed_transactions_preserve_cells() {
         db.query_one("SELECT max(version) FROM rustday_migrations", &[])
             .unwrap()
             .get::<_, i32>(0),
-        35
+        36
     );
     assert_eq!(other_rows(&mut db), original_rows);
     let definition = CreateColumn {
@@ -4731,7 +4731,7 @@ fn country_upgrade_preserves_pairs_and_atomic_history() {
         db.query_one("SELECT max(version) FROM rustday_migrations", &[])
             .unwrap()
             .get::<_, i32>(0),
-        35
+        36
     );
     let definition = CreateColumn {
         id: country,
@@ -5343,6 +5343,190 @@ fn automation_migration_preserves_the_first_slice_rule_and_run() {
     assert_eq!(run.get::<_, String>(1), "Audit");
     assert_eq!(run.get::<_, String>(2), "succeeded");
     assert_eq!(run.get::<_, Uuid>(3), actor);
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn week_requires_monday_and_preserves_date_history_atomically() {
+    use boardcraft_board::history;
+    use store::{CellValue, ColumnError, ColumnKind, CreateColumn};
+    let config = test_config();
+    let schema = format!("week_upgrade_{}", Uuid::new_v4().simple());
+    let mut db = config.connect(NoTls).unwrap();
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(1_681)).unwrap();
+    let sketch = ItemId::new(Uuid::from_u128(1_682)).unwrap();
+    let ink = ItemId::new(Uuid::from_u128(1_683)).unwrap();
+    let actor = Uuid::from_u128(1_685);
+    let week = Uuid::from_u128(1_699);
+    let mut seed = Board::new(board);
+    seed.add_item(sketch, "Sketch").unwrap();
+    seed.add_item(ink, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1",
+            &[&board.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,value,revision) VALUES($1,$2,$3,'status','done',1)", &[&board.as_uuid(),&status,&sketch.as_uuid()]).unwrap();
+    let date = Uuid::from_u128(1_684);
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position) VALUES($1,$2,'Date','date',1)",
+        &[&board.as_uuid(), &date],
+    )
+    .unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,date_value,time_value,revision) VALUES($1,$2,$3,'date',DATE '2026-11-22',TIME '13:15:07',1)",&[&board.as_uuid(),&date,&sketch.as_uuid()]).unwrap();
+    let before_rows = |db: &mut Client| -> String {
+        db.query_one("SELECT jsonb_agg(to_jsonb(c)||jsonb_build_object('xmin',c.xmin::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1", &[&board.as_uuid()]).unwrap().get(0)
+    };
+    let original_rows = before_rows(&mut db);
+    store::migrate(&mut db).unwrap();
+    assert_eq!(before_rows(&mut db), original_rows);
+    assert_eq!(
+        db.query_one("SELECT max(version) FROM rustday_migrations", &[])
+            .unwrap()
+            .get::<_, i32>(0),
+        36
+    );
+    let definition = CreateColumn {
+        id: week,
+        board_revision: 1,
+        column_revision: 0,
+        title: "Week".into(),
+        kind: ColumnKind::Week,
+        position: 2,
+        width: 160,
+    };
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    tx.commit().unwrap();
+    let write = |tx: &mut postgres::Transaction<'_>,
+                 item,
+                 value: Option<String>|
+     -> Result<store::TypedCell, ColumnError> {
+        let (saved, previous) = store::save_cell(tx, board, week, item, 1, CellValue::Week(value))?;
+        let durable = store::current_cell(tx, board, week, item)?;
+        history::record_cell_change(
+            tx,
+            board,
+            week,
+            item,
+            saved.revision,
+            saved.was_created(),
+            &previous,
+            &durable.value,
+            actor,
+            "Review",
+        )?;
+        Ok(durable)
+    };
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(write(&mut tx, ink, None).unwrap().revision, 2);
+    assert_eq!(
+        write(&mut tx, sketch, Some("2026-11-30".into()))
+            .unwrap()
+            .revision,
+        2
+    );
+    tx.commit().unwrap();
+    assert_eq!(
+        store::current_cell(&mut db, board, week, sketch)
+            .unwrap()
+            .value,
+        CellValue::Week(Some("2026-11-30".into()))
+    );
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(history::entries(&mut tx, board, sketch).unwrap().len(), 3);
+    assert_eq!(history::entries(&mut tx, board, ink).unwrap().len(), 2);
+    tx.rollback().unwrap();
+    let snapshot = |db: &mut Client| -> String {
+        db.query_one("SELECT jsonb_agg(to_jsonb(c)||jsonb_build_object('xmin',c.xmin::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1", &[&board.as_uuid()]).unwrap().get(0)
+    };
+    let stable = snapshot(&mut db);
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        write(&mut tx, sketch, Some("2026-11-30".into()))
+            .unwrap()
+            .revision,
+        2
+    );
+    assert_eq!(write(&mut tx, ink, None).unwrap().revision, 2);
+    tx.commit().unwrap();
+    assert_eq!(snapshot(&mut db), stable);
+    let mut tx = db.transaction().unwrap();
+    for value in ["2026-12-01", "2026-11-29", "2026-12-06"] {
+        assert!(
+            matches!(
+                write(&mut tx, sketch, Some(value.into())),
+                Err(ColumnError::WeekStart)
+            ),
+            "{value:?}"
+        );
+    }
+    for value in ["2026-02-30", "2026-11-30T00:00", "", "30-11-2026"] {
+        assert!(
+            matches!(
+                write(&mut tx, sketch, Some(value.into())),
+                Err(ColumnError::Invalid)
+            ),
+            "{value:?}"
+        );
+    }
+    tx.rollback().unwrap();
+    assert_eq!(snapshot(&mut db), stable);
+    for sql in [
+        "UPDATE item_cells SET time_value=TIME '00:00' WHERE kind='week'",
+        "UPDATE item_cells SET text_value='x' WHERE kind='week'",
+        "UPDATE item_cells SET link_text='x' WHERE kind='week'",
+    ] {
+        let mut tx = db.transaction().unwrap();
+        assert_eq!(
+            tx.batch_execute(sql).unwrap_err().code(),
+            Some(&SqlState::CHECK_VIOLATION)
+        );
+        tx.rollback().unwrap();
+    }
+    db.batch_execute("ALTER TABLE item_cells ADD CONSTRAINT reject_week_review CHECK(kind<>'week' OR date_value IS DISTINCT FROM DATE '2026-12-07')").unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(
+        matches!(write(&mut tx, sketch, Some("2026-12-07".into())), Err(ColumnError::Database(error)) if error.code()==Some(&SqlState::CHECK_VIOLATION))
+    );
+    tx.rollback().unwrap();
+    assert_eq!(snapshot(&mut db), stable);
+    db.batch_execute("ALTER TABLE item_cells DROP CONSTRAINT reject_week_review")
+        .unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        write(&mut tx, sketch, Some("2026-12-07".into()))
+            .unwrap()
+            .revision,
+        3
+    );
+    assert_eq!(write(&mut tx, sketch, None).unwrap().revision, 4);
+    assert_eq!(write(&mut tx, sketch, None).unwrap().revision, 4);
+    tx.commit().unwrap();
+    drop(db);
+    let mut db = reconnect(&config, &schema);
+    assert_eq!(
+        store::current_cell(&mut db, board, week, sketch)
+            .unwrap()
+            .value,
+        CellValue::Week(None)
+    );
+    assert_eq!(
+        history::entries(&mut db.transaction().unwrap(), board, sketch)
+            .unwrap()
+            .len(),
+        5
+    );
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }

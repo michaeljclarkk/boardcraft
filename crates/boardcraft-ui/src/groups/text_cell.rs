@@ -66,6 +66,13 @@ struct CountryDraft {
     code: String,
     name: String,
 }
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WeekDraft {
+    // The one text field keeps the typed ISO week ("YYYY-Www") until it parses
+    // to that week's Monday date key.
+    week: String,
+}
 fn destination_kind(kind: ColumnKind) -> bool {
     matches!(
         kind,
@@ -95,6 +102,27 @@ fn country_summary(value: Option<&CountryValue>) -> String {
     value.map_or_else(String::new, |value| {
         format!("{} ({})", value.name(), value.code())
     })
+}
+fn week_pair(value: Option<&CellValue>) -> WeekDraft {
+    WeekDraft {
+        week: match value {
+            Some(CellValue::Week(Some(monday))) => iso_week(monday).unwrap_or_default(),
+            _ => String::new(),
+        },
+    }
+}
+fn week_raw(value: Option<&CellValue>) -> String {
+    serde_json::to_string(&week_pair(value)).unwrap()
+}
+fn week_value(raw: &str) -> Result<CellValue, ()> {
+    let draft: WeekDraft = serde_json::from_str(raw).map_err(|_| ())?;
+    let week = draft.week.trim();
+    if week.is_empty() {
+        return Ok(CellValue::Week(None));
+    }
+    week_monday(week)
+        .map(|monday| CellValue::Week(Some(monday)))
+        .ok_or(())
 }
 fn ecma_trim(value: &str) -> &str {
     value.trim_matches(|ch|matches!(ch,'\u{0009}'..='\u{000d}'|'\u{0020}'|'\u{00a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'|'\u{feff}'))
@@ -592,6 +620,112 @@ fn date_summary(value: Option<&DateValue>, presentation: &UserPresentation) -> S
     }
     summary
 }
+// ISO weeks are pure civil arithmetic: a week key is always its Monday date
+// key, and every conversion stays inside the years 0001-9999.
+fn civil_days(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let month_of_year = (month + 9) % 12;
+    let day_of_year = (153 * month_of_year + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+fn civil_date(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_of_year = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_of_year + 2) / 5 + 1;
+    let month = if month_of_year < 10 {
+        month_of_year + 3
+    } else {
+        month_of_year - 9
+    };
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+fn week_parts(key: &str) -> Option<(i64, i64, i64)> {
+    let bytes = key.as_bytes();
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let (year, month, day) = (
+        key[..4].parse::<i64>().ok()?,
+        key[5..7].parse::<i64>().ok()?,
+        key[8..].parse::<i64>().ok()?,
+    );
+    if !(1..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    (civil_date(civil_days(year, month, day)) == (year, month, day)).then_some((year, month, day))
+}
+fn week_days(monday: &str) -> Option<i64> {
+    let (year, month, day) = week_parts(monday)?;
+    let days = civil_days(year, month, day);
+    // 1970-01-01 was a Thursday, so Monday keys are 4 days after the week start.
+    (days.rem_euclid(7) == 4).then_some(days)
+}
+fn civil_key(days: i64) -> Option<String> {
+    let (year, month, day) = civil_date(days);
+    (1..=9999)
+        .contains(&year)
+        .then(|| format!("{year:04}-{month:02}-{day:02}"))
+}
+fn iso_week(monday: &str) -> Option<String> {
+    let days = week_days(monday)?;
+    // The Thursday of the week owns both the ISO week year and number.
+    let thursday = days + 3;
+    let (year, _, _) = civil_date(thursday);
+    let first = civil_days(year, 1, 1);
+    Some(format!("{year:04}-W{:02}", (thursday - first) / 7 + 1))
+}
+fn week_monday(week: &str) -> Option<String> {
+    let week = ecma_trim(week);
+    let (year, number) = week.split_once("-W")?;
+    if year.len() != 4
+        || number.len() != 2
+        || !year.bytes().all(|byte| byte.is_ascii_digit())
+        || !number.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let (year, number) = (year.parse::<i64>().ok()?, number.parse::<i64>().ok()?);
+    if !(1..=9999).contains(&year) || !(1..=53).contains(&number) {
+        return None;
+    }
+    // Week 1 always contains 4 January, so its Monday starts that week.
+    let fourth = civil_days(year, 1, 4);
+    let monday = fourth - (fourth - 4).rem_euclid(7) + (number - 1) * 7;
+    let key = civil_key(monday)?;
+    // Round-tripping rejects the 53rd week of years that only have 52.
+    (iso_week(&key).as_deref() == Some(week)).then_some(key)
+}
+fn week_shift(monday: &str, days: i64) -> Option<String> {
+    civil_key(week_days(monday)? + days)
+}
+pub(super) fn week_summary(monday: &str, format: UserDateFormat) -> String {
+    let Some(days) = week_days(monday) else {
+        return String::new();
+    };
+    let start = civil_key(days).map(|key| date_caption(&key, true, format));
+    let end = civil_key(days + 6).map(|key| date_caption(&key, true, format));
+    match (start, end) {
+        (Some(start), Some(end)) => format!("{start} - {end}"),
+        (Some(start), None) => start,
+        _ => String::new(),
+    }
+}
 fn hour_parts(raw: &str) -> Option<(u8, u8)> {
     if raw.len() != 5
         || raw.as_bytes()[2] != b':'
@@ -1012,6 +1146,7 @@ const NUMBER_FORMAT_ERROR: &str =
 const NUMBER_INEXACT_ERROR: &str = "This number cannot be represented exactly without rounding. Preserve it in a Text column to keep every digit.";
 const COUNTRY_FORMAT_ERROR: &str =
     "A country needs its uppercase two-letter code and name up to 160 characters, or clear both.";
+const WEEK_START_ERROR: &str = "Choose a week starting on Monday.";
 const RETAINED_FAILURE: &str = "This change could not be confirmed. Your draft is retained.";
 fn plain_number(value: &str) -> bool {
     let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
@@ -1071,6 +1206,7 @@ impl TextCell {
                                 | ColumnKind::Phone
                                 | ColumnKind::Hour
                                 | ColumnKind::Country
+                                | ColumnKind::Week
                         )
                     })
                     .map_or("", text),
@@ -1095,6 +1231,8 @@ impl TextCell {
                     cell.apply_hour(false, w, cx);
                 } else if cell.kind == ColumnKind::Country {
                     cell.apply_country(false, w, cx);
+                } else if cell.kind == ColumnKind::Week {
+                    cell.apply_week(false, w, cx);
                 } else if cell.kind != ColumnKind::LongText {
                     cell.submit(true, w, cx);
                 }
@@ -1118,6 +1256,7 @@ impl TextCell {
                         | ColumnKind::Phone
                         | ColumnKind::Hour
                         | ColumnKind::Country
+                        | ColumnKind::Week
                 ) =>
             {
                 cell.submit(false, w, cx)
@@ -1138,6 +1277,7 @@ impl TextCell {
                         | ColumnKind::Phone
                         | ColumnKind::Hour
                         | ColumnKind::Country
+                        | ColumnKind::Week
                 ) {
                     cell.submit(false, w, cx);
                 }
@@ -1274,6 +1414,14 @@ impl TextCell {
         {
             return Err(());
         }
+        if draft.kind == Some(ColumnKind::Week)
+            && (serde_json::from_str::<WeekDraft>(&draft.value).is_err()
+                || draft.previous_failure.as_ref().is_some_and(|failure| {
+                    serde_json::from_str::<WeekDraft>(&failure.value).is_err()
+                }))
+        {
+            return Err(());
+        }
         if draft.kind.is_some_and(destination_kind)
             && (serde_json::from_str::<DestinationDraft>(&draft.value).is_err()
                 || draft
@@ -1294,11 +1442,19 @@ impl TextCell {
             _ => None,
         })
     }
+    pub(super) fn accepted_week(&self) -> Option<&str> {
+        self.accepted.as_ref().and_then(|cell| match &cell.value {
+            CellValue::Week(value) => value.as_deref(),
+            _ => None,
+        })
+    }
     fn accepted_raw(&self) -> String {
         if destination_kind(self.kind) {
             destination_raw(self.accepted.as_ref().map(|cell| &cell.value))
         } else if self.kind == ColumnKind::Country {
             country_raw(self.accepted.as_ref().map(|cell| &cell.value))
+        } else if self.kind == ColumnKind::Week {
+            week_raw(self.accepted.as_ref().map(|cell| &cell.value))
         } else if self.kind == ColumnKind::Date {
             let value = self.accepted_date();
             serde_json::to_string(&DateDraft {
@@ -1349,6 +1505,11 @@ impl TextCell {
                     .time_input
                     .as_ref()
                     .map_or_else(String::new, |input| input.read(cx).value().to_string()),
+            })
+            .unwrap()
+        } else if self.kind == ColumnKind::Week {
+            serde_json::to_string(&WeekDraft {
+                week: self.input.read(cx).value().to_string(),
             })
             .unwrap()
         } else {
@@ -2809,6 +2970,11 @@ impl TextCell {
                     .unwrap()
                     .update(cx, |input, cx| input.set_value(pair.name, w, cx));
             }
+        } else if self.kind == ColumnKind::Week {
+            if let Ok(draft) = serde_json::from_str::<WeekDraft>(raw) {
+                self.input
+                    .update(cx, |input, cx| input.set_value(draft.week, w, cx));
+            }
         } else if self.kind == ColumnKind::LongText {
             self.ensure_long_text(w, cx);
             self.long_text
@@ -2980,6 +3146,7 @@ impl TextCell {
                                     | ColumnKind::Phone
                                     | ColumnKind::Hour
                                     | ColumnKind::Country
+                                    | ColumnKind::Week
                                     | ColumnKind::Date
                             )
                             && (draft.kind != Some(ColumnKind::Checkbox)
@@ -2996,6 +3163,14 @@ impl TextCell {
                                     && draft.previous_failure.as_ref().is_none_or(
                                         |failure| {
                                             serde_json::from_str::<CountryDraft>(&failure.value)
+                                                .is_ok()
+                                        },
+                                    )))
+                            && (draft.kind != Some(ColumnKind::Week)
+                                || (serde_json::from_str::<WeekDraft>(&draft.value).is_ok()
+                                    && draft.previous_failure.as_ref().is_none_or(
+                                        |failure| {
+                                            serde_json::from_str::<WeekDraft>(&failure.value)
                                                 .is_ok()
                                         },
                                     )))
@@ -3051,6 +3226,7 @@ impl TextCell {
                                     | ColumnKind::Phone
                                     | ColumnKind::Hour
                                     | ColumnKind::Country
+                                    | ColumnKind::Week
                             );
                         if self.name.is_empty() || self.accepted.is_none() {
                             self.name = draft.item_name;
@@ -3098,6 +3274,7 @@ impl TextCell {
                         | ColumnKind::Phone
                         | ColumnKind::Hour
                         | ColumnKind::Country
+                        | ColumnKind::Week
                 ))
             || !self.loaded
             || self.accepted.is_none()
@@ -3152,6 +3329,8 @@ impl TextCell {
                             .unwrap_or_default(),
                     })
                     .unwrap()
+                } else if let Some(CellValue::Week(value)) = &self.intent_preview {
+                    week_raw(Some(&CellValue::Week(value.clone())))
                 } else {
                     self.intent_preview
                         .as_ref()
@@ -3195,6 +3374,7 @@ impl TextCell {
                     | ColumnKind::Phone
                     | ColumnKind::Hour
                     | ColumnKind::Country
+                    | ColumnKind::Week
             )
         {
             self.error = None;
@@ -3249,6 +3429,7 @@ impl TextCell {
                 | ColumnKind::Phone
                 | ColumnKind::Hour
                 | ColumnKind::Country
+                | ColumnKind::Week
         ) && self.editing
         {
             if self.color_picker.is_some() {
@@ -3846,6 +4027,8 @@ impl TextCell {
                 (!pair.code.is_empty() || !pair.name.is_empty())
                     .then(|| CountryValue::new(pair.code, pair.name)),
             ))
+        } else if self.kind == ColumnKind::Week {
+            week_value(raw).map_err(|()| WEEK_START_ERROR)
         } else if self.kind == ColumnKind::LongText {
             Ok(CellValue::LongText(
                 (!raw.is_empty()).then(|| raw.to_owned()),
@@ -3877,6 +4060,8 @@ impl TextCell {
             } else {
                 false
             }
+        } else if self.kind == ColumnKind::Week {
+            week_value(raw).ok().as_ref() == Some(value)
         } else if matches!(
             self.kind,
             ColumnKind::LongText | ColumnKind::ColorPicker | ColumnKind::Hour
@@ -4039,6 +4224,78 @@ impl TextCell {
         }
         self.focus.focus(w, cx);
         cx.notify();
+    }
+    fn apply_week(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Week
+            || !self.editing
+            || !self.editable
+            || self.blocked
+            || self.accepted.is_none()
+        {
+            return;
+        }
+        let raw = if clear {
+            week_raw(None)
+        } else {
+            self.current_raw(cx)
+        };
+        let value = match week_value(&raw) {
+            Ok(value) => value,
+            Err(()) => {
+                self.error = Some(WEEK_START_ERROR.into());
+                cx.notify();
+                return;
+            }
+        };
+        self.editing = false;
+        self.unsubmitted = None;
+        self.error = None;
+        if self
+            .intent_preview
+            .as_ref()
+            .or(self.accepted.as_ref().map(|cell| &cell.value))
+            .is_some_and(|value| self.scalar_matches(&raw, value))
+        {
+            // A no-op commit discards the retained draft instead of saving.
+            self.retain(w, cx);
+        } else {
+            self.unsubmitted = Some(RetainedValue {
+                value: raw.clone(),
+                revision: self.baseline,
+                reason: None,
+            });
+            self.begin_scalar(raw, value, self.baseline, w, cx);
+        }
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+    fn shift_week(&mut self, days: i64, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Week
+            || !self.editable
+            || self.blocked
+            || self.pending()
+            || !self.loaded
+        {
+            return;
+        }
+        let Some(monday) = self.accepted_week().map(str::to_owned) else {
+            return;
+        };
+        let Some(next) = week_shift(&monday, days) else {
+            return;
+        };
+        if self.editing {
+            self.discard_scalar(w, cx);
+        }
+        let value = CellValue::Week(Some(next));
+        let raw = week_raw(Some(&value));
+        let revision = self.accepted_revision();
+        self.unsubmitted = Some(RetainedValue {
+            value: raw.clone(),
+            revision,
+            reason: None,
+        });
+        self.begin_scalar(raw, value, revision, w, cx);
     }
 
     fn begin_scalar(
@@ -4375,7 +4632,7 @@ impl TextCell {
             {
                 self.unsubmitted = None;
             }
-            if self.kind == ColumnKind::Country
+            if matches!(self.kind, ColumnKind::Country | ColumnKind::Week)
                 && result.as_ref().is_ok_and(|saved| {
                     let effective = self
                         .accepted
@@ -4502,6 +4759,7 @@ impl TextCell {
                         | ColumnKind::Phone
                         | ColumnKind::Hour
                         | ColumnKind::Country
+                        | ColumnKind::Week
                 ) && self.editing)
                 {
                     self.error = None;
@@ -4520,6 +4778,7 @@ impl TextCell {
                     EditError::PhoneFormat => "Enter a phone number.",
                     EditError::PhoneCountry => "Use an uppercase two-letter country code for the phone number.",
                     EditError::CountryFormat => COUNTRY_FORMAT_ERROR,
+                    EditError::WeekStart => WEEK_START_ERROR,
                     EditError::HourFormat => "Use a 24-hour time in HH:mm format.",
                     EditError::TextLimit => "Text cells support up to 100,000 characters.",
                     EditError::LinkFormat => "A link needs a URL up to 8,192 characters and an optional label up to 1,000 characters. Unsupported URLs are stored without an Open action.",
@@ -4553,6 +4812,7 @@ impl TextCell {
                         | ColumnKind::Phone
                         | ColumnKind::Hour
                         | ColumnKind::Country
+                        | ColumnKind::Week
                 ) && self.editing)
                 {
                     self.error = Some(reason);
@@ -4608,6 +4868,7 @@ impl TextCell {
                     | ColumnKind::Phone
                     | ColumnKind::Hour
                     | ColumnKind::Country
+                    | ColumnKind::Week
             ) {
                 self.close_scalar(false, w, cx);
             } else {
@@ -4644,6 +4905,7 @@ impl TextCell {
                         | ColumnKind::Phone
                         | ColumnKind::Hour
                         | ColumnKind::Country
+                        | ColumnKind::Week
                 ) && cell.intent_generation != generation
                 {
                     if let Err(error) = &result
@@ -4677,6 +4939,7 @@ impl TextCell {
                                     | ColumnKind::Phone
                                     | ColumnKind::Hour
                                     | ColumnKind::Country
+                                    | ColumnKind::Week
                             ) {
                                 cell.accepted.as_ref().is_some_and(|accepted| {
                                     cell.scalar_matches(&value, &accepted.value)
@@ -4712,6 +4975,7 @@ impl TextCell {
                                         | ColumnKind::Phone
                                         | ColumnKind::Hour
                                         | ColumnKind::Country
+                                        | ColumnKind::Week
                                 ) {
                                     if let Ok(edit) = cell.scalar_value(&value) {
                                         cell.begin_scalar(
@@ -9595,6 +9859,170 @@ impl TextCell {
             )
             .into_any_element()
     }
+    fn week_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let touch = self.presentation.is_touch();
+        let focused =
+            self.editable && !self.blocked && self.input.read(cx).focus_handle(cx).is_focused(w);
+        let focus_color = cx.theme().ring;
+        let mut panel = div()
+            .id(key(format!("week-editor-{}-{}", self.column, self.item)))
+            .role(Role::Dialog)
+            .aria_label(format!("Edit {} for {}", self.title, self.name))
+            .test_support()
+            .when(touch, |panel| panel.track_focus(&self.focus))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .min_w_0()
+            .w((w.viewport_size().width - gpui_kit::px(16.)).min(gpui_kit::px(360.)))
+            .max_h(gpui_kit::px(380.))
+            .overflow_y_scroll()
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Escape, w, cx| {
+                    cell.close_scalar(true, w, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Enter, w, cx| {
+                    cell.apply_week(false, w, cx);
+                    cx.stop_propagation();
+                }),
+            );
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .py(rems(0.375))
+                .min_w_0()
+                .child(div().text_sm().line_height(rems(1.)).child("Week"))
+                .child(
+                    Input::new(&self.input)
+                        .small()
+                        .id(key(format!("week-input-{}-{}", self.column, self.item)))
+                        .aria_label(format!("Week for {}", self.title))
+                        .disabled(!self.editable || self.blocked)
+                        .w_full()
+                        .rounded(rems(0.25))
+                        .focus_bordered(false)
+                        .when(focused, |input| input.border_color(focus_color))
+                        .when(touch, |input| input.large())
+                        .map(|input| Styled::h(input, rems(if touch { 2.75 } else { 1.375 }))),
+                ),
+        );
+        if self.accepted_revision() > self.baseline {
+            let latest = self
+                .accepted_week()
+                .map(|monday| week_summary(monday, self.binding.user_presentation().date_format))
+                .unwrap_or_default();
+            let message = format!(
+                "Changed while you were editing. Latest saved: {}. Your draft is unchanged.",
+                if latest.is_empty() { "Empty" } else { &latest }
+            );
+            panel = panel.child(
+                div()
+                    .id(key(format!("week-changed-{}-{}", self.column, self.item)))
+                    .role(Role::Status)
+                    .test_support()
+                    .text_sm()
+                    .child(message.clone().test_text(message)),
+            );
+        }
+        if let Some(error) = &self.error {
+            panel = panel.child(
+                div()
+                    .id(key(format!("week-error-{}-{}", self.column, self.item)))
+                    .role(Role::Alert)
+                    .test_support()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone()),
+            );
+        }
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        Button::new(key(format!("week-apply-{}-{}", self.column, self.item)))
+                            .label("Apply")
+                            .disabled(!self.editable || self.blocked)
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .when(touch, |button| button.min_h(rems(2.75)))
+                            .on_click(cx.listener(|cell, _, w, cx| cell.apply_week(false, w, cx))),
+                    )
+                    .child(
+                        Button::new(key(format!("week-clear-{}-{}", self.column, self.item)))
+                            .label("Clear value")
+                            .disabled(!self.editable || self.blocked)
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .when(touch, |button| button.min_h(rems(2.75)))
+                            .on_click(cx.listener(|cell, _, w, cx| cell.apply_week(true, w, cx))),
+                    )
+                    .child(
+                        Button::new(key(format!("week-cancel-{}-{}", self.column, self.item)))
+                            .label("Cancel")
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .when(touch, |button| button.min_h(rems(2.75)))
+                            .on_click(cx.listener(|cell, _, w, cx| cell.discard_scalar(w, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+    fn week_step(
+        &self,
+        forward: bool,
+        touch: bool,
+        group: SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let days = if forward { 7 } else { -7 };
+        let reachable = self
+            .accepted_week()
+            .is_some_and(|monday| week_shift(monday, days).is_some());
+        let mut button = Button::new(key(format!(
+            "week-{}-{}-{}",
+            if forward { "next" } else { "prev" },
+            self.column,
+            self.item
+        )))
+        .label(if forward { "›" } else { "‹" })
+        .accessibility_label(format!(
+            "{} week for {}",
+            if forward { "Next" } else { "Previous" },
+            self.name
+        ))
+        .ghost()
+        .h_full()
+        .px(rems(0.1875))
+        .text_size(rems(1.))
+        .when(touch, |button| button.min_w(rems(1.5)))
+        .disabled(!self.editable || self.blocked || self.pending() || !self.loaded || !reachable)
+        .on_click(cx.listener(move |cell, _, w, cx| cell.shift_week(days, w, cx)));
+        if !touch {
+            button = button
+                .opacity(0.)
+                .group_hover(group, |style| style.opacity(1.));
+        }
+        button.into_any_element()
+    }
     fn long_text_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.ensure_long_text(w, cx);
         let mut panel = div()
@@ -10028,14 +10456,16 @@ impl Render for TextCell {
                 | ColumnKind::Phone
                 | ColumnKind::Hour
                 | ColumnKind::Country
+                | ColumnKind::Week
         ) {
-            let value = if self.kind == ColumnKind::Country {
+            let value = if matches!(self.kind, ColumnKind::Country | ColumnKind::Week) {
                 self.accepted.as_ref().map(|cell| &cell.value)
             } else {
                 self.intent_preview
                     .as_ref()
                     .or(self.accepted.as_ref().map(|cell| &cell.value))
             };
+            let stepping = self.kind == ColumnKind::Week && self.accepted_week().is_some();
             let summary = match value {
                 Some(CellValue::Date(value)) => {
                     date_summary(value.as_ref(), &self.binding.user_presentation())
@@ -10047,6 +10477,11 @@ impl Render for TextCell {
                     &self.binding.user_presentation(),
                 ),
                 Some(CellValue::Country(value)) => country_summary(value.as_ref()),
+                Some(CellValue::Week(value)) => {
+                    value.as_deref().map_or_else(String::new, |monday| {
+                        week_summary(monday, self.binding.user_presentation().date_format)
+                    })
+                }
                 _ => String::new(),
             };
             let shown = if self.kind == ColumnKind::LongText {
@@ -10073,93 +10508,107 @@ impl Render for TextCell {
             } else {
                 self.input.read(cx).focus_handle(cx)
             };
-            return lane.child(
-                Popover::new(key(format!("date-popup-{}-{}", self.column, self.item)))
-                    .open(self.editing)
-                    .overlay_closable(
-                        self.color_picker.is_none()
-                            && self.hour_picker.is_none()
-                            && !(self.presentation.is_touch()
-                                && (self.calendar_open || self.time_picker.is_some())),
-                    )
-                    .p_0()
-                    .track_focus(&focus)
-                    .on_open_change(move |shown, w, cx| {
-                        let _ = owner.update(cx, |cell, cx| {
-                            if *shown {
-                                cell.open(w, cx);
+            let popover = Popover::new(key(format!("date-popup-{}-{}", self.column, self.item)))
+                .open(self.editing)
+                .overlay_closable(
+                    self.color_picker.is_none()
+                        && self.hour_picker.is_none()
+                        && !(self.presentation.is_touch()
+                            && (self.calendar_open || self.time_picker.is_some())),
+                )
+                .p_0()
+                .track_focus(&focus)
+                .on_open_change(move |shown, w, cx| {
+                    let _ = owner.update(cx, |cell, cx| {
+                        if *shown {
+                            cell.open(w, cx);
+                        } else {
+                            cell.close_scalar(false, w, cx);
+                        }
+                    });
+                })
+                .trigger_style(if stepping {
+                    gpui_kit::StyleRefinement::default().flex_1().h_full()
+                } else {
+                    gpui_kit::StyleRefinement::default().w_full().h_full()
+                })
+                .trigger(
+                    Button::new(key(format!("text-cell-{}-{}", self.column, self.item)))
+                        .ghost()
+                        .rounded_none()
+                        .w_full()
+                        .h_full()
+                        .when(!self.presentation.is_touch() || !self.editing, |button| {
+                            button.track_focus(&self.focus)
+                        })
+                        .disabled(!self.editable || self.blocked || !self.loaded)
+                        .accessibility_label(format!(
+                            "{} for {}: {}",
+                            self.title,
+                            self.name,
+                            if summary.is_empty() {
+                                "Empty"
                             } else {
-                                cell.close_scalar(false, w, cx);
+                                &summary
                             }
-                        });
-                    })
-                    .trigger_style(gpui_kit::StyleRefinement::default().w_full().h_full())
-                    .trigger(
-                        Button::new(key(format!("text-cell-{}-{}", self.column, self.item)))
-                            .ghost()
-                            .rounded_none()
-                            .w_full()
-                            .h_full()
-                            .when(!self.presentation.is_touch() || !self.editing, |button| {
-                                button.track_focus(&self.focus)
-                            })
-                            .disabled(!self.editable || self.blocked || !self.loaded)
-                            .accessibility_label(format!(
-                                "{} for {}: {}",
-                                self.title,
-                                self.name,
-                                if summary.is_empty() {
-                                    "Empty"
-                                } else {
-                                    &summary
-                                }
-                            ))
-                            .child(if self.kind == ColumnKind::ColorPicker {
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .justify_center()
-                                    .children(
-                                        CellValue::ColorPicker(Some(summary.clone()))
-                                            .color_hex()
-                                            .and_then(|hex| gpui_kit::Hsla::parse_hex(hex).ok())
-                                            .map(|color| {
-                                                div()
-                                                    .w(rems(2.5))
-                                                    .h(rems(1.125))
-                                                    .rounded(rems(0.1875))
-                                                    .bg(color)
-                                            }),
-                                    )
-                                    .into_any_element()
+                        ))
+                        .child(if self.kind == ColumnKind::ColorPicker {
+                            div()
+                                .w_full()
+                                .flex()
+                                .justify_center()
+                                .children(
+                                    CellValue::ColorPicker(Some(summary.clone()))
+                                        .color_hex()
+                                        .and_then(|hex| gpui_kit::Hsla::parse_hex(hex).ok())
+                                        .map(|color| {
+                                            div()
+                                                .w(rems(2.5))
+                                                .h(rems(1.125))
+                                                .rounded(rems(0.1875))
+                                                .bg(color)
+                                        }),
+                                )
+                                .into_any_element()
+                        } else {
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .truncate()
+                                .text_center()
+                                .child(shown)
+                                .into_any_element()
+                        }),
+                )
+                .content(move |_, w, cx| {
+                    content_owner
+                        .update(cx, |cell, cx| {
+                            if cell.kind == ColumnKind::LongText {
+                                cell.long_text_editor(w, cx)
+                            } else if cell.kind == ColumnKind::ColorPicker {
+                                cell.color_editor(w, cx)
+                            } else if cell.kind == ColumnKind::Hour {
+                                cell.hour_editor(w, cx)
+                            } else if cell.kind == ColumnKind::Country {
+                                cell.country_editor(w, cx)
+                            } else if cell.kind == ColumnKind::Week {
+                                cell.week_editor(w, cx)
                             } else {
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_center()
-                                    .child(shown)
-                                    .into_any_element()
-                            }),
-                    )
-                    .content(move |_, w, cx| {
-                        content_owner
-                            .update(cx, |cell, cx| {
-                                if cell.kind == ColumnKind::LongText {
-                                    cell.long_text_editor(w, cx)
-                                } else if cell.kind == ColumnKind::ColorPicker {
-                                    cell.color_editor(w, cx)
-                                } else if cell.kind == ColumnKind::Hour {
-                                    cell.hour_editor(w, cx)
-                                } else if cell.kind == ColumnKind::Country {
-                                    cell.country_editor(w, cx)
-                                } else {
-                                    cell.date_editor(w, cx)
-                                }
-                            })
-                            .unwrap_or_else(|_| div().into_any_element())
-                    }),
-            );
+                                cell.date_editor(w, cx)
+                            }
+                        })
+                        .unwrap_or_else(|_| div().into_any_element())
+                });
+            if !stepping {
+                return lane.child(popover);
+            }
+            let group = key(format!("week-group-{}-{}", self.column, self.item));
+            let touch = self.presentation.is_touch();
+            return lane
+                .group(group.clone())
+                .child(self.week_step(false, touch, group.clone(), cx))
+                .child(popover)
+                .child(self.week_step(true, touch, group, cx));
         }
         if self.editing {
             lane = lane
@@ -10355,6 +10804,74 @@ mod tests {
     }
     fn country_id(part: &str) -> String {
         format!("country-{part}-{}-{}", ids().0, ids().1)
+    }
+    fn week_snapshot(monday: Option<&str>) -> boardcraft_mobile_edit_client::ColumnTable {
+        let mut read = crate::groups::columns::tests::snapshot(160);
+        read.columns[1].kind = ColumnKind::Week;
+        read.columns[1].title = "Week".into();
+        for cell in &mut read.cells {
+            cell.value = CellValue::Week(None);
+        }
+        read.cells[0].value = CellValue::Week(monday.map(str::to_owned));
+        read
+    }
+    fn week_id(part: &str) -> String {
+        format!("week-{part}-{}-{}", ids().0, ids().1)
+    }
+    #[test]
+    fn week_iso_weeks_round_trip_and_guard_the_civil_bounds() {
+        assert_eq!(week_monday("2026-W01").as_deref(), Some("2025-12-29"));
+        assert_eq!(week_monday("2026-W49").as_deref(), Some("2026-11-30"));
+        assert_eq!(iso_week("2026-11-30").as_deref(), Some("2026-W49"));
+        assert_eq!(iso_week("2025-12-29").as_deref(), Some("2026-W01"));
+        assert_eq!(iso_week("0001-01-01").as_deref(), Some("0001-W01"));
+        assert_eq!(week_shift("2026-11-30", -7).as_deref(), Some("2026-11-23"));
+        assert_eq!(week_shift("2026-11-30", 7).as_deref(), Some("2026-12-07"));
+        assert_eq!(
+            week_summary("2026-11-30", UserDateFormat::DayFirst),
+            "30 Nov, 2026 - 6 Dec, 2026"
+        );
+        assert_eq!(
+            week_summary("2026-11-30", UserDateFormat::MonthFirst),
+            "Nov 30, 2026 - Dec 6, 2026"
+        );
+        // Only a Monday date key is a week key.
+        assert_eq!(week_days("2026-12-01"), None);
+        assert_eq!(iso_week("2026-12-01"), None);
+        assert_eq!(week_summary("2026-12-01", UserDateFormat::DayFirst), "");
+        // Partial, malformed and out-of-range weeks never become a key.
+        for week in [
+            "",
+            "2026-W5",
+            "2026-W50-",
+            "2026W50",
+            "2026-W54",
+            "2026-W00",
+            "2025-W53",
+        ] {
+            assert_eq!(week_monday(week), None, "{week}");
+        }
+        assert_eq!(week_monday("2020-W53").as_deref(), Some("2020-12-28"));
+        assert_eq!(week_monday("2026-W53").as_deref(), Some("2026-12-28"));
+        assert_eq!(week_monday(" 2026-W49 ").as_deref(), Some("2026-11-30"));
+        // Steps keep both years inside 0001-9999.
+        assert_eq!(week_shift("0001-01-01", -7), None);
+        assert_eq!(week_shift("9999-12-27", 7), None);
+        assert_eq!(week_shift("0001-01-01", 7).as_deref(), Some("0001-01-08"));
+        assert_eq!(
+            week_summary("9999-12-27", UserDateFormat::DayFirst),
+            "27 Dec, 9999"
+        );
+        let value = CellValue::Week(Some("2026-11-30".into()));
+        assert_eq!(week_raw(Some(&value)), r#"{"week":"2026-W49"}"#);
+        assert_eq!(week_raw(None), r#"{"week":""}"#);
+        assert_eq!(week_value(r#"{"week":""}"#), Ok(CellValue::Week(None)));
+        assert_eq!(week_value(r#"{"week":"2026-W49"}"#), Ok(value));
+        assert_eq!(
+            week_value(r#"{"week":"2026-W50"}"#),
+            Ok(CellValue::Week(Some("2026-12-07".into())))
+        );
+        assert_eq!(week_value(r#"{"week":"2026-12-01"}"#), Err(()));
     }
     #[test]
     fn country_pair_and_summary_keep_accepted_code_and_name() {
@@ -10611,6 +11128,302 @@ mod tests {
                     "New Zealand".into()
                 ))))
             );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn week_editor_shows_iso_week_applies_monday_clear_and_cancel(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        let writes = Rc::new(Cell::new(0));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = week_snapshot(Some("2026-11-30"));
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(trigger(ids().1)).label(),
+                Some("Week for Ink: 30 Nov, 2026 - 6 Dec, 2026")
+            );
+            w.click(trigger(ids().1), cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(
+                w.find(week_id("editor")).bounds().size.width,
+                gpui_kit::px(360.)
+            );
+            assert_eq!(w.find(week_id("input")).value(), Some("2026-W49"));
+            assert_eq!(w.find(week_id("input")).label(), Some("Week for Week"));
+            assert_eq!(w.find(week_id("apply")).label(), Some("Apply"));
+            assert_eq!(w.find(week_id("clear")).label(), Some("Clear value"));
+            assert_eq!(w.find(week_id("cancel")).label(), Some("Cancel"));
+            w.click(week_id("input"), cx);
+            w.press("secondary-a", cx);
+            w.input("2026-W50", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 0);
+        cx.update_window(window, |_, w, cx| {
+            w.click(week_id("apply"), cx);
+            assert!(!cell.read(cx).editing);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::Week(Some("2026-12-07".into())))
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 1);
+        cx.update_window(window, |_, w, cx| {
+            let generation = cell.read(cx).intent_generation;
+            let raw = cell.read(cx).current_raw(cx);
+            let revision = cell.read(cx).baseline;
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    generation,
+                    raw,
+                    revision,
+                    Err(EditError::WeekStart),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            assert_eq!(
+                cell.read(cx)
+                    .failed_value
+                    .as_ref()
+                    .unwrap()
+                    .reason
+                    .as_deref(),
+                Some(WEEK_START_ERROR)
+            );
+            assert_eq!(WEEK_START_ERROR, "Choose a week starting on Monday.");
+            assert!(cell.read(cx).unsubmitted.is_some());
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(week_id("input")).value(), Some("2026-W50"));
+            w.press("escape", cx);
+            assert!(!cell.read(cx).editing);
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(format!("text-failure-{}-{}", ids().0, ids().1))
+                    .role(),
+                Some(Role::Alert)
+            );
+            assert_eq!(
+                w.find(format!("text-retry-{}-{}", ids().0, ids().1))
+                    .label(),
+                Some("Retry change")
+            );
+        })
+        .unwrap();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.click(week_id("input"), cx);
+            w.press("secondary-a", cx);
+            w.input("2026-12-01", cx);
+            w.click(week_id("apply"), cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(cell.read(cx).error.as_deref(), Some(WEEK_START_ERROR));
+            assert!(cell.read(cx).unsubmitted.is_some());
+            w.render_frame(cx);
+            assert_eq!(w.find(week_id("error")).role(), Some(Role::Alert));
+            assert_eq!(w.find(week_id("input")).value(), Some("2026-12-01"));
+            w.click(week_id("cancel"), cx);
+            assert!(!cell.read(cx).editing);
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert_eq!(
+                cell.read(cx).accepted.as_ref().unwrap().value,
+                CellValue::Week(Some("2026-11-30".into()))
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 1);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.click(week_id("clear"), cx);
+            assert!(!cell.read(cx).editing);
+            assert_eq!(cell.read(cx).intent_preview, Some(CellValue::Week(None)));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 2);
+    }
+    #[gpui_kit::test]
+    fn week_step_buttons_save_monday_offsets_and_guard_the_year_bounds(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        let writes = Rc::new(Cell::new(0));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = week_snapshot(Some("2026-11-30"));
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(week_id("prev")).label(),
+                Some("Previous week for Ink")
+            );
+            assert_eq!(w.find(week_id("next")).label(), Some("Next week for Ink"));
+            // The reference reveals the step arrows while the cell is hovered.
+            w.hover(trigger(ids().1), cx);
+            w.render_frame(cx);
+            assert_ne!(w.find(week_id("prev")).disabled(), Some(true));
+            assert_ne!(w.find(week_id("next")).disabled(), Some(true));
+            w.click(week_id("prev"), cx);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::Week(Some("2026-11-23".into())))
+            );
+            assert_eq!(cell.read(cx).unsubmitted.as_ref().unwrap().revision, 1);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 1);
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(
+                cell.read(cx)
+                    .failed_value
+                    .as_ref()
+                    .map(|failure| failure.value.as_str()),
+                Some(r#"{"week":"2026-W48"}"#)
+            );
+            w.hover(trigger(ids().1), cx);
+            w.render_frame(cx);
+            w.click(week_id("next"), cx);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::Week(Some("2026-12-07".into())))
+            );
+            assert_eq!(cell.read(cx).unsubmitted.as_ref().unwrap().revision, 1);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 2);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let mut read = table.columns.accepted.clone().unwrap();
+                read.cells[0].value = CellValue::Week(Some("9999-12-27".into()));
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(week_id("next")).disabled(), Some(true));
+            assert_ne!(w.find(week_id("prev")).disabled(), Some(true));
+            table.update(cx, |table, cx| {
+                let mut read = table.columns.accepted.clone().unwrap();
+                read.cells[0].value = CellValue::Week(Some("0001-01-01".into()));
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(week_id("prev")).disabled(), Some(true));
+            assert_ne!(w.find(week_id("next")).disabled(), Some(true));
+            table.update(cx, |table, cx| {
+                let mut read = table.columns.accepted.clone().unwrap();
+                read.cells[0].value = CellValue::Week(None);
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            assert!(w.try_find(week_id("prev")).is_none());
+            assert!(w.try_find(week_id("next")).is_none());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn week_retained_draft_survives_reopen_and_mobile_touch_keeps_the_editor(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::px;
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = week_snapshot(Some("2026-11-30"));
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.click(week_id("input"), cx);
+            w.press("secondary-a", cx);
+            w.input("2026-W50", cx);
+            w.press("escape", cx);
+            assert!(!cell.read(cx).editing);
+            let journal: Draft =
+                serde_json::from_str(cell.read(cx).wanted.as_ref().unwrap()).unwrap();
+            assert_eq!(journal.kind, Some(ColumnKind::Week));
+            assert_eq!(journal.value, r#"{"week":"2026-W50"}"#);
+            w.click(trigger(ids().1), cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(w.find(week_id("input")).value(), Some("2026-W50"));
+            w.click(week_id("cancel"), cx);
+            assert!(cell.read(cx).wanted.is_none());
+        })
+        .unwrap();
+        cx.simulate_window_resize(window, gpui_kit::size(px(360.), px(640.)));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = week_snapshot(Some("2026-11-30"));
+                table.columns.text.clear();
+                table.set_presentation(UiPresentation::Mobile, cx);
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(-320.), px(0.))),
+                cx,
+            );
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(w.find(week_id("editor")).bounds().size.width, px(344.));
+            assert_eq!(w.find(week_id("input")).focused(), Some(true));
+            assert_eq!(w.find(week_id("input")).bounds().size.height, px(44.));
+            assert_eq!(w.find(week_id("apply")).bounds().size.height, px(44.));
+            assert_eq!(w.find(week_id("clear")).bounds().size.height, px(44.));
+            assert_eq!(w.find(week_id("cancel")).bounds().size.height, px(44.));
+            w.click(week_id("input"), cx);
+            w.press("secondary-a", cx);
+            w.input("2026-W49", cx);
+            w.press("enter", cx);
+            assert!(!cell.read(cx).editing);
+            assert!(cell.read(cx).unsubmitted.is_none());
         })
         .unwrap();
     }

@@ -14,6 +14,7 @@ pub enum ColumnKind {
     Phone,
     Hour,
     Country,
+    Week,
     Number,
     Rating,
     Checkbox,
@@ -32,6 +33,7 @@ impl ColumnKind {
             Self::Phone => "phone",
             Self::Hour => "hour",
             Self::Country => "country",
+            Self::Week => "week",
             Self::Number => "number",
             Self::Rating => "rating",
             Self::Checkbox => "checkbox",
@@ -50,6 +52,7 @@ impl ColumnKind {
             "phone" => Ok(Self::Phone),
             "hour" => Ok(Self::Hour),
             "country" => Ok(Self::Country),
+            "week" => Ok(Self::Week),
             "number" => Ok(Self::Number),
             "rating" => Ok(Self::Rating),
             "checkbox" => Ok(Self::Checkbox),
@@ -70,6 +73,7 @@ pub enum CellValue {
     Phone(Option<PhoneValue>),
     Hour(Option<String>),
     Country(Option<CountryValue>),
+    Week(Option<String>),
     Number(Option<String>),
     Rating(Option<String>),
     Checkbox(Option<bool>),
@@ -88,6 +92,7 @@ impl CellValue {
             Self::Phone(_) => ColumnKind::Phone,
             Self::Hour(_) => ColumnKind::Hour,
             Self::Country(_) => ColumnKind::Country,
+            Self::Week(_) => ColumnKind::Week,
             Self::Number(_) => ColumnKind::Number,
             Self::Rating(_) => ColumnKind::Rating,
             Self::Checkbox(_) => ColumnKind::Checkbox,
@@ -113,6 +118,7 @@ impl CellValue {
             Self::Email(value) => value.as_ref().map(EmailValue::address),
             Self::Phone(value) => value.as_ref().map(PhoneValue::number),
             Self::Country(value) => value.as_ref().map(CountryValue::code),
+            Self::Week(value) => value.as_deref(),
         }
     }
 }
@@ -353,6 +359,7 @@ pub enum ColumnError {
     PhoneCountry,
     HourFormat,
     CountryFormat,
+    WeekStart,
     TextLimit,
     DateClock,
     DateRange,
@@ -444,6 +451,7 @@ pub fn create_column(
                 | ColumnKind::Phone
                 | ColumnKind::Hour
                 | ColumnKind::Country
+                | ColumnKind::Week
                 | ColumnKind::Number
                 | ColumnKind::Rating
                 | ColumnKind::Checkbox
@@ -536,6 +544,7 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
             row.get::<_, Option<String>>(9)
                 .map(|date| DateValue::new(date, row.get(10))),
         ),
+        ColumnKind::Week => CellValue::Week(row.get(9)),
         ColumnKind::Status => CellValue::Status(row.get(5)),
     };
     let stored_revision = if matches!(value.kind(), ColumnKind::Number | ColumnKind::Rating) {
@@ -738,6 +747,23 @@ pub fn save_cell(
             }
             value
         }
+        CellValue::Week(value) => {
+            if let Some(date) = value.as_deref() {
+                if !valid_date(date) {
+                    return Err(ColumnError::Invalid);
+                }
+                if !db
+                    .query_one(
+                        "SELECT EXTRACT(ISODOW FROM $1::text::date)::int = 1",
+                        &[&date],
+                    )?
+                    .get::<_, bool>(0)
+                {
+                    return Err(ColumnError::WeekStart);
+                }
+            }
+            value
+        }
         CellValue::Number(value) | CellValue::Rating(value) => value
             .map(|value| {
                 exact_number(&value).ok_or_else(|| {
@@ -781,7 +807,7 @@ pub fn save_cell(
     let stored = db
         .query_opt(
             "SELECT CASE WHEN kind IN ('number','rating') THEN number_value::text WHEN kind='checkbox' THEN checked_value::text
-            WHEN kind='date' THEN to_char(date_value,'YYYY-MM-DD') WHEN kind='link' THEN link_url ELSE text_value END,revision,
+            WHEN kind IN ('date','week') THEN to_char(date_value,'YYYY-MM-DD') WHEN kind='link' THEN link_url ELSE text_value END,revision,
             number_value IS NOT DISTINCT FROM $3::text::numeric,checked_value,to_char(time_value,'HH24:MI:SS'),link_text
             FROM item_cells WHERE column_id=$1 AND item_id=$2",
             &[&column, &item.as_uuid(), &number],
@@ -826,7 +852,7 @@ pub fn save_cell(
         } else {
             db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,revision,date_value,time_value,link_url,link_text)
                 VALUES($1,$2,$3,$6,CASE WHEN $6 IN ('text','long_text','color_picker','email','phone','hour','country') THEN $4::text END,CASE WHEN $6 IN ('number','rating') THEN $4::text::numeric END,$7,$5,
-                CASE WHEN $6='date' THEN $4::text::date END,$8::text::time,CASE WHEN $6='link' THEN $4::text END,$9)
+                CASE WHEN $6 IN ('date','week') THEN $4::text::date END,$8::text::time,CASE WHEN $6='link' THEN $4::text END,$9)
                 ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,number_value=excluded.number_value,
                 checked_value=excluded.checked_value,date_value=excluded.date_value,time_value=excluded.time_value,
                 link_url=excluded.link_url,link_text=excluded.link_text,revision=excluded.revision
@@ -894,6 +920,7 @@ fn scalar_value(
         ColumnKind::Rating => CellValue::Rating(value),
         ColumnKind::Checkbox => CellValue::Checkbox(checked),
         ColumnKind::Date => CellValue::Date(value.map(|date| DateValue::new(date, time))),
+        ColumnKind::Week => CellValue::Week(value),
         ColumnKind::Status => CellValue::Status(value),
     }
 }

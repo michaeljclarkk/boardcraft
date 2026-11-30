@@ -26,6 +26,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::Phone => "Phone",
         ColumnKind::Hour => "Hour",
         ColumnKind::Country => "Country",
+        ColumnKind::Week => "Week",
         ColumnKind::Status => "Status",
     }
 }
@@ -140,6 +141,7 @@ impl Table {
                     | CellValue::Phone(_)
                     | CellValue::Hour(_)
                     | CellValue::Country(_)
+                    | CellValue::Week(_)
                     | CellValue::Date(_)
             )
         });
@@ -168,6 +170,7 @@ impl Table {
                             | ColumnKind::Phone
                             | ColumnKind::Hour
                             | ColumnKind::Country
+                            | ColumnKind::Week
                             | ColumnKind::Date
                     )
             }) else {
@@ -363,6 +366,7 @@ impl Table {
                 | ColumnKind::Phone
                 | ColumnKind::Hour
                 | ColumnKind::Country
+                | ColumnKind::Week
                 | ColumnKind::Date => self.columns.text.get(&(column.id, item)).map_or_else(
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
@@ -415,10 +419,12 @@ impl Table {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let columns = self.ordered_columns();
-        if !columns
-            .iter()
-            .any(|column| matches!(column.kind, ColumnKind::Number | ColumnKind::Date))
-        {
+        if !columns.iter().any(|column| {
+            matches!(
+                column.kind,
+                ColumnKind::Number | ColumnKind::Date | ColumnKind::Week
+            )
+        }) {
             return None;
         }
         let group_read = self.read.groups().iter().find(|read| read.id() == group)?;
@@ -449,41 +455,65 @@ impl Table {
                     values.iter().map(String::as_str),
                 );
                 cell = cell.aria_label(total.clone()).child(total);
-            } else if column.kind == ColumnKind::Date {
-                let mut values = group_read
-                    .items()
-                    .iter()
-                    .filter(|item| self.matches_search(item.id, cx))
-                    .filter_map(|item| self.columns.text.get(&(column.id, item.id)))
-                    .filter_map(|cell| cell.read(cx).accepted_date().map(|date| date.date.clone()))
-                    .collect::<Vec<_>>();
-                values.sort();
+            } else if matches!(column.kind, ColumnKind::Date | ColumnKind::Week) {
                 let format = self.binding.user_presentation().date_format;
-                let summary = match (values.first(), values.last()) {
-                    (Some(start), Some(end)) if start == end => {
-                        super::text_cell::date_caption(start, true, format)
+                let summary = if column.kind == ColumnKind::Week {
+                    let mut values = group_read
+                        .items()
+                        .iter()
+                        .filter(|item| self.matches_search(item.id, cx))
+                        .filter_map(|item| self.columns.text.get(&(column.id, item.id)))
+                        .filter_map(|cell| cell.read(cx).accepted_week().map(str::to_owned))
+                        .collect::<Vec<_>>();
+                    values.sort();
+                    values.first().map_or_else(
+                        || "–".into(),
+                        |start| {
+                            let summary = super::text_cell::week_summary(start, format);
+                            if summary.is_empty() {
+                                "–".into()
+                            } else {
+                                summary
+                            }
+                        },
+                    )
+                } else {
+                    let mut values = group_read
+                        .items()
+                        .iter()
+                        .filter(|item| self.matches_search(item.id, cx))
+                        .filter_map(|item| self.columns.text.get(&(column.id, item.id)))
+                        .filter_map(|cell| {
+                            cell.read(cx).accepted_date().map(|date| date.date.clone())
+                        })
+                        .collect::<Vec<_>>();
+                    values.sort();
+                    match (values.first(), values.last()) {
+                        (Some(start), Some(end)) if start == end => {
+                            super::text_cell::date_caption(start, true, format)
+                        }
+                        (Some(start), Some(end))
+                            if start[..7] == end[..7] && format == UserDateFormat::MonthFirst =>
+                        {
+                            format!(
+                                "{} - {}, {}",
+                                super::text_cell::date_caption(start, false, format),
+                                end[8..].parse::<u32>().unwrap_or(0),
+                                &end[..4]
+                            )
+                        }
+                        (Some(start), Some(end)) if start[..7] == end[..7] => format!(
+                            "{} - {}",
+                            start[8..].parse::<u32>().unwrap_or(0),
+                            super::text_cell::date_caption(end, true, format)
+                        ),
+                        (Some(start), Some(end)) => format!(
+                            "{} - {}",
+                            super::text_cell::date_caption(start, start[..4] != end[..4], format),
+                            super::text_cell::date_caption(end, true, format)
+                        ),
+                        _ => "–".into(),
                     }
-                    (Some(start), Some(end))
-                        if start[..7] == end[..7] && format == UserDateFormat::MonthFirst =>
-                    {
-                        format!(
-                            "{} - {}, {}",
-                            super::text_cell::date_caption(start, false, format),
-                            end[8..].parse::<u32>().unwrap_or(0),
-                            &end[..4]
-                        )
-                    }
-                    (Some(start), Some(end)) if start[..7] == end[..7] => format!(
-                        "{} - {}",
-                        start[8..].parse::<u32>().unwrap_or(0),
-                        super::text_cell::date_caption(end, true, format)
-                    ),
-                    (Some(start), Some(end)) => format!(
-                        "{} - {}",
-                        super::text_cell::date_caption(start, start[..4] != end[..4], format),
-                        super::text_cell::date_caption(end, true, format)
-                    ),
-                    _ => "–".into(),
                 };
                 let hue = group_read
                     .colour()
@@ -670,6 +700,8 @@ impl Table {
         let phone_popup = popup.clone();
         let hour_owner = owner.clone();
         let hour_popup = popup.clone();
+        let week_owner = owner.clone();
+        let week_popup = popup.clone();
         let date_owner = owner.clone();
         let date_popup = popup.clone();
         let long_text_owner = owner.clone();
@@ -1016,6 +1048,45 @@ impl Table {
                             }),
                     )
             })
+            .when(!query.is_empty() && "week".contains(&query), |picker| {
+                picker
+                    .when(
+                        !"rating".contains(&query)
+                            && !"color picker".contains(&query)
+                            && !"link".contains(&query)
+                            && !"country".contains(&query)
+                            && !"email".contains(&query)
+                            && !"phone".contains(&query)
+                            && !"hour".contains(&query),
+                        |picker| {
+                            picker.child(
+                                div()
+                                    .id("week-column-section")
+                                    .role(Role::Heading)
+                                    .aria_label("More columns")
+                                    .test_support()
+                                    .text_sm()
+                                    .child("More columns"),
+                            )
+                        },
+                    )
+                    .child(
+                        Button::new("choose-week-column")
+                            .label("Week")
+                            .w_full()
+                            .on_click(move |_, w, cx| {
+                                let _ = week_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                                let _ = week_owner.update(cx, |table, cx| {
+                                    table.open_column_form(w, cx);
+                                    if let Some(editor) = &table.columns.editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.choose_kind(ColumnKind::Week, w, cx)
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+            })
             .when(
                 !"text".contains(&query)
                     && !"numbers".contains(&query)
@@ -1028,7 +1099,8 @@ impl Table {
                     && !"country".contains(&query)
                     && !"email".contains(&query)
                     && !"phone".contains(&query)
-                    && !"hour".contains(&query),
+                    && !"hour".contains(&query)
+                    && !"week".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
             .into_any_element()
@@ -1565,6 +1637,33 @@ impl Render for ColumnEditor {
                             }),
                         ))
                 })
+                .when(!query.is_empty() && "week".contains(&query), |picker| {
+                    picker
+                        .when(
+                            !"rating".contains(&query)
+                                && !"color picker".contains(&query)
+                                && !"link".contains(&query)
+                                && !"country".contains(&query)
+                                && !"email".contains(&query)
+                                && !"phone".contains(&query)
+                                && !"hour".contains(&query),
+                            |picker| {
+                                picker.child(
+                                    div()
+                                        .id("week-column-section")
+                                        .role(Role::Heading)
+                                        .aria_label("More columns")
+                                        .test_support()
+                                        .child("More columns"),
+                                )
+                            },
+                        )
+                        .child(Button::new("choose-week-column").label("Week").on_click(
+                            cx.listener(|editor, _, w, cx| {
+                                editor.choose_kind(ColumnKind::Week, w, cx)
+                            }),
+                        ))
+                })
                 .when(
                     !"text".contains(&query)
                         && !"numbers".contains(&query)
@@ -1577,7 +1676,8 @@ impl Render for ColumnEditor {
                         && !"country".contains(&query)
                         && !"email".contains(&query)
                         && !"phone".contains(&query)
-                        && !"hour".contains(&query),
+                        && !"hour".contains(&query)
+                        && !"week".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
         }
@@ -1897,6 +1997,124 @@ pub(super) mod tests {
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window,|_,w,cx|{w.render_frame(cx);assert!(w.try_find("number-total-g-a-00000000-0000-0000-0000-0000000001f5").is_none());assert_eq!(w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),Some("Country for Ink: Empty"));}).unwrap();
+    }
+    #[gpui_kit::test]
+    fn week_column_defaults_search_group_and_blank_summary(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            assert!(w.try_find("choose-week-column").is_none());
+            w.input("week", cx);
+            assert_eq!(w.find("week-column-section").label(), Some("More columns"));
+            assert!(w.try_find("choose-hour-column").is_none());
+            w.click("choose-week-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Week"));
+            assert_eq!(w.find("column-width").value(), Some("160"));
+            assert_eq!(
+                w.find("column-change-type").label(),
+                Some("Week · Change type")
+            );
+            w.click("column-name", cx);
+            w.press("secondary-a", cx);
+            w.input("Custom", cx);
+            w.click("column-change-type", cx);
+            w.click("column-search", cx);
+            w.press("secondary-a", cx);
+            w.input("week", cx);
+            assert_eq!(w.find("week-column-section").label(), Some("More columns"));
+            w.click("choose-week-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Week"));
+            w.click("column-cancel", cx);
+            let mut read = snapshot(160);
+            read.columns[1].kind = ColumnKind::Week;
+            read.columns[1].title = "Week".into();
+            for cell in &mut read.cells {
+                cell.value = CellValue::Week(None);
+            }
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("number-total-g-a-00000000-0000-0000-0000-0000000001f5")
+                    .label(),
+                Some("–")
+            );
+            assert_eq!(
+                w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b")
+                    .label(),
+                Some("Week for Ink: Empty")
+            );
+            assert!(
+                w.try_find("week-prev-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b")
+                    .is_none()
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn week_column_summary_uses_the_earliest_monday_and_its_sunday(cx: &mut TestAppContext) {
+        use boardcraft_mobile_edit_client::{UserDateFormat, UserPresentation, UserTimeFormat};
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let groups=serde_json::from_value(serde_json::json!([{"id":"g-a","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":[{"id":Uuid::from_u128(59),"title":"Ink","revision":1},{"id":Uuid::from_u128(61),"title":"Sketch","revision":1}]}])).unwrap();
+                table.read=MainTableRead::from_response(groups,7,1,true,true).unwrap();
+                table.mount(w,cx);
+                let mut read=snapshot(160);
+                read.columns[1].kind=ColumnKind::Week;
+                read.columns[1].title="Week".into();
+                read.cells[0].value=CellValue::Week(Some("2026-12-07".into()));
+                read.cells[1].value=CellValue::Week(Some("2026-11-30".into()));
+                table.accept_columns(read,w,cx);
+            });
+        }).unwrap();
+        cx.run_until_parked();
+        let summary = format!("number-total-g-a-{}", Uuid::from_u128(501));
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(summary.clone()).label(),
+                Some("30 Nov, 2026 - 6 Dec, 2026")
+            );
+            table.update(cx, |table, cx| {
+                let mut read = table.columns.accepted.clone().unwrap();
+                read.user_presentation = UserPresentation::new(
+                    2,
+                    UserDateFormat::MonthFirst,
+                    UserTimeFormat::TwelveHour,
+                );
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(summary.clone()).label(),
+                Some("Nov 30, 2026 - Dec 6, 2026")
+            );
+            table.update(cx, |table, cx| {
+                table.result_search = "ink".into();
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(summary.clone()).label(),
+                Some("Dec 7, 2026 - Dec 13, 2026")
+            );
+            table.update(cx, |table, cx| {
+                table.result_search.clear();
+                let mut read = table.columns.accepted.clone().unwrap();
+                for cell in &mut read.cells {
+                    cell.value = CellValue::Week(None);
+                }
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(summary).label(), Some("–"));
+        })
+        .unwrap();
     }
     #[gpui_kit::test]
     fn link_column_defaults_search_group_change_type_and_blank_summary(cx: &mut TestAppContext) {

@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 38
+percent: 43
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: Week/160 now uses the existing date payload with a Monday-only rule, a personal-format Monday–Sunday summary, hover/touch `‹`/`›` ±7-day steps saved at the accepted revision, and one shared editor whose single `Week` field shows `YYYY-Www` and stores that ISO week's Monday. Apply/Clear/Cancel, Enter/Escape, the retained journal/recovery and the changed-elsewhere notice follow the scalar pattern; the picker offers Week under More columns and Week contributes to the group summary. Windows browse created, saved, stepped, cleared, re-saved and cold-read it (schema mobile_test_98607096eff24fa081d37c6163645143, final 2026-11-30 at cell/item revision5); Chrome saved/reloaded/cleared/reloaded-empty (schema mobile_test_21aaee75da75491fbdc84344329b2bce); Android saved 2026-11-30 and cold-read it (schema mobile_test_ab814757b560405283ccb29c13be1212), but tapping the Week picker entry did not open the form, so Android creation remains unverified. Shared UI Week6, full UI198/2 pre-existing picker-name failures, client40, PostgreSQL22, host2 and all three builds pass. Columns42→43%, Foundation72→73%; the other typed columns, lifecycle/settings, imports and derived storage remain open.
 
 2026-11-30: Phone/160 extends the same canonical paired editor with Phone number/Country code (optional), no footer, raw number retention and commit-only trimmed uppercase country normalization. Empty number clears the pair; whitespace-only input still reaches source-format validation. Shared native confirmation, Cancel/Open and distinct no-handler/launch-error feedback consume only an OS launcher adapter; browser tel opening uses the existing current-context opener. Actual Windows creation/save, Android unsent cold recovery/save, all-client rejection/cold-or-reload/Retry, Chrome restoration and Android paired clear passed on52053, ending Sketch32/Ink23/history86. Final58774 fresh reads/no-op closes and Android Activity47/39 agree. Android native Cancel/Open/no-handler/OK and Windows confirmation/Cancel ran. Chrome's public emoji fallback removes flag tofu; Android's installed Flags font reserves space but the pinned renderer skips its color bitmap, so full flag parity remains open. Phone8, Email7/Link8, focused core/client/HTTP checks and all three builds pass. Columns37→38%, Foundation67→68%; full font tint/metrics, input/IME/key/Back/rotation, native Windows launcher/source appearance, browser tel handoff, source failure UI and earlier table/realtime/ownership gaps remain. Continue Hour within the full Foundation task.
 
