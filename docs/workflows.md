@@ -4,11 +4,12 @@
 
 | Check | Observed result |
 |---|---|
-| Implementation | Owner menu → Hide column posts state=1 at the accepted board revision; the store validates the revision/active state and bumps the column/board revisions; the host returns active and hidden definitions; the notice shows "Show <name>" per hidden column. |
-| Tests | Hide UI1 (hide action, hidden notice, Show path), full UI203 passed/2 pre-existing picker-name failures, PostgreSQL25 (hide/show keeps values and rejects stale/repeated states), client42, typed host2, rustfmt and all three builds. |
-| Live | Windows/Chrome/Android hide/show was not observed in this run; the dialog menu is new and remains to be verified live. |
+| Windows | Viewer 64572: Week hidden from the header, "Hidden columns: Show Week" shown, SQL schema `mobile_test_a7d718374c6a4d17a0fde8f62573d9bf` has Week state=1 at column revision2 with its cell retained; Review board revision6. The notice's Show button did not activate. |
+| Chrome | Viewer 58744: hide removed the Week header and showed "Hidden columns: Show Week"; SQL schema `mobile_test_bb9e88f4a21f4829a162a10490d89317` has state=1, revision2, cell retained, board revision6. The notice's Show button did not activate, so a Show path was added inside the Column menu dialog. |
+| Android | Not exercised in this run (the APK with hide was built but no session was driven). |
+| Tests | Hide UI2 (hide action, hidden notice, dialog Show path), full UI204 passed/2 pre-existing picker-name failures, PostgreSQL25 (hide/show keeps values and rejects stale/repeated states), client42, typed host2, rustfmt and all three builds. |
 
-Foundation76→77%, Columns46→47%. Double-click editing, the full type grid, remaining typed columns and imports/history/derived storage remain open.
+Foundation76→77%, Columns46→47%. Live show through the dialog and Android hide/show remain open, as do double-click editing, the full type grid, remaining typed columns and imports/history/derived storage.
 
 **2026-11-30 - Foundation column delete and restore.** Delete column is a recoverable soft delete. The owner menu opens a shared confirmation with the source copy ("<name> will be hidden. Existing values are retained. Restore it from Archived & deleted content."), Cancel and Delete column. Confirming posts the column state at the accepted board revision; the store validates the revision/active state, sets state=2, bumps column/board revisions and keeps every cell and history row. The board drops the column and shows "<name> was removed." with Undo/Dismiss; Undo posts state=active.
 
