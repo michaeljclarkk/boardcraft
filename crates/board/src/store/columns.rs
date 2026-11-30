@@ -34,6 +34,7 @@ pub enum ColumnKind {
     AutoNumber,
     Button,
     People,
+    Dropdown,
     Number,
     Rating,
     Checkbox,
@@ -64,6 +65,7 @@ impl ColumnKind {
             Self::AutoNumber => "auto_number",
             Self::Button => "button",
             Self::People => "people",
+            Self::Dropdown => "dropdown",
             Self::Number => "number",
             Self::Rating => "rating",
             Self::Checkbox => "checkbox",
@@ -94,6 +96,7 @@ impl ColumnKind {
             "auto_number" => Ok(Self::AutoNumber),
             "button" => Ok(Self::Button),
             "people" => Ok(Self::People),
+            "dropdown" => Ok(Self::Dropdown),
             "number" => Ok(Self::Number),
             "rating" => Ok(Self::Rating),
             "checkbox" => Ok(Self::Checkbox),
@@ -126,6 +129,7 @@ pub enum CellValue {
     AutoNumber(String),
     Button(String),
     People(Option<PeopleValue>),
+    Dropdown(Option<DropdownValue>),
     Number(Option<String>),
     Rating(Option<String>),
     Checkbox(Option<bool>),
@@ -156,6 +160,7 @@ impl CellValue {
             Self::AutoNumber(_) => ColumnKind::AutoNumber,
             Self::Button(_) => ColumnKind::Button,
             Self::People(_) => ColumnKind::People,
+            Self::Dropdown(_) => ColumnKind::Dropdown,
             Self::Number(_) => ColumnKind::Number,
             Self::Rating(_) => ColumnKind::Rating,
             Self::Checkbox(_) => ColumnKind::Checkbox,
@@ -196,6 +201,9 @@ impl CellValue {
             Self::People(value) => value
                 .as_ref()
                 .and_then(|value| value.people().first().map(String::as_str)),
+            Self::Dropdown(value) => value
+                .as_ref()
+                .and_then(|value| value.label_ids().first().map(String::as_str)),
         }
     }
 }
@@ -388,6 +396,32 @@ impl PeopleValue {
     }
 }
 
+/// Selected Dropdown option ids. The ids reference this column's options.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DropdownValue {
+    label_ids: Vec<String>,
+}
+
+impl DropdownValue {
+    pub fn new(label_ids: Vec<String>) -> Self {
+        Self { label_ids }
+    }
+
+    pub fn label_ids(&self) -> &[String] {
+        &self.label_ids
+    }
+}
+
+/// One configured Dropdown option. Archived options stay readable but are not offered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DropdownOption {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub position: i64,
+    pub archived: bool,
+}
+
 /// Brisbane civil date and optional whole-second clock. Date-only values have no zone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -469,6 +503,8 @@ pub struct BoardColumn {
     pub position: i64,
     pub width: i64,
     pub revision: i64,
+    /// Configured options for Dropdown columns; empty for other kinds.
+    pub labels: Vec<DropdownOption>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -550,6 +586,7 @@ pub enum ColumnError {
     DocFormat,
     VoteVoters,
     PeopleVoters,
+    DropdownOptions,
     TextLimit,
     DateClock,
     DateRange,
@@ -587,7 +624,7 @@ pub fn read_columns(
             "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value,
             to_char(v.date_value,'YYYY-MM-DD'),to_char(v.time_value,'HH24:MI:SS'),v.link_url,v.link_text,
             v.location_address,v.location_latitude,v.location_longitude,
-            to_char(v.timeline_start,'YYYY-MM-DD'),to_char(v.timeline_end,'YYYY-MM-DD'),v.people
+            to_char(v.timeline_start,'YYYY-MM-DD'),to_char(v.timeline_end,'YYYY-MM-DD'),v.people,v.label_ids
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
@@ -809,6 +846,7 @@ pub fn create_column(
                 | ColumnKind::AutoNumber
                 | ColumnKind::Button
                 | ColumnKind::People
+                | ColumnKind::Dropdown
                 | ColumnKind::Number
                 | ColumnKind::Rating
                 | ColumnKind::Checkbox
@@ -968,7 +1006,7 @@ fn read_column_definitions(
     board: BoardId,
     state: i16,
 ) -> Result<Vec<BoardColumn>, ColumnError> {
-    Ok(db
+    let definitions = db
         .query(
             "SELECT id,title,kind,position,width,revision FROM board_columns
         WHERE board_id=$1 AND state=$2 ORDER BY position,id",
@@ -983,9 +1021,50 @@ fn read_column_definitions(
                 position: row.get(3),
                 width: row.get(4),
                 revision: row.get(5),
+                labels: Vec::new(),
             })
         })
-        .collect::<Result<_, ColumnError>>()?)
+        .collect::<Result<Vec<_>, ColumnError>>()?;
+    let mut definitions = definitions;
+    let dropdown_ids = definitions
+        .iter()
+        .filter(|column| column.kind == ColumnKind::Dropdown)
+        .map(|column| column.id)
+        .collect::<Vec<_>>();
+    if !dropdown_ids.is_empty() {
+        let options: Vec<(Uuid, String, String, String, i64, bool)> = db
+            .query(
+                "SELECT column_id,id,name,color,position::bigint,archived FROM dropdown_options
+                 WHERE column_id=ANY($1) ORDER BY column_id,position,id",
+                &[&dropdown_ids],
+            )?
+            .into_iter()
+            .map(|row| {
+                (
+                    row.get(0),
+                    row.get(1),
+                    row.get(2),
+                    row.get(3),
+                    row.get(4),
+                    row.get(5),
+                )
+            })
+            .collect();
+        for column in &mut definitions {
+            column.labels = options
+                .iter()
+                .filter(|(column_id, ..)| *column_id == column.id)
+                .map(|(_, id, name, color, position, archived)| DropdownOption {
+                    id: id.clone(),
+                    name: name.clone(),
+                    color: color.clone(),
+                    position: *position,
+                    archived: *archived,
+                })
+                .collect();
+        }
+    }
+    Ok(definitions)
 }
 
 fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
@@ -1051,6 +1130,11 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
         ColumnKind::People => {
             CellValue::People(row.get::<_, Option<Vec<String>>>(18).map(PeopleValue::new))
         }
+        ColumnKind::Dropdown => CellValue::Dropdown(
+            row.get::<_, Option<Vec<String>>>(19)
+                .filter(|ids| !ids.is_empty())
+                .map(DropdownValue::new),
+        ),
         ColumnKind::ItemId => unreachable!(),
         ColumnKind::CreationLog
         | ColumnKind::LastUpdated
@@ -1086,7 +1170,7 @@ pub fn current_cell(
             "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value,
             to_char(v.date_value,'YYYY-MM-DD'),to_char(v.time_value,'HH24:MI:SS'),v.link_url,v.link_text,
             v.location_address,v.location_latitude,v.location_longitude,
-            to_char(v.timeline_start,'YYYY-MM-DD'),to_char(v.timeline_end,'YYYY-MM-DD'),v.people
+            to_char(v.timeline_start,'YYYY-MM-DD'),to_char(v.timeline_end,'YYYY-MM-DD'),v.people,v.label_ids
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
@@ -1169,6 +1253,30 @@ pub fn save_cell(
                 }
             }
             Some(value.people().to_vec())
+        }
+        _ => None,
+    };
+    let option_ids = match &value {
+        CellValue::Dropdown(Some(value)) => {
+            if value.label_ids().is_empty() {
+                None
+            } else {
+                let known: HashSet<String> = db
+                    .query(
+                        "SELECT id FROM dropdown_options WHERE column_id=$1",
+                        &[&column],
+                    )?
+                    .into_iter()
+                    .map(|row| row.get::<_, String>(0))
+                    .collect();
+                let mut seen = HashSet::new();
+                for id in value.label_ids() {
+                    if id.is_empty() || !known.contains(id) || !seen.insert(id) {
+                        return Err(ColumnError::DropdownOptions);
+                    }
+                }
+                Some(value.label_ids().to_vec())
+            }
         }
         _ => None,
     };
@@ -1375,6 +1483,7 @@ pub fn save_cell(
         CellValue::Doc(value) => value.map(|value| value.html),
         CellValue::Vote(_) => None,
         CellValue::People(_) => None,
+        CellValue::Dropdown(_) => None,
         CellValue::ItemId(_)
         | CellValue::CreationLog(_)
         | CellValue::LastUpdated(_)
@@ -1412,7 +1521,7 @@ pub fn save_cell(
             number_value IS NOT DISTINCT FROM $3::text::numeric,checked_value,to_char(time_value,'HH24:MI:SS'),link_text,
             location_address,location_latitude,location_longitude,
             to_char(timeline_start,'YYYY-MM-DD'),to_char(timeline_end,'YYYY-MM-DD'),
-            people
+            people,label_ids
             FROM item_cells WHERE column_id=$1 AND item_id=$2",
             &[&column, &item.as_uuid(), &number],
         )?;
@@ -1438,6 +1547,9 @@ pub fn save_cell(
     let previous_voters = stored
         .as_ref()
         .and_then(|row| row.get::<_, Option<Vec<String>>>(11));
+    let previous_options = stored
+        .as_ref()
+        .and_then(|row| row.get::<_, Option<Vec<String>>>(12));
     if kind == ColumnKind::Link
         && stored.is_some()
         && previous == value
@@ -1460,6 +1572,7 @@ pub fn save_cell(
         || previous_location != location
         || previous_timeline != timeline
         || previous_voters != voters
+        || previous_options != option_ids
     {
         let next: i64 = db.query_one("UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2 RETURNING revision",
             &[&board.as_uuid(),&item.as_uuid()])?.get(0);
@@ -1470,15 +1583,15 @@ pub fn save_cell(
             // does not issue a durable cell write or fire its row triggers.
             stored.get(1)
         } else {
-            db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,revision,date_value,time_value,link_url,link_text,location_address,location_latitude,location_longitude,timeline_start,timeline_end,people)
+            db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,revision,date_value,time_value,link_url,link_text,location_address,location_latitude,location_longitude,timeline_start,timeline_end,people,label_ids)
                 VALUES($1,$2,$3,$6,CASE WHEN $6 IN ('text','long_text','color_picker','email','phone','hour','country','world_clock','doc') THEN $4::text END,CASE WHEN $6 IN ('number','rating') THEN $4::text::numeric END,$7,$5,
                 CASE WHEN $6 IN ('date','week') THEN $4::text::date END,$8::text::time,CASE WHEN $6='link' THEN $4::text END,$9,$10,$11,$12,
-                CASE WHEN $6='timeline' THEN $13::text::date END,CASE WHEN $6='timeline' THEN $14::text::date END,$15)
+                CASE WHEN $6='timeline' THEN $13::text::date END,CASE WHEN $6='timeline' THEN $14::text::date END,$15,$16)
                 ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,number_value=excluded.number_value,
                 checked_value=excluded.checked_value,date_value=excluded.date_value,time_value=excluded.time_value,
                 link_url=excluded.link_url,link_text=excluded.link_text,location_address=excluded.location_address,
                 location_latitude=excluded.location_latitude,location_longitude=excluded.location_longitude,
-                timeline_start=excluded.timeline_start,timeline_end=excluded.timeline_end,people=excluded.people,revision=excluded.revision
+                timeline_start=excluded.timeline_start,timeline_end=excluded.timeline_end,people=excluded.people,label_ids=excluded.label_ids,revision=excluded.revision
                 RETURNING revision",
                 &[&board.as_uuid(),&column,&item.as_uuid(),&value,&next,&kind.as_str(),&checked,&time,&label,
                   &location.as_ref().map(|(address,_,_)| address),
@@ -1486,7 +1599,8 @@ pub fn save_cell(
                   &location.as_ref().map(|(_,_,longitude)| longitude),
                   &timeline.as_ref().map(|(start,_)| start),
                   &timeline.as_ref().map(|(_,end)| end),
-                  &voters])?.get(0)
+                  &voters,
+                  &option_ids])?.get(0)
         };
         db.execute(
             "INSERT INTO item_field_revisions(board_id,item_id,field,revision) VALUES($1,$2,$3,$4)
@@ -1516,6 +1630,7 @@ pub fn save_cell(
                 location.clone(),
                 timeline.clone(),
                 voters.clone(),
+                option_ids.clone(),
             ),
             stored_revision: if matches!(kind, ColumnKind::Number | ColumnKind::Rating) {
                 stored_revision
@@ -1533,6 +1648,7 @@ pub fn save_cell(
             previous_location,
             previous_timeline,
             previous_voters,
+            previous_options,
         ),
     ))
 }
@@ -1546,6 +1662,7 @@ fn scalar_value(
     location: Option<(String, String, String)>,
     timeline: Option<(String, String)>,
     voters: Option<Vec<String>>,
+    options: Option<Vec<String>>,
 ) -> CellValue {
     match kind {
         ColumnKind::Text => CellValue::Text(value),
@@ -1581,6 +1698,11 @@ fn scalar_value(
         }
         ColumnKind::Vote => CellValue::Vote(voters.map(VoteValue::new)),
         ColumnKind::People => CellValue::People(voters.map(PeopleValue::new)),
+        ColumnKind::Dropdown => CellValue::Dropdown(
+            options
+                .map(DropdownValue::new)
+                .filter(|value| !value.label_ids().is_empty()),
+        ),
         ColumnKind::ItemId => unreachable!(),
         ColumnKind::CreationLog
         | ColumnKind::LastUpdated

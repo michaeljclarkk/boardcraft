@@ -3,9 +3,9 @@ use crate::{ApiError, ApiResult, access, read_json, read_json_limit};
 use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use boardcraft_mobile_edit_client::{
     BoardColumn, CellEdit, CellValue, ColumnKind, ColumnState, ColumnTable, CountryValue,
-    CreateColumn, DateValue, DocValue, EmailValue, LinkValue, LocationValue, PeopleValue,
-    PhoneValue, ReorderColumns, SetColumnState, TimelineValue, TypedCell, UserDateFormat,
-    UserPresentation, UserTimeFormat, VoteValue,
+    CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue, EmailValue, LinkValue,
+    LocationValue, PeopleValue, PhoneValue, ReorderColumns, SetColumnState, TimelineValue,
+    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue,
 };
 use postgres::Client;
 use tiny_http::{Method, Request};
@@ -237,6 +237,19 @@ fn table(
                 position: column.position,
                 width: column.width,
                 revision: column.revision,
+                labels: column
+                    .labels
+                    .into_iter()
+                    .map(|label| {
+                        DropdownOption::new(
+                            label.id,
+                            label.name,
+                            label.color,
+                            label.position,
+                            label.archived,
+                        )
+                    })
+                    .collect(),
             })
             .collect(),
         cells: read
@@ -254,6 +267,19 @@ fn table(
                 position: column.position,
                 width: column.width,
                 revision: column.revision,
+                labels: column
+                    .labels
+                    .into_iter()
+                    .map(|label| {
+                        DropdownOption::new(
+                            label.id,
+                            label.name,
+                            label.color,
+                            label.position,
+                            label.archived,
+                        )
+                    })
+                    .collect(),
             })
             .collect(),
     })
@@ -347,6 +373,10 @@ fn values(value: &store::CellValue) -> Vec<String> {
             .iter()
             .flat_map(|value| value.people().iter().cloned())
             .collect(),
+        store::CellValue::Dropdown(value) => value
+            .iter()
+            .flat_map(|value| value.label_ids().iter().cloned())
+            .collect(),
     }
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
@@ -376,6 +406,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::AutoNumber => store::ColumnKind::AutoNumber,
         ColumnKind::Button => store::ColumnKind::Button,
         ColumnKind::People => store::ColumnKind::People,
+        ColumnKind::Dropdown => store::ColumnKind::Dropdown,
     }
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
@@ -405,6 +436,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::AutoNumber => ColumnKind::AutoNumber,
         store::ColumnKind::Button => ColumnKind::Button,
         store::ColumnKind::People => ColumnKind::People,
+        store::ColumnKind::Dropdown => ColumnKind::Dropdown,
     }
 }
 fn to_value(value: CellValue) -> store::CellValue {
@@ -462,6 +494,9 @@ fn to_value(value: CellValue) -> store::CellValue {
         CellValue::Button(value) => store::CellValue::Button(value),
         CellValue::People(value) => store::CellValue::People(
             value.map(|value| store::PeopleValue::new(value.people().to_vec())),
+        ),
+        CellValue::Dropdown(value) => store::CellValue::Dropdown(
+            value.map(|value| store::DropdownValue::new(value.label_ids().to_vec())),
         ),
     }
 }
@@ -525,6 +560,9 @@ fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
         store::CellValue::People(value) => {
             CellValue::People(value.map(|value| PeopleValue::new(value.people().to_vec())))
         }
+        store::CellValue::Dropdown(value) => {
+            CellValue::Dropdown(value.map(|value| DropdownValue::new(value.label_ids().to_vec())))
+        }
     }
 }
 fn error(error: store::ColumnError) -> ApiError {
@@ -551,6 +589,7 @@ fn error(error: store::ColumnError) -> ApiError {
         store::ColumnError::DocFormat => ApiError::DocFormat,
         store::ColumnError::VoteVoters => ApiError::VoteVoters,
         store::ColumnError::PeopleVoters => ApiError::PeopleVoters,
+        store::ColumnError::DropdownOptions => ApiError::DropdownOptions,
         store::ColumnError::TextLimit => ApiError::TextLimit,
         store::ColumnError::HistoryEncoding => ApiError::Status(500),
         store::ColumnError::Conflict => ApiError::Status(409),

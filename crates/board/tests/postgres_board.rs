@@ -6876,6 +6876,125 @@ fn button_reads_settings_and_rejects_writes() {
 }
 
 #[test]
+fn dropdown_keeps_selected_options_and_atomic_history() {
+    use boardcraft_board::history;
+    use store::{CellValue, ColumnError, ColumnKind, CreateColumn, DropdownValue};
+    let config = test_config();
+    let schema = format!("dropdown_cells_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(2_681)).unwrap();
+    let sketch = ItemId::new(Uuid::from_u128(2_682)).unwrap();
+    let ink = ItemId::new(Uuid::from_u128(2_683)).unwrap();
+    let actor = Uuid::from_u128(2_685);
+    let dropdown = Uuid::from_u128(2_699);
+    let mut seed = Board::new(board);
+    seed.add_item(sketch, "Sketch").unwrap();
+    seed.add_item(ink, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1",
+            &[&board.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,kind,value,revision) VALUES($1,$2,$3,'status','done',1)",
+        &[&board.as_uuid(), &status, &sketch.as_uuid()],
+    )
+    .unwrap();
+    let definition = CreateColumn {
+        id: dropdown,
+        board_revision: 1,
+        column_revision: 0,
+        title: "Dropdown".into(),
+        kind: ColumnKind::Dropdown,
+        position: 1,
+        width: 160,
+    };
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    tx.commit().unwrap();
+    db.execute(
+        "INSERT INTO dropdown_options(column_id,id,name,color,position) VALUES
+         ($1,'alpha','Alpha','#0073ea',0),($1,'beta','Beta','#00c875',1)",
+        &[&dropdown],
+    )
+    .unwrap();
+    let write = |tx: &mut postgres::Transaction<'_>,
+                 item,
+                 value: Option<DropdownValue>|
+     -> Result<store::TypedCell, ColumnError> {
+        let (saved, previous) =
+            store::save_cell(tx, board, dropdown, item, 1, CellValue::Dropdown(value))?;
+        let durable = store::current_cell(tx, board, dropdown, item)?;
+        history::record_cell_change(
+            tx,
+            board,
+            dropdown,
+            item,
+            saved.revision,
+            saved.was_created(),
+            &previous,
+            &durable.value,
+            actor,
+            "Review",
+        )?;
+        Ok(durable)
+    };
+    let mut tx = db.transaction().unwrap();
+    let saved = write(
+        &mut tx,
+        sketch,
+        Some(DropdownValue::new(vec!["alpha".into(), "beta".into()])),
+    )
+    .unwrap();
+    assert_eq!(saved.revision, 2);
+    assert!(matches!(saved.value, CellValue::Dropdown(Some(_))));
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let one = write(
+        &mut tx,
+        sketch,
+        Some(DropdownValue::new(vec!["alpha".into()])),
+    )
+    .unwrap();
+    assert!(matches!(one.value, CellValue::Dropdown(Some(_))));
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let cleared = write(&mut tx, sketch, None).unwrap();
+    assert!(matches!(cleared.value, CellValue::Dropdown(None)));
+    tx.commit().unwrap();
+    for value in [
+        vec!["missing".to_owned()],
+        vec!["alpha".to_owned(), "alpha".to_owned()],
+    ] {
+        let mut tx = db.transaction().unwrap();
+        assert!(matches!(
+            write(&mut tx, ink, Some(DropdownValue::new(value))),
+            Err(ColumnError::DropdownOptions)
+        ));
+        tx.rollback().unwrap();
+    }
+    let history: i64 = db
+        .query_one(
+            "SELECT count(*) FROM item_activity WHERE column_id=$1",
+            &[&dropdown],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(history, 5);
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn people_keeps_assigned_members_and_atomic_history() {
     use boardcraft_board::history;
     use store::{CellValue, ColumnError, ColumnKind, CreateColumn, PeopleValue};

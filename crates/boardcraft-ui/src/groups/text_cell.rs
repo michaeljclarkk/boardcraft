@@ -1,9 +1,9 @@
 //! One retained Text editor, shared by every board presentation.
 use super::*;
 use boardcraft_mobile_edit_client::{
-    CellEdit, CellValue, ColumnKind, CountryValue, DateValue, DirectoryUser, DocValue, EmailValue,
-    LinkValue, LocationValue, PeopleValue, PhoneValue, TimelineValue, TypedCell, UserDateFormat,
-    UserPresentation, UserTimeFormat, VoteValue,
+    CellEdit, CellValue, ColumnKind, CountryValue, DateValue, DirectoryUser, DocValue,
+    DropdownOption, DropdownValue, EmailValue, LinkValue, LocationValue, PeopleValue, PhoneValue,
+    TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue,
 };
 use gpui_kit::{
     AnyElement,
@@ -97,6 +97,46 @@ struct DocDraft {
 #[serde(deny_unknown_fields)]
 struct PeopleDraft {
     people: Vec<String>,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DropdownDraft {
+    label_ids: Vec<String>,
+}
+fn dropdown_pair(value: Option<&CellValue>) -> DropdownDraft {
+    match value {
+        Some(CellValue::Dropdown(Some(value))) => DropdownDraft {
+            label_ids: value.label_ids().to_vec(),
+        },
+        _ => DropdownDraft::default(),
+    }
+}
+fn dropdown_raw(value: Option<&CellValue>) -> String {
+    serde_json::to_string(&dropdown_pair(value)).unwrap()
+}
+fn dropdown_value(raw: &str) -> Result<CellValue, ()> {
+    let draft: DropdownDraft = serde_json::from_str(raw).map_err(|_| ())?;
+    if draft.label_ids.is_empty() {
+        return Ok(CellValue::Dropdown(None));
+    }
+    Ok(CellValue::Dropdown(Some(DropdownValue::new(
+        draft.label_ids,
+    ))))
+}
+fn dropdown_summary(value: Option<&DropdownValue>, labels: &[DropdownOption]) -> String {
+    value.map_or_else(String::new, |value| {
+        value
+            .label_ids()
+            .iter()
+            .map(|id| {
+                labels
+                    .iter()
+                    .find(|label| &label.id == id)
+                    .map_or("Unavailable option", |label| label.name.as_str())
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
 }
 fn destination_kind(kind: ColumnKind) -> bool {
     matches!(
@@ -1150,6 +1190,9 @@ pub(super) struct TextCell {
     people_search: Option<Entity<InputState>>,
     people_loading: bool,
     people_request: Option<Task<()>>,
+    dropdown_labels: Vec<DropdownOption>,
+    dropdown_selected: Vec<String>,
+    dropdown_focus: FocusHandle,
     link_label: Option<Entity<InputState>>,
     link_events: Vec<Subscription>,
     link_scope: FocusHandle,
@@ -1325,6 +1368,7 @@ const TIMELINE_RANGE_ERROR: &str =
     "Choose both timeline dates with the end on or after the start, or clear both dates.";
 const DOC_FORMAT_ERROR: &str = "Document values require a Doc column, a title up to 240 characters and content up to 100,000 characters.";
 const PEOPLE_FORMAT_ERROR: &str = "Choose valid people for this board.";
+const DROPDOWN_FORMAT_ERROR: &str = "Choose valid options for this column.";
 const RETAINED_FAILURE: &str = "This change could not be confirmed. Your draft is retained.";
 fn plain_number(value: &str) -> bool {
     let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
@@ -1515,6 +1559,9 @@ impl TextCell {
             people_search: None,
             people_loading: false,
             people_request: None,
+            dropdown_labels: Vec::new(),
+            dropdown_selected: Vec::new(),
+            dropdown_focus: cx.focus_handle(),
             link_label: None,
             link_events: Vec::new(),
             link_scope: cx.focus_handle().tab_stop(false),
@@ -1703,6 +1750,8 @@ impl TextCell {
             doc_raw(self.accepted.as_ref().map(|cell| &cell.value))
         } else if self.kind == ColumnKind::People {
             people_raw(self.accepted.as_ref().map(|cell| &cell.value))
+        } else if self.kind == ColumnKind::Dropdown {
+            dropdown_raw(self.accepted.as_ref().map(|cell| &cell.value))
         } else if self.kind == ColumnKind::Date {
             let value = self.accepted_date();
             serde_json::to_string(&DateDraft {
@@ -1794,6 +1843,11 @@ impl TextCell {
         } else if self.kind == ColumnKind::People {
             serde_json::to_string(&PeopleDraft {
                 people: self.people_selected.iter().map(Uuid::to_string).collect(),
+            })
+            .unwrap()
+        } else if self.kind == ColumnKind::Dropdown {
+            serde_json::to_string(&DropdownDraft {
+                label_ids: self.dropdown_selected.clone(),
             })
             .unwrap()
         } else {
@@ -3376,6 +3430,10 @@ impl TextCell {
                     .filter_map(|id| Uuid::parse_str(id).ok())
                     .collect();
             }
+        } else if self.kind == ColumnKind::Dropdown {
+            if let Ok(draft) = serde_json::from_str::<DropdownDraft>(raw) {
+                self.dropdown_selected = draft.label_ids;
+            }
         } else if self.kind == ColumnKind::LongText {
             self.ensure_long_text(w, cx);
             self.long_text
@@ -3435,6 +3493,7 @@ impl TextCell {
         accepted: &TypedCell,
         title: &str,
         name: &str,
+        labels: &[DropdownOption],
         cx: &mut Context<Self>,
     ) {
         if accepted.revision >= self.accepted_revision() {
@@ -3452,6 +3511,7 @@ impl TextCell {
         }
         self.title = title.into();
         self.name = name.into();
+        self.dropdown_labels = labels.to_vec();
         cx.notify();
     }
     pub(super) fn configure(
@@ -3701,6 +3761,7 @@ impl TextCell {
                         | ColumnKind::Country
                         | ColumnKind::Week
                         | ColumnKind::People
+                        | ColumnKind::Dropdown
                 ))
             || !self.loaded
             || self.accepted.is_none()
@@ -3802,6 +3863,7 @@ impl TextCell {
                     | ColumnKind::Country
                     | ColumnKind::Week
                     | ColumnKind::People
+                    | ColumnKind::Dropdown
             )
         {
             self.error = None;
@@ -3821,6 +3883,8 @@ impl TextCell {
             if let Some(search) = &self.people_search {
                 search.update(cx, |input, cx| input.focus(w, cx));
             }
+        } else if self.kind == ColumnKind::Dropdown {
+            self.dropdown_focus.focus(w, cx);
         } else {
             self.input.update(cx, |input, cx| input.focus(w, cx));
         }
@@ -4466,6 +4530,8 @@ impl TextCell {
             doc_value(raw).map_err(|()| DOC_FORMAT_ERROR)
         } else if self.kind == ColumnKind::People {
             people_value(raw).map_err(|()| PEOPLE_FORMAT_ERROR)
+        } else if self.kind == ColumnKind::Dropdown {
+            dropdown_value(raw).map_err(|()| DROPDOWN_FORMAT_ERROR)
         } else if self.kind == ColumnKind::WorldClock {
             Ok(CellValue::WorldClock(
                 (!raw.is_empty()).then(|| raw.to_owned()),
@@ -4537,6 +4603,8 @@ impl TextCell {
             doc_value(raw).ok().as_ref() == Some(value)
         } else if self.kind == ColumnKind::People {
             people_value(raw).ok().as_ref() == Some(value)
+        } else if self.kind == ColumnKind::Dropdown {
+            dropdown_value(raw).ok().as_ref() == Some(value)
         } else if self.kind == ColumnKind::WorldClock {
             value.kind() == self.kind && raw == value.content().unwrap_or_default()
         } else if self.kind == ColumnKind::Location {
@@ -4688,6 +4756,48 @@ impl TextCell {
         } else {
             self.current_raw(cx)
         };
+        let value = match self.scalar_value(&raw) {
+            Ok(value) => value,
+            Err(error) => {
+                self.error = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        self.editing = false;
+        self.unsubmitted = None;
+        self.error = None;
+        if self
+            .intent_preview
+            .as_ref()
+            .or(self.accepted.as_ref().map(|cell| &cell.value))
+            .is_some_and(|value| self.scalar_matches(&raw, value))
+        {
+            self.retain(w, cx);
+        } else {
+            self.unsubmitted = Some(RetainedValue {
+                value: raw.clone(),
+                revision: self.baseline,
+                reason: None,
+            });
+            self.begin_scalar(raw, value, self.baseline, w, cx);
+        }
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+    fn apply_dropdown(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Dropdown
+            || !self.editing
+            || !self.editable
+            || self.blocked
+            || self.accepted.is_none()
+        {
+            return;
+        }
+        if clear {
+            self.dropdown_selected.clear();
+        }
+        let raw = self.current_raw(cx);
         let value = match self.scalar_value(&raw) {
             Ok(value) => value,
             Err(error) => {
@@ -11370,6 +11480,133 @@ impl TextCell {
             )
             .into_any_element()
     }
+    fn dropdown_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let labels = self
+            .dropdown_labels
+            .iter()
+            .filter(|label| !label.archived || self.dropdown_selected.contains(&label.id))
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut panel = div()
+            .id(key(format!(
+                "dropdown-editor-{}-{}",
+                self.column, self.item
+            )))
+            .role(Role::Dialog)
+            .aria_label(format!("Edit {} for {}", self.title, self.name))
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .min_w_0()
+            .w((w.viewport_size().width - gpui_kit::px(16.)).min(gpui_kit::px(360.)))
+            .max_h(gpui_kit::px(380.))
+            .overflow_y_scroll()
+            .track_focus(&self.dropdown_focus)
+            .occlude()
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Escape, w, cx| {
+                    cell.close_scalar(true, w, cx);
+                    cx.stop_propagation();
+                }),
+            );
+        if labels.is_empty() {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .child("An Owner can add options in Column settings."),
+            );
+        } else {
+            for label in labels {
+                let selected = self.dropdown_selected.contains(&label.id);
+                let id = label.id.clone();
+                let archived = label.archived;
+                let name = if label.name.is_empty() {
+                    "Empty".to_owned()
+                } else {
+                    label.name.clone()
+                };
+                let color = gpui_kit::Hsla::parse_hex(&label.color).ok();
+                panel = panel.child(
+                    div()
+                        .id(key(format!(
+                            "dropdown-row-{}-{}-{}",
+                            self.column, self.item, id
+                        )))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Checkbox::new(key(format!(
+                                "dropdown-check-{}-{}-{}",
+                                self.column, self.item, id
+                            )))
+                            .checked(selected)
+                            .on_change(cx.listener(
+                                move |cell, checked, _, cx| {
+                                    if *checked {
+                                        if !cell.dropdown_selected.contains(&id) {
+                                            cell.dropdown_selected.push(id.clone());
+                                        }
+                                    } else {
+                                        cell.dropdown_selected.retain(|selected| *selected != id);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(div().w(gpui_kit::px(4.)).h_full().bg(color.unwrap_or(
+                            gpui_kit::Hsla {
+                                h: 0.,
+                                s: 0.,
+                                l: 0.6,
+                                a: 1.,
+                            },
+                        )))
+                        .child(div().text_sm().child(format!(
+                            "{name}{}",
+                            if archived { " (archived)" } else { "" }
+                        ))),
+                );
+            }
+        }
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        Button::new(key(format!("dropdown-apply-{}-{}", self.column, self.item)))
+                            .label("Apply")
+                            .disabled(!self.editable || self.blocked)
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .on_click(
+                                cx.listener(|cell, _, w, cx| cell.apply_dropdown(false, w, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new(key(format!("dropdown-clear-{}-{}", self.column, self.item)))
+                            .label("Clear selection")
+                            .disabled(!self.editable || self.blocked)
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .on_click(
+                                cx.listener(|cell, _, w, cx| cell.apply_dropdown(true, w, cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
     fn week_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let touch = self.presentation.is_touch();
         let focused =
@@ -12024,6 +12261,7 @@ impl Render for TextCell {
                 | ColumnKind::Doc
                 | ColumnKind::Week
                 | ColumnKind::People
+                | ColumnKind::Dropdown
         ) {
             let value = if matches!(self.kind, ColumnKind::Country | ColumnKind::Week) {
                 self.accepted.as_ref().map(|cell| &cell.value)
@@ -12052,6 +12290,9 @@ impl Render for TextCell {
                 Some(CellValue::Doc(value)) => doc_summary(value.as_ref()),
                 Some(CellValue::People(value)) => {
                     people_summary(value.as_ref(), &self.people_users)
+                }
+                Some(CellValue::Dropdown(value)) => {
+                    dropdown_summary(value.as_ref(), &self.dropdown_labels)
                 }
                 Some(CellValue::Week(value)) => {
                     value.as_deref().map_or_else(String::new, |monday| {
@@ -12175,6 +12416,8 @@ impl Render for TextCell {
                                 cell.world_clock_editor(w, cx)
                             } else if cell.kind == ColumnKind::People {
                                 cell.people_editor(w, cx)
+                            } else if cell.kind == ColumnKind::Dropdown {
+                                cell.dropdown_editor(w, cx)
                             } else if cell.kind == ColumnKind::Doc {
                                 cell.doc_editor(w, cx)
                             } else if cell.kind == ColumnKind::Week {
@@ -15399,6 +15642,7 @@ mod tests {
                     },
                     "Link",
                     "Ink",
+                    &[],
                     cx,
                 )
             });
@@ -15727,6 +15971,7 @@ mod tests {
                         },
                         "Link",
                         "Ink",
+                        &[],
                         cx,
                     )
                 });
@@ -15759,6 +16004,7 @@ mod tests {
                             },
                             "Link",
                             "Ink",
+                            &[],
                             cx,
                         );
                     }
@@ -22181,6 +22427,7 @@ mod tests {
                     },
                     "Notes",
                     "Ink",
+                    &[],
                     cx,
                 )
             });

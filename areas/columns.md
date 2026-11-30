@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 58
+percent: 59
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: Dropdown/160 is a multi-select labels kind. `dropdown_options` holds the per-column options (id/name/color/position/archived) and `item_cells.label_ids` the selection. The store validates unique known ids with `DropdownOptions`, records the joined ids as activity, and the DTO/host expose `labels` and `DropdownValue`. The shared UI adds Dropdown under More columns with color-bar option rows, Apply/Clear selection and the `Alpha, Beta` summary. Live viewer 62075 saved Alpha+Beta (schema `mobile_test_f313f06b42e94456bca6a85c96a5f74e`: board5, column revision1, cell revision2 `{alpha,beta}`). Pointer clicks on the popover rows needed keyboard focus in that run; that hit-test gap and the options settings editor remain recorded. Dropdown store1, client52, UI1 pass. Columns58→59%, Foundation88→89%.
 
 2026-11-30: the People picker and assignment are live-verified. People now uses the same shared popover as the other typed columns (the earlier standalone People button returned before the popover and never rendered the editor). The picker fetches the directory and shows `Review`; checking the member and clicking Apply saved the assignment and the cell showed the accepted username. SQL in schema `mobile_test_903b0971735b4db9add9fa7ed5cd84a5` has board revision5, People/160 column revision1 and the assigned cell at revision2 with the acting account in the `people` array. The add-column `+` popover did not activate in this Chrome session (recorded gap); the fixture column was created through the host POST the UI uses, and the assignment itself was UI-driven. Includes the wasm GET-body fix and the popover-trigger UI test. Columns57→58%, Foundation87→88%. Remaining typed columns, the add-column trigger, double-click editing and the full type grid stay open.
 

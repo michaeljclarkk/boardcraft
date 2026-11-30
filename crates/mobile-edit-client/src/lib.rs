@@ -36,9 +36,9 @@ pub use automation::{
 };
 pub use columns::{
     BoardColumn, CellEdit, CellValue, ColumnKind, ColumnState, ColumnTable, CountryValue,
-    CreateColumn, DateValue, DocValue, EmailValue, LinkValue, LocationValue, PeopleValue,
-    PhoneValue, ReorderColumns, SetColumnState, TimelineValue, TypedCell, UserDateFormat,
-    UserPresentation, UserTimeFormat, VoteValue, sum_number_texts,
+    CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue, EmailValue, LinkValue,
+    LocationValue, PeopleValue, PhoneValue, ReorderColumns, SetColumnState, TimelineValue,
+    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue, sum_number_texts,
 };
 pub use directory::DirectoryUser;
 pub use group_fields::GroupFields;

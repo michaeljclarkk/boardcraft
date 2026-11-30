@@ -32,6 +32,7 @@ pub enum ColumnKind {
     AutoNumber,
     Button,
     People,
+    Dropdown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,6 +253,48 @@ impl PeopleValue {
     }
 }
 
+/// Selected option ids for a Dropdown cell.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DropdownValue {
+    label_ids: Vec<String>,
+}
+
+impl DropdownValue {
+    pub fn new(label_ids: Vec<String>) -> Self {
+        Self { label_ids }
+    }
+
+    pub fn label_ids(&self) -> &[String] {
+        &self.label_ids
+    }
+}
+
+/// One configured option on a Dropdown column.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DropdownOption {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub position: i64,
+    pub archived: bool,
+}
+
+impl DropdownOption {
+    pub fn new(id: String, name: String, color: String, position: i64, archived: bool) -> Self {
+        Self {
+            id,
+            name,
+            color,
+            position,
+            archived,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UserDateFormat {
@@ -296,6 +339,9 @@ pub struct BoardColumn {
     pub position: i64,
     pub width: i64,
     pub revision: i64,
+    /// Configured options for Dropdown columns; empty/absent for other kinds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<DropdownOption>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -326,6 +372,7 @@ pub enum CellValue {
     AutoNumber(String),
     Button(String),
     People(Option<PeopleValue>),
+    Dropdown(Option<DropdownValue>),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -345,6 +392,7 @@ impl<'de> Deserialize<'de> for CellValue {
             Doc(DocValue),
             Vote(VoteValue),
             People(PeopleValue),
+            Dropdown(DropdownValue),
             Null(()),
         }
         #[derive(Deserialize)]
@@ -375,6 +423,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Doc, Payload::Doc(value)) => Ok(Self::Doc(Some(value))),
             (ColumnKind::Vote, Payload::Vote(value)) => Ok(Self::Vote(Some(value))),
             (ColumnKind::People, Payload::People(value)) => Ok(Self::People(Some(value))),
+            (ColumnKind::Dropdown, Payload::Dropdown(value)) => Ok(Self::Dropdown(Some(value))),
             (ColumnKind::ItemId, Payload::Text(value)) => Ok(Self::ItemId(value)),
             (ColumnKind::CreationLog, Payload::Text(value)) => Ok(Self::CreationLog(value)),
             (ColumnKind::LastUpdated, Payload::Text(value)) => Ok(Self::LastUpdated(value)),
@@ -399,6 +448,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Doc, Payload::Null(())) => Ok(Self::Doc(None)),
             (ColumnKind::Vote, Payload::Null(())) => Ok(Self::Vote(None)),
             (ColumnKind::People, Payload::Null(())) => Ok(Self::People(None)),
+            (ColumnKind::Dropdown, Payload::Null(())) => Ok(Self::Dropdown(None)),
             (ColumnKind::Hour, Payload::Null(())) => Ok(Self::Hour(None)),
             _ => Err(serde::de::Error::custom("value does not match column kind")),
         }
@@ -433,6 +483,7 @@ impl CellValue {
             Self::AutoNumber(_) => ColumnKind::AutoNumber,
             Self::Button(_) => ColumnKind::Button,
             Self::People(_) => ColumnKind::People,
+            Self::Dropdown(_) => ColumnKind::Dropdown,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -465,6 +516,9 @@ impl CellValue {
             Self::People(value) => value
                 .as_ref()
                 .and_then(|value| value.people().first().map(String::as_str)),
+            Self::Dropdown(value) => value
+                .as_ref()
+                .and_then(|value| value.label_ids().first().map(String::as_str)),
         }
     }
 
@@ -619,6 +673,7 @@ impl TypedCell {
                 CellValue::AutoNumber(_) => true,
                 CellValue::Button(_) => true,
                 CellValue::People(Some(value)) => valid_people(value),
+                CellValue::Dropdown(Some(value)) => valid_dropdown(value),
                 _ => true,
             }
     }
@@ -679,6 +734,15 @@ fn valid_timeline(value: &TimelineValue) -> bool {
 
 fn valid_doc(value: &DocValue) -> bool {
     value.title().encode_utf16().count() <= 240 && value.html().encode_utf16().count() <= 100_000
+}
+
+fn valid_dropdown(value: &DropdownValue) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    !value.label_ids().is_empty()
+        && value
+            .label_ids()
+            .iter()
+            .all(|id| !id.is_empty() && seen.insert(id))
 }
 
 fn valid_vote(value: &VoteValue) -> bool {
@@ -1213,6 +1277,7 @@ mod tests {
                 position: 1,
                 width: 160,
                 revision: 1,
+                labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
             cells: vec![TypedCell {
@@ -1284,6 +1349,7 @@ mod tests {
                 position: 1,
                 width: 160,
                 revision: 1,
+                labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
             cells: vec![cell],
@@ -2255,6 +2321,7 @@ mod tests {
                 position: 1,
                 width: 160,
                 revision: 1,
+                labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
             cells: vec![cell],
@@ -2325,6 +2392,7 @@ mod tests {
                 position: 1,
                 width: 160,
                 revision: 1,
+                labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
             cells: vec![cell],
@@ -2493,6 +2561,7 @@ mod tests {
                 position: 1,
                 width: 160,
                 revision: 1,
+                labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
             cells: vec![cell],
@@ -2568,6 +2637,7 @@ mod tests {
                 position: 1,
                 width: 160,
                 revision: 1,
+                labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
             cells: vec![cell],
