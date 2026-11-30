@@ -36,6 +36,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::ItemId => "Item ID",
         ColumnKind::CreationLog => "Creation log",
         ColumnKind::LastUpdated => "Last updated",
+        ColumnKind::AutoNumber => "Auto number",
         ColumnKind::Status => "Status",
     }
 }
@@ -169,6 +170,7 @@ impl Table {
                     | CellValue::ItemId(_)
                     | CellValue::CreationLog(_)
                     | CellValue::LastUpdated(_)
+                    | CellValue::AutoNumber(_)
                     | CellValue::Date(_)
             )
         });
@@ -206,6 +208,7 @@ impl Table {
                             | ColumnKind::ItemId
                             | ColumnKind::CreationLog
                             | ColumnKind::LastUpdated
+                            | ColumnKind::AutoNumber
                             | ColumnKind::Date
                     )
             }) else {
@@ -413,6 +416,7 @@ impl Table {
                 | ColumnKind::ItemId
                 | ColumnKind::CreationLog
                 | ColumnKind::LastUpdated
+                | ColumnKind::AutoNumber
                 | ColumnKind::Date => self.columns.text.get(&(column.id, item)).map_or_else(
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
@@ -1119,6 +1123,8 @@ impl Table {
         let creation_log_popup = popup.clone();
         let last_updated_owner = owner.clone();
         let last_updated_popup = popup.clone();
+        let auto_number_owner = owner.clone();
+        let auto_number_popup = popup.clone();
         let date_owner = owner.clone();
         let date_popup = popup.clone();
         let long_text_owner = owner.clone();
@@ -1828,6 +1834,38 @@ impl Table {
                 },
             )
             .when(
+                !query.is_empty() && "auto number".contains(&query),
+                |picker| {
+                    picker
+                        .child(
+                            div()
+                                .id("auto-number-column-section")
+                                .role(Role::Heading)
+                                .aria_label("More columns")
+                                .test_support()
+                                .text_sm()
+                                .child("More columns"),
+                        )
+                        .child(
+                            Button::new("choose-auto-number-column")
+                                .label("Auto number")
+                                .w_full()
+                                .on_click(move |_, w, cx| {
+                                    let _ = auto_number_popup
+                                        .update(cx, |popup, cx| popup.dismiss(w, cx));
+                                    let _ = auto_number_owner.update(cx, |table, cx| {
+                                        table.open_column_form(w, cx);
+                                        if let Some(editor) = &table.columns.editor {
+                                            editor.update(cx, |editor, cx| {
+                                                editor.choose_kind(ColumnKind::AutoNumber, w, cx)
+                                            });
+                                        }
+                                    });
+                                }),
+                        )
+                },
+            )
+            .when(
                 !"text".contains(&query)
                     && !"numbers".contains(&query)
                     && !"date".contains(&query)
@@ -1848,7 +1886,8 @@ impl Table {
                     && !"vote".contains(&query)
                     && !"item id".contains(&query)
                     && !"creation log".contains(&query)
-                    && !"last updated".contains(&query),
+                    && !"last updated".contains(&query)
+                    && !"auto number".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
             .into_any_element()
@@ -2969,6 +3008,27 @@ impl Render for ColumnEditor {
                     },
                 )
                 .when(
+                    !query.is_empty() && "auto number".contains(&query),
+                    |picker| {
+                        picker
+                            .child(
+                                div()
+                                    .id("auto-number-column-section")
+                                    .role(Role::Heading)
+                                    .aria_label("More columns")
+                                    .test_support()
+                                    .child("More columns"),
+                            )
+                            .child(
+                                Button::new("choose-auto-number-column")
+                                    .label("Auto number")
+                                    .on_click(cx.listener(|editor, _, w, cx| {
+                                        editor.choose_kind(ColumnKind::AutoNumber, w, cx)
+                                    })),
+                            )
+                    },
+                )
+                .when(
                     !"text".contains(&query)
                         && !"numbers".contains(&query)
                         && !"date".contains(&query)
@@ -2989,7 +3049,8 @@ impl Render for ColumnEditor {
                         && !"vote".contains(&query)
                         && !"item id".contains(&query)
                         && !"creation log".contains(&query)
-                        && !"last updated".contains(&query),
+                        && !"last updated".contains(&query)
+                        && !"auto number".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
         }
@@ -3557,6 +3618,33 @@ pub(super) mod tests {
             assert_eq!(
                 w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),
                 Some("Creation log for Ink: Review · 2026-11-30 10:15")
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn auto_number_is_read_only_and_shows_the_rank(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            w.input("auto number", cx);
+            w.click("choose-auto-number-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Auto number"));
+            w.click("column-cancel", cx);
+            let mut read = snapshot(160);
+            read.columns[1].kind = ColumnKind::AutoNumber;
+            read.columns[1].title = "Auto number".into();
+            read.cells[0].value = CellValue::AutoNumber("2".into());
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),
+                Some("Auto number for Ink: 2")
             );
         })
         .unwrap();

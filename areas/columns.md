@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 54
+percent: 55
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: Auto number/160 is a read-only derived rank. `read_columns` computes per-group or across-board ranks/sizes with window functions and synthesizes `prefix + number`; writes are rejected and the shared UI forces it read-only. The settings columns exist (prefix/default per-group/ascending) but the column settings editor is not exposed yet (recorded). The shared DTO/host are implemented. Auto number store1, client1, shared UI1 and full UI217/2 pre-existing picker-name failures pass. Columns54→55%, Foundation84→85%. Remaining typed columns, the Auto number settings editor, live reads, double-click editing and the full type grid stay open.
 
 2026-11-30: Creation log/160 and Last updated/160 are read-only derived columns. `read_columns` synthesizes the created_by id + creation time per active item and the latest activity actor + time; writes are rejected and the shared UI forces both kinds read-only. The shared DTO/host are implemented. Audit store1, client1, shared UI1 and full UI216/2 pre-existing picker-name failures pass. The created_by id is rendered instead of the account name (board store layering) and the locale timestamp formatting remains a recorded gap. Columns53→54%, Foundation83→84%. Remaining typed columns, audit name resolution/locale formatting, live reads, double-click editing and the full type grid stay open.
 

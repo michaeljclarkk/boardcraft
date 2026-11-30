@@ -6756,3 +6756,62 @@ fn audit_columns_read_creation_and_last_update_and_reject_writes() {
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+fn auto_number_reads_group_rank_and_rejects_writes() {
+    use store::{CellValue, ColumnError, ColumnKind, CreateColumn};
+    let config = test_config();
+    let schema = format!("auto_number_cells_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(2_381)).unwrap();
+    let sketch = ItemId::new(Uuid::from_u128(2_382)).unwrap();
+    let ink = ItemId::new(Uuid::from_u128(2_383)).unwrap();
+    let mut seed = Board::new(board);
+    seed.add_item(sketch, "Sketch").unwrap();
+    seed.add_item(ink, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let definition = CreateColumn {
+        id: Uuid::from_u128(2_399),
+        board_revision: 1,
+        column_revision: 0,
+        title: "Auto number".into(),
+        kind: ColumnKind::AutoNumber,
+        position: 1,
+        width: 160,
+    };
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    tx.commit().unwrap();
+    let read = store::read_columns(&mut db, board).unwrap();
+    let numbers: Vec<String> = read
+        .cells
+        .iter()
+        .filter(|cell| cell.column_id == definition.id)
+        .filter_map(|cell| match &cell.value {
+            CellValue::AutoNumber(value) => Some(value.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(numbers, vec!["1".to_owned(), "2".to_owned()]);
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::save_cell(
+            &mut tx,
+            board,
+            definition.id,
+            sketch,
+            1,
+            CellValue::AutoNumber("1".into()),
+        ),
+        Err(ColumnError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
