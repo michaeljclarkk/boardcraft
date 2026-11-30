@@ -31,6 +31,9 @@ gpui_kit::assets::icon_assets!(
         Search,
         PanelsTopLeft,
         Archive,
+        File,
+        Paperclip,
+        Close,
         Trash,
         ArrowRight
     ]

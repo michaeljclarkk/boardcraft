@@ -17,7 +17,10 @@ use recovery::{Draft, Record, Recovery};
 #[cfg(all(windows, feature = "native-smoke"))]
 mod native_smoke;
 
-assets::icon_assets!(MainTableIcons, [Archive, Trash, Clock, Keyboard]);
+assets::icon_assets!(
+    MainTableIcons,
+    [Archive, Trash, Clock, Keyboard, File, Paperclip, Close]
+);
 
 struct DesktopAssets;
 impl AssetSource for DesktopAssets {

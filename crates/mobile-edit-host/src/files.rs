@@ -1,0 +1,247 @@
+//! Selected-board authorization and binary framing for shared Files controls.
+use crate::{ApiError, ApiResult, access, read_json};
+use boardcraft_board::{BoardId, ItemId, store};
+use boardcraft_mobile_edit_client::{FileEntry, FilePage, MAXIMUM_FILE_BYTES, RemoveColumnFile};
+use postgres::Client;
+use std::io::Read;
+use tiny_http::{Method, Request};
+use uuid::Uuid;
+
+pub(super) fn is_content_request(method: &Method, path: &str) -> bool {
+    let path = path.strip_prefix("/web/api").unwrap_or(path);
+    let path = path.split('?').next().unwrap_or(path);
+    method == &Method::Get
+        && path
+            .strip_prefix("/navigation/files/")
+            .is_some_and(|path| path.split('/').count() == 4)
+}
+
+pub(super) fn route(
+    db: &mut Client,
+    req: &mut Request,
+    path: &str,
+    actor: Result<access::Actor, u16>,
+) -> ApiResult<ApiError> {
+    let actor = actor?;
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let parts: Vec<_> = path
+        .strip_prefix("/navigation/files/")
+        .ok_or(404u16)?
+        .split('/')
+        .collect();
+    if !(3..=4).contains(&parts.len()) {
+        return Err(404.into());
+    }
+    let board = parts[0].parse().ok().and_then(BoardId::new).ok_or(404u16)?;
+    let column = parts[1]
+        .parse::<Uuid>()
+        .ok()
+        .filter(|id| !id.is_nil())
+        .ok_or(404u16)?;
+    let item = parts[2].parse().ok().and_then(ItemId::new).ok_or(404u16)?;
+    let file = parts
+        .get(3)
+        .map(|id| {
+            id.parse::<Uuid>()
+                .ok()
+                .filter(|id| !id.is_nil())
+                .ok_or(404u16)
+        })
+        .transpose()?;
+    // Resolve current access before reading a potentially large request body.
+    let mut tx = db.transaction().map_err(|_| 503u16)?;
+    let account = actor.resolve(&mut tx)?;
+    let grant = access::authorize(
+        &mut tx,
+        &account,
+        board,
+        if req.method() == &Method::Get {
+            access::Operation::SelectedRead
+        } else {
+            access::Operation::SelectedWrite
+        },
+    )?;
+    enum Action {
+        List(u32),
+        Read(Uuid),
+        Upload(store::UploadColumnFile),
+        Remove(Uuid, RemoveColumnFile),
+    }
+    let action = match (req.method(), file) {
+        (&Method::Get, None) => Action::List(offset(query)?),
+        (&Method::Get, Some(file)) if query.is_empty() => Action::Read(file),
+        (&Method::Post, Some(file)) => {
+            let (item_revision, column_revision, name) = upload_query(query)?;
+            if req
+                .headers()
+                .iter()
+                .filter(|header| header.field.equiv("Content-Type"))
+                .count()
+                != 1
+                || !req.headers().iter().any(|header| {
+                    header.field.equiv("Content-Type")
+                        && header.value.as_str() == "application/octet-stream"
+                })
+            {
+                return Err(415.into());
+            }
+            if req
+                .body_length()
+                .is_some_and(|size| size as u64 > MAXIMUM_FILE_BYTES)
+            {
+                return Err(422.into());
+            }
+            let mut bytes = Vec::new();
+            req.as_reader()
+                .take(MAXIMUM_FILE_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| 400u16)?;
+            if bytes.is_empty() || bytes.len() as u64 > MAXIMUM_FILE_BYTES {
+                return Err(422.into());
+            }
+            Action::Upload(store::UploadColumnFile::new(
+                file,
+                name,
+                bytes,
+                item_revision,
+                column_revision,
+            ))
+        }
+        (&Method::Delete, Some(file)) if query.is_empty() => Action::Remove(file, read_json(req)?),
+        _ => return Err(404.into()),
+    };
+    let is_owner = account.role == boardcraft_account::Role::Owner;
+    let body = match action {
+        Action::List(offset) => {
+            let page = store::read_files(&mut tx, board, column, item, offset).map_err(error)?;
+            let page = FilePage::new(
+                page.board_id,
+                page.column_id,
+                page.item_id,
+                page.item_revision,
+                page.column_revision,
+                page.total_count,
+                page.files
+                    .into_iter()
+                    .map(|file| entry(file, account.id, is_owner, grant))
+                    .collect(),
+                page.has_more,
+                page.offset,
+            );
+            serde_json::to_vec(&page).map_err(|_| 503u16)?
+        }
+        Action::Read(file) => {
+            store::read_file(&mut tx, board, column, item, file).map_err(error)?
+        }
+        Action::Upload(input) => {
+            let file = store::upload_file(&mut tx, board, column, item, account.id, &input)
+                .map_err(error)?;
+            serde_json::to_vec(&entry(file, account.id, is_owner, true)).map_err(|_| 503u16)?
+        }
+        Action::Remove(file, input) => {
+            store::remove_file(
+                &mut tx,
+                board,
+                column,
+                item,
+                file,
+                account.id,
+                is_owner,
+                store::RemoveColumnFile::new(input.item_revision, input.column_revision),
+            )
+            .map_err(error)?;
+            b"true".to_vec()
+        }
+    };
+    tx.commit().map_err(|_| 503u16)?;
+    Ok((body, None))
+}
+fn entry(file: store::FileEntry, actor: Uuid, is_owner: bool, can_write: bool) -> FileEntry {
+    let can_remove = can_write && (is_owner || file.owner_id == actor);
+    FileEntry::new(
+        file.id,
+        file.name,
+        file.size,
+        file.content_type,
+        file.owner_id,
+        file.created_at,
+        file.post_id,
+        can_remove,
+    )
+}
+fn offset(query: &str) -> Result<u32, u16> {
+    if query.is_empty() {
+        return Ok(0);
+    }
+    let value = query
+        .strip_prefix("offset=")
+        .filter(|value| !value.contains('&'))
+        .ok_or(400u16)?;
+    let value = value.parse::<u32>().map_err(|_| 400u16)?;
+    if value > 100_000 || !value.is_multiple_of(50) {
+        return Err(422);
+    }
+    Ok(value)
+}
+fn upload_query(query: &str) -> Result<(i64, i64, String), u16> {
+    let mut item = None;
+    let mut column = None;
+    let mut name = None;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').ok_or(400u16)?;
+        match key {
+            "item_revision" if item.is_none() => {
+                item = Some(value.parse::<i64>().map_err(|_| 400u16)?)
+            }
+            "column_revision" if column.is_none() => {
+                column = Some(value.parse::<i64>().map_err(|_| 400u16)?)
+            }
+            "name" if name.is_none() => {
+                name = Some(
+                    percent_encoding::percent_decode_str(value)
+                        .decode_utf8()
+                        .map_err(|_| 400u16)?
+                        .into_owned(),
+                )
+            }
+            _ => return Err(400),
+        }
+    }
+    Ok((
+        item.filter(|v| *v > 0).ok_or(422u16)?,
+        column.filter(|v| *v > 0).ok_or(422u16)?,
+        name.ok_or(400u16)?,
+    ))
+}
+fn error(error: store::FileError) -> ApiError {
+    match error {
+        store::FileError::Missing => 404.into(),
+        store::FileError::Invalid => 422.into(),
+        store::FileError::Forbidden => 403.into(),
+        store::FileError::Conflict => 409.into(),
+        store::FileError::Database(error) => {
+            log::error!("column file storage sqlstate={:?}", error.code());
+            503.into()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn file_queries_are_strict_and_reads_cannot_smuggle_write_parameters() {
+        assert_eq!(offset("offset=50"), Ok(50));
+        assert!(offset("offset=1").is_err());
+        assert!(offset("offset=0&item_revision=1").is_err());
+        assert!(upload_query("item_revision=1&column_revision=1&name=a%2Bb%20%26").is_ok());
+        assert_eq!(
+            upload_query("item_revision=1&column_revision=1&name=a%2Bb%20%26")
+                .unwrap()
+                .2,
+            "a+b &"
+        );
+        assert!(upload_query("item_revision=1&column_revision=1&name=a&name=b").is_err());
+        assert!(upload_query("item_revision=1&column_revision=1&name=a&owner_id=x").is_err());
+    }
+}

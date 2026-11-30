@@ -87,6 +87,49 @@ impl AutomationTransport for BrowserSessionTransport {
     }
 }
 impl BoardTransport for BrowserSessionTransport {
+    fn read_files(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        offset: u32,
+    ) -> BoardFuture<FilePage> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::read_files(&s.binding, board, column, item, offset, &s.executor).await
+        })
+    }
+    fn upload_file(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        input: UploadColumnFile,
+    ) -> BoardFuture<FileEntry> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::upload_file(&s.binding, board, column, item, &input, &s.executor).await
+        })
+    }
+    fn remove_file(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        file: Uuid,
+        input: RemoveColumnFile,
+    ) -> BoardFuture<()> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::remove_file(&s.binding, board, column, item, file, &input, &s.executor).await
+        })
+    }
+    fn read_file(&self, board: Uuid, column: Uuid, item: Uuid, file: Uuid) -> BoardFuture<Vec<u8>> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::read_file(&s.binding, board, column, item, file, &s.executor).await
+        })
+    }
     fn stored_cell_drafts(&self, actor: Uuid, board: Uuid) -> BoardFuture<Vec<StoredCellDraft>> {
         Box::pin(async move {
             binding::stored_cell_drafts(actor, board)

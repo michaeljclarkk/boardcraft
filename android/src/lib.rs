@@ -34,6 +34,9 @@ gpui_kit::assets::icon_assets!(
         Calendar,
         Clock,
         Keyboard,
+        File,
+        Paperclip,
+        Close,
         ChevronLeft,
         ChevronRight,
         ChevronDown,
@@ -117,6 +120,7 @@ impl BoardView {
         let workspace = cx.new(|cx| {
             Workspace::new(
                 Session::new(transport.clone())
+                    .with_file_picker(boardcraft_ui::session::native_file_picker)
                     .with_local_clock(local_clock)
                     .with_external_url_launcher(|url| {
                         Box::pin(async move { try_open_external_url(&url) })

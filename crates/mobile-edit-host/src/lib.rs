@@ -5,6 +5,7 @@ pub(crate) mod automation_routes;
 mod column_cells;
 mod columns;
 mod directory;
+mod files;
 mod notifications;
 mod realtime;
 mod web_assets;
@@ -213,6 +214,10 @@ impl Host {
                             let actor = access::bearer(&req).map(access::Actor::Session);
                             column_cells::route(&mut db, &mut req, &path, actor)
                         }
+                        _ if navigation && path.starts_with("/navigation/files/") => {
+                            let actor = access::bearer(&req).map(access::Actor::Session);
+                            files::route(&mut db, &mut req, &path, actor)
+                        }
                         _ if navigation && path.starts_with("/navigation/tags/") => {
                             let actor = access::bearer(&req).map(access::Actor::Session);
                             column_cells::tags(&mut db, &req, &path, actor)
@@ -267,7 +272,15 @@ impl Host {
                 let mut response = match result {
                     Ok((body, hint)) => {
                         let mut response = Response::from_data(body).with_header(
-                            Header::from_bytes("Content-Type", "application/json").unwrap(),
+                            Header::from_bytes(
+                                "Content-Type",
+                                if files::is_content_request(req.method(), &path) {
+                                    "application/octet-stream"
+                                } else {
+                                    "application/json"
+                                },
+                            )
+                            .unwrap(),
                         );
                         if let Some(ReadMetadata {
                             can_edit,

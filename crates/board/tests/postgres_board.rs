@@ -23,6 +23,278 @@ fn reconnect(config: &Config, schema: &str) -> Client {
 }
 
 #[test]
+fn files_assets_replay_revisions_owner_paging_lifecycle_and_rollback() {
+    use store::{CellValue, FileError, RemoveColumnFile, UploadColumnFile};
+    let config = test_config();
+    let schema = format!("files_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(9101)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(9102)).unwrap();
+    let column = Uuid::from_u128(9103);
+    let actor = Uuid::from_u128(9104);
+    let other = Uuid::from_u128(9105);
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Review").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    db.execute("INSERT INTO board_columns(id,board_id,title,kind,position) VALUES($1,$2,'Files','files',1)",&[&column,&board.as_uuid()]).unwrap();
+    let id = Uuid::from_u128(9110);
+    let upload = UploadColumnFile::new(
+        id,
+        "C:\\selected\\raw\r\n.pdf".into(),
+        b"%PDF-original".to_vec(),
+        1,
+        1,
+    );
+    let mut tx = db.transaction().unwrap();
+    let accepted = store::upload_file(&mut tx, board, column, item, actor, &upload).unwrap();
+    assert_eq!(accepted.name, "raw__.pdf");
+    assert_eq!(accepted.content_type, "application/pdf");
+    assert_eq!(
+        store::upload_file(&mut tx, board, column, item, actor, &upload).unwrap(),
+        accepted
+    );
+    let page = store::read_files(&mut tx, board, column, item, 0).unwrap();
+    assert_eq!(
+        (page.total_count, page.item_revision, page.column_revision),
+        (1, 2, 1)
+    );
+    assert_eq!(
+        store::current_cell(&mut tx, board, column, item)
+            .unwrap()
+            .value,
+        CellValue::Files(1)
+    );
+    assert_eq!(
+        store::read_file(&mut tx, board, column, item, id).unwrap(),
+        upload.content
+    );
+    assert!(matches!(
+        store::save_cell(&mut tx, board, column, item, 2, CellValue::Files(0)),
+        Err(store::ColumnError::Invalid)
+    ));
+    assert!(matches!(
+        store::remove_file(
+            &mut tx,
+            board,
+            column,
+            item,
+            id,
+            other,
+            false,
+            RemoveColumnFile::new(2, 1)
+        ),
+        Err(FileError::Forbidden)
+    ));
+    assert!(matches!(
+        store::remove_file(
+            &mut tx,
+            board,
+            column,
+            item,
+            id,
+            actor,
+            false,
+            RemoveColumnFile::new(1, 1)
+        ),
+        Err(FileError::Conflict)
+    ));
+    let mut wrong = upload.clone();
+    wrong.content.push(0);
+    assert!(matches!(
+        store::upload_file(&mut tx, board, column, item, actor, &wrong),
+        Err(FileError::Conflict)
+    ));
+    wrong = upload.clone();
+    wrong.column_revision = 2;
+    assert!(matches!(
+        store::upload_file(&mut tx, board, column, item, actor, &wrong),
+        Err(FileError::Conflict)
+    ));
+    assert!(matches!(
+        store::upload_file(&mut tx, board, column, item, other, &upload),
+        Err(FileError::Conflict)
+    ));
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    store::remove_file(
+        &mut tx,
+        board,
+        column,
+        item,
+        id,
+        other,
+        true,
+        RemoveColumnFile::new(2, 1),
+    )
+    .unwrap();
+    // Removal replay is idempotent, but a deleted upload identity is never reusable.
+    store::remove_file(
+        &mut tx,
+        board,
+        column,
+        item,
+        id,
+        other,
+        true,
+        RemoveColumnFile::new(2, 1),
+    )
+    .unwrap();
+    assert!(matches!(
+        store::upload_file(&mut tx, board, column, item, actor, &upload),
+        Err(FileError::Conflict)
+    ));
+    assert!(matches!(
+        store::read_file(&mut tx, board, column, item, id),
+        Err(FileError::Missing)
+    ));
+    assert_eq!(
+        store::read_files(&mut tx, board, column, item, 0)
+            .unwrap()
+            .item_revision,
+        3
+    );
+    tx.commit().unwrap();
+    assert_eq!(
+        db.query_one("SELECT content FROM column_files WHERE id=$1", &[&id])
+            .unwrap()
+            .get::<_, Vec<u8>>(0),
+        upload.content
+    );
+    // An imported post-associated asset is detached, not deleted or destroyed.
+    let shared = Uuid::from_u128(9111);
+    db.execute("INSERT INTO column_files(id,board_id,item_id,column_id,original_column_id,owner_id,name,size,content_type,content,post_id)
+        VALUES($1,$2,$3,$4,$4,$5,'shared',3,'application/octet-stream',$6,$7)",&[&shared,&board.as_uuid(),&item.as_uuid(),&column,&actor,&vec![1u8,2,3],&Uuid::from_u128(9199)]).unwrap();
+    let mut tx = db.transaction().unwrap();
+    store::remove_file(
+        &mut tx,
+        board,
+        column,
+        item,
+        shared,
+        actor,
+        false,
+        RemoveColumnFile::new(3, 1),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let row = db
+        .query_one(
+            "SELECT column_id,deleted,content FROM column_files WHERE id=$1",
+            &[&shared],
+        )
+        .unwrap();
+    assert_eq!(row.get::<_, Option<Uuid>>(0), None);
+    assert!(!row.get::<_, bool>(1));
+    assert_eq!(row.get::<_, Vec<u8>>(2), [1, 2, 3]);
+    // Rollback retains neither bytes, count nor the item/field revision advance.
+    let abandoned = Uuid::from_u128(9112);
+    let mut tx = db.transaction().unwrap();
+    store::upload_file(
+        &mut tx,
+        board,
+        column,
+        item,
+        actor,
+        &UploadColumnFile::new(abandoned, "rollback".into(), vec![1], 4, 1),
+    )
+    .unwrap();
+    tx.rollback().unwrap();
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM column_files WHERE id=$1",
+            &[&abandoned]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        0
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT revision FROM board_items WHERE id=$1",
+            &[&item.as_uuid()]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        4
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT revision FROM item_field_revisions WHERE item_id=$1 AND field=$2",
+            &[&item.as_uuid(), &format!("cell:{column}")]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        4
+    );
+    // Fixed-size pages have newest-first ordering and UUID ties, never OFFSET ambiguity.
+    let mut ids = Vec::new();
+    for index in 0..52u128 {
+        let file = Uuid::from_u128(9200 + index);
+        ids.push(file);
+        db.execute("INSERT INTO column_files(id,board_id,item_id,column_id,original_column_id,owner_id,name,size,content_type,content,created_at)
+            VALUES($1,$2,$3,$4,$4,$5,'page',1,'application/octet-stream',$6,'2026-11-30T00:00:00Z')",&[&file,&board.as_uuid(),&item.as_uuid(),&column,&actor,&vec![1u8]]).unwrap();
+    }
+    let mut tx = db.transaction().unwrap();
+    let first = store::read_files(&mut tx, board, column, item, 0).unwrap();
+    let second = store::read_files(&mut tx, board, column, item, 50).unwrap();
+    assert_eq!(
+        first.files.iter().map(|file| file.id).collect::<Vec<_>>(),
+        ids[..50]
+    );
+    assert_eq!(
+        second.files.iter().map(|file| file.id).collect::<Vec<_>>(),
+        ids[50..]
+    );
+    assert_eq!(
+        (first.total_count, first.has_more, second.has_more),
+        (52, true, false)
+    );
+    assert!(matches!(
+        store::read_files(&mut tx, board, column, item, 1),
+        Err(FileError::Invalid)
+    ));
+    let columns = store::read_columns(&mut tx, board).unwrap();
+    assert!(
+        columns
+            .cells
+            .iter()
+            .any(|cell| cell.column_id == column && cell.value == CellValue::Files(52))
+    );
+    tx.commit().unwrap();
+    for sql in [
+        "UPDATE board_columns SET state=1 WHERE kind='files'",
+        "UPDATE board_items SET state=1",
+        "UPDATE board_groups SET active=false",
+    ] {
+        db.batch_execute(sql).unwrap();
+        let mut tx = db.transaction().unwrap();
+        assert!(matches!(
+            store::read_files(&mut tx, board, column, item, 0),
+            Err(FileError::Missing)
+        ));
+        tx.rollback().unwrap();
+        db.batch_execute("UPDATE board_columns SET state=0; UPDATE board_items SET state=0; UPDATE board_groups SET active=true")
+            .unwrap();
+    }
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        store::read_files(&mut tx, board, column, item, 0)
+            .unwrap()
+            .total_count,
+        52
+    );
+    tx.commit().unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn hour_upgrade_preserves_minute_text_and_atomic_history() {
     use boardcraft_board::history;
     use store::{CellValue, ColumnError, ColumnKind, CreateColumn};

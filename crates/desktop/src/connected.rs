@@ -301,7 +301,9 @@ impl Connected {
             );
         }
         let transport = Rc::new(transport);
-        let session = Session::new(transport.clone()).with_local_clock(local_clock);
+        let session = Session::new(transport.clone())
+            .with_file_picker(boardcraft_ui::session::native_file_picker)
+            .with_local_clock(local_clock);
         #[cfg(windows)]
         let session = {
             let executor = cx.background_executor().clone();

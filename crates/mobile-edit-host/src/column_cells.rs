@@ -349,6 +349,13 @@ fn cell_with_actor(cell: store::TypedCell, actor: Uuid) -> TypedCell {
 }
 fn values(value: &store::CellValue) -> Vec<String> {
     match value {
+        store::CellValue::Files(count) => {
+            if *count > 0 {
+                vec!["files".into()]
+            } else {
+                Vec::new()
+            }
+        }
         store::CellValue::Text(value)
         | store::CellValue::Status(value)
         | store::CellValue::Number(value)
@@ -439,6 +446,7 @@ fn values(value: &store::CellValue) -> Vec<String> {
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
     match kind {
+        ColumnKind::Files => store::ColumnKind::Files,
         ColumnKind::Text => store::ColumnKind::Text,
         ColumnKind::LongText => store::ColumnKind::LongText,
         ColumnKind::Status => store::ColumnKind::Status,
@@ -470,6 +478,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
     match kind {
+        store::ColumnKind::Files => ColumnKind::Files,
         store::ColumnKind::Text => ColumnKind::Text,
         store::ColumnKind::LongText => ColumnKind::LongText,
         store::ColumnKind::Status => ColumnKind::Status,
@@ -501,6 +510,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
 }
 fn to_value(value: CellValue) -> store::CellValue {
     match value {
+        CellValue::Files(count) => store::CellValue::Files(count),
         CellValue::Text(value) => store::CellValue::Text(value),
         CellValue::LongText(value) => store::CellValue::LongText(value),
         CellValue::Hour(value) => store::CellValue::Hour(value),
@@ -565,6 +575,7 @@ fn to_value(value: CellValue) -> store::CellValue {
 }
 fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
     match value {
+        store::CellValue::Files(count) => CellValue::Files(count),
         store::CellValue::Text(value) => CellValue::Text(value),
         store::CellValue::LongText(value) => CellValue::LongText(value),
         store::CellValue::Hour(value) => CellValue::Hour(value),

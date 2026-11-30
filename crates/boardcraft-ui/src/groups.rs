@@ -31,6 +31,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 use uuid::Uuid;
 mod columns;
 mod editor;
+mod files;
 mod gestures;
 mod rename;
 mod status_column;
@@ -323,6 +324,9 @@ impl Table {
     }
 
     pub(crate) fn dismiss_top(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.dismiss_files(w, cx) {
+            return true;
+        }
         if self.host_busy
             || self.pending
             || self.status.is_saving()
@@ -743,6 +747,7 @@ impl Table {
             || self.views_open
             || self.status.labels_active()
             || self.columns.editor.is_some()
+            || self.columns.files_open
     }
     fn has_name_work(&self, cx: &App) -> bool {
         self.rows.values().any(|row| {

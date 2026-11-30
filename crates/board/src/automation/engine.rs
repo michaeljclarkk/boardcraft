@@ -152,7 +152,7 @@ fn load_item(
         .into_iter()
         .map(|row| (row.get::<_, Uuid>(0).to_string(), row.get::<_, String>(1)))
         .collect();
-    let texts = db
+    let mut texts: HashMap<String, String> = db
         .query(
             "SELECT c.column_id,CASE WHEN s.kind IN ('number','rating') THEN c.number_value::text WHEN s.kind='checkbox' THEN c.checked_value::text WHEN s.kind='week' THEN to_char(c.date_value,'YYYY-MM-DD') ELSE c.text_value END FROM item_cells c
         JOIN board_columns s ON s.id=c.column_id WHERE c.board_id=$1 AND c.item_id=$2
@@ -163,6 +163,15 @@ fn load_item(
         .into_iter()
         .map(|row| (row.get::<_, Uuid>(0).to_string(), row.get::<_, String>(1)))
         .collect();
+    // File presence is derived from active assets, never a generic text cell.
+    for row in db.query(
+        "SELECT DISTINCT f.column_id FROM column_files f
+        JOIN board_columns c ON (c.board_id,c.id)=(f.board_id,f.column_id)
+        WHERE f.board_id=$1 AND f.item_id=$2 AND NOT f.deleted AND c.state=0 AND c.kind='files'",
+        &[&board.as_uuid(), &item.as_uuid()],
+    )? {
+        texts.insert(row.get::<_, Uuid>(0).to_string(), "files".into());
+    }
     let dates = db.query(
         "SELECT c.column_id,to_char(c.date_value,'YYYY-MM-DD'),to_char(c.time_value,'HH24:MI:SS') FROM item_cells c
         JOIN board_columns s ON s.id=c.column_id WHERE c.board_id=$1 AND c.item_id=$2

@@ -7,6 +7,8 @@ mod binding;
 #[cfg(target_family = "wasm")]
 mod board_transport;
 #[cfg(target_family = "wasm")]
+mod file_picker;
+#[cfg(target_family = "wasm")]
 mod session;
 #[cfg(target_family = "wasm")]
 mod shell;
