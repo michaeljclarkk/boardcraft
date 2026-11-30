@@ -6,9 +6,11 @@
 |---|---|
 | Store | options store1: rename/add/archive rewrite, preserved `{alpha,beta}` cell, stale-revision conflict and invalid-color rejection. |
 | Transport | native/wasm request paths and host conversion compile; the returned table carries the rewritten options. |
-| Gap | The modal options editor UI is not built yet, so no live user-visible options edit was observed. |
+| Shared UI | Dropdown UI2: the column menu offers Edit options and the modal lists name/color/archived/Remove/Add/Save. |
+| Live | Viewer 58058: the editor listed Alpha/Beta, Add option created a third row and Save wrote it; SQL schema `mobile_test_a88453a8dc5e420fa3cbe0475cf6e694` at column revision2, board revision6. |
+| Gap | Typing into the modal option-name field was not captured in this run; the new option saved with an empty name. |
 
-No percentage change (Columns59%, Foundation89%).
+Columns59→60%, Foundation89→90%.
 
 **2026-11-30 - Double-click column settings.** Column titles now open the shared Column settings dialog on double-click (and keyboard activation), matching the reference's `onDoubleClick` editor; non-owners keep the title disabled. Live viewer 50621 double-clicked `Status` and the dialog prefilled `Status` and 160. Dropping the title into a shared Button also keeps the `...` menu separate.
 

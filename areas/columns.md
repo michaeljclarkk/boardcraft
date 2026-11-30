@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 59
+percent: 60
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: the Dropdown options editor is live. The column menu now offers `Edit options` for Dropdown columns, opening a modal list of options with name/color fields, archived checkboxes, Remove and Add option, then Save. Live viewer 58058: the editor listed Alpha/Beta, Add option created a third row and Save wrote it; SQL schema `mobile_test_a88453a8dc5e420fa3cbe0475cf6e694` shows column revision2, board revision6 and options Alpha/Beta plus the new option. Typing into the modal name field was not captured in this run (the new option saved with an empty name), so that text-entry path is recorded. Columns59→60%, Foundation89→90%.
 
 2026-11-30: the Dropdown options backend is in place. Migration48 orders options by `position,id` without a unique position, and `save_dropdown_options` replaces the configured options at the accepted board/column revisions, archiving removed options at a stable tail so existing cells stay readable. The client DTO/method, host `PUT /navigation/columns/{board}/{column}/options` and native/wasm transports are wired; the store test covers rename/add/archive, preserved cells, stale revisions and invalid colors. The modal options editor UI is next.
 

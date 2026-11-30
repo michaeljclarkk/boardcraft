@@ -2039,7 +2039,7 @@ impl TextCell {
         }
         let search = cx.new(|cx| InputState::new(w, cx).placeholder("Search options"));
         self.dropdown_events
-            .push(cx.subscribe_in(&search, w, |cell, _, event, _, cx| {
+            .push(cx.subscribe_in(&search, w, |_cell, _, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
                 }
