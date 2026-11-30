@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 56
+percent: 57
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: People/160 keeps unique member ids in the `people` array. The store validates UUIDs with `people_voters` and captures the joined ids as activity. The shared DTO/host and the shared UI (directory `/navigation/users` via native/wasm `list_users`, assigned usernames, searchable checkbox picker with Apply/Clear/Cancel) are implemented. People store1, client1, shared UI1 and full UI219/2 pre-existing picker-name failures pass. A live directory picker/save remains unobserved. Columns56→57%, Foundation86→87%. Remaining typed columns, live People, double-click editing and the full type grid stay open.
 
 2026-11-30: Button/160 stores the action text (default "Click me") and color (#0073ea) on the column. `read_columns` synthesizes one button per active item; writes are rejected. The shared UI button calls the new `run_button` transport, the host runs the ButtonClicked automation event and returns the refreshed table, and the cell reloads via Changed. Button store1, client1, shared UI1 and full UI218/2 pre-existing picker-name failures pass. The button settings editor (text/color) and a live automation run remain recorded gaps. Columns55→56%, Foundation85→86%. Remaining typed columns, Button settings/live run, double-click editing and the full type grid stay open.
 

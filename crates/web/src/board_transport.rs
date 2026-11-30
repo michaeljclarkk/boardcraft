@@ -139,6 +139,13 @@ impl BoardTransport for BrowserSessionTransport {
             async move { session::run_button(&s.binding, board, column, item, &s.executor).await },
         )
     }
+    fn list_users(
+        &self,
+        query: String,
+    ) -> BoardFuture<Vec<boardcraft_mobile_edit_client::DirectoryUser>> {
+        let s = self.clone();
+        Box::pin(async move { session::list_users(&s.binding, &query, &s.executor).await })
+    }
     fn table(&self, board: Uuid) -> BoardFuture<MainTableRead> {
         let s = self.clone();
         Box::pin(async move { session::table(&s.binding, board, &s.executor).await })

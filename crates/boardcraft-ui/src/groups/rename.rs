@@ -53,6 +53,7 @@ fn reason(error: &EditError) -> &'static str {
             "Document values require a Doc column, a title up to 240 characters and content up to 100,000 characters."
         }
         EditError::VoteVoters => "Choose valid voters for this board.",
+        EditError::PeopleVoters => "Choose valid people for this board.",
         EditError::HostFault
         | EditError::NumberFormat
         | EditError::NumberInexact

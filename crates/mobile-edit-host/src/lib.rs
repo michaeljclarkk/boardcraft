@@ -47,6 +47,7 @@ enum ApiError {
     WorldClockZone,
     DocFormat,
     VoteVoters,
+    PeopleVoters,
     TextLimit,
     LinkFormat,
 }
@@ -326,6 +327,7 @@ impl Host {
                         ApiError::WorldClockZone => br#"{"code":"world_clock_zone"}"#.to_vec(),
                         ApiError::DocFormat => br#"{"code":"doc_format"}"#.to_vec(),
                         ApiError::VoteVoters => br#"{"code":"vote_voters"}"#.to_vec(),
+                        ApiError::PeopleVoters => br#"{"code":"people_voters"}"#.to_vec(),
                         ApiError::TextLimit => br#"{"code":"text_limit"}"#.to_vec(),
                         ApiError::LinkFormat => br#"{"code":"link_format"}"#.to_vec(),
                         ApiError::Status(_) => unreachable!(),

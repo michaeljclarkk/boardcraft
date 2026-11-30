@@ -2,7 +2,7 @@
 use crate::automation::{AutomationFuture, AutomationTransport};
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, CellEdit, CellValue,
-    ColumnTable, CreateColumn, EditError, MainTableRead, NameEdit, ReorderColumns,
+    ColumnTable, CreateColumn, DirectoryUser, EditError, MainTableRead, NameEdit, ReorderColumns,
     SaveAutomationRule, SavedItem, SavedView, SetColumnState, StatusCell, StatusChoice, StatusEdit,
     StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TypedCell, UserPresentation,
     UserTimeFormat, ViewFilters,
@@ -54,6 +54,9 @@ pub trait BoardTransport: AutomationTransport {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn run_button(&self, _: Uuid, _: Uuid, _: Uuid) -> BoardFuture<ColumnTable> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn list_users(&self, _: String) -> BoardFuture<Vec<DirectoryUser>> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn save_cell(&self, _: Uuid, _: Uuid, _: Uuid, _: CellEdit) -> BoardFuture<TypedCell> {
@@ -563,6 +566,13 @@ pub(crate) async fn set_column_state(
         .transport
         .set_column_state(board, column, input.clone())
         .await
+}
+pub(crate) async fn list_users(
+    binding: &Session,
+    query: &str,
+    _: &BackgroundExecutor,
+) -> Result<Vec<DirectoryUser>, EditError> {
+    binding.transport.list_users(query.to_owned()).await
 }
 pub(crate) async fn run_button(
     binding: &Session,
