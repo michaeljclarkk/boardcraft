@@ -3341,6 +3341,9 @@ impl TextCell {
         if accepted.revision >= self.accepted_revision() {
             self.kind = accepted.value.kind();
             self.accepted = Some(accepted.clone());
+            if self.kind == ColumnKind::ItemId {
+                self.editable = false;
+            }
         }
         self.title = title.into();
         self.name = name.into();
@@ -3358,7 +3361,7 @@ impl TextCell {
             return;
         }
         self.presentation = presentation;
-        self.editable = editable;
+        self.editable = editable && self.kind != ColumnKind::ItemId;
         self.blocked = blocked;
         if !editable || blocked {
             self.drop_color_picker();
@@ -3561,8 +3564,10 @@ impl TextCell {
     }
 
     fn open(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.kind, ColumnKind::Checkbox | ColumnKind::Rating)
-            || self.editing
+        if matches!(
+            self.kind,
+            ColumnKind::Checkbox | ColumnKind::Rating | ColumnKind::ItemId
+        ) || self.editing
             || !self.editable
             || self.blocked
             || (self.pending()

@@ -33,6 +33,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::WorldClock => "World clock",
         ColumnKind::Doc => "monday Doc",
         ColumnKind::Vote => "Vote",
+        ColumnKind::ItemId => "Item ID",
         ColumnKind::Status => "Status",
     }
 }
@@ -163,6 +164,7 @@ impl Table {
                     | CellValue::WorldClock(_)
                     | CellValue::Doc(_)
                     | CellValue::Vote(_)
+                    | CellValue::ItemId(_)
                     | CellValue::Date(_)
             )
         });
@@ -197,6 +199,7 @@ impl Table {
                             | ColumnKind::WorldClock
                             | ColumnKind::Doc
                             | ColumnKind::Vote
+                            | ColumnKind::ItemId
                             | ColumnKind::Date
                     )
             }) else {
@@ -401,6 +404,7 @@ impl Table {
                 | ColumnKind::WorldClock
                 | ColumnKind::Doc
                 | ColumnKind::Vote
+                | ColumnKind::ItemId
                 | ColumnKind::Date => self.columns.text.get(&(column.id, item)).map_or_else(
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
@@ -1101,6 +1105,8 @@ impl Table {
         let doc_popup = popup.clone();
         let vote_owner = owner.clone();
         let vote_popup = popup.clone();
+        let item_id_owner = owner.clone();
+        let item_id_popup = popup.clone();
         let date_owner = owner.clone();
         let date_popup = popup.clone();
         let long_text_owner = owner.clone();
@@ -1700,6 +1706,51 @@ impl Table {
                             }),
                     )
             })
+            .when(!query.is_empty() && "item id".contains(&query), |picker| {
+                picker
+                    .when(
+                        !"rating".contains(&query)
+                            && !"color picker".contains(&query)
+                            && !"link".contains(&query)
+                            && !"country".contains(&query)
+                            && !"email".contains(&query)
+                            && !"phone".contains(&query)
+                            && !"hour".contains(&query)
+                            && !"week".contains(&query)
+                            && !"location".contains(&query)
+                            && !"timeline".contains(&query)
+                            && !"world clock".contains(&query)
+                            && !"doc".contains(&query)
+                            && !"vote".contains(&query),
+                        |picker| {
+                            picker.child(
+                                div()
+                                    .id("item-id-column-section")
+                                    .role(Role::Heading)
+                                    .aria_label("More columns")
+                                    .test_support()
+                                    .text_sm()
+                                    .child("More columns"),
+                            )
+                        },
+                    )
+                    .child(
+                        Button::new("choose-item-id-column")
+                            .label("Item ID")
+                            .w_full()
+                            .on_click(move |_, w, cx| {
+                                let _ = item_id_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                                let _ = item_id_owner.update(cx, |table, cx| {
+                                    table.open_column_form(w, cx);
+                                    if let Some(editor) = &table.columns.editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.choose_kind(ColumnKind::ItemId, w, cx)
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+            })
             .when(
                 !"text".contains(&query)
                     && !"numbers".contains(&query)
@@ -1718,7 +1769,8 @@ impl Table {
                     && !"timeline".contains(&query)
                     && !"world clock".contains(&query)
                     && !"doc".contains(&query)
-                    && !"vote".contains(&query),
+                    && !"vote".contains(&query)
+                    && !"item id".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
             .into_any_element()
@@ -2761,6 +2813,41 @@ impl Render for ColumnEditor {
                             }),
                         ))
                 })
+                .when(!query.is_empty() && "item id".contains(&query), |picker| {
+                    picker
+                        .when(
+                            !"rating".contains(&query)
+                                && !"color picker".contains(&query)
+                                && !"link".contains(&query)
+                                && !"country".contains(&query)
+                                && !"email".contains(&query)
+                                && !"phone".contains(&query)
+                                && !"hour".contains(&query)
+                                && !"week".contains(&query)
+                                && !"location".contains(&query)
+                                && !"timeline".contains(&query)
+                                && !"world clock".contains(&query)
+                                && !"doc".contains(&query)
+                                && !"vote".contains(&query),
+                            |picker| {
+                                picker.child(
+                                    div()
+                                        .id("item-id-column-section")
+                                        .role(Role::Heading)
+                                        .aria_label("More columns")
+                                        .test_support()
+                                        .child("More columns"),
+                                )
+                            },
+                        )
+                        .child(
+                            Button::new("choose-item-id-column")
+                                .label("Item ID")
+                                .on_click(cx.listener(|editor, _, w, cx| {
+                                    editor.choose_kind(ColumnKind::ItemId, w, cx)
+                                })),
+                        )
+                })
                 .when(
                     !"text".contains(&query)
                         && !"numbers".contains(&query)
@@ -2779,7 +2866,8 @@ impl Render for ColumnEditor {
                         && !"timeline".contains(&query)
                         && !"world clock".contains(&query)
                         && !"doc".contains(&query)
-                        && !"vote".contains(&query),
+                        && !"vote".contains(&query)
+                        && !"item id".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
         }
@@ -3282,6 +3370,44 @@ pub(super) mod tests {
             w.render_frame(cx);
             let button = w.find("cell-vote-00000000-0000-0000-0000-00000000003b-00000000-0000-0000-0000-0000000001f5");
             assert_eq!(button.label(), Some("Vote for Ink, 0 votes"));
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn item_id_column_is_read_only_and_shows_the_item_identity(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            assert!(w.try_find("choose-item-id-column").is_none());
+            w.input("item id", cx);
+            assert_eq!(
+                w.find("item-id-column-section").label(),
+                Some("More columns")
+            );
+            w.click("choose-item-id-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Item ID"));
+            assert_eq!(w.find("column-width").value(), Some("160"));
+            assert_eq!(
+                w.find("column-change-type").label(),
+                Some("Item ID · Change type")
+            );
+            w.click("column-cancel", cx);
+            let item = "00000000-0000-0000-0000-00000000003b";
+            let mut read = snapshot(160);
+            read.columns[1].kind = ColumnKind::ItemId;
+            read.columns[1].title = "Item ID".into();
+            read.cells[0].value = CellValue::ItemId(item.into());
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),
+                Some("Item ID for Ink: 00000000-0000-0000-0000-00000000003b")
+            );
         })
         .unwrap();
     }

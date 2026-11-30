@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 82
+percent: 83
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -39,6 +39,8 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: migration42 adds Item ID as a read-only system column. `read_columns` synthesizes one `item_id` cell per active item from the item identity and revision, the store rejects any write with `Invalid`, and the shared UI shows the id in a disabled cell (editable is forced off for Item ID). The client/host carry an `item_id` DTO. Checks: Item ID store1 (synthesized cells for both items, write rejection), client1 wire/UUID checks, shared UI1 picker/read-only label, full UI215 passed/2 pre-existing picker-name failures, rustfmt and the desktop build. A live Item ID read was not captured and is recorded. Foundation82→83%, Columns52→53%. Remaining typed columns, live Item ID, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 
 2026-11-30: migration41 adds Vote with a `people` voter array. The host projects `checked` per actor from the voters and toggles the acting account on save; the store rejects non-UUID/duplicate voters with `vote_voters`, captures the voter list as activity and keeps the first-created arrays. The client/host carry a `vote` DTO and the shared UI adds Vote under More columns with a `👍 count` button that toggles the actor's vote. Checks: Vote store1 (one/two/zero voters, duplicate/non-UUID rejection, atomic history), client1 wire/round-trip, shared UI1 picker/zero-count button, full UI214 passed/2 pre-existing picker-name failures, rustfmt and the desktop build. A live toggle and a live SQL read were not captured and are recorded. Foundation81→82%, Columns51→52%. Remaining typed columns, live Vote, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 
