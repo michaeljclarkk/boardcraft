@@ -16,8 +16,8 @@ No storage percentage change (Columns59%, Foundation89%). Remaining: Dropdown po
 | Store | Dropdown store1: two/one/zero selections, unknown and duplicate id rejection without writes, atomic history. |
 | Client | client52 passes; the Dropdown round-trip and snapshot checks are included. |
 | Shared UI | Dropdown UI1: picker section, default Dropdown/160, multi-select summary. |
-| Live | Viewer 62075: the picker opened with Alpha/Beta; Tab+Space checked both and Apply saved. The cell showed `Alpha, Beta`; SQL schema `mobile_test_f313f06b42e94456bca6a85c96a5f74e` has board revision5, Dropdown/160 column revision1 and cell revision2 with `label_ids={alpha,beta}`. |
-| Gap | Pointer clicks on the popover option rows did not toggle in this Chrome run; the panel needed keyboard focus. The options settings editor is not exposed yet. |
+| Live | Viewer 62075: the picker opened with Alpha/Beta; keyboard Tab+Space checked both and Apply saved. After adding a focused option search input, viewer 52104 toggled both options by pointer and Apply saved; the cell showed `Alpha, Beta`, with SQL schema `mobile_test_adc56d03a2f947cda61687c2cc77e527` at board revision5, Dropdown/160 column revision1 and cell revision2 `{alpha,beta}`. |
+| Gap | The Dropdown options settings editor is not exposed yet. |
 
 Foundation88→89%, Columns58→59%. Remaining typed columns, the popover pointer hit-test, the Dropdown options editor, the full type grid and imports/history/derived storage remain open.
 

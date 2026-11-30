@@ -1193,6 +1193,8 @@ pub(super) struct TextCell {
     dropdown_labels: Vec<DropdownOption>,
     dropdown_selected: Vec<String>,
     dropdown_focus: FocusHandle,
+    dropdown_search: Option<Entity<InputState>>,
+    dropdown_events: Vec<Subscription>,
     link_label: Option<Entity<InputState>>,
     link_events: Vec<Subscription>,
     link_scope: FocusHandle,
@@ -1562,6 +1564,8 @@ impl TextCell {
             dropdown_labels: Vec::new(),
             dropdown_selected: Vec::new(),
             dropdown_focus: cx.focus_handle(),
+            dropdown_search: None,
+            dropdown_events: Vec::new(),
             link_label: None,
             link_events: Vec::new(),
             link_scope: cx.focus_handle().tab_stop(false),
@@ -2028,6 +2032,19 @@ impl TextCell {
                 });
             }));
         }
+    }
+    fn ensure_dropdown(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Dropdown || self.dropdown_search.is_some() {
+            return;
+        }
+        let search = cx.new(|cx| InputState::new(w, cx).placeholder("Search options"));
+        self.dropdown_events
+            .push(cx.subscribe_in(&search, w, |cell, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }));
+        self.dropdown_search = Some(search);
     }
     fn change_destination_field(&mut self, label: bool, w: &mut Window, cx: &mut Context<Self>) {
         if !destination_kind(self.kind) || !self.editing || !self.editable || self.blocked {
@@ -3884,7 +3901,10 @@ impl TextCell {
                 search.update(cx, |input, cx| input.focus(w, cx));
             }
         } else if self.kind == ColumnKind::Dropdown {
-            self.dropdown_focus.focus(w, cx);
+            self.ensure_dropdown(w, cx);
+            if let Some(search) = &self.dropdown_search {
+                search.update(cx, |input, cx| input.focus(w, cx));
+            }
         } else {
             self.input.update(cx, |input, cx| input.focus(w, cx));
         }
@@ -11481,10 +11501,17 @@ impl TextCell {
             .into_any_element()
     }
     fn dropdown_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let query = self
+            .dropdown_search
+            .as_ref()
+            .map_or_else(String::new, |search| {
+                search.read(cx).value().trim().to_lowercase()
+            });
         let labels = self
             .dropdown_labels
             .iter()
             .filter(|label| !label.archived || self.dropdown_selected.contains(&label.id))
+            .filter(|label| label.name.to_lowercase().contains(&query))
             .cloned()
             .collect::<Vec<_>>();
         let mut panel = div()
@@ -11511,12 +11538,23 @@ impl TextCell {
                     cx.stop_propagation();
                 }),
             );
-        if labels.is_empty() {
+        if let Some(search) = &self.dropdown_search {
             panel = panel.child(
-                div()
-                    .text_sm()
-                    .child("An Owner can add options in Column settings."),
+                Input::new(search)
+                    .small()
+                    .id(key(format!(
+                        "dropdown-search-{}-{}",
+                        self.column, self.item
+                    )))
+                    .aria_label("Search options"),
             );
+        }
+        if labels.is_empty() {
+            panel = panel.child(div().text_sm().child(if self.dropdown_labels.is_empty() {
+                "An Owner can add options in Column settings."
+            } else {
+                "No matching options."
+            }));
         } else {
             for label in labels {
                 let selected = self.dropdown_selected.contains(&label.id);
