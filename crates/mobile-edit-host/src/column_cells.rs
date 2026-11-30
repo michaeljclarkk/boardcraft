@@ -3,9 +3,9 @@ use crate::{ApiError, ApiResult, access, read_json, read_json_limit};
 use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use boardcraft_mobile_edit_client::{
     BoardColumn, CellEdit, CellValue, ColumnKind, ColumnState, ColumnTable, CountryValue,
-    CreateColumn, DateValue, DocValue, EmailValue, LinkValue, LocationValue, PhoneValue,
-    ReorderColumns, SetColumnState, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
-    UserTimeFormat, VoteValue,
+    CreateColumn, DateValue, DocValue, EmailValue, LinkValue, LocationValue, PeopleValue,
+    PhoneValue, ReorderColumns, SetColumnState, TimelineValue, TypedCell, UserDateFormat,
+    UserPresentation, UserTimeFormat, VoteValue,
 };
 use postgres::Client;
 use tiny_http::{Method, Request};
@@ -343,6 +343,10 @@ fn values(value: &store::CellValue) -> Vec<String> {
         }
         store::CellValue::AutoNumber(value) => vec![value.clone()],
         store::CellValue::Button(value) => vec![value.clone()],
+        store::CellValue::People(value) => value
+            .iter()
+            .flat_map(|value| value.people().iter().cloned())
+            .collect(),
     }
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
@@ -371,6 +375,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::LastUpdated => store::ColumnKind::LastUpdated,
         ColumnKind::AutoNumber => store::ColumnKind::AutoNumber,
         ColumnKind::Button => store::ColumnKind::Button,
+        ColumnKind::People => store::ColumnKind::People,
     }
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
@@ -399,6 +404,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::LastUpdated => ColumnKind::LastUpdated,
         store::ColumnKind::AutoNumber => ColumnKind::AutoNumber,
         store::ColumnKind::Button => ColumnKind::Button,
+        store::ColumnKind::People => ColumnKind::People,
     }
 }
 fn to_value(value: CellValue) -> store::CellValue {
@@ -454,6 +460,9 @@ fn to_value(value: CellValue) -> store::CellValue {
         CellValue::LastUpdated(value) => store::CellValue::LastUpdated(value),
         CellValue::AutoNumber(value) => store::CellValue::AutoNumber(value),
         CellValue::Button(value) => store::CellValue::Button(value),
+        CellValue::People(value) => store::CellValue::People(
+            value.map(|value| store::PeopleValue::new(value.people().to_vec())),
+        ),
     }
 }
 fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
@@ -513,6 +522,9 @@ fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
         store::CellValue::LastUpdated(value) => CellValue::LastUpdated(value),
         store::CellValue::AutoNumber(value) => CellValue::AutoNumber(value),
         store::CellValue::Button(value) => CellValue::Button(value),
+        store::CellValue::People(value) => {
+            CellValue::People(value.map(|value| PeopleValue::new(value.people().to_vec())))
+        }
     }
 }
 fn error(error: store::ColumnError) -> ApiError {
@@ -538,6 +550,7 @@ fn error(error: store::ColumnError) -> ApiError {
         store::ColumnError::WorldClockZone => ApiError::WorldClockZone,
         store::ColumnError::DocFormat => ApiError::DocFormat,
         store::ColumnError::VoteVoters => ApiError::VoteVoters,
+        store::ColumnError::PeopleVoters => ApiError::PeopleVoters,
         store::ColumnError::TextLimit => ApiError::TextLimit,
         store::ColumnError::HistoryEncoding => ApiError::Status(500),
         store::ColumnError::Conflict => ApiError::Status(409),

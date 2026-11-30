@@ -178,6 +178,9 @@ impl BoardTransport for NativeSessionTransport {
     fn run_button(&self, board: Uuid, column: Uuid, item: Uuid) -> BoardFuture<ColumnTable> {
         self.request(move |client| client.run_button(board, column, item))
     }
+    fn list_users(&self, query: String) -> BoardFuture<Vec<DirectoryUser>> {
+        self.request(move |client| client.list_users(&query))
+    }
     fn table(&self, board: Uuid) -> BoardFuture<MainTableRead> {
         self.request(move |client| match client.read_main_table(board) {
             Err(EditError::Missing) => {

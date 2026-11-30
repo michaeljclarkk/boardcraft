@@ -1,5 +1,16 @@
 # Workflow and gap register
 
+**2026-11-30 - People column.** Migration46 adds People on the existing `people` member array. The store validates unique UUID member ids with `people_voters`, writes/reads the array and captures the joined ids as activity. The client/host carry a `people` DTO; the shared UI fetches the `/navigation/users` directory through a new native/wasm `list_users` transport, shows the assigned usernames, and opens a searchable checkbox picker with Apply/Clear/Cancel.
+
+| Check | Observed result |
+|---|---|
+| Store | People store1: two/one/zero members, duplicate/non-UUID rejection without writes, atomic history; other cells preserved. |
+| Client | People client1: wire round-trip and malformed-frame/snapshot rejection. |
+| Shared UI | People UI1: picker section, default People/160 and the assigned-id summary; full UI219 passed/2 pre-existing picker-name failures. |
+| Live | Not captured in this slice; a live directory picker/save remains unobserved and recorded. |
+
+Foundation86→87%, Columns56→57%. Remaining typed columns, live People, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
+
 **2026-11-30 - Button column.** Migration45 adds the Button kind with default text "Click me" and color #0073ea. `read_columns` synthesizes one button cell per active item; writes are rejected. The shared UI button calls a new `run_button` transport (native HTTP and wasm fetch) to `POST /navigation/columns/{board}/{column}/{item}/run`; the host validates the kind, runs the ButtonClicked automation event and returns the refreshed table, and the cell emits Changed to reload.
 
 | Check | Observed result |

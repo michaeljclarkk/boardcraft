@@ -1,9 +1,9 @@
 //! One retained Text editor, shared by every board presentation.
 use super::*;
 use boardcraft_mobile_edit_client::{
-    CellEdit, CellValue, ColumnKind, CountryValue, DateValue, DocValue, EmailValue, LinkValue,
-    LocationValue, PhoneValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
-    UserTimeFormat, VoteValue,
+    CellEdit, CellValue, ColumnKind, CountryValue, DateValue, DirectoryUser, DocValue, EmailValue,
+    LinkValue, LocationValue, PeopleValue, PhoneValue, TimelineValue, TypedCell, UserDateFormat,
+    UserPresentation, UserTimeFormat, VoteValue,
 };
 use gpui_kit::{
     AnyElement,
@@ -92,6 +92,11 @@ struct TimelineDraft {
 struct DocDraft {
     title: String,
     content: String,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeopleDraft {
+    people: Vec<String>,
 }
 fn destination_kind(kind: ColumnKind) -> bool {
     matches!(
@@ -245,6 +250,39 @@ fn doc_summary(value: Option<&DocValue>) -> String {
             }
         },
     )
+}
+fn people_pair(value: Option<&CellValue>) -> PeopleDraft {
+    match value {
+        Some(CellValue::People(Some(value))) => PeopleDraft {
+            people: value.people().to_vec(),
+        },
+        _ => PeopleDraft::default(),
+    }
+}
+fn people_raw(value: Option<&CellValue>) -> String {
+    serde_json::to_string(&people_pair(value)).unwrap()
+}
+fn people_value(raw: &str) -> Result<CellValue, ()> {
+    let draft: PeopleDraft = serde_json::from_str(raw).map_err(|_| ())?;
+    if draft.people.is_empty() {
+        return Ok(CellValue::People(None));
+    }
+    Ok(CellValue::People(Some(PeopleValue::new(draft.people))))
+}
+fn people_summary(value: Option<&PeopleValue>, users: &[DirectoryUser]) -> String {
+    value.map_or_else(String::new, |value| {
+        value
+            .people()
+            .iter()
+            .map(|id| {
+                users
+                    .iter()
+                    .find(|user| user.id.to_string() == *id)
+                    .map_or_else(|| id.clone(), |user| user.username.clone())
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
 }
 fn ecma_trim(value: &str) -> &str {
     value.trim_matches(|ch|matches!(ch,'\u{0009}'..='\u{000d}'|'\u{0020}'|'\u{00a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'|'\u{feff}'))
@@ -1107,6 +1145,11 @@ pub(super) struct TextCell {
     location_events: Vec<Subscription>,
     timeline_end: Option<Entity<InputState>>,
     timeline_events: Vec<Subscription>,
+    people_users: Vec<DirectoryUser>,
+    people_selected: Vec<Uuid>,
+    people_search: Option<Entity<InputState>>,
+    people_loading: bool,
+    people_request: Option<Task<()>>,
     link_label: Option<Entity<InputState>>,
     link_events: Vec<Subscription>,
     link_scope: FocusHandle,
@@ -1281,6 +1324,7 @@ const LOCATION_COORDINATE_ERROR: &str =
 const TIMELINE_RANGE_ERROR: &str =
     "Choose both timeline dates with the end on or after the start, or clear both dates.";
 const DOC_FORMAT_ERROR: &str = "Document values require a Doc column, a title up to 240 characters and content up to 100,000 characters.";
+const PEOPLE_FORMAT_ERROR: &str = "Choose valid people for this board.";
 const RETAINED_FAILURE: &str = "This change could not be confirmed. Your draft is retained.";
 fn plain_number(value: &str) -> bool {
     let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
@@ -1316,6 +1360,7 @@ impl TextCell {
         cell.ensure_country_inputs(w, cx);
         cell.ensure_location_inputs(w, cx);
         cell.ensure_timeline_inputs(w, cx);
+        cell.ensure_people(w, cx);
         cell.recover(w, cx);
         cell
     }
@@ -1465,6 +1510,11 @@ impl TextCell {
             location_events: Vec::new(),
             timeline_end: None,
             timeline_events: Vec::new(),
+            people_users: Vec::new(),
+            people_selected: Vec::new(),
+            people_search: None,
+            people_loading: false,
+            people_request: None,
             link_label: None,
             link_events: Vec::new(),
             link_scope: cx.focus_handle().tab_stop(false),
@@ -1604,6 +1654,14 @@ impl TextCell {
         {
             return Err(());
         }
+        if draft.kind == Some(ColumnKind::People)
+            && (serde_json::from_str::<PeopleDraft>(&draft.value).is_err()
+                || draft.previous_failure.as_ref().is_some_and(|failure| {
+                    serde_json::from_str::<PeopleDraft>(&failure.value).is_err()
+                }))
+        {
+            return Err(());
+        }
         if draft.kind.is_some_and(destination_kind)
             && (serde_json::from_str::<DestinationDraft>(&draft.value).is_err()
                 || draft
@@ -1643,6 +1701,8 @@ impl TextCell {
             timeline_raw(self.accepted.as_ref().map(|cell| &cell.value))
         } else if self.kind == ColumnKind::Doc {
             doc_raw(self.accepted.as_ref().map(|cell| &cell.value))
+        } else if self.kind == ColumnKind::People {
+            people_raw(self.accepted.as_ref().map(|cell| &cell.value))
         } else if self.kind == ColumnKind::Date {
             let value = self.accepted_date();
             serde_json::to_string(&DateDraft {
@@ -1729,6 +1789,11 @@ impl TextCell {
                     .long_text
                     .as_ref()
                     .map_or_else(String::new, |state| state.read(cx).value().to_string()),
+            })
+            .unwrap()
+        } else if self.kind == ColumnKind::People {
+            serde_json::to_string(&PeopleDraft {
+                people: self.people_selected.iter().map(Uuid::to_string).collect(),
             })
             .unwrap()
         } else {
@@ -1885,6 +1950,30 @@ impl TextCell {
             }),
         );
         self.timeline_end = Some(end);
+    }
+    fn ensure_people(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::People {
+            return;
+        }
+        if self.people_search.is_none() {
+            self.people_search =
+                Some(cx.new(|cx| InputState::new(w, cx).placeholder("Search people")));
+        }
+        if self.people_users.is_empty() && !self.people_loading {
+            self.people_loading = true;
+            let binding = self.binding.clone();
+            let executor = cx.background_executor().clone();
+            self.people_request = Some(cx.spawn_in(w, async move |cell, cx| {
+                let result = session::list_users(&binding, "", &executor).await;
+                let _ = cell.update(cx, |cell, cx| {
+                    cell.people_loading = false;
+                    if let Ok(users) = result {
+                        cell.people_users = users;
+                    }
+                    cx.notify();
+                });
+            }));
+        }
     }
     fn change_destination_field(&mut self, label: bool, w: &mut Window, cx: &mut Context<Self>) {
         if !destination_kind(self.kind) || !self.editing || !self.editable || self.blocked {
@@ -3279,6 +3368,14 @@ impl TextCell {
                     area.update(cx, |state, cx| state.set_value(draft.content, w, cx));
                 }
             }
+        } else if self.kind == ColumnKind::People {
+            if let Ok(draft) = serde_json::from_str::<PeopleDraft>(raw) {
+                self.people_selected = draft
+                    .people
+                    .iter()
+                    .filter_map(|id| Uuid::parse_str(id).ok())
+                    .collect();
+            }
         } else if self.kind == ColumnKind::LongText {
             self.ensure_long_text(w, cx);
             self.long_text
@@ -3603,6 +3700,7 @@ impl TextCell {
                         | ColumnKind::Hour
                         | ColumnKind::Country
                         | ColumnKind::Week
+                        | ColumnKind::People
                 ))
             || !self.loaded
             || self.accepted.is_none()
@@ -3703,6 +3801,7 @@ impl TextCell {
                     | ColumnKind::Hour
                     | ColumnKind::Country
                     | ColumnKind::Week
+                    | ColumnKind::People
             )
         {
             self.error = None;
@@ -3718,6 +3817,10 @@ impl TextCell {
             self.color_focus.focus(w, cx);
         } else if self.kind == ColumnKind::Date && self.presentation.is_touch() {
             self.focus.focus(w, cx);
+        } else if self.kind == ColumnKind::People {
+            if let Some(search) = &self.people_search {
+                search.update(cx, |input, cx| input.focus(w, cx));
+            }
         } else {
             self.input.update(cx, |input, cx| input.focus(w, cx));
         }
@@ -4361,6 +4464,8 @@ impl TextCell {
             timeline_value(raw).map_err(|()| TIMELINE_RANGE_ERROR)
         } else if self.kind == ColumnKind::Doc {
             doc_value(raw).map_err(|()| DOC_FORMAT_ERROR)
+        } else if self.kind == ColumnKind::People {
+            people_value(raw).map_err(|()| PEOPLE_FORMAT_ERROR)
         } else if self.kind == ColumnKind::WorldClock {
             Ok(CellValue::WorldClock(
                 (!raw.is_empty()).then(|| raw.to_owned()),
@@ -4430,6 +4535,8 @@ impl TextCell {
             timeline_value(raw).ok().as_ref() == Some(value)
         } else if self.kind == ColumnKind::Doc {
             doc_value(raw).ok().as_ref() == Some(value)
+        } else if self.kind == ColumnKind::People {
+            people_value(raw).ok().as_ref() == Some(value)
         } else if self.kind == ColumnKind::WorldClock {
             value.kind() == self.kind && raw == value.content().unwrap_or_default()
         } else if self.kind == ColumnKind::Location {
@@ -4554,6 +4661,49 @@ impl TextCell {
             .as_ref()
             .or(self.accepted.as_ref().map(|cell| &cell.value))
             == Some(&value)
+        {
+            self.retain(w, cx);
+        } else {
+            self.unsubmitted = Some(RetainedValue {
+                value: raw.clone(),
+                revision: self.baseline,
+                reason: None,
+            });
+            self.begin_scalar(raw, value, self.baseline, w, cx);
+        }
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+    fn apply_people(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::People
+            || !self.editing
+            || !self.editable
+            || self.blocked
+            || self.accepted.is_none()
+        {
+            return;
+        }
+        let raw = if clear {
+            people_raw(None)
+        } else {
+            self.current_raw(cx)
+        };
+        let value = match self.scalar_value(&raw) {
+            Ok(value) => value,
+            Err(error) => {
+                self.error = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        self.editing = false;
+        self.unsubmitted = None;
+        self.error = None;
+        if self
+            .intent_preview
+            .as_ref()
+            .or(self.accepted.as_ref().map(|cell| &cell.value))
+            .is_some_and(|value| self.scalar_matches(&raw, value))
         {
             self.retain(w, cx);
         } else {
@@ -11094,6 +11244,132 @@ impl TextCell {
             )
             .into_any_element()
     }
+    fn people_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.ensure_people(w, cx);
+        let query = self
+            .people_search
+            .as_ref()
+            .map_or_else(String::new, |search| {
+                search.read(cx).value().trim().to_lowercase()
+            });
+        let users: Vec<DirectoryUser> = self
+            .people_users
+            .iter()
+            .filter(|user| user.username.to_lowercase().contains(&query))
+            .cloned()
+            .collect();
+        let mut panel = div()
+            .id(key(format!("people-editor-{}-{}", self.column, self.item)))
+            .role(Role::Dialog)
+            .aria_label(format!("Edit {} for {}", self.title, self.name))
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .min_w_0()
+            .w((w.viewport_size().width - gpui_kit::px(16.)).min(gpui_kit::px(360.)))
+            .max_h(gpui_kit::px(380.))
+            .overflow_y_scroll()
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Escape, w, cx| {
+                    cell.close_scalar(true, w, cx);
+                    cx.stop_propagation();
+                }),
+            );
+        if let Some(search) = &self.people_search {
+            panel = panel.child(
+                Input::new(search)
+                    .small()
+                    .id(key(format!("people-search-{}-{}", self.column, self.item)))
+                    .aria_label("Search people"),
+            );
+        }
+        if self.people_loading {
+            panel = panel.child(div().text_sm().child("Loading people…"));
+        } else if users.is_empty() {
+            panel = panel.child(div().text_sm().child("No people found."));
+        } else {
+            for user in users {
+                let selected = self.people_selected.contains(&user.id);
+                let id = user.id;
+                let username = user.username.clone();
+                panel = panel.child(
+                    div()
+                        .id(key(format!(
+                            "people-row-{}-{}-{}",
+                            self.column, self.item, id
+                        )))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Checkbox::new(key(format!(
+                                "people-check-{}-{}-{}",
+                                self.column, self.item, id
+                            )))
+                            .checked(selected)
+                            .on_change(cx.listener(
+                                move |cell, checked, _, cx| {
+                                    if *checked {
+                                        if !cell.people_selected.contains(&id) {
+                                            cell.people_selected.push(id);
+                                        }
+                                    } else {
+                                        cell.people_selected.retain(|selected| *selected != id);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(div().text_sm().child(username)),
+                );
+            }
+        }
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        Button::new(key(format!("people-apply-{}-{}", self.column, self.item)))
+                            .label("Apply")
+                            .disabled(!self.editable || self.blocked)
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .on_click(
+                                cx.listener(|cell, _, w, cx| cell.apply_people(false, w, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new(key(format!("people-clear-{}-{}", self.column, self.item)))
+                            .label("Clear value")
+                            .disabled(!self.editable || self.blocked)
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .on_click(cx.listener(|cell, _, w, cx| cell.apply_people(true, w, cx))),
+                    )
+                    .child(
+                        Button::new(key(format!("people-cancel-{}-{}", self.column, self.item)))
+                            .label("Cancel")
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .on_click(cx.listener(|cell, _, w, cx| cell.discard_scalar(w, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
     fn week_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let touch = self.presentation.is_touch();
         let focused =
@@ -11696,6 +11972,38 @@ impl Render for TextCell {
                     .on_click(cx.listener(|cell, _, w, cx| cell.run_button(w, cx))),
             );
         }
+        if self.kind == ColumnKind::People {
+            let names = people_summary(
+                self.accepted.as_ref().and_then(|cell| match &cell.value {
+                    CellValue::People(Some(value)) => Some(value),
+                    _ => None,
+                }),
+                &self.people_users,
+            );
+            let shown = if names.is_empty() {
+                "Empty".to_owned()
+            } else {
+                names
+            };
+            return lane.justify_center().child(
+                Button::new(key(format!("cell-people-{}-{}", self.item, self.column)))
+                    .ghost()
+                    .rounded_none()
+                    .w_full()
+                    .h_full()
+                    .disabled(!self.editable || self.blocked || !self.loaded)
+                    .accessibility_label(format!("People for {}: {shown}", self.name))
+                    .on_click(cx.listener(|cell, _, w, cx| cell.open(w, cx)))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .text_center()
+                            .child(shown),
+                    ),
+            );
+        }
         if self.kind == ColumnKind::Vote {
             let (voters, checked) = self.intent_preview.as_ref().map_or_else(
                 || match self.accepted.as_ref().map(|cell| &cell.value) {
@@ -11747,6 +12055,7 @@ impl Render for TextCell {
                 | ColumnKind::WorldClock
                 | ColumnKind::Doc
                 | ColumnKind::Week
+                | ColumnKind::People
         ) {
             let value = if matches!(self.kind, ColumnKind::Country | ColumnKind::Week) {
                 self.accepted.as_ref().map(|cell| &cell.value)
@@ -11773,6 +12082,9 @@ impl Render for TextCell {
                 }
                 Some(CellValue::WorldClock(value)) => value.clone().unwrap_or_default(),
                 Some(CellValue::Doc(value)) => doc_summary(value.as_ref()),
+                Some(CellValue::People(value)) => {
+                    people_summary(value.as_ref(), &self.people_users)
+                }
                 Some(CellValue::Week(value)) => {
                     value.as_deref().map_or_else(String::new, |monday| {
                         week_summary(monday, self.binding.user_presentation().date_format)
@@ -11893,6 +12205,8 @@ impl Render for TextCell {
                                 cell.timeline_editor(w, cx)
                             } else if cell.kind == ColumnKind::WorldClock {
                                 cell.world_clock_editor(w, cx)
+                            } else if cell.kind == ColumnKind::People {
+                                cell.people_editor(w, cx)
                             } else if cell.kind == ColumnKind::Doc {
                                 cell.doc_editor(w, cx)
                             } else if cell.kind == ColumnKind::Week {

@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 86
+percent: 87
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -39,6 +39,8 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: migration46 adds the People column on the existing `people` member array. The store validates unique UUID member ids with `people_voters`, writes/reads the array and captures the joined ids as activity. The client/host carry a `people` DTO; the shared UI fetches the `/navigation/users` directory through a new native/wasm `list_users` transport, shows the assigned usernames, and opens a searchable checkbox picker with Apply/Clear/Cancel. Checks: People store1 (two/one/zero members, duplicate/non-UUID rejection, atomic history), client1 wire round-trip, shared UI1 picker/assigned summary, full UI219 passed/2 pre-existing picker-name failures, rustfmt and the locked desktop build. A live directory picker/save is not captured yet and is recorded. Foundation86→87%, Columns56→57%. Remaining typed columns, live People, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 
 2026-11-30: migration45 adds the Button column with default text "Click me" and color #0073ea. `read_columns` synthesizes one button cell per active item; writes are rejected. The shared UI renders a clickable button that calls a new `run_button` transport (native HTTP and wasm fetch) to `POST /navigation/columns/{board}/{column}/{item}/run`; the host validates the column kind, runs the ButtonClicked automation event and returns the refreshed table, and the cell emits Changed to reload. The button settings editor (text/color) and a live automation run are recorded gaps. Checks: Button store1 (synthesized text, write rejection), client1 wire round-trip, shared UI1 picker/action label, full UI218 passed/2 pre-existing picker-name failures, rustfmt and the locked desktop/wasm builds. Foundation85→86%, Columns55→56%. Remaining typed columns, the Button settings editor/live run, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 

@@ -31,6 +31,7 @@ pub enum ColumnKind {
     LastUpdated,
     AutoNumber,
     Button,
+    People,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,6 +235,23 @@ impl VoteValue {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PeopleValue {
+    people: Vec<String>,
+}
+
+impl PeopleValue {
+    pub fn new(people: Vec<String>) -> Self {
+        Self { people }
+    }
+
+    pub fn people(&self) -> &[String] {
+        &self.people
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UserDateFormat {
@@ -307,6 +325,7 @@ pub enum CellValue {
     LastUpdated(String),
     AutoNumber(String),
     Button(String),
+    People(Option<PeopleValue>),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -325,6 +344,7 @@ impl<'de> Deserialize<'de> for CellValue {
             Timeline(TimelineValue),
             Doc(DocValue),
             Vote(VoteValue),
+            People(PeopleValue),
             Null(()),
         }
         #[derive(Deserialize)]
@@ -354,6 +374,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::WorldClock, Payload::Text(value)) => Ok(Self::WorldClock(Some(value))),
             (ColumnKind::Doc, Payload::Doc(value)) => Ok(Self::Doc(Some(value))),
             (ColumnKind::Vote, Payload::Vote(value)) => Ok(Self::Vote(Some(value))),
+            (ColumnKind::People, Payload::People(value)) => Ok(Self::People(Some(value))),
             (ColumnKind::ItemId, Payload::Text(value)) => Ok(Self::ItemId(value)),
             (ColumnKind::CreationLog, Payload::Text(value)) => Ok(Self::CreationLog(value)),
             (ColumnKind::LastUpdated, Payload::Text(value)) => Ok(Self::LastUpdated(value)),
@@ -377,6 +398,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::WorldClock, Payload::Null(())) => Ok(Self::WorldClock(None)),
             (ColumnKind::Doc, Payload::Null(())) => Ok(Self::Doc(None)),
             (ColumnKind::Vote, Payload::Null(())) => Ok(Self::Vote(None)),
+            (ColumnKind::People, Payload::Null(())) => Ok(Self::People(None)),
             (ColumnKind::Hour, Payload::Null(())) => Ok(Self::Hour(None)),
             _ => Err(serde::de::Error::custom("value does not match column kind")),
         }
@@ -410,6 +432,7 @@ impl CellValue {
             Self::LastUpdated(_) => ColumnKind::LastUpdated,
             Self::AutoNumber(_) => ColumnKind::AutoNumber,
             Self::Button(_) => ColumnKind::Button,
+            Self::People(_) => ColumnKind::People,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -439,6 +462,9 @@ impl CellValue {
             Self::CreationLog(value) | Self::LastUpdated(value) => Some(value.as_str()),
             Self::AutoNumber(value) => Some(value.as_str()),
             Self::Button(value) => Some(value.as_str()),
+            Self::People(value) => value
+                .as_ref()
+                .and_then(|value| value.people().first().map(String::as_str)),
         }
     }
 
@@ -592,6 +618,7 @@ impl TypedCell {
                 CellValue::CreationLog(_) | CellValue::LastUpdated(_) => true,
                 CellValue::AutoNumber(_) => true,
                 CellValue::Button(_) => true,
+                CellValue::People(Some(value)) => valid_people(value),
                 _ => true,
             }
     }
@@ -660,6 +687,14 @@ fn valid_vote(value: &VoteValue) -> bool {
         .voters()
         .iter()
         .all(|voter| Uuid::parse_str(voter).is_ok_and(|id| seen.insert(id)) && !voter.is_empty())
+}
+
+fn valid_people(value: &PeopleValue) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    value
+        .people()
+        .iter()
+        .all(|person| Uuid::parse_str(person).is_ok_and(|id| seen.insert(id)) && !person.is_empty())
 }
 
 fn valid_link_value(value: &LinkValue) -> bool {
@@ -1898,6 +1933,58 @@ mod tests {
             json!({"kind":"vote","value":"1"}),
         ] {
             assert!(from_value::<CellValue>(wire).is_err());
+        }
+    }
+
+    #[test]
+    fn people_wire_round_trips_ids_and_rejects_malformed_frames() {
+        assert_eq!(to_value(ColumnKind::People).unwrap(), json!("people"));
+        let id = Uuid::from_u128(1);
+        for value in [
+            None,
+            Some(PeopleValue::new(vec![id.to_string()])),
+            Some(PeopleValue::new(vec![
+                id.to_string(),
+                Uuid::from_u128(2).to_string(),
+            ])),
+        ] {
+            let cell = CellValue::People(value.clone());
+            assert_eq!(cell.kind(), ColumnKind::People);
+            assert_eq!(
+                cell.content(),
+                value
+                    .as_ref()
+                    .and_then(|value| value.people().first().map(String::as_str))
+            );
+            let wire = to_value(&cell).unwrap();
+            assert_eq!(wire["kind"], json!("people"));
+            assert_eq!(from_value::<CellValue>(wire).unwrap(), cell);
+        }
+        for wire in [
+            json!({"kind":"people"}),
+            json!({"kind":"people","value":true}),
+            json!({"kind":"vote","value":{"people":[]}}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
+        }
+        let cell = TypedCell {
+            column_id: Uuid::from_u128(93),
+            item_id: Uuid::from_u128(94),
+            revision: 1,
+            value: CellValue::People(None),
+        };
+        for value in [
+            PeopleValue::new(vec!["not-a-uuid".to_owned()]),
+            PeopleValue::new(vec![id.to_string(), id.to_string()]),
+        ] {
+            assert_eq!(
+                TypedCell {
+                    value: CellValue::People(Some(value)),
+                    ..cell.clone()
+                }
+                .checked(),
+                Err(EditError::Transport)
+            );
         }
     }
 

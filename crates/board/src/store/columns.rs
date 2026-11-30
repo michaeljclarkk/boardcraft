@@ -33,6 +33,7 @@ pub enum ColumnKind {
     LastUpdated,
     AutoNumber,
     Button,
+    People,
     Number,
     Rating,
     Checkbox,
@@ -62,6 +63,7 @@ impl ColumnKind {
             Self::LastUpdated => "last_updated",
             Self::AutoNumber => "auto_number",
             Self::Button => "button",
+            Self::People => "people",
             Self::Number => "number",
             Self::Rating => "rating",
             Self::Checkbox => "checkbox",
@@ -91,6 +93,7 @@ impl ColumnKind {
             "last_updated" => Ok(Self::LastUpdated),
             "auto_number" => Ok(Self::AutoNumber),
             "button" => Ok(Self::Button),
+            "people" => Ok(Self::People),
             "number" => Ok(Self::Number),
             "rating" => Ok(Self::Rating),
             "checkbox" => Ok(Self::Checkbox),
@@ -122,6 +125,7 @@ pub enum CellValue {
     LastUpdated(String),
     AutoNumber(String),
     Button(String),
+    People(Option<PeopleValue>),
     Number(Option<String>),
     Rating(Option<String>),
     Checkbox(Option<bool>),
@@ -151,6 +155,7 @@ impl CellValue {
             Self::LastUpdated(_) => ColumnKind::LastUpdated,
             Self::AutoNumber(_) => ColumnKind::AutoNumber,
             Self::Button(_) => ColumnKind::Button,
+            Self::People(_) => ColumnKind::People,
             Self::Number(_) => ColumnKind::Number,
             Self::Rating(_) => ColumnKind::Rating,
             Self::Checkbox(_) => ColumnKind::Checkbox,
@@ -188,6 +193,9 @@ impl CellValue {
             Self::CreationLog(value) | Self::LastUpdated(value) => Some(value),
             Self::AutoNumber(value) => Some(value),
             Self::Button(value) => Some(value),
+            Self::People(value) => value
+                .as_ref()
+                .and_then(|value| value.people().first().map(String::as_str)),
         }
     }
 }
@@ -364,6 +372,22 @@ impl VoteValue {
     }
 }
 
+/// Ordered assigned member ids.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeopleValue {
+    people: Vec<String>,
+}
+
+impl PeopleValue {
+    pub fn new(people: Vec<String>) -> Self {
+        Self { people }
+    }
+
+    pub fn people(&self) -> &[String] {
+        &self.people
+    }
+}
+
 /// Brisbane civil date and optional whole-second clock. Date-only values have no zone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -525,6 +549,7 @@ pub enum ColumnError {
     WorldClockZone,
     DocFormat,
     VoteVoters,
+    PeopleVoters,
     TextLimit,
     DateClock,
     DateRange,
@@ -783,6 +808,7 @@ pub fn create_column(
                 | ColumnKind::LastUpdated
                 | ColumnKind::AutoNumber
                 | ColumnKind::Button
+                | ColumnKind::People
                 | ColumnKind::Number
                 | ColumnKind::Rating
                 | ColumnKind::Checkbox
@@ -1022,6 +1048,9 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
         ColumnKind::Vote => {
             CellValue::Vote(row.get::<_, Option<Vec<String>>>(18).map(VoteValue::new))
         }
+        ColumnKind::People => {
+            CellValue::People(row.get::<_, Option<Vec<String>>>(18).map(PeopleValue::new))
+        }
         ColumnKind::ItemId => unreachable!(),
         ColumnKind::CreationLog
         | ColumnKind::LastUpdated
@@ -1130,6 +1159,16 @@ pub fn save_cell(
                 }
             }
             Some(value.voters().to_vec())
+        }
+        CellValue::People(Some(value)) => {
+            let mut seen = HashSet::new();
+            for person in value.people() {
+                let id = Uuid::parse_str(person).map_err(|_| ColumnError::PeopleVoters)?;
+                if !seen.insert(id) {
+                    return Err(ColumnError::PeopleVoters);
+                }
+            }
+            Some(value.people().to_vec())
         }
         _ => None,
     };
@@ -1335,6 +1374,7 @@ pub fn save_cell(
         CellValue::Timeline(_) => None,
         CellValue::Doc(value) => value.map(|value| value.html),
         CellValue::Vote(_) => None,
+        CellValue::People(_) => None,
         CellValue::ItemId(_)
         | CellValue::CreationLog(_)
         | CellValue::LastUpdated(_)
@@ -1540,6 +1580,7 @@ fn scalar_value(
             }
         }
         ColumnKind::Vote => CellValue::Vote(voters.map(VoteValue::new)),
+        ColumnKind::People => CellValue::People(voters.map(PeopleValue::new)),
         ColumnKind::ItemId => unreachable!(),
         ColumnKind::CreationLog
         | ColumnKind::LastUpdated

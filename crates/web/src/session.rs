@@ -293,6 +293,26 @@ pub(super) async fn set_column_state(
     }
     Ok(table)
 }
+pub(super) async fn list_users(
+    binding: &str,
+    query: &str,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<Vec<boardcraft_mobile_edit_client::DirectoryUser>, EditError> {
+    let path = if query.is_empty() {
+        "/navigation/users".to_owned()
+    } else {
+        format!("/navigation/users?q={query}")
+    };
+    let (users, _) = request::<Vec<boardcraft_mobile_edit_client::DirectoryUser>>(
+        binding,
+        "GET",
+        &path,
+        String::new(),
+        executor,
+    )
+    .await?;
+    Ok(users)
+}
 pub(super) async fn run_button(
     binding: &str,
     board: Uuid,

@@ -6874,3 +6874,117 @@ fn button_reads_settings_and_rejects_writes() {
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+fn people_keeps_assigned_members_and_atomic_history() {
+    use boardcraft_board::history;
+    use store::{CellValue, ColumnError, ColumnKind, CreateColumn, PeopleValue};
+    let config = test_config();
+    let schema = format!("people_cells_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(2_581)).unwrap();
+    let sketch = ItemId::new(Uuid::from_u128(2_582)).unwrap();
+    let ink = ItemId::new(Uuid::from_u128(2_583)).unwrap();
+    let actor = Uuid::from_u128(2_585);
+    let other = Uuid::from_u128(2_586);
+    let people = Uuid::from_u128(2_599);
+    let mut seed = Board::new(board);
+    seed.add_item(sketch, "Sketch").unwrap();
+    seed.add_item(ink, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1",
+            &[&board.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,kind,value,revision) VALUES($1,$2,$3,'status','done',1)",
+        &[&board.as_uuid(), &status, &sketch.as_uuid()],
+    )
+    .unwrap();
+    let definition = CreateColumn {
+        id: people,
+        board_revision: 1,
+        column_revision: 0,
+        title: "People".into(),
+        kind: ColumnKind::People,
+        position: 1,
+        width: 160,
+    };
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    tx.commit().unwrap();
+    let write = |tx: &mut postgres::Transaction<'_>,
+                 item,
+                 value: Option<PeopleValue>|
+     -> Result<store::TypedCell, ColumnError> {
+        let (saved, previous) =
+            store::save_cell(tx, board, people, item, 1, CellValue::People(value))?;
+        let durable = store::current_cell(tx, board, people, item)?;
+        history::record_cell_change(
+            tx,
+            board,
+            people,
+            item,
+            saved.revision,
+            saved.was_created(),
+            &previous,
+            &durable.value,
+            actor,
+            "Review",
+        )?;
+        Ok(durable)
+    };
+    let mut tx = db.transaction().unwrap();
+    let saved = write(
+        &mut tx,
+        sketch,
+        Some(PeopleValue::new(vec![actor.to_string(), other.to_string()])),
+    )
+    .unwrap();
+    assert_eq!(saved.revision, 2);
+    assert!(matches!(saved.value, CellValue::People(Some(_))));
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let one = write(
+        &mut tx,
+        sketch,
+        Some(PeopleValue::new(vec![actor.to_string()])),
+    )
+    .unwrap();
+    assert!(matches!(one.value, CellValue::People(Some(_))));
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let cleared = write(&mut tx, sketch, None).unwrap();
+    assert!(matches!(cleared.value, CellValue::People(None)));
+    tx.commit().unwrap();
+    for value in [
+        vec!["not-a-uuid".to_owned()],
+        vec![actor.to_string(), actor.to_string()],
+    ] {
+        let mut tx = db.transaction().unwrap();
+        assert!(matches!(
+            write(&mut tx, ink, Some(PeopleValue::new(value))),
+            Err(ColumnError::PeopleVoters)
+        ));
+        tx.rollback().unwrap();
+    }
+    let history: i64 = db
+        .query_one(
+            "SELECT count(*) FROM item_activity WHERE column_id=$1",
+            &[&people],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(history, 5);
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}

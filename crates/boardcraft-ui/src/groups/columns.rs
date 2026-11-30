@@ -2,8 +2,8 @@
 use super::text_cell::{TextCell, TextEvent};
 use super::*;
 use boardcraft_mobile_edit_client::{
-    BoardColumn, CellValue, ColumnKind, ColumnState, ColumnTable, CreateColumn, ReorderColumns,
-    SetColumnState, UserDateFormat,
+    BoardColumn, CellValue, ColumnKind, ColumnState, ColumnTable, CreateColumn, PeopleValue,
+    ReorderColumns, SetColumnState, UserDateFormat,
 };
 use gpui_kit::{
     AnyElement, ScrollHandle,
@@ -38,6 +38,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::LastUpdated => "Last updated",
         ColumnKind::AutoNumber => "Auto number",
         ColumnKind::Button => "Button",
+        ColumnKind::People => "People",
         ColumnKind::Status => "Status",
     }
 }
@@ -173,6 +174,7 @@ impl Table {
                     | CellValue::LastUpdated(_)
                     | CellValue::AutoNumber(_)
                     | CellValue::Button(_)
+                    | CellValue::People(_)
                     | CellValue::Date(_)
             )
         });
@@ -212,6 +214,7 @@ impl Table {
                             | ColumnKind::LastUpdated
                             | ColumnKind::AutoNumber
                             | ColumnKind::Button
+                            | ColumnKind::People
                             | ColumnKind::Date
                     )
             }) else {
@@ -421,6 +424,7 @@ impl Table {
                 | ColumnKind::LastUpdated
                 | ColumnKind::AutoNumber
                 | ColumnKind::Button
+                | ColumnKind::People
                 | ColumnKind::Date => self.columns.text.get(&(column.id, item)).map_or_else(
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
@@ -1131,6 +1135,8 @@ impl Table {
         let auto_number_popup = popup.clone();
         let button_owner = owner.clone();
         let button_popup = popup.clone();
+        let people_owner = owner.clone();
+        let people_popup = popup.clone();
         let date_owner = owner.clone();
         let date_popup = popup.clone();
         let long_text_owner = owner.clone();
@@ -1899,6 +1905,34 @@ impl Table {
                             }),
                     )
             })
+            .when(!query.is_empty() && "people".contains(&query), |picker| {
+                picker
+                    .child(
+                        div()
+                            .id("people-column-section")
+                            .role(Role::Heading)
+                            .aria_label("More columns")
+                            .test_support()
+                            .text_sm()
+                            .child("More columns"),
+                    )
+                    .child(
+                        Button::new("choose-people-column")
+                            .label("People")
+                            .w_full()
+                            .on_click(move |_, w, cx| {
+                                let _ = people_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                                let _ = people_owner.update(cx, |table, cx| {
+                                    table.open_column_form(w, cx);
+                                    if let Some(editor) = &table.columns.editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.choose_kind(ColumnKind::People, w, cx)
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+            })
             .when(
                 !"text".contains(&query)
                     && !"numbers".contains(&query)
@@ -1922,7 +1956,8 @@ impl Table {
                     && !"creation log".contains(&query)
                     && !"last updated".contains(&query)
                     && !"auto number".contains(&query)
-                    && !"button".contains(&query),
+                    && !"button".contains(&query)
+                    && !"people".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
             .into_any_element()
@@ -3081,6 +3116,24 @@ impl Render for ColumnEditor {
                                 })),
                         )
                 })
+                .when(!query.is_empty() && "people".contains(&query), |picker| {
+                    picker
+                        .child(
+                            div()
+                                .id("people-column-section")
+                                .role(Role::Heading)
+                                .aria_label("More columns")
+                                .test_support()
+                                .child("More columns"),
+                        )
+                        .child(
+                            Button::new("choose-people-column")
+                                .label("People")
+                                .on_click(cx.listener(|editor, _, w, cx| {
+                                    editor.choose_kind(ColumnKind::People, w, cx)
+                                })),
+                        )
+                })
                 .when(
                     !"text".contains(&query)
                         && !"numbers".contains(&query)
@@ -3104,7 +3157,8 @@ impl Render for ColumnEditor {
                         && !"creation log".contains(&query)
                         && !"last updated".contains(&query)
                         && !"auto number".contains(&query)
-                        && !"button".contains(&query),
+                        && !"button".contains(&query)
+                        && !"people".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
         }
@@ -3726,6 +3780,35 @@ pub(super) mod tests {
             assert_eq!(
                 w.find("cell-button-00000000-0000-0000-0000-00000000003b-00000000-0000-0000-0000-0000000001f5").label(),
                 Some("Click me")
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn people_column_picker_and_assigned_summary(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            w.input("people", cx);
+            w.click("choose-people-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("People"));
+            w.click("column-cancel", cx);
+            let mut read = snapshot(160);
+            read.columns[1].kind = ColumnKind::People;
+            read.columns[1].title = "People".into();
+            read.cells[0].value = CellValue::People(Some(PeopleValue::new(vec![
+                "00000000-0000-0000-0000-00000000003b".into(),
+            ])));
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("cell-people-00000000-0000-0000-0000-00000000003b-00000000-0000-0000-0000-0000000001f5").label(),
+                Some("People for Ink: 00000000-0000-0000-0000-00000000003b")
             );
         })
         .unwrap();
