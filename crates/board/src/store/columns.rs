@@ -25,6 +25,7 @@ pub enum ColumnKind {
     Week,
     Location,
     Timeline,
+    WorldClock,
     Number,
     Rating,
     Checkbox,
@@ -46,6 +47,7 @@ impl ColumnKind {
             Self::Week => "week",
             Self::Location => "location",
             Self::Timeline => "timeline",
+            Self::WorldClock => "world_clock",
             Self::Number => "number",
             Self::Rating => "rating",
             Self::Checkbox => "checkbox",
@@ -67,6 +69,7 @@ impl ColumnKind {
             "week" => Ok(Self::Week),
             "location" => Ok(Self::Location),
             "timeline" => Ok(Self::Timeline),
+            "world_clock" => Ok(Self::WorldClock),
             "number" => Ok(Self::Number),
             "rating" => Ok(Self::Rating),
             "checkbox" => Ok(Self::Checkbox),
@@ -90,6 +93,7 @@ pub enum CellValue {
     Week(Option<String>),
     Location(Option<LocationValue>),
     Timeline(Option<TimelineValue>),
+    WorldClock(Option<String>),
     Number(Option<String>),
     Rating(Option<String>),
     Checkbox(Option<bool>),
@@ -111,6 +115,7 @@ impl CellValue {
             Self::Week(_) => ColumnKind::Week,
             Self::Location(_) => ColumnKind::Location,
             Self::Timeline(_) => ColumnKind::Timeline,
+            Self::WorldClock(_) => ColumnKind::WorldClock,
             Self::Number(_) => ColumnKind::Number,
             Self::Rating(_) => ColumnKind::Rating,
             Self::Checkbox(_) => ColumnKind::Checkbox,
@@ -139,6 +144,7 @@ impl CellValue {
             Self::Week(value) => value.as_deref(),
             Self::Location(value) => value.as_ref().map(LocationValue::address),
             Self::Timeline(value) => value.as_ref().map(TimelineValue::start),
+            Self::WorldClock(value) => value.as_deref(),
         }
     }
 }
@@ -436,6 +442,7 @@ pub enum ColumnError {
     LocationFormat,
     LocationCoordinate,
     TimelineRange,
+    WorldClockZone,
     TextLimit,
     DateClock,
     DateRange,
@@ -517,6 +524,7 @@ pub fn create_column(
                 | ColumnKind::Week
                 | ColumnKind::Location
                 | ColumnKind::Timeline
+                | ColumnKind::WorldClock
                 | ColumnKind::Number
                 | ColumnKind::Rating
                 | ColumnKind::Checkbox
@@ -740,6 +748,7 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
                 .zip(row.get::<_, Option<String>>(17))
                 .map(|(start, end)| TimelineValue::new(start, end)),
         ),
+        ColumnKind::WorldClock => CellValue::WorldClock(row.get(4)),
         ColumnKind::Status => CellValue::Status(row.get(5)),
     };
     let stored_revision = if matches!(value.kind(), ColumnKind::Number | ColumnKind::Rating) {
@@ -993,6 +1002,17 @@ pub fn save_cell(
             }
             value
         }
+        CellValue::WorldClock(value) => {
+            if let Some(zone) = value.as_deref()
+                && zone != "UTC"
+                && db
+                    .query_opt("SELECT 1 FROM pg_timezone_names WHERE name=$1", &[&zone])?
+                    .is_none()
+            {
+                return Err(ColumnError::WorldClockZone);
+            }
+            value
+        }
         CellValue::Number(value) | CellValue::Rating(value) => value
             .map(|value| {
                 exact_number(&value).ok_or_else(|| {
@@ -1096,7 +1116,7 @@ pub fn save_cell(
             stored.get(1)
         } else {
             db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,revision,date_value,time_value,link_url,link_text,location_address,location_latitude,location_longitude,timeline_start,timeline_end)
-                VALUES($1,$2,$3,$6,CASE WHEN $6 IN ('text','long_text','color_picker','email','phone','hour','country') THEN $4::text END,CASE WHEN $6 IN ('number','rating') THEN $4::text::numeric END,$7,$5,
+                VALUES($1,$2,$3,$6,CASE WHEN $6 IN ('text','long_text','color_picker','email','phone','hour','country','world_clock') THEN $4::text END,CASE WHEN $6 IN ('number','rating') THEN $4::text::numeric END,$7,$5,
                 CASE WHEN $6 IN ('date','week') THEN $4::text::date END,$8::text::time,CASE WHEN $6='link' THEN $4::text END,$9,$10,$11,$12,
                 CASE WHEN $6='timeline' THEN $13::text::date END,CASE WHEN $6='timeline' THEN $14::text::date END)
                 ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,number_value=excluded.number_value,
@@ -1189,6 +1209,7 @@ fn scalar_value(
         ColumnKind::Timeline => {
             CellValue::Timeline(timeline.map(|(start, end)| TimelineValue::new(start, end)))
         }
+        ColumnKind::WorldClock => CellValue::WorldClock(value),
         ColumnKind::Number => CellValue::Number(value),
         ColumnKind::Rating => CellValue::Rating(value),
         ColumnKind::Checkbox => CellValue::Checkbox(checked),

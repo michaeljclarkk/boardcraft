@@ -46,6 +46,9 @@ fn reason(error: &EditError) -> &'static str {
         EditError::TimelineRange => {
             "Choose both timeline dates with the end on or after the start, or clear both dates."
         }
+        EditError::WorldClockZone => {
+            "Choose a recognized IANA time zone such as Australia/Brisbane."
+        }
         EditError::HostFault
         | EditError::NumberFormat
         | EditError::NumberInexact
