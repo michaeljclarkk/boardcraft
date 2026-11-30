@@ -29,6 +29,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::Country => "Country",
         ColumnKind::Week => "Week",
         ColumnKind::Location => "Location",
+        ColumnKind::Timeline => "Timeline",
         ColumnKind::Status => "Status",
     }
 }
@@ -155,6 +156,7 @@ impl Table {
                     | CellValue::Country(_)
                     | CellValue::Week(_)
                     | CellValue::Location(_)
+                    | CellValue::Timeline(_)
                     | CellValue::Date(_)
             )
         });
@@ -185,6 +187,7 @@ impl Table {
                             | ColumnKind::Country
                             | ColumnKind::Week
                             | ColumnKind::Location
+                            | ColumnKind::Timeline
                             | ColumnKind::Date
                     )
             }) else {
@@ -385,6 +388,7 @@ impl Table {
                 | ColumnKind::Country
                 | ColumnKind::Week
                 | ColumnKind::Location
+                | ColumnKind::Timeline
                 | ColumnKind::Date => self.columns.text.get(&(column.id, item)).map_or_else(
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
@@ -1077,6 +1081,8 @@ impl Table {
         let week_popup = popup.clone();
         let location_owner = owner.clone();
         let location_popup = popup.clone();
+        let timeline_owner = owner.clone();
+        let timeline_popup = popup.clone();
         let date_owner = owner.clone();
         let date_popup = popup.clone();
         let long_text_owner = owner.clone();
@@ -1502,6 +1508,47 @@ impl Table {
                             }),
                     )
             })
+            .when(!query.is_empty() && "timeline".contains(&query), |picker| {
+                picker
+                    .when(
+                        !"rating".contains(&query)
+                            && !"color picker".contains(&query)
+                            && !"link".contains(&query)
+                            && !"country".contains(&query)
+                            && !"email".contains(&query)
+                            && !"phone".contains(&query)
+                            && !"hour".contains(&query)
+                            && !"week".contains(&query)
+                            && !"location".contains(&query),
+                        |picker| {
+                            picker.child(
+                                div()
+                                    .id("timeline-column-section")
+                                    .role(Role::Heading)
+                                    .aria_label("More columns")
+                                    .test_support()
+                                    .text_sm()
+                                    .child("More columns"),
+                            )
+                        },
+                    )
+                    .child(
+                        Button::new("choose-timeline-column")
+                            .label("Timeline")
+                            .w_full()
+                            .on_click(move |_, w, cx| {
+                                let _ = timeline_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                                let _ = timeline_owner.update(cx, |table, cx| {
+                                    table.open_column_form(w, cx);
+                                    if let Some(editor) = &table.columns.editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.choose_kind(ColumnKind::Timeline, w, cx)
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+            })
             .when(
                 !"text".contains(&query)
                     && !"numbers".contains(&query)
@@ -1516,7 +1563,8 @@ impl Table {
                     && !"phone".contains(&query)
                     && !"hour".contains(&query)
                     && !"week".contains(&query)
-                    && !"location".contains(&query),
+                    && !"location".contains(&query)
+                    && !"timeline".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
             .into_any_element()
@@ -2428,6 +2476,37 @@ impl Render for ColumnEditor {
                                 })),
                         )
                 })
+                .when(!query.is_empty() && "timeline".contains(&query), |picker| {
+                    picker
+                        .when(
+                            !"rating".contains(&query)
+                                && !"color picker".contains(&query)
+                                && !"link".contains(&query)
+                                && !"country".contains(&query)
+                                && !"email".contains(&query)
+                                && !"phone".contains(&query)
+                                && !"hour".contains(&query)
+                                && !"week".contains(&query)
+                                && !"location".contains(&query),
+                            |picker| {
+                                picker.child(
+                                    div()
+                                        .id("timeline-column-section")
+                                        .role(Role::Heading)
+                                        .aria_label("More columns")
+                                        .test_support()
+                                        .child("More columns"),
+                                )
+                            },
+                        )
+                        .child(
+                            Button::new("choose-timeline-column")
+                                .label("Timeline")
+                                .on_click(cx.listener(|editor, _, w, cx| {
+                                    editor.choose_kind(ColumnKind::Timeline, w, cx)
+                                })),
+                        )
+                })
                 .when(
                     !"text".contains(&query)
                         && !"numbers".contains(&query)
@@ -2442,7 +2521,8 @@ impl Render for ColumnEditor {
                         && !"phone".contains(&query)
                         && !"hour".contains(&query)
                         && !"week".contains(&query)
-                        && !"location".contains(&query),
+                        && !"location".contains(&query)
+                        && !"timeline".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
         }
@@ -2820,6 +2900,38 @@ pub(super) mod tests {
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window,|_,w,cx|{w.render_frame(cx);assert!(w.try_find("number-total-g-a-00000000-0000-0000-0000-0000000001f5").is_none());assert_eq!(w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),Some("Location for Ink: Empty"));}).unwrap();
+    }
+    #[gpui_kit::test]
+    fn timeline_column_defaults_search_group_and_blank_summary(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            assert!(w.try_find("choose-timeline-column").is_none());
+            w.input("timeline", cx);
+            assert_eq!(
+                w.find("timeline-column-section").label(),
+                Some("More columns")
+            );
+            w.click("choose-timeline-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Timeline"));
+            assert_eq!(w.find("column-width").value(), Some("160"));
+            assert_eq!(
+                w.find("column-change-type").label(),
+                Some("Timeline · Change type")
+            );
+            w.click("column-cancel", cx);
+            let mut read = snapshot(160);
+            read.columns[1].kind = ColumnKind::Timeline;
+            read.columns[1].title = "Timeline".into();
+            for cell in &mut read.cells {
+                cell.value = CellValue::Timeline(None);
+            }
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window,|_,w,cx|{w.render_frame(cx);assert_eq!(w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),Some("Timeline for Ink: Empty"));}).unwrap();
     }
     #[gpui_kit::test]
     fn column_menu_lists_hidden_columns_and_shows_them(cx: &mut TestAppContext) {

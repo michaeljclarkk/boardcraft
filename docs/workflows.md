@@ -1,5 +1,16 @@
 # Workflow and gap register
 
+**2026-11-30 - Timeline typed column.** Migration38 adds exact start/end civil dates; the store requires both dates or neither with the end on or after the start and a `timeline_range` rejection otherwise. Activity captures start/end independently with the first-created arrays, and the client/host/shared UI carry `timeline` with Start date/End date, Apply timeline/Clear timeline/Cancel, retained recovery and a formatted start–end summary.
+
+| Check | Observed result |
+|---|---|
+| Store | Timeline store1: first save (2 property rows + 2 default arrays), clear (2 rows), partial/reversed/invalid-date rejections write nothing; other cells preserved. |
+| Client | Timeline client1: wire round-trip and malformed-frame/snapshot rejection. |
+| Shared UI | Timeline UI2: picker "More columns" section and default Timeline/160; the editor seeds Start/End and exposes Apply timeline/Clear timeline/Cancel; full UI209 passed/2 pre-existing picker-name failures. |
+| Live | Not captured in this slice; a live creation and SQL read remain unobserved and recorded. |
+
+Foundation78→79%, Columns48→49%. Remaining typed columns, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
+
 **2026-11-30 - Location typed column.** Migration37 adds exact address/latitude/longitude storage; the store requires a non-blank address up to 4,000 UTF-16 units and exact plain-decimal coordinates up to 40 characters with no surrounding spaces and source ranges, all three or clear all three. Activity captures the three properties independently with the first-created default arrays, and the client/host/shared UI carry `location` with Address/Latitude/Longitude, Apply/Clear/Cancel, retained recovery and the address summary.
 
 | Check | Observed result |

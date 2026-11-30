@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 78
+percent: 79
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -39,6 +39,8 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: migration38 adds Timeline on `timeline_start`/`timeline_end` civil-date columns while preserving every earlier kind, cell and history row. The store requires both dates or neither, valid `YYYY-MM-DD` values with the end on or after the start, and a `timeline_range` rejection otherwise; activity captures start/end independently and first-created cells keep their two default arrays. The client/host carry a `timeline` DTO and the shared UI adds Timeline under More columns with Start date/End date fields, Apply timeline/Clear timeline/Cancel, the changed-elsewhere notice and a formatted start–end summary. Checks: Timeline store1 (first save, clear, rejected partial/reversed/invalid pairs; other cells preserved), client1 wire/round-trip, shared UI2 picker/editor, full UI209 passed/2 pre-existing picker-name failures, rustfmt and the desktop build. A live Timeline creation/cell save was not captured in this slice and is recorded. This credits the verified storage/client/UI only; Foundation78→79%, Columns48→49%. Remaining typed columns, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 
 2026-11-30: migration37 adds Location on new `location_address`/`location_latitude`/`location_longitude` columns while preserving every earlier kind, cell and history row. The store requires a non-blank address up to 4,000 UTF-16 units and exact plain-decimal latitude/longitude strings up to 40 characters with no surrounding spaces, latitude -90..90 and longitude -180..180; all three or clear all three, and the check constraints keep the triple null for other kinds. Validation errors are `location_format`/`location_coordinate`; activity captures address/latitude/longitude independently and first-created cells keep their two default arrays. The shared client/host carry a `location` DTO, and the shared UI adds Location under More columns on desktop and mobile with Address/Latitude/Longitude fields, Apply/Clear/Cancel, the changed-elsewhere notice and the address summary. Checks: Location store1 (atomic history, clear and rejected triples), client1 wire/round-trip, shared UI1 picker/blank summary, full UI205 passed/2 pre-existing picker-name failures, rustfmt and the desktop build. Live Chrome column creation could not be completed because injected text did not reach the wasm picker search, so a live Location cell save/SQL read remains unobserved and is recorded. This credits the verified storage/client/UI only; Foundation77→78%, Columns47→48%. Remaining typed columns, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 
