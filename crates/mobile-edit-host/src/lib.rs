@@ -48,6 +48,7 @@ enum ApiError {
     DocFormat,
     VoteVoters,
     PeopleVoters,
+    DropdownOptions,
     TextLimit,
     LinkFormat,
 }
@@ -328,6 +329,7 @@ impl Host {
                         ApiError::DocFormat => br#"{"code":"doc_format"}"#.to_vec(),
                         ApiError::VoteVoters => br#"{"code":"vote_voters"}"#.to_vec(),
                         ApiError::PeopleVoters => br#"{"code":"people_voters"}"#.to_vec(),
+                        ApiError::DropdownOptions => br#"{"code":"dropdown_options"}"#.to_vec(),
                         ApiError::TextLimit => br#"{"code":"text_limit"}"#.to_vec(),
                         ApiError::LinkFormat => br#"{"code":"link_format"}"#.to_vec(),
                         ApiError::Status(_) => unreachable!(),

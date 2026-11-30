@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+**2026-11-30 - Dropdown column.** Migration47 adds the multi-select Dropdown kind on the new `dropdown_options` table and `item_cells.label_ids`. The store validates unique known option ids (`DropdownOptions`) and captures the joined ids as activity; the client/host carry `labels` and `DropdownValue`. The shared UI adds Dropdown under More columns and renders color-bar option rows with Apply/Clear selection and a `Alpha, Beta` summary.
+
+| Check | Observed result |
+|---|---|
+| Store | Dropdown store1: two/one/zero selections, unknown and duplicate id rejection without writes, atomic history. |
+| Client | client52 passes; the Dropdown round-trip and snapshot checks are included. |
+| Shared UI | Dropdown UI1: picker section, default Dropdown/160, multi-select summary. |
+| Live | Viewer 62075: the picker opened with Alpha/Beta; Tab+Space checked both and Apply saved. The cell showed `Alpha, Beta`; SQL schema `mobile_test_f313f06b42e94456bca6a85c96a5f74e` has board revision5, Dropdown/160 column revision1 and cell revision2 with `label_ids={alpha,beta}`. |
+| Gap | Pointer clicks on the popover option rows did not toggle in this Chrome run; the panel needed keyboard focus. The options settings editor is not exposed yet. |
+
+Foundation88→89%, Columns58→59%. Remaining typed columns, the popover pointer hit-test, the Dropdown options editor, the full type grid and imports/history/derived storage remain open.
+
 **2026-11-30 - People column.** Migration46 adds People on the existing `people` member array. The store validates unique UUID member ids with `people_voters`, writes/reads the array and captures the joined ids as activity. The client/host carry a `people` DTO; the shared UI fetches the `/navigation/users` directory through a new native/wasm `list_users` transport, shows the assigned usernames, and opens a searchable checkbox picker with Apply/Clear/Cancel. The cell now uses the shared typed-cell popover (the earlier standalone People button returned before the popover, so the editor never rendered).
 
 | Check | Observed result |

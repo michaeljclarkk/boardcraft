@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 88
+percent: 89
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -39,6 +39,8 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: migration47 adds Dropdown as a multi-select label kind. `dropdown_options` stores per-column options (id/name/color/position/archived); `item_cells.label_ids` stores the selected option ids. The store validates non-empty unique ids that belong to the column (`DropdownOptions`), captures the joined ids as activity, and the shared client/host DTOs carry `labels` plus `DropdownValue`. The shared UI adds Dropdown under More columns, renders the option rows with color bars, Apply/Clear selection, and the `Alpha, Beta` summary. Live viewer 62075: the picker opened with Alpha/Beta, Tab+Space checked both and Apply saved; the cell showed `Alpha, Beta`. SQL schema `mobile_test_f313f06b42e94456bca6a85c96a5f74e`: board revision5, Dropdown/160 column `d793d2f0` revision1, cell `…02a` revision2 with `label_ids = {alpha,beta}`. Pointer clicks on the popover option rows did not toggle in this Chrome run (the panel needed keyboard focus); that shared popover hit-test gap and the Dropdown options settings editor are recorded. Checks: Dropdown store1 (multi/one/clear, unknown/duplicate rejection, atomic history), client52, shared UI1, rustfmt and the native build. Foundation88→89%, Columns58→59%.
 
 2026-11-30: the People picker and assignment are now live-verified. The cell had an early People render branch that returned before the shared popover, so a click set the editing state but no picker ever rendered; removing it routes People through the same popover/editor as the other typed columns. On viewer 64301 the shared picker opened with the `/navigation/users` directory (`Review`), the checked member was saved with Apply, and the cell showed the accepted username. SQL in schema `mobile_test_903b0971735b4db9add9fa7ed5cd84a5` has board revision5, People column `42a1362a-8b9a-40c2-98cd-88d9edc329f8` revision1 and cell `00000000-0000-0000-0000-00000000002a` revision2 with `people = {172a0b9a-9e99-48ca-a499-8278376d5271}` (the acting account). The add-column `+` trigger did not open its picker in this Chrome session (recorded), so the fixture column was created through the same host POST the UI uses after creation had already been live-verified; the assignment itself was pointer-driven in the shared UI. Includes the wasm directory GET body fix (`None`) and the People UI test moved to the shared popover trigger. Foundation87→88%, Columns57→58%. Remaining typed columns, the add-column trigger, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 

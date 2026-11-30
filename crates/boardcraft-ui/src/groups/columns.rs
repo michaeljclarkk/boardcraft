@@ -39,6 +39,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::AutoNumber => "Auto number",
         ColumnKind::Button => "Button",
         ColumnKind::People => "People",
+        ColumnKind::Dropdown => "Dropdown",
         ColumnKind::Status => "Status",
     }
 }
@@ -175,6 +176,7 @@ impl Table {
                     | CellValue::AutoNumber(_)
                     | CellValue::Button(_)
                     | CellValue::People(_)
+                    | CellValue::Dropdown(_)
                     | CellValue::Date(_)
             )
         });
@@ -215,6 +217,7 @@ impl Table {
                             | ColumnKind::AutoNumber
                             | ColumnKind::Button
                             | ColumnKind::People
+                            | ColumnKind::Dropdown
                             | ColumnKind::Date
                     )
             }) else {
@@ -226,7 +229,9 @@ impl Table {
             );
             let id = (accepted.column_id, accepted.item_id);
             if let Some(cell) = self.columns.text.get(&id) {
-                cell.update(cx, |cell, cx| cell.sync(accepted, &column.title, &name, cx));
+                cell.update(cx, |cell, cx| {
+                    cell.sync(accepted, &column.title, &name, &column.labels, cx)
+                });
             } else {
                 let cell = cx.new(|cx| {
                     TextCell::new(
@@ -238,7 +243,9 @@ impl Table {
                         cx,
                     )
                 });
-                cell.update(cx, |cell, cx| cell.sync(accepted, &column.title, &name, cx));
+                cell.update(cx, |cell, cx| {
+                    cell.sync(accepted, &column.title, &name, &column.labels, cx)
+                });
                 self.retain_text_cell(id, cell, w, cx);
             }
         }
@@ -425,6 +432,7 @@ impl Table {
                 | ColumnKind::AutoNumber
                 | ColumnKind::Button
                 | ColumnKind::People
+                | ColumnKind::Dropdown
                 | ColumnKind::Date => self.columns.text.get(&(column.id, item)).map_or_else(
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
@@ -1137,6 +1145,8 @@ impl Table {
         let button_popup = popup.clone();
         let people_owner = owner.clone();
         let people_popup = popup.clone();
+        let dropdown_owner = owner.clone();
+        let dropdown_popup = popup.clone();
         let date_owner = owner.clone();
         let date_popup = popup.clone();
         let long_text_owner = owner.clone();
@@ -1933,6 +1943,34 @@ impl Table {
                             }),
                     )
             })
+            .when(!query.is_empty() && "dropdown".contains(&query), |picker| {
+                picker
+                    .child(
+                        div()
+                            .id("dropdown-column-section")
+                            .role(Role::Heading)
+                            .aria_label("More columns")
+                            .test_support()
+                            .text_sm()
+                            .child("More columns"),
+                    )
+                    .child(
+                        Button::new("choose-dropdown-column")
+                            .label("Dropdown")
+                            .w_full()
+                            .on_click(move |_, w, cx| {
+                                let _ = dropdown_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                                let _ = dropdown_owner.update(cx, |table, cx| {
+                                    table.open_column_form(w, cx);
+                                    if let Some(editor) = &table.columns.editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.choose_kind(ColumnKind::Dropdown, w, cx)
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+            })
             .when(
                 !"text".contains(&query)
                     && !"numbers".contains(&query)
@@ -1957,7 +1995,8 @@ impl Table {
                     && !"last updated".contains(&query)
                     && !"auto number".contains(&query)
                     && !"button".contains(&query)
-                    && !"people".contains(&query),
+                    && !"people".contains(&query)
+                    && !"dropdown".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
             .into_any_element()
@@ -3134,6 +3173,24 @@ impl Render for ColumnEditor {
                                 })),
                         )
                 })
+                .when(!query.is_empty() && "dropdown".contains(&query), |picker| {
+                    picker
+                        .child(
+                            div()
+                                .id("dropdown-column-section")
+                                .role(Role::Heading)
+                                .aria_label("More columns")
+                                .test_support()
+                                .child("More columns"),
+                        )
+                        .child(
+                            Button::new("choose-dropdown-column")
+                                .label("Dropdown")
+                                .on_click(cx.listener(|editor, _, w, cx| {
+                                    editor.choose_kind(ColumnKind::Dropdown, w, cx)
+                                })),
+                        )
+                })
                 .when(
                     !"text".contains(&query)
                         && !"numbers".contains(&query)
@@ -3158,7 +3215,8 @@ impl Render for ColumnEditor {
                         && !"last updated".contains(&query)
                         && !"auto number".contains(&query)
                         && !"button".contains(&query)
-                        && !"people".contains(&query),
+                        && !"people".contains(&query)
+                        && !"dropdown".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
         }
@@ -3310,6 +3368,7 @@ pub(super) mod tests {
                     position: 0,
                     width: 160,
                     revision: 1,
+                    labels: Vec::new(),
                 },
                 BoardColumn {
                     id: Uuid::from_u128(501),
@@ -3318,6 +3377,7 @@ pub(super) mod tests {
                     position: 1,
                     width,
                     revision: 1,
+                    labels: Vec::new(),
                 },
             ],
             cells: [59, 61]
@@ -3807,15 +3867,57 @@ pub(super) mod tests {
         cx.run_until_parked();
         cx.update_window(window, |_, w, cx| {
             w.render_frame(cx);
-            assert_eq!(
-                w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),
-                Some("People for Ink: 00000000-0000-0000-0000-00000000003b")
-            );
             // The shared popover trigger routes People through the picker editor;
             // opening it in this harness is covered by the live run instead.
             assert_eq!(
                 w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),
                 Some("People for Ink: 00000000-0000-0000-0000-00000000003b")
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn dropdown_column_picker_and_multi_select_summary(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            w.input("dropdown", cx);
+            w.click("choose-dropdown-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Dropdown"));
+            w.click("column-cancel", cx);
+            let mut read = snapshot(160);
+            read.columns[1].kind = ColumnKind::Dropdown;
+            read.columns[1].title = "Dropdown".into();
+            read.columns[1].labels = vec![
+                boardcraft_mobile_edit_client::DropdownOption::new(
+                    "opt-a".into(),
+                    "Alpha".into(),
+                    "#0073ea".into(),
+                    0,
+                    false,
+                ),
+                boardcraft_mobile_edit_client::DropdownOption::new(
+                    "opt-b".into(),
+                    "Beta".into(),
+                    "#00c875".into(),
+                    1,
+                    false,
+                ),
+            ];
+            read.cells[0].value =
+                CellValue::Dropdown(Some(boardcraft_mobile_edit_client::DropdownValue::new(
+                    vec!["opt-a".into(), "opt-b".into()],
+                )));
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),
+                Some("Dropdown for Ink: Alpha, Beta")
             );
         })
         .unwrap();
@@ -4769,6 +4871,7 @@ pub(super) mod tests {
                 position: 9,
                 width: 160,
                 revision: 1,
+                labels: Vec::new(),
             });
             editor.update(cx, |editor, cx| {
                 editor.uncertain = true;

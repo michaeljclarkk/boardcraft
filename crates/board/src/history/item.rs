@@ -120,7 +120,7 @@ pub fn record_cell_change(
             columns::Error::Store(error) => store::ColumnError::Database(error),
         });
     }
-    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('text','long_text','color_picker','link','email','phone','hour','country','week','location','timeline','world_clock','doc','vote','people','number','rating','checkbox','date') AND state=0 FOR SHARE",
+    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('text','long_text','color_picker','link','email','phone','hour','country','week','location','timeline','world_clock','doc','vote','people','dropdown','number','rating','checkbox','date') AND state=0 FOR SHARE",
         &[&board.as_uuid(),&column])?.ok_or(store::ColumnError::Missing)?.get(0);
     let vote_before = match before {
         store::CellValue::Vote(Some(value)) => value.voters().join(","),
@@ -136,6 +136,14 @@ pub fn record_cell_change(
     };
     let people_after = match after {
         store::CellValue::People(Some(value)) => value.people().join(","),
+        _ => String::new(),
+    };
+    let dropdown_before = match before {
+        store::CellValue::Dropdown(Some(value)) => value.label_ids().join(","),
+        _ => String::new(),
+    };
+    let dropdown_after = match after {
+        store::CellValue::Dropdown(Some(value)) => value.label_ids().join(","),
         _ => String::new(),
     };
     let changes = if let (store::CellValue::Date(before), store::CellValue::Date(after)) =
@@ -260,6 +268,14 @@ pub fn record_cell_change(
         (store::CellValue::People(_), store::CellValue::People(_))
     ) {
         vec![(Some(people_before.as_str()), Some(people_after.as_str()))]
+    } else if matches!(
+        (before, after),
+        (store::CellValue::Dropdown(_), store::CellValue::Dropdown(_))
+    ) {
+        vec![(
+            Some(dropdown_before.as_str()),
+            Some(dropdown_after.as_str()),
+        )]
     } else {
         vec![(Some(cell_caption(before)), Some(cell_caption(after)))]
     };
