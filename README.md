@@ -1,6 +1,6 @@
 # boardcraft
 
-boardcraft is the native Rust port of the internal tool: its entire C# and React/TSX surface rebuilt in Rust with Longbridge GPUI Kit and PostgreSQL. The whole product is the scope.
+boardcraft is the native Rust port of an tool I made for my jobs' internal workflows: its entire C# and React/TSX surface rebuilt in Rust with Longbridge GPUI Kit and PostgreSQL. The whole product is the scope.
 
 **The only job is to get boardcraft running 1:1 with the internal tool, in Rust only. Write Rust code, run it, and test the UI with Computer Use and GPUI Kit tests. No extra harnesses or infrastructure.**
 
