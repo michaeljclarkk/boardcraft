@@ -301,6 +301,7 @@ fn values(value: &store::CellValue) -> Vec<String> {
             .iter()
             .flat_map(|value| value.voters().iter().cloned())
             .collect(),
+        store::CellValue::ItemId(value) => vec![value.clone()],
     }
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
@@ -324,6 +325,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::WorldClock => store::ColumnKind::WorldClock,
         ColumnKind::Doc => store::ColumnKind::Doc,
         ColumnKind::Vote => store::ColumnKind::Vote,
+        ColumnKind::ItemId => store::ColumnKind::ItemId,
     }
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
@@ -347,6 +349,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::WorldClock => ColumnKind::WorldClock,
         store::ColumnKind::Doc => ColumnKind::Doc,
         store::ColumnKind::Vote => ColumnKind::Vote,
+        store::ColumnKind::ItemId => ColumnKind::ItemId,
     }
 }
 fn to_value(value: CellValue) -> store::CellValue {
@@ -397,6 +400,7 @@ fn to_value(value: CellValue) -> store::CellValue {
         CellValue::Vote(value) => store::CellValue::Vote(
             value.map(|value| store::VoteValue::new(value.voters().to_vec())),
         ),
+        CellValue::ItemId(value) => store::CellValue::ItemId(value),
     }
 }
 fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
@@ -451,6 +455,7 @@ fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
                 .any(|voter| voter == &actor.to_string());
             VoteValue::new(value.voters().to_vec(), checked)
         })),
+        store::CellValue::ItemId(value) => CellValue::ItemId(value),
     }
 }
 fn error(error: store::ColumnError) -> ApiError {

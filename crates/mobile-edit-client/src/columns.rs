@@ -26,6 +26,7 @@ pub enum ColumnKind {
     WorldClock,
     Doc,
     Vote,
+    ItemId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,6 +298,7 @@ pub enum CellValue {
     WorldClock(Option<String>),
     Doc(Option<DocValue>),
     Vote(Option<VoteValue>),
+    ItemId(String),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -344,6 +346,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::WorldClock, Payload::Text(value)) => Ok(Self::WorldClock(Some(value))),
             (ColumnKind::Doc, Payload::Doc(value)) => Ok(Self::Doc(Some(value))),
             (ColumnKind::Vote, Payload::Vote(value)) => Ok(Self::Vote(Some(value))),
+            (ColumnKind::ItemId, Payload::Text(value)) => Ok(Self::ItemId(value)),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
             (ColumnKind::LongText, Payload::Null(())) => Ok(Self::LongText(None)),
             (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
@@ -390,6 +393,7 @@ impl CellValue {
             Self::WorldClock(_) => ColumnKind::WorldClock,
             Self::Doc(_) => ColumnKind::Doc,
             Self::Vote(_) => ColumnKind::Vote,
+            Self::ItemId(_) => ColumnKind::ItemId,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -415,6 +419,7 @@ impl CellValue {
             Self::Vote(value) => value
                 .as_ref()
                 .and_then(|value| value.voters().first().map(String::as_str)),
+            Self::ItemId(value) => Some(value.as_str()),
         }
     }
 
@@ -564,6 +569,7 @@ impl TypedCell {
                 CellValue::Timeline(Some(value)) => valid_timeline(value),
                 CellValue::Doc(Some(value)) => valid_doc(value),
                 CellValue::Vote(Some(value)) => valid_vote(value),
+                CellValue::ItemId(value) => !value.is_empty() && Uuid::parse_str(value).is_ok(),
                 _ => true,
             }
     }
@@ -1752,6 +1758,40 @@ mod tests {
                 Err(EditError::Transport)
             );
         }
+    }
+
+    #[test]
+    fn item_id_wire_round_trips_and_requires_a_uuid() {
+        assert_eq!(to_value(ColumnKind::ItemId).unwrap(), json!("item_id"));
+        let value = Uuid::from_u128(1).to_string();
+        let cell = CellValue::ItemId(value.clone());
+        assert_eq!(cell.kind(), ColumnKind::ItemId);
+        assert_eq!(cell.content(), Some(value.as_str()));
+        let wire = to_value(&cell).unwrap();
+        assert_eq!(wire["kind"], json!("item_id"));
+        assert_eq!(from_value::<CellValue>(wire).unwrap(), cell);
+        for wire in [
+            json!({"kind":"item_id"}),
+            json!({"kind":"item_id","value":true}),
+            json!({"kind":"vote","value":"x"}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
+        }
+        let cell = TypedCell {
+            column_id: Uuid::from_u128(91),
+            item_id: Uuid::from_u128(92),
+            revision: 1,
+            value: CellValue::ItemId(String::new()),
+        };
+        assert_eq!(cell.clone().checked(), Err(EditError::Transport));
+        assert_eq!(
+            TypedCell {
+                value: CellValue::ItemId("not-a-uuid".into()),
+                ..cell
+            }
+            .checked(),
+            Err(EditError::Transport)
+        );
     }
 
     #[test]

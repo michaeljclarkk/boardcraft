@@ -28,6 +28,7 @@ pub enum ColumnKind {
     WorldClock,
     Doc,
     Vote,
+    ItemId,
     Number,
     Rating,
     Checkbox,
@@ -52,6 +53,7 @@ impl ColumnKind {
             Self::WorldClock => "world_clock",
             Self::Doc => "doc",
             Self::Vote => "vote",
+            Self::ItemId => "item_id",
             Self::Number => "number",
             Self::Rating => "rating",
             Self::Checkbox => "checkbox",
@@ -76,6 +78,7 @@ impl ColumnKind {
             "world_clock" => Ok(Self::WorldClock),
             "doc" => Ok(Self::Doc),
             "vote" => Ok(Self::Vote),
+            "item_id" => Ok(Self::ItemId),
             "number" => Ok(Self::Number),
             "rating" => Ok(Self::Rating),
             "checkbox" => Ok(Self::Checkbox),
@@ -102,6 +105,7 @@ pub enum CellValue {
     WorldClock(Option<String>),
     Doc(Option<DocValue>),
     Vote(Option<VoteValue>),
+    ItemId(String),
     Number(Option<String>),
     Rating(Option<String>),
     Checkbox(Option<bool>),
@@ -126,6 +130,7 @@ impl CellValue {
             Self::WorldClock(_) => ColumnKind::WorldClock,
             Self::Doc(_) => ColumnKind::Doc,
             Self::Vote(_) => ColumnKind::Vote,
+            Self::ItemId(_) => ColumnKind::ItemId,
             Self::Number(_) => ColumnKind::Number,
             Self::Rating(_) => ColumnKind::Rating,
             Self::Checkbox(_) => ColumnKind::Checkbox,
@@ -159,6 +164,7 @@ impl CellValue {
             Self::Vote(value) => value
                 .as_ref()
                 .and_then(|value| value.voters().first().map(String::as_str)),
+            Self::ItemId(value) => Some(value),
         }
     }
 }
@@ -537,13 +543,44 @@ pub fn read_columns(
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
-        WHERE c.board_id=$1 AND c.state=0 AND i.state=0 AND g.active
+        WHERE c.board_id=$1 AND c.state=0 AND c.kind<>'item_id' AND i.state=0 AND g.active
         ORDER BY c.position,c.id,g.position,g.id,i.position,i.id",
             &[&board.as_uuid()],
         )?
         .into_iter()
         .map(typed_cell)
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut cells = cells;
+    if columns
+        .iter()
+        .any(|column| column.kind == ColumnKind::ItemId)
+    {
+        let items: Vec<(Uuid, i64)> = db
+            .query(
+                "SELECT i.id,i.revision FROM board_items i JOIN board_groups g
+                 ON (g.board_id,g.id)=(i.board_id,i.group_id)
+                 WHERE i.board_id=$1 AND i.state=0 AND g.active",
+                &[&board.as_uuid()],
+            )?
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        for column in columns
+            .iter()
+            .filter(|column| column.kind == ColumnKind::ItemId)
+        {
+            for (item_id, revision) in &items {
+                cells.push(TypedCell {
+                    column_id: column.id,
+                    item_id: *item_id,
+                    revision: *revision,
+                    value: CellValue::ItemId(item_id.to_string()),
+                    stored_revision: None,
+                    created: false,
+                });
+            }
+        }
+    }
     Ok(ColumnTable {
         board_revision,
         columns,
@@ -580,6 +617,7 @@ pub fn create_column(
                 | ColumnKind::WorldClock
                 | ColumnKind::Doc
                 | ColumnKind::Vote
+                | ColumnKind::ItemId
                 | ColumnKind::Number
                 | ColumnKind::Rating
                 | ColumnKind::Checkbox
@@ -819,6 +857,7 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
         ColumnKind::Vote => {
             CellValue::Vote(row.get::<_, Option<Vec<String>>>(18).map(VoteValue::new))
         }
+        ColumnKind::ItemId => unreachable!(),
         ColumnKind::Status => CellValue::Status(row.get(5)),
     };
     let stored_revision = if matches!(value.kind(), ColumnKind::Number | ColumnKind::Rating) {
@@ -1125,6 +1164,7 @@ pub fn save_cell(
         CellValue::Timeline(_) => None,
         CellValue::Doc(value) => value.map(|value| value.html),
         CellValue::Vote(_) => None,
+        CellValue::ItemId(_) => return Err(ColumnError::Invalid),
         CellValue::Status(_) => unreachable!(),
     };
     if kind == ColumnKind::Rating
@@ -1323,6 +1363,7 @@ fn scalar_value(
             }
         }
         ColumnKind::Vote => CellValue::Vote(voters.map(VoteValue::new)),
+        ColumnKind::ItemId => unreachable!(),
         ColumnKind::Number => CellValue::Number(value),
         ColumnKind::Rating => CellValue::Rating(value),
         ColumnKind::Checkbox => CellValue::Checkbox(checked),

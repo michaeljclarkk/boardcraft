@@ -1,5 +1,16 @@
 # Workflow and gap register
 
+**2026-11-30 - Item ID system column.** Migration42 adds the read-only Item ID kind. `read_columns` synthesizes one cell per active item from its identity/revision, the store rejects writes, and the shared UI shows the id in a disabled cell (editable forced off). The client/host carry an `item_id` DTO.
+
+| Check | Observed result |
+|---|---|
+| Store | Item ID store1: synthesized cells for both items with the item ids, `save_cell` rejects with `Invalid`; other cells preserved. |
+| Client | Item ID client1: wire round-trip and non-UUID/empty rejection. |
+| Shared UI | Item ID UI1: picker "More columns" section, default Item ID/160 and a read-only cell label with the item id; full UI215 passed/2 pre-existing picker-name failures. |
+| Live | Not captured in this slice; a live read remains unobserved and recorded. |
+
+Foundation82→83%, Columns52→53%. Remaining typed columns, live Item ID, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
+
 **2026-11-30 - Vote typed column.** Migration41 adds a `people` voter array. The host projects `checked` per actor and toggles the acting account on save; the store rejects non-UUID/duplicate voters with `vote_voters`, captures the voter list as activity and keeps the first-created arrays. The client/host/shared UI carry `vote` with a `👍 count` toggle button.
 
 | Check | Observed result |
