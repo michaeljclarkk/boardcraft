@@ -16,6 +16,7 @@ Saved views, filters, sorting, grouping, chart settings and forms. Shared and pe
 - [ ] Chart settings and drill-down
 - [ ] Form configuration and submission
 - [ ] Share a view without granting access
+- [ ] All supported views.
 
 ## Notes
 
