@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 90
+percent: 91
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -35,10 +35,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Move a column left or right as one owner reorder without touching cells
 - [x] Hide a deleted column while keeping its values and history, and restore it from the undo notice
 - [x] Hide an active column as a recoverable board state and show it again from the hidden-columns notice
+- [x] Persist ordered freeform Tags, exact array history and authorized suggestions through the shared clients
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: Tags storage/editor milestone, Foundation90→91% (not complete). Migration49 reuses `label_ids` with source bounds/ordinal uniqueness, typed clears/no-ops, exact JSON-array activity and atomic automation values/conditions. Authorized suggestions search active same-board/Main-board scope without the navigation limit. Windows, Chrome and Android ran together on65490 and final53610. Final SQL schema `mobile_test_1c2a9fc611c14135975f4dc733cf4465`: Tags/160 column `b17f9778` revision1, Sketch `…003f`/cell4, `{Alpha,Beta}`, four immutable activity entries after Windows save, Android Gboard addition and Chrome removal. Chrome offline failure/reload/explicit Retry ran on65490; that host expired before post-Retry SQL. Client53, Tags unit/store2, host2 and GPUI6 pass; full UI228/2 existing picker-name failures. Final Windows/WASM/Android builds and formatting pass; strict Clippy retains existing diagnostics. Tuesday0.1.10/`cefb832` browser comparison corrected panel geometry/density/alignment/chips. Native-reference Tags, mobile creation, complete native recovery/IME/Back/rotation, parent-item suggestion filtering and earlier table/realtime gaps remain open. See the workflow register for detailed evidence and both Sol-high subagent IDs. Files is next.
 
 2026-11-30: migration47 adds Dropdown as a multi-select label kind. `dropdown_options` stores per-column options (id/name/color/position/archived); `item_cells.label_ids` stores the selected option ids. The store validates non-empty unique ids that belong to the column (`DropdownOptions`), captures the joined ids as activity, and the shared client/host DTOs carry `labels` plus `DropdownValue`. The shared UI adds Dropdown under More columns, renders the option rows with color bars, Apply/Clear selection, and the `Alpha, Beta` summary. Live viewer 62075 first saved Alpha+Beta with Tab+Space (SQL schema `mobile_test_f313f06b42e94456bca6a85c96a5f74e`). The popover option rows did not accept pointer clicks until the picker gained a focused search input; viewer 52104 then toggled both options by pointer and Apply saved, with the cell showing `Alpha, Beta` and SQL schema `mobile_test_adc56d03a2f947cda61687c2cc77e527` at board revision5, Dropdown/160 column `b95c12f1` revision1 and cell `…02a` revision2 `{alpha,beta}`. The Dropdown options settings editor remains recorded. Checks: Dropdown store1 (multi/one/clear, unknown/duplicate rejection, atomic history), client52, shared UI1, rustfmt and the native build. Foundation88→89%, Columns58→59%.
 

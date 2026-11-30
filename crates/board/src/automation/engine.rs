@@ -126,6 +126,7 @@ struct ItemState {
     links: HashMap<String, crate::store::LinkValue>,
     emails: HashMap<String, crate::store::EmailValue>,
     phones: HashMap<String, crate::store::PhoneValue>,
+    tags: HashMap<String, Vec<String>>,
 }
 
 fn load_item(
@@ -213,6 +214,22 @@ fn load_item(
             )
         })
         .collect();
+    let tags = db
+        .query(
+            "SELECT c.column_id,c.label_ids FROM item_cells c
+             JOIN board_columns s ON (s.board_id,s.id)=(c.board_id,c.column_id)
+             WHERE c.board_id=$1 AND c.item_id=$2 AND s.kind='tags' AND s.state=0
+             AND c.label_ids IS NOT NULL",
+            &[&board.as_uuid(), &item.as_uuid()],
+        )?
+        .into_iter()
+        .map(|row| {
+            (
+                row.get::<_, Uuid>(0).to_string(),
+                row.get::<_, Vec<String>>(1),
+            )
+        })
+        .collect();
     Ok(ItemState {
         id: item.as_uuid().to_string(),
         title: row.get(0),
@@ -225,6 +242,7 @@ fn load_item(
         links,
         emails,
         phones,
+        tags,
     })
 }
 
@@ -270,6 +288,9 @@ fn item_values(item: &ItemState) -> HashMap<String, Vec<String>> {
                 .chain(value.country().map(str::to_owned))
                 .collect(),
         );
+    }
+    for (column, tags) in &item.tags {
+        values.insert(column.clone(), tags.clone());
     }
     values
 }

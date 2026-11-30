@@ -49,6 +49,7 @@ enum ApiError {
     VoteVoters,
     PeopleVoters,
     DropdownOptions,
+    TagsFormat,
     TextLimit,
     LinkFormat,
 }
@@ -212,6 +213,10 @@ impl Host {
                             let actor = access::bearer(&req).map(access::Actor::Session);
                             column_cells::route(&mut db, &mut req, &path, actor)
                         }
+                        _ if navigation && path.starts_with("/navigation/tags/") => {
+                            let actor = access::bearer(&req).map(access::Actor::Session);
+                            column_cells::tags(&mut db, &req, &path, actor)
+                        }
                         _ if navigation && path.starts_with("/navigation/status/") => {
                             let actor = access::bearer(&req).map(access::Actor::Session);
                             columns::route(&mut db, &mut req, &path, actor).map_err(ApiError::from)
@@ -330,6 +335,7 @@ impl Host {
                         ApiError::VoteVoters => br#"{"code":"vote_voters"}"#.to_vec(),
                         ApiError::PeopleVoters => br#"{"code":"people_voters"}"#.to_vec(),
                         ApiError::DropdownOptions => br#"{"code":"dropdown_options"}"#.to_vec(),
+                        ApiError::TagsFormat => br#"{"code":"tags_format"}"#.to_vec(),
                         ApiError::TextLimit => br#"{"code":"text_limit"}"#.to_vec(),
                         ApiError::LinkFormat => br#"{"code":"link_format"}"#.to_vec(),
                         ApiError::Status(_) => unreachable!(),

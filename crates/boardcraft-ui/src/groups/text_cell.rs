@@ -3,13 +3,14 @@ use super::*;
 use boardcraft_mobile_edit_client::{
     CellEdit, CellValue, ColumnKind, CountryValue, DateValue, DirectoryUser, DocValue,
     DropdownOption, DropdownValue, EmailValue, LinkValue, LocationValue, PeopleValue, PhoneValue,
-    TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue,
+    TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
+    VoteValue,
 };
 use gpui_kit::{
     AnyElement,
     base::{CalendarItemKind, CalendarView, StyledExt as _, TestTextExt},
     component::{
-        Colorize as _, VirtualListScrollHandle,
+        Colorize as _, ThemeStyled as _, VirtualListScrollHandle,
         button::ButtonVariants,
         calendar::{Calendar, CalendarEvent, CalendarState, Date},
         color_picker::ColorPickerState,
@@ -102,6 +103,71 @@ struct PeopleDraft {
 #[serde(deny_unknown_fields)]
 struct DropdownDraft {
     label_ids: Vec<String>,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TagsDraft {
+    tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    search: String,
+}
+struct TagsEditor {
+    selected: Vec<String>,
+    search: Entity<InputState>,
+    suggestions: Vec<String>,
+    query: Option<String>,
+    generation: u64,
+    loading: bool,
+    error: Option<String>,
+    request: Option<Task<()>>,
+    _events: Subscription,
+}
+impl TagsEditor {
+    fn matching(&self, term: &str) -> Option<&str> {
+        self.selected
+            .iter()
+            .chain(&self.suggestions)
+            .find(|tag| tag_eq(tag, term))
+            .map(String::as_str)
+    }
+    fn available(&self) -> Vec<String> {
+        let mut available: Vec<String> = Vec::new();
+        for tag in &self.suggestions {
+            if !self.selected.iter().any(|selected| tag_eq(selected, tag))
+                && !available.iter().any(|shown| tag_eq(shown, tag))
+            {
+                available.push(tag.clone());
+            }
+        }
+        available
+    }
+}
+fn tags_pair(value: Option<&CellValue>) -> TagsDraft {
+    TagsDraft {
+        tags: match value {
+            Some(CellValue::Tags(Some(value))) => value.tags().to_vec(),
+            _ => Vec::new(),
+        },
+        search: String::new(),
+    }
+}
+fn tags_raw(value: Option<&CellValue>) -> String {
+    serde_json::to_string(&tags_pair(value)).unwrap()
+}
+fn tags_value(raw: &str) -> Result<CellValue, ()> {
+    let draft: TagsDraft = serde_json::from_str(raw).map_err(|_| ())?;
+    Ok(CellValue::Tags(
+        (!draft.tags.is_empty()).then(|| TagsValue::new(draft.tags)),
+    ))
+}
+fn tag_term(raw: &str) -> &str {
+    ecma_trim(ecma_trim(raw).trim_start_matches('#'))
+}
+fn tag_eq(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+fn tags_summary(value: Option<&TagsValue>) -> String {
+    value.map_or_else(String::new, |value| value.tags().join(", "))
 }
 fn dropdown_pair(value: Option<&CellValue>) -> DropdownDraft {
     match value {
@@ -1195,6 +1261,7 @@ pub(super) struct TextCell {
     dropdown_focus: FocusHandle,
     dropdown_search: Option<Entity<InputState>>,
     dropdown_events: Vec<Subscription>,
+    tags: Option<TagsEditor>,
     link_label: Option<Entity<InputState>>,
     link_events: Vec<Subscription>,
     link_scope: FocusHandle,
@@ -1371,6 +1438,7 @@ const TIMELINE_RANGE_ERROR: &str =
 const DOC_FORMAT_ERROR: &str = "Document values require a Doc column, a title up to 240 characters and content up to 100,000 characters.";
 const PEOPLE_FORMAT_ERROR: &str = "Choose valid people for this board.";
 const DROPDOWN_FORMAT_ERROR: &str = "Choose valid options for this column.";
+const TAGS_FORMAT_ERROR: &str = "Choose up to 250 distinct tags. Use 1–100 characters per tag without a leading #, surrounding spaces or control characters.";
 const RETAINED_FAILURE: &str = "This change could not be confirmed. Your draft is retained.";
 fn plain_number(value: &str) -> bool {
     let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
@@ -1407,6 +1475,7 @@ impl TextCell {
         cell.ensure_location_inputs(w, cx);
         cell.ensure_timeline_inputs(w, cx);
         cell.ensure_people(w, cx);
+        cell.ensure_tags(w, cx);
         cell.recover(w, cx);
         cell
     }
@@ -1566,6 +1635,7 @@ impl TextCell {
             dropdown_focus: cx.focus_handle(),
             dropdown_search: None,
             dropdown_events: Vec::new(),
+            tags: None,
             link_label: None,
             link_events: Vec::new(),
             link_scope: cx.focus_handle().tab_stop(false),
@@ -1713,6 +1783,14 @@ impl TextCell {
         {
             return Err(());
         }
+        if draft.kind == Some(ColumnKind::Tags)
+            && (serde_json::from_str::<TagsDraft>(&draft.value).is_err()
+                || draft.previous_failure.as_ref().is_some_and(|failure| {
+                    serde_json::from_str::<TagsDraft>(&failure.value).is_err()
+                }))
+        {
+            return Err(());
+        }
         if draft.kind.is_some_and(destination_kind)
             && (serde_json::from_str::<DestinationDraft>(&draft.value).is_err()
                 || draft
@@ -1756,6 +1834,8 @@ impl TextCell {
             people_raw(self.accepted.as_ref().map(|cell| &cell.value))
         } else if self.kind == ColumnKind::Dropdown {
             dropdown_raw(self.accepted.as_ref().map(|cell| &cell.value))
+        } else if self.kind == ColumnKind::Tags {
+            tags_raw(self.accepted.as_ref().map(|cell| &cell.value))
         } else if self.kind == ColumnKind::Date {
             let value = self.accepted_date();
             serde_json::to_string(&DateDraft {
@@ -1854,6 +1934,17 @@ impl TextCell {
                 label_ids: self.dropdown_selected.clone(),
             })
             .unwrap()
+        } else if self.kind == ColumnKind::Tags {
+            self.tags.as_ref().map_or_else(
+                || self.accepted_raw(),
+                |tags| {
+                    serde_json::to_string(&TagsDraft {
+                        tags: tags.selected.clone(),
+                        search: tags.search.read(cx).value().to_string(),
+                    })
+                    .unwrap()
+                },
+            )
         } else {
             self.input.read(cx).value().to_string()
         }
@@ -2045,6 +2136,203 @@ impl TextCell {
                 }
             }));
         self.dropdown_search = Some(search);
+    }
+    fn ensure_tags(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Tags || self.tags.is_some() {
+            return;
+        }
+        let search = cx.new(|cx| {
+            InputState::new(w, cx)
+                .placeholder("Find or create a tag")
+                .validate(|raw, _| raw.encode_utf16().count() <= 100)
+        });
+        let events = cx.subscribe_in(&search, w, |cell, _, event, w, cx| {
+            if cell.kind != ColumnKind::Tags || !cell.editing {
+                return;
+            }
+            match event {
+                InputEvent::Change => {
+                    cell.retain(w, cx);
+                    cell.load_tags(w, cx);
+                }
+                InputEvent::PressEnter { .. } => {
+                    cell.add_pending_tag(w, cx);
+                    cx.stop_propagation();
+                }
+                _ => (),
+            }
+        });
+        self.tags = Some(TagsEditor {
+            selected: Vec::new(),
+            search,
+            suggestions: Vec::new(),
+            query: None,
+            generation: 0,
+            loading: false,
+            error: None,
+            request: None,
+            _events: events,
+        });
+    }
+    fn load_tags(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.editing || self.kind != ColumnKind::Tags {
+            return;
+        }
+        let Some(tags) = self.tags.as_mut() else {
+            return;
+        };
+        let query = tag_term(&tags.search.read(cx).value()).to_owned();
+        // Input events are delivered after their entity update. Several queued
+        // edits can already share the same final term; whitespace/# changes
+        // also leave the source query unchanged. Neither invalidates results.
+        if tags.query.as_deref() == Some(&query) {
+            return;
+        }
+        tags.query = Some(query.clone());
+        tags.generation += 1;
+        let generation = tags.generation;
+        tags.suggestions.clear();
+        tags.error = None;
+        tags.loading = true;
+        let (binding, board, executor) = (
+            self.binding.clone(),
+            self.board,
+            cx.background_executor().clone(),
+        );
+        tags.request = Some(cx.spawn_in(w, async move |cell, cx| {
+            executor.timer(Duration::from_millis(120)).await;
+            let result = session::list_tags(&binding, board, &query, &executor).await;
+            let _ = cell.update(cx, |cell, cx| {
+                cell.finish_tags(generation, &query, result, cx);
+            });
+        }));
+        cx.notify();
+    }
+    fn finish_tags(
+        &mut self,
+        generation: u64,
+        query: &str,
+        result: Result<Vec<String>, EditError>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tags) = self.tags.as_mut() else {
+            return;
+        };
+        if !self.editing
+            || self.kind != ColumnKind::Tags
+            || tags.generation != generation
+            || tags.query.as_deref() != Some(query)
+            || tag_term(&tags.search.read(cx).value()) != query
+        {
+            return;
+        }
+        tags.loading = false;
+        match result {
+            Ok(suggestions) => {
+                tags.suggestions = suggestions;
+                tags.error = None;
+            }
+            Err(error) => {
+                tags.suggestions.clear();
+                tags.error = Some(match error {
+                    EditError::Transport => "The server could not be reached. Retry when the connection is restored.",
+                    EditError::PermissionDenied => "You do not have access to this board.",
+                    EditError::SessionRejected => "Your session has expired. Sign in again.",
+                    EditError::Missing => "This board is unavailable.",
+                    _ => "We couldn't complete that request. Please try again.",
+                }.into());
+                if access_error(&error) {
+                    cx.emit(TextEvent::AccessLost(error));
+                }
+            }
+        }
+        cx.notify();
+    }
+    fn stop_tags(&mut self) {
+        if let Some(tags) = &mut self.tags {
+            tags.generation += 1;
+            tags.query = None;
+            tags.request = None;
+            tags.loading = false;
+        }
+    }
+    fn add_pending_tag(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(tags) = &self.tags else {
+            return;
+        };
+        let term = tag_term(&tags.search.read(cx).value()).to_owned();
+        if term.is_empty() {
+            return;
+        }
+        let chosen = tags.matching(&term).unwrap_or(&term).to_owned();
+        self.add_tag(chosen, w, cx);
+    }
+    fn add_tag(&mut self, tag: String, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.editing || !self.editable || self.blocked || tag.is_empty() {
+            return;
+        }
+        let Some(tags) = &mut self.tags else {
+            return;
+        };
+        if !tags.selected.iter().any(|selected| tag_eq(selected, &tag)) {
+            tags.selected.push(tag);
+        }
+        tags.search.update(cx, |input, cx| {
+            input.set_value("", w, cx);
+            input.focus(w, cx);
+        });
+        self.retain(w, cx);
+        self.load_tags(w, cx);
+    }
+    fn remove_tag(&mut self, tag: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.editing || !self.editable || self.blocked {
+            return;
+        }
+        if let Some(tags) = &mut self.tags {
+            tags.selected.retain(|selected| selected != tag);
+        }
+        self.retain(w, cx);
+    }
+    fn apply_tags(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Tags
+            || !self.editing
+            || !self.editable
+            || self.blocked
+            || self.accepted.is_none()
+        {
+            return;
+        }
+        self.add_pending_tag(w, cx);
+        let raw = self.current_raw(cx);
+        let value = match self.scalar_value(&raw) {
+            Ok(value) => value,
+            Err(error) => {
+                self.error = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        self.editing = false;
+        self.stop_tags();
+        self.unsubmitted = None;
+        self.error = None;
+        if self
+            .intent_preview
+            .as_ref()
+            .or(self.accepted.as_ref().map(|cell| &cell.value))
+            .is_some_and(|value| self.scalar_matches(&raw, value))
+        {
+            self.retain(w, cx);
+        } else {
+            self.unsubmitted = Some(RetainedValue {
+                value: raw.clone(),
+                revision: self.baseline,
+                reason: None,
+            });
+            self.begin_scalar(raw, value, self.baseline, w, cx);
+        }
+        self.focus.focus(w, cx);
+        cx.notify();
     }
     fn change_destination_field(&mut self, label: bool, w: &mut Window, cx: &mut Context<Self>) {
         if !destination_kind(self.kind) || !self.editing || !self.editable || self.blocked {
@@ -3451,6 +3739,14 @@ impl TextCell {
             if let Ok(draft) = serde_json::from_str::<DropdownDraft>(raw) {
                 self.dropdown_selected = draft.label_ids;
             }
+        } else if self.kind == ColumnKind::Tags {
+            self.ensure_tags(w, cx);
+            if let Ok(draft) = serde_json::from_str::<TagsDraft>(raw) {
+                let tags = self.tags.as_mut().unwrap();
+                tags.selected = draft.tags;
+                tags.search
+                    .update(cx, |search, cx| search.set_value(draft.search, w, cx));
+            }
         } else if self.kind == ColumnKind::LongText {
             self.ensure_long_text(w, cx);
             self.long_text
@@ -3482,6 +3778,7 @@ impl TextCell {
         self.accepted.as_ref().map_or(0, |cell| cell.revision)
     }
     pub(super) fn unavailable(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.stop_tags();
         self.hour_picker = None;
         self.phone_launch = None;
         self.drop_color_picker();
@@ -3554,6 +3851,7 @@ impl TextCell {
         self.blocked = blocked;
         if !editable || blocked {
             self.drop_color_picker();
+            self.stop_tags();
         }
         if blocked {
             self.phone_launch = None;
@@ -3641,6 +3939,7 @@ impl TextCell {
                                     | ColumnKind::Hour
                                     | ColumnKind::Country
                                     | ColumnKind::Week
+                                    | ColumnKind::Tags
                                     | ColumnKind::Date
                             )
                             && (draft.kind != Some(ColumnKind::Checkbox)
@@ -3665,6 +3964,14 @@ impl TextCell {
                                     && draft.previous_failure.as_ref().is_none_or(
                                         |failure| {
                                             serde_json::from_str::<WeekDraft>(&failure.value)
+                                                .is_ok()
+                                        },
+                                    )))
+                            && (draft.kind != Some(ColumnKind::Tags)
+                                || (serde_json::from_str::<TagsDraft>(&draft.value).is_ok()
+                                    && draft.previous_failure.as_ref().is_none_or(
+                                        |failure| {
+                                            serde_json::from_str::<TagsDraft>(&failure.value)
                                                 .is_ok()
                                         },
                                     )))
@@ -3721,6 +4028,7 @@ impl TextCell {
                                     | ColumnKind::Hour
                                     | ColumnKind::Country
                                     | ColumnKind::Week
+                                    | ColumnKind::Tags
                             );
                         if self.name.is_empty() || self.accepted.is_none() {
                             self.name = draft.item_name;
@@ -3779,6 +4087,7 @@ impl TextCell {
                         | ColumnKind::Week
                         | ColumnKind::People
                         | ColumnKind::Dropdown
+                        | ColumnKind::Tags
                 ))
             || !self.loaded
             || self.accepted.is_none()
@@ -3881,6 +4190,7 @@ impl TextCell {
                     | ColumnKind::Week
                     | ColumnKind::People
                     | ColumnKind::Dropdown
+                    | ColumnKind::Tags
             )
         {
             self.error = None;
@@ -3905,6 +4215,14 @@ impl TextCell {
             if let Some(search) = &self.dropdown_search {
                 search.update(cx, |input, cx| input.focus(w, cx));
             }
+        } else if self.kind == ColumnKind::Tags {
+            self.ensure_tags(w, cx);
+            self.tags
+                .as_ref()
+                .unwrap()
+                .search
+                .update(cx, |input, cx| input.focus(w, cx));
+            self.load_tags(w, cx);
         } else {
             self.input.update(cx, |input, cx| input.focus(w, cx));
         }
@@ -3932,6 +4250,10 @@ impl TextCell {
             }
             // A rejected outside close can leave focus elsewhere. Consume the
             // global Escape/Back route without dismissing or navigating away.
+            return true;
+        }
+        if self.kind == ColumnKind::Tags && self.editing {
+            self.close_scalar(true, w, cx);
             return true;
         }
         if matches!(
@@ -3994,6 +4316,7 @@ impl TextCell {
         }
         self.editing = false;
         self.calendar_open = false;
+        self.stop_tags();
         self.hour_picker = None;
         if self.kind == ColumnKind::Hour {
             self.hour_segments = None;
@@ -4552,6 +4875,8 @@ impl TextCell {
             people_value(raw).map_err(|()| PEOPLE_FORMAT_ERROR)
         } else if self.kind == ColumnKind::Dropdown {
             dropdown_value(raw).map_err(|()| DROPDOWN_FORMAT_ERROR)
+        } else if self.kind == ColumnKind::Tags {
+            tags_value(raw).map_err(|()| TAGS_FORMAT_ERROR)
         } else if self.kind == ColumnKind::WorldClock {
             Ok(CellValue::WorldClock(
                 (!raw.is_empty()).then(|| raw.to_owned()),
@@ -4625,6 +4950,8 @@ impl TextCell {
             people_value(raw).ok().as_ref() == Some(value)
         } else if self.kind == ColumnKind::Dropdown {
             dropdown_value(raw).ok().as_ref() == Some(value)
+        } else if self.kind == ColumnKind::Tags {
+            tags_value(raw).ok().as_ref() == Some(value)
         } else if self.kind == ColumnKind::WorldClock {
             value.kind() == self.kind && raw == value.content().unwrap_or_default()
         } else if self.kind == ColumnKind::Location {
@@ -5510,19 +5837,20 @@ impl TextCell {
             {
                 self.unsubmitted = None;
             }
-            if matches!(self.kind, ColumnKind::Country | ColumnKind::Week)
-                && result.as_ref().is_ok_and(|saved| {
-                    let effective = self
-                        .accepted
-                        .as_ref()
-                        .filter(|current| current.revision > saved.revision)
-                        .unwrap_or(saved);
-                    self.scalar_matches(&raw, &effective.value)
-                })
-                && self
-                    .unsubmitted
+            if matches!(
+                self.kind,
+                ColumnKind::Country | ColumnKind::Week | ColumnKind::Tags
+            ) && result.as_ref().is_ok_and(|saved| {
+                let effective = self
+                    .accepted
                     .as_ref()
-                    .is_some_and(|draft| draft.value == raw && draft.revision <= revision)
+                    .filter(|current| current.revision > saved.revision)
+                    .unwrap_or(saved);
+                self.scalar_matches(&raw, &effective.value)
+            }) && self
+                .unsubmitted
+                .as_ref()
+                .is_some_and(|draft| draft.value == raw && draft.revision <= revision)
             {
                 self.unsubmitted = None;
             }
@@ -5656,6 +5984,7 @@ impl TextCell {
                     EditError::PhoneFormat => "Enter a phone number.",
                     EditError::PhoneCountry => "Use an uppercase two-letter country code for the phone number.",
                     EditError::CountryFormat => COUNTRY_FORMAT_ERROR,
+                    EditError::TagsFormat => TAGS_FORMAT_ERROR,
                     EditError::WeekStart => WEEK_START_ERROR,
                     EditError::HourFormat => "Use a 24-hour time in HH:mm format.",
                     EditError::TextLimit => "Text cells support up to 100,000 characters.",
@@ -5747,6 +6076,7 @@ impl TextCell {
                     | ColumnKind::Hour
                     | ColumnKind::Country
                     | ColumnKind::Week
+                    | ColumnKind::Tags
             ) {
                 self.close_scalar(false, w, cx);
             } else {
@@ -5784,6 +6114,7 @@ impl TextCell {
                         | ColumnKind::Hour
                         | ColumnKind::Country
                         | ColumnKind::Week
+                        | ColumnKind::Tags
                 ) && cell.intent_generation != generation
                 {
                     if let Err(error) = &result
@@ -5818,6 +6149,7 @@ impl TextCell {
                                     | ColumnKind::Hour
                                     | ColumnKind::Country
                                     | ColumnKind::Week
+                                    | ColumnKind::Tags
                             ) {
                                 cell.accepted.as_ref().is_some_and(|accepted| {
                                     cell.scalar_matches(&value, &accepted.value)
@@ -5854,6 +6186,7 @@ impl TextCell {
                                         | ColumnKind::Hour
                                         | ColumnKind::Country
                                         | ColumnKind::Week
+                                        | ColumnKind::Tags
                                 ) {
                                     if let Ok(edit) = cell.scalar_value(&value) {
                                         cell.begin_scalar(
@@ -11500,6 +11833,176 @@ impl TextCell {
             )
             .into_any_element()
     }
+    fn tags_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(tags) = &self.tags else {
+            return div().into_any_element();
+        };
+        let touch = self.presentation.is_touch();
+        let disabled = !self.editable || self.blocked;
+        let term = tag_term(&tags.search.read(cx).value()).to_owned();
+        let create = !term.is_empty() && tags.matching(&term).is_none();
+        let mut panel = div()
+            .id(key(format!("tags-editor-{}-{}", self.column, self.item)))
+            .role(Role::Dialog)
+            .aria_label(format!("Edit {} for {}", self.title, self.name))
+            .test_support()
+            .popover_style(cx)
+            .border_1()
+            .border_color(cx.theme().border)
+            .flex()
+            .flex_col()
+            .gap(rems(0.375))
+            .p(if touch { rems(0.75) } else { rems(0.875) })
+            .min_w_0()
+            .w(rems(if touch { 22.5 } else { 16.25 })
+                .to_pixels(w.rem_size())
+                .min(w.viewport_size().width - rems(1.).to_pixels(w.rem_size())))
+            .max_h(
+                rems(23.75)
+                    .to_pixels(w.rem_size())
+                    .min(w.viewport_size().height - rems(1.).to_pixels(w.rem_size())),
+            )
+            .overflow_y_scroll()
+            .occlude()
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Escape, w, cx| {
+                    cell.close_scalar(true, w, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                Input::new(&tags.search)
+                    .id(key(format!("tags-search-{}-{}", self.column, self.item)))
+                    .aria_label("Find or create a tag")
+                    .xsmall()
+                    .disabled(disabled)
+                    .when(!touch, |input| {
+                        input
+                            .text_sm()
+                            .min_h(rems(1.3125))
+                            .max_h(rems(1.3125))
+                            .py_0()
+                    })
+                    .when(touch, |input| input.large()),
+            );
+        if !tags.selected.is_empty() {
+            panel = panel.child(div().flex().flex_wrap().gap_1().children(
+                tags.selected.iter().map(|tag| {
+                    let tag = tag.clone();
+                    Button::new(key(format!(
+                        "tags-remove-{}-{}-{tag}",
+                        self.column, self.item
+                    )))
+                    .accessibility_label(format!("Remove #{tag}"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .line_height(rems(1.0625))
+                            .child(format!("#{tag} ×")),
+                    )
+                    .xsmall()
+                    .ghost()
+                    .border_0()
+                    .px(rems(0.375))
+                    .py(rems(0.125))
+                    .bg(cx.theme().selection)
+                    .text_color(cx.theme().foreground)
+                    .rounded(rems(0.25).to_pixels(w.rem_size()))
+                    .disabled(disabled)
+                    .when(!touch, |button| button.h(rems(1.3125)).min_h(rems(1.3125)))
+                    .when(touch, |button| button.min_h(rems(2.75)).min_w(rems(2.75)))
+                    .on_click(cx.listener(move |cell, _, w, cx| cell.remove_tag(&tag, w, cx)))
+                }),
+            ));
+        }
+        if let Some(error) = tags.error.as_ref().or(self.error.as_ref()) {
+            panel = panel.child(
+                div()
+                    .id(key(format!("tags-error-{}-{}", self.column, self.item)))
+                    .role(Role::Alert)
+                    .aria_label(error.clone())
+                    .test_support()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone()),
+            );
+        }
+        for tag in tags.available() {
+            panel = panel.child(
+                Button::new(key(format!(
+                    "tags-suggestion-{}-{}-{tag}",
+                    self.column, self.item
+                )))
+                .accessibility_label(format!("#{tag}"))
+                .child(
+                    div()
+                        .w_full()
+                        .text_left()
+                        .text_sm()
+                        .line_height(rems(1.0625))
+                        .child(format!("#{tag}")),
+                )
+                .xsmall()
+                .ghost()
+                .border_0()
+                .px(rems(0.375))
+                .py_0()
+                .w_full()
+                .disabled(disabled)
+                .when(!touch, |button| button.h(rems(1.1875)).min_h(rems(1.1875)))
+                .when(touch, |button| button.min_h(rems(2.75)))
+                .on_click(cx.listener(move |cell, _, w, cx| cell.add_tag(tag.clone(), w, cx))),
+            );
+        }
+        if create {
+            panel = panel.child(
+                Button::new(key(format!("tags-create-{}-{}", self.column, self.item)))
+                    .accessibility_label(format!("Create #{term}"))
+                    .child(
+                        div()
+                            .w_full()
+                            .text_left()
+                            .text_sm()
+                            .line_height(rems(1.0625))
+                            .child(format!("Create #{term}")),
+                    )
+                    .xsmall()
+                    .ghost()
+                    .border_0()
+                    .px(rems(0.375))
+                    .py_0()
+                    .w_full()
+                    .disabled(disabled)
+                    .when(!touch, |button| button.h(rems(1.1875)).min_h(rems(1.1875)))
+                    .when(touch, |button| button.min_h(rems(2.75)))
+                    .on_click(cx.listener(move |cell, _, w, cx| cell.add_tag(term.clone(), w, cx))),
+            );
+        }
+        panel
+            .child(
+                Button::new(key(format!("tags-apply-{}-{}", self.column, self.item)))
+                    .accessibility_label("Apply")
+                    .child(
+                        div()
+                            .w_full()
+                            .text_left()
+                            .text_sm()
+                            .line_height(rems(1.0625))
+                            .child("Apply"),
+                    )
+                    .xsmall()
+                    .ghost()
+                    .border_0()
+                    .px(rems(0.375))
+                    .py_0()
+                    .w_full()
+                    .disabled(disabled)
+                    .when(!touch, |button| button.h(rems(1.1875)).min_h(rems(1.1875)))
+                    .when(touch, |button| button.min_h(rems(2.75)))
+                    .on_click(cx.listener(|cell, _, w, cx| cell.apply_tags(w, cx))),
+            )
+            .into_any_element()
+    }
     fn dropdown_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let query = self
             .dropdown_search
@@ -12300,6 +12803,7 @@ impl Render for TextCell {
                 | ColumnKind::Week
                 | ColumnKind::People
                 | ColumnKind::Dropdown
+                | ColumnKind::Tags
         ) {
             let value = if matches!(self.kind, ColumnKind::Country | ColumnKind::Week) {
                 self.accepted.as_ref().map(|cell| &cell.value)
@@ -12332,6 +12836,7 @@ impl Render for TextCell {
                 Some(CellValue::Dropdown(value)) => {
                     dropdown_summary(value.as_ref(), &self.dropdown_labels)
                 }
+                Some(CellValue::Tags(value)) => tags_summary(value.as_ref()),
                 Some(CellValue::Week(value)) => {
                     value.as_deref().map_or_else(String::new, |monday| {
                         week_summary(monday, self.binding.user_presentation().date_format)
@@ -12358,6 +12863,11 @@ impl Render for TextCell {
                 self.scalar_apply.clone()
             } else if self.kind == ColumnKind::ColorPicker {
                 self.color_focus.clone()
+            } else if self.kind == ColumnKind::Tags {
+                self.tags.as_ref().map_or_else(
+                    || self.focus.clone(),
+                    |tags| tags.search.read(cx).focus_handle(cx),
+                )
             } else if self.presentation.is_touch() {
                 self.focus.clone()
             } else {
@@ -12365,6 +12875,10 @@ impl Render for TextCell {
             };
             let popover = Popover::new(key(format!("date-popup-{}-{}", self.column, self.item)))
                 .open(self.editing)
+                // Tags owns its measured border and inset in its shared panel.
+                .when(self.kind == ColumnKind::Tags, |popover| {
+                    popover.appearance(false)
+                })
                 .overlay_closable(
                     self.color_picker.is_none()
                         && self.hour_picker.is_none()
@@ -12425,6 +12939,27 @@ impl Render for TextCell {
                                         }),
                                 )
                                 .into_any_element()
+                        } else if self.kind == ColumnKind::Tags {
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .overflow_hidden()
+                                .children(tags_pair(value).tags.into_iter().map(|tag| {
+                                    div()
+                                        .flex_shrink_0()
+                                        .px(rems(0.375))
+                                        .py(rems(0.125))
+                                        .rounded(rems(0.25))
+                                        .bg(cx.theme().selection)
+                                        .text_color(cx.theme().foreground)
+                                        .text_sm()
+                                        .line_height(rems(1.0625))
+                                        .child(format!("#{tag}"))
+                                }))
+                                .into_any_element()
                         } else {
                             div()
                                 .w_full()
@@ -12456,6 +12991,8 @@ impl Render for TextCell {
                                 cell.people_editor(w, cx)
                             } else if cell.kind == ColumnKind::Dropdown {
                                 cell.dropdown_editor(w, cx)
+                            } else if cell.kind == ColumnKind::Tags {
+                                cell.tags_editor(w, cx)
                             } else if cell.kind == ColumnKind::Doc {
                                 cell.doc_editor(w, cx)
                             } else if cell.kind == ColumnKind::Week {
@@ -12586,6 +13123,343 @@ mod tests {
     }
     fn input(item: Uuid) -> String {
         format!("text-input-{}-{item}", ids().0)
+    }
+    fn tags_snapshot(tags: &[&str]) -> boardcraft_mobile_edit_client::ColumnTable {
+        let mut read = crate::groups::columns::tests::snapshot(240);
+        read.columns[1].kind = ColumnKind::Tags;
+        read.columns[1].title = "Tags".into();
+        for cell in &mut read.cells {
+            cell.value = CellValue::Tags(None);
+        }
+        read.cells[0].value = CellValue::Tags(
+            (!tags.is_empty())
+                .then(|| TagsValue::new(tags.iter().map(|tag| (*tag).to_owned()).collect())),
+        );
+        read
+    }
+    fn tags_id(part: &str) -> String {
+        format!("tags-{part}-{}-{}", ids().0, ids().1)
+    }
+    fn tag_id(part: &str, tag: &str) -> String {
+        format!("{}-{tag}", tags_id(part))
+    }
+    #[test]
+    fn tags_term_summary_and_retained_value_preserve_source_semantics() {
+        assert_eq!(tag_term(" \u{feff}### Alpha \u{feff}"), "Alpha");
+        assert_eq!(tag_term(" # #Alpha "), "#Alpha");
+        assert!(tag_eq("Alpha", "ALPHA"));
+        let value = CellValue::Tags(Some(TagsValue::new(vec!["Alpha".into(), "Beta".into()])));
+        assert_eq!(tags_raw(Some(&value)), r#"{"tags":["Alpha","Beta"]}"#);
+        assert_eq!(tags_value(&tags_raw(Some(&value))), Ok(value));
+        assert_eq!(tags_value(r#"{"tags":[]}"#), Ok(CellValue::Tags(None)));
+        assert_eq!(
+            tags_summary(Some(&TagsValue::new(vec!["Alpha".into(), "Beta".into()]))),
+            "Alpha, Beta"
+        );
+        let journal = serde_json::to_string(&Draft {
+            kind: Some(ColumnKind::Tags),
+            value: r#"{"tags":["Alpha"],"search":"new"}"#.into(),
+            revision: 3,
+            failed: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(TextCell::stored_failure(&journal), Ok(true));
+    }
+    #[gpui_kit::test]
+    fn tags_editor_enter_stages_remove_and_apply_include_pending_at_opening_revision(
+        cx: &mut TestAppContext,
+    ) {
+        let writes = Rc::new(std::cell::Cell::new(0));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = tags_snapshot(&["Initial"]);
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(tags_id("search")).focused(), Some(true));
+            let panel = w.find(tags_id("editor")).bounds();
+            let search = w.find(tags_id("search")).bounds();
+            let chip = w.find(tag_id("remove", "Initial")).bounds();
+            let apply = w.find(tags_id("apply")).bounds();
+            assert_eq!(panel.size.width, gpui_kit::px(260.));
+            assert_eq!(search.size.width, gpui_kit::px(230.));
+            assert_eq!(search.size.height, gpui_kit::px(21.));
+            assert_eq!(chip.size.height, gpui_kit::px(21.));
+            assert_eq!(apply.size.height, gpui_kit::px(19.));
+            assert_eq!(search.left() - panel.left(), gpui_kit::px(15.));
+            assert_eq!(chip.top() - search.bottom(), gpui_kit::px(6.));
+            assert_eq!(apply.top() - chip.bottom(), gpui_kit::px(6.));
+            w.input(" ##alpha ", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            cell.update(cx, |cell, cx| {
+                assert_eq!(cell.tags.as_ref().unwrap().query.as_deref(), Some("alpha"));
+                let generation = cell.tags.as_ref().unwrap().generation;
+                cell.finish_tags(
+                    generation,
+                    "alpha",
+                    Ok(vec!["Alpha".into(), "alpha".into(), "Beta".into()]),
+                    cx,
+                );
+            });
+            w.render_frame(cx);
+            assert!(w.try_find(tags_id("create")).is_none());
+            assert!(w.find(tag_id("suggestion", "Alpha")).visible());
+            assert!(w.try_find(tag_id("suggestion", "alpha")).is_none());
+            // A real Change event with the same normalized term must keep
+            // the loaded suggestions, including their canonical casing.
+            w.input(" ", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(
+                cell.read(cx).tags.as_ref().unwrap().suggestions,
+                vec!["Alpha", "alpha", "Beta"]
+            );
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 0);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(w.find(tags_id("search")).value(), Some(""));
+            assert_eq!(
+                cell.read(cx).tags.as_ref().unwrap().selected,
+                vec!["Initial", "Alpha"]
+            );
+            w.click(tag_id("remove", "Initial"), cx);
+            w.click(tags_id("search"), cx);
+            w.input("alpha", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 0);
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(cell.read(cx).tags.as_ref().unwrap().selected, vec!["Alpha"]);
+            w.click(tags_id("search"), cx);
+            w.input("beta", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            cell.update(cx, |cell, cx| {
+                assert_eq!(cell.tags.as_ref().unwrap().query.as_deref(), Some("beta"));
+                let generation = cell.tags.as_ref().unwrap().generation;
+                cell.finish_tags(generation, "beta", Ok(vec!["Beta".into()]), cx);
+                let mut accepted = cell.accepted.clone().unwrap();
+                accepted.revision = 9;
+                cell.sync(&accepted, "Tags", "Ink", &[], cx);
+            });
+            w.render_frame(cx);
+            w.click(tags_id("apply"), cx);
+            assert!(!cell.read(cx).editing);
+            assert_eq!(
+                cell.read(cx).intent_preview,
+                Some(CellValue::Tags(Some(TagsValue::new(vec![
+                    "Alpha".into(),
+                    "Beta".into()
+                ]))))
+            );
+            assert_eq!(cell.read(cx).unsubmitted.as_ref().unwrap().revision, 1);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 1);
+    }
+    #[gpui_kit::test]
+    fn tags_editor_create_escape_reopen_and_source_failure_keep_the_journal(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.columns.text.clear();
+                table.accept_columns(tags_snapshot(&["Alpha"]), w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            w.input("##New", cx);
+            w.click(tags_id("create"), cx);
+            w.click(tags_id("search"), cx);
+            w.input("pending", cx);
+            w.press("escape", cx);
+            assert!(!cell.read(cx).editing);
+            assert_eq!(
+                w.find(trigger(ids().1)).label(),
+                Some("Tags for Ink: Alpha")
+            );
+            let journal: Draft =
+                serde_json::from_str(cell.read(cx).wanted.as_ref().unwrap()).unwrap();
+            let retained: TagsDraft = serde_json::from_str(&journal.value).unwrap();
+            assert_eq!(retained.tags, vec!["Alpha", "New"]);
+            assert_eq!(retained.search, "pending");
+            w.click(trigger(ids().1), cx);
+            assert_eq!(w.find(tags_id("search")).value(), Some("pending"));
+            w.click(tags_id("apply"), cx);
+            let generation = cell.read(cx).intent_generation;
+            let failure = cell.read(cx).unsubmitted.clone().unwrap();
+            cell.update(cx, |cell, cx| {
+                cell.finish_intent(
+                    generation,
+                    failure.value,
+                    failure.revision,
+                    Err(EditError::TagsFormat),
+                    None,
+                    w,
+                    cx,
+                )
+            });
+            assert_eq!(
+                cell.read(cx)
+                    .failed_value
+                    .as_ref()
+                    .unwrap()
+                    .reason
+                    .as_deref(),
+                Some(TAGS_FORMAT_ERROR)
+            );
+            assert_eq!(
+                cell.read(cx).accepted.as_ref().unwrap().value,
+                CellValue::Tags(Some(TagsValue::new(vec!["Alpha".into()])))
+            );
+            assert!(cell.read(cx).wanted.is_some());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn tags_suggestions_ignore_stale_results_and_expose_recoverable_error(cx: &mut TestAppContext) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.columns.text.clear();
+                table.accept_columns(tags_snapshot(&[]), w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        let mut opening_generation = 0;
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            opening_generation = cell.read(cx).tags.as_ref().unwrap().generation;
+            w.input("new", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            cell.update(cx, |cell, cx| {
+                assert_eq!(cell.tags.as_ref().unwrap().query.as_deref(), Some("new"));
+                cell.finish_tags(opening_generation, "", Ok(vec!["Old".into()]), cx);
+                assert!(cell.tags.as_ref().unwrap().suggestions.is_empty());
+                let current = cell.tags.as_ref().unwrap().generation;
+                cell.finish_tags(current, "new", Err(EditError::Transport), cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(tags_id("error")).role(), Some(Role::Alert));
+            assert_eq!(w.find(tags_id("create")).label(), Some("Create #new"));
+            assert!(!cell.read(cx).tags.as_ref().unwrap().loading);
+            w.input("er", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert!(cell.read(cx).tags.as_ref().unwrap().error.is_none());
+            assert_eq!(
+                cell.read(cx).tags.as_ref().unwrap().query.as_deref(),
+                Some("newer")
+            );
+            w.render_frame(cx);
+            assert!(w.try_find(tags_id("error")).is_none());
+            let current = cell.read(cx).tags.as_ref().unwrap().generation;
+            w.press("escape", cx);
+            cell.update(cx, |cell, cx| {
+                cell.finish_tags(current, "newer", Ok(vec!["Newer".into()]), cx)
+            });
+            assert!(cell.read(cx).tags.as_ref().unwrap().suggestions.is_empty());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn tags_mobile_uses_same_editor_touch_targets_and_remove_all_clears_value(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(360.), gpui_kit::px(640.)),
+        );
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.columns.text.clear();
+                table.set_presentation(UiPresentation::Mobile, cx);
+                table.accept_columns(tags_snapshot(&["Alpha"]), w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(-320.),
+                    gpui_kit::px(0.),
+                )),
+                cx,
+            );
+            w.click(trigger(ids().1), cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(
+                w.find(tags_id("editor")).bounds().size.width,
+                gpui_kit::px(344.)
+            );
+            assert_eq!(w.find(tags_id("search")).focused(), Some(true));
+            assert!(w.find(tags_id("apply")).bounds().size.height >= gpui_kit::px(44.));
+            assert!(w.find(tag_id("remove", "Alpha")).bounds().size.height >= gpui_kit::px(44.));
+            w.click(tags_id("search"), cx);
+            w.input(&"x".repeat(101), cx);
+            assert_eq!(
+                w.find(tags_id("search"))
+                    .value()
+                    .unwrap()
+                    .encode_utf16()
+                    .count(),
+                100
+            );
+            w.press("secondary-a", cx);
+            w.press("backspace", cx);
+            w.click(tag_id("remove", "Alpha"), cx);
+            w.click(tags_id("apply"), cx);
+            assert_eq!(cell.read(cx).intent_preview, Some(CellValue::Tags(None)));
+        })
+        .unwrap();
     }
     fn checkbox_snapshot() -> boardcraft_mobile_edit_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);

@@ -4,6 +4,411 @@ mod browser_transport;
 mod status_labels;
 
 #[test]
+fn tags_edits_and_suggestions_respect_board_workspace_lifecycle_and_exact_query() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, EditClient, EditError, SaveAutomationRule, TagsValue,
+    };
+    use selection::{HIDDEN, SELECTED, SIBLING, Selection};
+    use uuid::Uuid;
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let tags = Uuid::from_u128(8201);
+    let sibling_tags = Uuid::from_u128(8202);
+    let hidden_tags = Uuid::from_u128(8203);
+    let item = Uuid::from_u128(61);
+    let hidden_item = Uuid::from_u128(8204);
+    let mut db = f.connect();
+    for (board, column) in [
+        (SELECTED, tags),
+        (SIBLING, sibling_tags),
+        (HIDDEN, hidden_tags),
+    ] {
+        db.execute("INSERT INTO board_columns(id,board_id,title,kind,position,width) VALUES($1,$2,'Tags','tags',1,160)", &[&column, &board]).unwrap();
+    }
+    db.execute(
+        "INSERT INTO board_items(id,board_id,title,position) VALUES($1,$2,'Hidden',0)",
+        &[&hidden_item, &HIDDEN],
+    )
+    .unwrap();
+    for (board, column, item, values) in [
+        (
+            SIBLING,
+            sibling_tags,
+            Uuid::from_u128(62),
+            vec!["alpha", "Beta"],
+        ),
+        (HIDDEN, hidden_tags, hidden_item, vec!["Secret"]),
+    ] {
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,label_ids,revision) VALUES($1,$2,$3,'tags',$4,1)", &[&board, &column, &item, &values]).unwrap();
+    }
+    let save = |value: Option<Vec<String>>| {
+        c.save_cell(
+            SELECTED,
+            tags,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Tags(value.map(TagsValue::new)),
+            },
+        )
+    };
+    let saved = save(Some(vec!["Alpha".into(), "needle & +/😀".into()])).unwrap();
+    assert_eq!(saved.revision, 2);
+    assert_eq!(
+        save(Some(vec!["Alpha".into(), "needle & +/😀".into()])).unwrap(),
+        saved
+    );
+    assert_eq!(
+        c.list_tags(SELECTED, "").unwrap(),
+        ["Alpha", "needle & +/😀"]
+    );
+    assert_eq!(c.list_tags(SELECTED, " & +/😀").unwrap(), ["needle & +/😀"]);
+    assert_eq!(c.list_tags(SELECTED, "NEEDLE").unwrap(), ["needle & +/😀"]);
+    assert_eq!(
+        c.list_tags(SELECTED, &"😀".repeat(51)),
+        Err(EditError::TagsFormat)
+    );
+    assert_eq!(c.list_tags(HIDDEN, ""), Err(EditError::PermissionDenied));
+    let before = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(
+        save(Some(vec!["bad".into(), "BAD".into()])),
+        Err(EditError::TagsFormat)
+    );
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), before);
+    db.execute(
+        "UPDATE board_policies SET kind='main' WHERE board_id IN ($1,$2)",
+        &[&SELECTED, &SIBLING],
+    )
+    .unwrap();
+    let minimum: String = db
+        .query_one(
+            "SELECT min(tag) FROM unnest(ARRAY['Alpha','alpha']) tag",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        c.list_tags(SELECTED, "").unwrap(),
+        [minimum, "Beta".into(), "needle & +/😀".into()]
+    );
+    db.execute(
+        "UPDATE board_columns SET state=1 WHERE id=$1",
+        &[&sibling_tags],
+    )
+    .unwrap();
+    assert_eq!(c.list_tags(SELECTED, "beta").unwrap(), Vec::<String>::new());
+    db.execute(
+        "UPDATE board_columns SET state=0 WHERE id=$1",
+        &[&sibling_tags],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_items SET state=1 WHERE id=$1",
+        &[&Uuid::from_u128(62)],
+    )
+    .unwrap();
+    assert!(c.list_tags(SELECTED, "beta").unwrap().is_empty());
+    db.execute(
+        "UPDATE board_items SET state=0 WHERE id=$1",
+        &[&Uuid::from_u128(62)],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_groups SET active=false WHERE board_id=$1",
+        &[&SIBLING],
+    )
+    .unwrap();
+    assert!(c.list_tags(SELECTED, "beta").unwrap().is_empty());
+    db.execute(
+        "UPDATE board_groups SET active=true WHERE board_id=$1",
+        &[&SIBLING],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_policies SET active=false WHERE board_id=$1",
+        &[&SIBLING],
+    )
+    .unwrap();
+    assert!(c.list_tags(SELECTED, "beta").unwrap().is_empty());
+    db.execute(
+        "UPDATE board_policies SET active=true WHERE board_id=$1",
+        &[&SIBLING],
+    )
+    .unwrap();
+    let closed_workspace = Uuid::from_u128(8205);
+    db.execute("INSERT INTO workspaces(id,creator_id,name,position,active,is_open) SELECT $1,creator_id,'Closed',1,true,false FROM board_policies WHERE board_id=$2", &[&closed_workspace, &HIDDEN]).unwrap();
+    db.execute(
+        "UPDATE board_policies SET workspace_id=$1,kind='main' WHERE board_id=$2",
+        &[&closed_workspace, &HIDDEN],
+    )
+    .unwrap();
+    assert!(c.list_tags(SELECTED, "secret").unwrap().is_empty());
+    db.execute(
+        "UPDATE workspaces SET is_open=true,active=false WHERE id=$1",
+        &[&closed_workspace],
+    )
+    .unwrap();
+    assert!(c.list_tags(SELECTED, "secret").unwrap().is_empty());
+    db.execute(
+        "UPDATE workspaces SET active=true WHERE id=$1",
+        &[&closed_workspace],
+    )
+    .unwrap();
+    assert_eq!(c.list_tags(SELECTED, "secret").unwrap(), ["Secret"]);
+    db.execute(
+        "UPDATE workspaces SET is_open=false WHERE id=$1",
+        &[&closed_workspace],
+    )
+    .unwrap();
+    let bounded: Vec<String> = (0..60).map(|index| format!("tag {index:02}")).collect();
+    db.execute(
+        "UPDATE item_cells SET label_ids=$1 WHERE column_id=$2",
+        &[&bounded, &sibling_tags],
+    )
+    .unwrap();
+    assert_eq!(c.list_tags(SELECTED, "tag ").unwrap(), bounded[..50]);
+    // Fill the earlier navigation page without tags. The later sibling board
+    // must remain a suggestion source even beyond the catalog's 2,000-row cap.
+    db.execute("WITH inserted AS (INSERT INTO boards(id) SELECT gen_random_uuid() FROM generate_series(1,2001) RETURNING id)
+        INSERT INTO board_policies(board_id,workspace_id,name,position,kind,creator_id,active)
+        SELECT i.id,b.workspace_id,'Earlier',-1,'main',b.creator_id,true
+        FROM inserted i CROSS JOIN board_policies b WHERE b.board_id=$1", &[&SELECTED]).unwrap();
+    assert_eq!(c.list_tags(SELECTED, "tag ").unwrap(), bounded[..50]);
+    db.execute(
+        "UPDATE item_cells SET label_ids=ARRAY['alpha','Beta'] WHERE column_id=$1",
+        &[&sibling_tags],
+    )
+    .unwrap();
+    let password = Uuid::new_v4().to_string();
+    let browser_actor = f.seed_account("tag-browser", &password, boardcraft_account::Role::Member);
+    db.execute("INSERT INTO workspace_members(workspace_id,account_id) SELECT workspace_id,$1 FROM board_policies WHERE board_id=$2", &[&browser_actor, &SELECTED]).unwrap();
+    let web = boardcraft_mobile_edit_host::Host::start_web_api(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let authority = format!("127.0.0.1:{}", web.port);
+    let origin = format!("http://{authority}");
+    let login = browser_transport::send(
+        web.port,
+        "POST",
+        "/web/api/session",
+        &authority,
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &serde_json::json!({"identifier":"tag-browser","password":password}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let pair = [("Cookie", cookie), ("Boardcraft-Web", binding.as_str())];
+    let path = format!(
+        "/web/api/navigation/tags/{SELECTED}?q={}",
+        boardcraft_mobile_edit_client::encode_query(" & +/😀")
+    );
+    assert_eq!(
+        browser_transport::send(web.port, "GET", &path, &authority, &[], "").status,
+        401
+    );
+    let suggested = browser_transport::send(web.port, "GET", &path, &authority, &pair, "");
+    assert_eq!(suggested.status, 200);
+    assert_eq!(
+        serde_json::from_str::<Vec<String>>(&suggested.body).unwrap(),
+        ["needle & +/😀"]
+    );
+    let too_long = format!("/web/api/navigation/tags/{SELECTED}?q={}", "x".repeat(101));
+    let rejected = browser_transport::send(web.port, "GET", &too_long, &authority, &pair, "");
+    assert_eq!(rejected.status, 422);
+    assert_eq!(
+        EditError::from_validation_body(&rejected.body),
+        EditError::TagsFormat
+    );
+    db.execute(
+        "DELETE FROM workspace_members WHERE account_id=$1",
+        &[&browser_actor],
+    )
+    .unwrap();
+    assert_eq!(
+        browser_transport::send(web.port, "GET", &path, &authority, &pair, "").status,
+        403
+    );
+    db.execute(
+        "UPDATE accounts SET role='owner' WHERE username='reader'",
+        &[],
+    )
+    .unwrap();
+    let status = c.read_status(SELECTED).unwrap().column_id;
+    let recipe = SaveAutomationRule { id:format!("custom-{}",Uuid::new_v4().simple()),expected_revision:0,name:"Tags changed".into(),enabled:true,
+        definition:serde_json::from_value(serde_json::json!({"trigger":{"kind":"column_changed","column_id":tags},"actions":[{"kind":"change_status","column_id":status,"value":"done"}]})).unwrap() };
+    c.save_automation_rule(SELECTED, &recipe).unwrap();
+    let changed = save(Some(vec!["Gamma".into()])).unwrap();
+    assert_eq!(changed.revision, 3);
+    assert!(
+        c.read_status(SELECTED)
+            .unwrap()
+            .cells
+            .iter()
+            .any(|cell| cell.item_id == item && cell.value.as_deref() == Some("done"))
+    );
+    let runs = c.automation_history(SELECTED, None, 0).unwrap();
+    let run = runs
+        .runs
+        .iter()
+        .find(|run| run.rule_id == recipe.id)
+        .unwrap();
+    let snapshot: serde_json::Value = serde_json::from_str(&run.trigger_snapshot).unwrap();
+    assert_eq!(
+        snapshot["trigger"]["before"],
+        serde_json::json!(["Alpha", "needle & +/😀"])
+    );
+    assert_eq!(snapshot["trigger"]["after"], serde_json::json!(["Gamma"]));
+    let accepted = c.read_columns(SELECTED).unwrap();
+    let history = c.item_activity(SELECTED, item).unwrap();
+    db.batch_execute("ALTER TABLE item_activity ADD CHECK(after_value <> '[\"rollback\"]')")
+        .unwrap();
+    assert!(save(Some(vec!["rollback".into()])).is_err());
+    assert_eq!(c.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
+    let cleared = save(None).unwrap();
+    assert_eq!(cleared.value, CellValue::Tags(None));
+    assert_eq!(save(Some(vec![])).unwrap(), cleared);
+    let reopened = boardcraft_mobile_edit_host::Host::start_with_navigation(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let fresh = EditClient::with_bearer(reopened.port, s.token.encoded()).unwrap();
+    assert_eq!(fresh.list_tags(SELECTED, "").unwrap(), ["alpha", "Beta"]);
+    db.execute(
+        "UPDATE accounts SET role='member' WHERE username='reader'",
+        &[],
+    )
+    .unwrap();
+    s.membership(&f, false);
+    assert_eq!(
+        fresh.list_tags(SELECTED, ""),
+        Err(EditError::PermissionDenied)
+    );
+}
+
+#[test]
+fn tags_conditions_load_exact_accepted_arrays_when_another_column_triggers() {
+    use boardcraft_mobile_edit_client::{
+        AutomationOutcome, CellEdit, CellValue, EditClient, SaveAutomationRule, TagsValue,
+    };
+    use selection::{SELECTED, Selection};
+    use uuid::Uuid;
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let tags = Uuid::from_u128(8301);
+    let text = Uuid::from_u128(8302);
+    let item = Uuid::from_u128(61);
+    let mut db = f.connect();
+    db.execute("INSERT INTO board_columns(id,board_id,title,kind,position,width) VALUES($1,$3,'Tags','tags',1,160),($2,$3,'Notes','text',2,160)", &[&tags, &text, &SELECTED]).unwrap();
+    let exact = vec!["First".to_owned(), "Exact, second &😀".to_owned()];
+    let accepted = c
+        .save_cell(
+            SELECTED,
+            tags,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Tags(Some(TagsValue::new(exact.clone()))),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        accepted.value,
+        CellValue::Tags(Some(TagsValue::new(exact.clone())))
+    );
+    db.execute(
+        "UPDATE accounts SET role='owner' WHERE username='reader'",
+        &[],
+    )
+    .unwrap();
+    let status = c.read_status(SELECTED).unwrap().column_id;
+    let recipe = SaveAutomationRule { id:format!("custom-{}",Uuid::new_v4().simple()), expected_revision:0, name:"Accepted Tags condition".into(), enabled:true,
+        definition:serde_json::from_value(serde_json::json!({"trigger":{"kind":"column_changed","column_id":text},"conditions":[{"column_id":tags,"operator":"is_not_empty"}],"actions":[{"kind":"change_status","column_id":status,"value":"done"}]})).unwrap() };
+    c.save_automation_rule(SELECTED, &recipe).unwrap();
+    let write_text = |value: &str| {
+        c.save_cell(
+            SELECTED,
+            text,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Text(Some(value.into())),
+            },
+        )
+        .unwrap()
+    };
+    let status_value = || {
+        c.read_status(SELECTED)
+            .unwrap()
+            .cells
+            .into_iter()
+            .find(|cell| cell.item_id == item)
+            .unwrap()
+            .value
+    };
+    write_text("populated");
+    assert_eq!(status_value().as_deref(), Some("done"));
+    c.set_status(SELECTED, status, item, 1, None).unwrap();
+    // Seed the persisted predicate independently of the generic editor's value
+    // catalogue, which currently admits only empty/nonempty Tags conditions.
+    // Membership of the second exact tag rejects both first-tag and joined-string projections.
+    let conditions = serde_json::json!([
+        {"column_id":tags,"operator":"is","value":exact[1]},
+        {"column_id":tags,"operator":"is_not","value":exact.join(",")}
+    ])
+    .to_string();
+    db.execute("UPDATE automations SET definition=jsonb_set(definition,'{conditions}',$3::text::jsonb) WHERE board_id=$1 AND name=$2", &[&SELECTED, &recipe.name, &conditions]).unwrap();
+    write_text("exact second member");
+    assert_eq!(status_value().as_deref(), Some("done"));
+    c.set_status(SELECTED, status, item, 1, None).unwrap();
+    let cleared = c
+        .save_cell(
+            SELECTED,
+            tags,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Tags(None),
+            },
+        )
+        .unwrap();
+    assert_eq!(cleared.value, CellValue::Tags(None));
+    write_text("cleared");
+    assert_eq!(status_value(), None);
+    let runs = c.automation_history(SELECTED, None, 0).unwrap();
+    let run_for = |after: &str| {
+        runs.runs
+            .iter()
+            .find(|run| {
+                let snapshot: serde_json::Value =
+                    serde_json::from_str(&run.trigger_snapshot).unwrap();
+                run.rule_id == recipe.id
+                    && snapshot["trigger"]["after"] == serde_json::json!([after])
+            })
+            .unwrap()
+    };
+    assert_eq!(run_for("populated").outcome, AutomationOutcome::Succeeded);
+    assert_eq!(
+        run_for("exact second member").outcome,
+        AutomationOutcome::Succeeded
+    );
+    assert_eq!(
+        run_for("cleared").outcome,
+        AutomationOutcome::ConditionNotMet
+    );
+    let empty = serde_json::json!([{"column_id":tags,"operator":"is_empty"}]).to_string();
+    db.execute("UPDATE automations SET definition=jsonb_set(definition,'{conditions}',$3::text::jsonb) WHERE board_id=$1 AND name=$2", &[&SELECTED, &recipe.name, &empty]).unwrap();
+    write_text("empty matches");
+    assert_eq!(status_value().as_deref(), Some("done"));
+}
+
+#[test]
 fn item_activity_only_commits_with_a_changed_rename() {
     use boardcraft_mobile_edit_client::{EditClient, EditError, NameEdit};
     use selection::{SELECTED, Selection};

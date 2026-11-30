@@ -33,6 +33,7 @@ pub enum ColumnKind {
     Button,
     People,
     Dropdown,
+    Tags,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,6 +272,23 @@ impl DropdownValue {
     }
 }
 
+/// Ordered freeform tag spellings, not configured option identities.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct TagsValue {
+    tags: Vec<String>,
+}
+
+impl TagsValue {
+    pub fn new(tags: Vec<String>) -> Self {
+        Self { tags }
+    }
+    pub fn tags(&self) -> &[String] {
+        &self.tags
+    }
+}
+
 /// One configured option on a Dropdown column.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -373,6 +391,7 @@ pub enum CellValue {
     Button(String),
     People(Option<PeopleValue>),
     Dropdown(Option<DropdownValue>),
+    Tags(Option<TagsValue>),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -393,6 +412,7 @@ impl<'de> Deserialize<'de> for CellValue {
             Vote(VoteValue),
             People(PeopleValue),
             Dropdown(DropdownValue),
+            Tags(TagsValue),
             Null(()),
         }
         #[derive(Deserialize)]
@@ -424,6 +444,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Vote, Payload::Vote(value)) => Ok(Self::Vote(Some(value))),
             (ColumnKind::People, Payload::People(value)) => Ok(Self::People(Some(value))),
             (ColumnKind::Dropdown, Payload::Dropdown(value)) => Ok(Self::Dropdown(Some(value))),
+            (ColumnKind::Tags, Payload::Tags(value)) => Ok(Self::Tags(Some(value))),
             (ColumnKind::ItemId, Payload::Text(value)) => Ok(Self::ItemId(value)),
             (ColumnKind::CreationLog, Payload::Text(value)) => Ok(Self::CreationLog(value)),
             (ColumnKind::LastUpdated, Payload::Text(value)) => Ok(Self::LastUpdated(value)),
@@ -449,6 +470,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Vote, Payload::Null(())) => Ok(Self::Vote(None)),
             (ColumnKind::People, Payload::Null(())) => Ok(Self::People(None)),
             (ColumnKind::Dropdown, Payload::Null(())) => Ok(Self::Dropdown(None)),
+            (ColumnKind::Tags, Payload::Null(())) => Ok(Self::Tags(None)),
             (ColumnKind::Hour, Payload::Null(())) => Ok(Self::Hour(None)),
             _ => Err(serde::de::Error::custom("value does not match column kind")),
         }
@@ -484,6 +506,7 @@ impl CellValue {
             Self::Button(_) => ColumnKind::Button,
             Self::People(_) => ColumnKind::People,
             Self::Dropdown(_) => ColumnKind::Dropdown,
+            Self::Tags(_) => ColumnKind::Tags,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -519,6 +542,9 @@ impl CellValue {
             Self::Dropdown(value) => value
                 .as_ref()
                 .and_then(|value| value.label_ids().first().map(String::as_str)),
+            Self::Tags(value) => value
+                .as_ref()
+                .and_then(|value| value.tags().first().map(String::as_str)),
         }
     }
 
@@ -674,6 +700,14 @@ impl TypedCell {
                 CellValue::Button(_) => true,
                 CellValue::People(Some(value)) => valid_people(value),
                 CellValue::Dropdown(Some(value)) => valid_dropdown(value),
+                CellValue::Tags(Some(value)) => {
+                    !value.tags().is_empty()
+                        && value.tags().len() <= 250
+                        && value
+                            .tags()
+                            .iter()
+                            .all(|tag| !tag.is_empty() && tag.encode_utf16().count() <= 100)
+                }
                 _ => true,
             }
     }
@@ -1123,7 +1157,7 @@ impl crate::EditClient {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn read_validation_error(body: &mut ureq::Body) -> EditError {
+pub(crate) fn read_validation_error(body: &mut ureq::Body) -> EditError {
     let body = body
         .with_config()
         .limit(128)
@@ -1136,6 +1170,51 @@ fn read_validation_error(body: &mut ureq::Body) -> EditError {
 mod tests {
     use super::*;
     use serde_json::{from_value, json, to_value};
+
+    #[test]
+    fn tags_round_trip_exact_spellings_separate_from_dropdown_option_ids() {
+        assert_eq!(to_value(ColumnKind::Tags).unwrap(), json!("tags"));
+        for tags in [
+            None,
+            Some(TagsValue::new(vec!["Alpha".into(), "x&y #z/😀".into()])),
+        ] {
+            let cell = CellValue::Tags(tags.clone());
+            let wire = to_value(&cell).unwrap();
+            assert_eq!(from_value::<CellValue>(wire.clone()).unwrap(), cell);
+            let edit = CellEdit {
+                revision: 7,
+                value: cell.clone(),
+            };
+            let retained = serde_json::to_string(&edit).unwrap();
+            let restored: CellEdit = serde_json::from_str(&retained).unwrap();
+            assert_eq!(restored.revision, edit.revision);
+            assert_eq!(restored.value, cell);
+            assert_eq!(cell.kind(), ColumnKind::Tags);
+            assert_eq!(
+                cell.content(),
+                tags.as_ref()
+                    .and_then(|value| value.tags().first().map(String::as_str))
+            );
+            let mut crossed = wire;
+            crossed["kind"] = json!("dropdown");
+            if tags.is_some() {
+                assert!(from_value::<CellValue>(crossed).is_err());
+            }
+        }
+        assert_eq!(
+            super::super::encode_query("a+b &😀"),
+            "a%2Bb%20%26%F0%9F%98%80"
+        );
+        assert_eq!(
+            EditError::from_validation_body(r#"{"code":"tags_format"}"#),
+            EditError::TagsFormat
+        );
+        let error = to_value(EditError::TagsFormat).unwrap();
+        assert_eq!(
+            from_value::<EditError>(error).unwrap(),
+            EditError::TagsFormat
+        );
+    }
 
     #[cfg(not(target_family = "wasm"))]
     #[test]
@@ -1150,6 +1229,7 @@ mod tests {
             ("hour_format", EditError::HourFormat),
             ("text_limit", EditError::TextLimit),
             ("link_format", EditError::LinkFormat),
+            ("tags_format", EditError::TagsFormat),
         ] {
             let frame = format!(r#"{{"code":"{code}"}}"#);
             let exact = format!("{frame}{}", " ".repeat(128 - frame.len()));
@@ -1173,6 +1253,7 @@ mod tests {
             ("hour_format", EditError::HourFormat),
             ("text_limit", EditError::TextLimit),
             ("link_format", EditError::LinkFormat),
+            ("tags_format", EditError::TagsFormat),
         ] {
             assert_eq!(
                 EditError::from_validation_body(&format!(r#"{{"code":"{code}"}}"#)),

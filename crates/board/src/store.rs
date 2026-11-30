@@ -8,9 +8,10 @@ pub(crate) use columns::set_date_automatic;
 pub use columns::{
     BoardColumn, CellValue, ColumnError, ColumnKind, ColumnState, ColumnTable, CountryValue,
     CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue, EmailValue, LinkValue,
-    LocationValue, PeopleValue, PhoneValue, TimelineValue, TypedCell, UserDateFormat,
+    LocationValue, PeopleValue, PhoneValue, TagsValue, TimelineValue, TypedCell, UserDateFormat,
     UserPresentation, UserTimeFormat, VoteValue, change_column_state, create_column, current_cell,
-    read_columns, read_user_presentation, reorder_columns, save_cell, save_dropdown_options,
+    list_tags, read_columns, read_user_presentation, reorder_columns, save_cell,
+    save_dropdown_options,
 };
 mod group_fields;
 pub use group_fields::{create_group, edit_group};
@@ -518,6 +519,16 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
     {
         tx.batch_execute(include_str!("../migrations/0048_dropdown_option_order.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (48)", &[])?;
+    }
+    if tx
+        .query_opt(
+            "SELECT version FROM rustday_migrations WHERE version=49",
+            &[],
+        )?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0049_tags_cells.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (49)", &[])?;
     }
     tx.commit()
 }

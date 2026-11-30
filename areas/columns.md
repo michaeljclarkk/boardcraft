@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 60
+percent: 61
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: Tags/160 now has one shared picker on Windows/browser/Android: Find or create a tag, Enter staging, removable chips, authorized suggestions and pending-term Apply at the opening revision. Tuesday0.1.10/`cefb832` comparison corrected the desktop panel to260px/14px inset,21px input/chips,19px left-aligned actions and selected-blue pills; mobile retains44px targets. The add-column trigger's full-slot anchor fixes the actual Chrome `+` → Tags → Add journey. On final53610 Windows saved Alpha/Beta, Android cold-read them and entered/applied `g` with Gboard, and Chrome removed `g`; SQL ends Alpha/Beta at Sketch/cell4 with four exact array-history entries. GPUI6/client53/store2/host2 pass; full UI228/2 existing failures. Columns60→61%, Foundation90→91% credit this milestone only. Native-reference Tags, mobile creation, full native recovery/IME/Back/rotation and prior table/realtime gaps remain open; Files is next.
 
 2026-11-30: the Dropdown options editor is live. The column menu now offers `Edit options` for Dropdown columns, opening a modal list of options with name/color fields, archived checkboxes, Remove and Add option, then Save. Live viewer 58058: the editor listed Alpha/Beta, Add option created a third row; after typing `Gamma` through the page input and saving, SQL schema `mobile_test_a88453a8dc5e420fa3cbe0475cf6e694` shows column revision3, board revision7 and options Alpha/Beta/`option-0` named `Gamma`. The native Windows type call did not reach the canvas modal, but the page input path did; the menu/editor/add/rename/save workflow is live. Columns59→60%, Foundation89→90%.
 

@@ -6876,6 +6876,256 @@ fn button_reads_settings_and_rejects_writes() {
 }
 
 #[test]
+fn tags_keep_freeform_values_clear_noops_validation_and_atomic_history() {
+    use boardcraft_board::history;
+    use store::{CellValue, ColumnError, ColumnKind, CreateColumn, TagsValue};
+    let config = test_config();
+    let schema = format!("tags_cells_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")).unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(2_881)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(2_882)).unwrap();
+    let actor = Uuid::from_u128(2_885);
+    let tags = Uuid::from_u128(2_899);
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Sketch").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1",
+            &[&board.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    let mut tx = db.transaction().unwrap();
+    history::set_status(
+        &mut tx,
+        board,
+        status,
+        item,
+        1,
+        Some("done".into()),
+        actor,
+        "Review",
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let old_history = db
+        .query_one("SELECT count(*) FROM item_activity", &[])
+        .unwrap()
+        .get::<_, i64>(0);
+    // Replacing the checks on an occupied database must retain prior cells/history.
+    db.batch_execute(include_str!("../migrations/0049_tags_cells.sql"))
+        .unwrap();
+    store::migrate(&mut db).unwrap();
+    assert_eq!(
+        db.query_one(
+            "SELECT value FROM item_cells WHERE column_id=$1",
+            &[&status]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        "done"
+    );
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM item_activity", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        old_history
+    );
+    let mut tx = db.transaction().unwrap();
+    store::create_column(
+        &mut tx,
+        board,
+        &CreateColumn {
+            id: tags,
+            board_revision: 1,
+            column_revision: 0,
+            title: "Tags".into(),
+            kind: ColumnKind::Tags,
+            position: 1,
+            width: 160,
+        },
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let write = |tx: &mut postgres::Transaction<'_>,
+                 value: Option<TagsValue>|
+     -> Result<store::TypedCell, ColumnError> {
+        let (saved, previous) = store::save_cell(tx, board, tags, item, 1, CellValue::Tags(value))?;
+        history::record_cell_change(
+            tx,
+            board,
+            tags,
+            item,
+            saved.revision,
+            saved.was_created(),
+            &previous,
+            &saved.value,
+            actor,
+            "Review",
+        )?;
+        Ok(saved)
+    };
+    let initial = Some(TagsValue::new(vec!["Alpha".into(), "beta".into()]));
+    let mut tx = db.transaction().unwrap();
+    let saved = write(&mut tx, initial.clone()).unwrap();
+    assert_eq!(saved.value, CellValue::Tags(initial.clone()));
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(write(&mut tx, initial).unwrap().revision, saved.revision);
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let replaced = write(&mut tx, Some(TagsValue::new(vec!["Beta".into()]))).unwrap();
+    assert_eq!(replaced.revision, saved.revision + 1);
+    assert_eq!(
+        store::list_tags(&mut tx, &[board.as_uuid()], "ET").unwrap(),
+        ["Beta"]
+    );
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let cleared = write(&mut tx, None).unwrap();
+    assert_eq!(cleared.value, CellValue::Tags(None));
+    assert_eq!(cleared.revision, replaced.revision + 1);
+    assert_eq!(
+        write(&mut tx, Some(TagsValue::new(vec![])))
+            .unwrap()
+            .revision,
+        cleared.revision
+    );
+    tx.commit().unwrap();
+    let history = db
+        .query_one(
+            "SELECT count(*) FROM item_activity WHERE column_id=$1",
+            &[&tags],
+        )
+        .unwrap()
+        .get::<_, i64>(0);
+    assert_eq!(history, 4);
+    let captures: Vec<(String, String)> = db.query(
+        "SELECT before_value,after_value FROM item_activity WHERE column_id=$1 ORDER BY revision,id",
+        &[&tags],
+    ).unwrap().into_iter().map(|row| (row.get(0), row.get(1))).collect();
+    assert!(captures.contains(&(String::new(), r#"["Alpha","beta"]"#.into())));
+    assert!(captures.contains(&(r#"["Alpha","beta"]"#.into(), r#"["Beta"]"#.into())));
+    assert!(captures.contains(&(r#"["Beta"]"#.into(), "[]".into())));
+    for value in [
+        vec!["alpha".into(), "ALPHA".into()],
+        vec!["σ".into(), "ς".into()],
+        vec!["".into()],
+        vec![" ".into()],
+        vec![" leading".into()],
+        vec!["trailing\u{00a0}".into()],
+        vec!["#tag".into()],
+        vec!["a\nb".into()],
+        vec!["a\u{007f}b".into()],
+        vec!["x".repeat(101)],
+        vec!["😀".repeat(51)],
+        (0..251).map(|i| format!("tag{i}")).collect(),
+    ] {
+        let mut tx = db.transaction().unwrap();
+        assert!(matches!(
+            write(&mut tx, Some(TagsValue::new(value))),
+            Err(ColumnError::TagsFormat)
+        ));
+        tx.rollback().unwrap();
+    }
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM item_activity WHERE column_id=$1",
+            &[&tags]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        history
+    );
+    let mut tx = db.transaction().unwrap();
+    write(&mut tx, Some(TagsValue::new(vec!["a,b".into()]))).unwrap();
+    let split = write(&mut tx, Some(TagsValue::new(vec!["a".into(), "b".into()]))).unwrap();
+    let collision = tx
+        .query_one(
+            "SELECT before_value,after_value FROM item_activity WHERE column_id=$1 AND revision=$2",
+            &[&tags, &split.revision],
+        )
+        .unwrap();
+    assert_eq!(collision.get::<_, String>(0), r#"["a,b"]"#);
+    assert_eq!(collision.get::<_, String>(1), r#"["a","b"]"#);
+    assert_eq!(
+        write(&mut tx, Some(TagsValue::new(vec!["a".into(), "b".into()])))
+            .unwrap()
+            .revision,
+        split.revision
+    );
+    assert_eq!(
+        tx.query_one(
+            "SELECT count(*) FROM item_activity WHERE column_id=$1 AND revision=$2",
+            &[&tags, &split.revision]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        1
+    );
+    let escaped = write(
+        &mut tx,
+        Some(TagsValue::new(vec!["a\"b\\c".into(), "<>&+'`é😀".into()])),
+    )
+    .unwrap();
+    assert_eq!(
+        tx.query_one(
+            "SELECT after_value FROM item_activity WHERE column_id=$1 AND revision=$2",
+            &[&tags, &escaped.revision]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        r#"["a\u0022b\\c","\u003C\u003E\u0026\u002B\u0027\u0060\u00E9\uD83D\uDE00"]"#
+    );
+    let mut long: Vec<String> = (0..15)
+        .map(|i| format!("{i:03}{}", "x".repeat(97)))
+        .collect();
+    write(&mut tx, Some(TagsValue::new(long.clone()))).unwrap();
+    long[14].replace_range(99.., "y");
+    let changed_tail = write(&mut tx, Some(TagsValue::new(long))).unwrap();
+    let clipped = tx
+        .query_one(
+            "SELECT before_value,after_value FROM item_activity WHERE column_id=$1 AND revision=$2",
+            &[&tags, &changed_tail.revision],
+        )
+        .unwrap();
+    let before: String = clipped.get(0);
+    let after: String = clipped.get(1);
+    assert_eq!(before.len(), 1_000);
+    assert_eq!(
+        before, after,
+        "distinct complete arrays still capture a changed clipped tail"
+    );
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let boundary: Vec<String> = (0..250)
+        .map(|i| format!("{i:03}{}", "😀".repeat(48)))
+        .collect();
+    // Every tag is 99 UTF-16 units; JSON escaping is clipped only after capture comparison.
+    assert!(write(&mut tx, Some(TagsValue::new(boundary))).is_ok());
+    tx.rollback().unwrap();
+    db.batch_execute("ALTER TABLE item_activity ADD CHECK(after_value <> '[\"rollback\"]')")
+        .unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(write(&mut tx, Some(TagsValue::new(vec!["rollback".into()]))).is_err());
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        store::current_cell(&mut tx, board, tags, item)
+            .unwrap()
+            .value,
+        CellValue::Tags(None)
+    );
+    assert!(store::list_tags(&mut tx, &[board.as_uuid()], &"😀".repeat(51)).is_err());
+    tx.rollback().unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn dropdown_keeps_selected_options_and_atomic_history() {
     use boardcraft_board::history;
     use store::{CellValue, ColumnError, ColumnKind, CreateColumn, DropdownValue};

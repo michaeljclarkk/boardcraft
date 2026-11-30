@@ -5,11 +5,38 @@ use boardcraft_mobile_edit_client::{
     BoardColumn, CellEdit, CellValue, ColumnKind, ColumnState, ColumnTable, CountryValue,
     CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue, EmailValue, LinkValue,
     LocationValue, PeopleValue, PhoneValue, ReorderColumns, SaveDropdownOptions, SetColumnState,
-    TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue,
+    TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
+    VoteValue,
 };
 use postgres::Client;
 use tiny_http::{Method, Request};
 use uuid::Uuid;
+
+pub(super) fn tags(
+    db: &mut Client,
+    req: &Request,
+    path: &str,
+    actor: Result<access::Actor, u16>,
+) -> ApiResult<ApiError> {
+    let actor = actor?;
+    if req.method() != &Method::Get {
+        return Err(405.into());
+    }
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let board = path
+        .strip_prefix("/navigation/tags/")
+        .and_then(|id| id.parse().ok())
+        .and_then(BoardId::new)
+        .ok_or(404u16)?;
+    let query = crate::directory::search_text(query)?;
+    let mut tx = db.transaction().map_err(|_| 503u16)?;
+    let account = actor.resolve(&mut tx)?;
+    access::authorize(&mut tx, &account, board, access::Operation::SelectedRead)?;
+    let scope = access::list_tag_source_boards(&mut tx, &account, board)?;
+    let tags = store::list_tags(&mut tx, &scope, &query).map_err(error)?;
+    tx.commit().map_err(|_| 503u16)?;
+    Ok((serde_json::to_vec(&tags).map_err(|_| 503u16)?, None))
+}
 
 pub(super) fn route(
     db: &mut Client,
@@ -404,6 +431,10 @@ fn values(value: &store::CellValue) -> Vec<String> {
             .iter()
             .flat_map(|value| value.label_ids().iter().cloned())
             .collect(),
+        store::CellValue::Tags(value) => value
+            .iter()
+            .flat_map(|value| value.tags().iter().cloned())
+            .collect(),
     }
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
@@ -434,6 +465,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::Button => store::ColumnKind::Button,
         ColumnKind::People => store::ColumnKind::People,
         ColumnKind::Dropdown => store::ColumnKind::Dropdown,
+        ColumnKind::Tags => store::ColumnKind::Tags,
     }
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
@@ -464,6 +496,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::Button => ColumnKind::Button,
         store::ColumnKind::People => ColumnKind::People,
         store::ColumnKind::Dropdown => ColumnKind::Dropdown,
+        store::ColumnKind::Tags => ColumnKind::Tags,
     }
 }
 fn to_value(value: CellValue) -> store::CellValue {
@@ -525,6 +558,9 @@ fn to_value(value: CellValue) -> store::CellValue {
         CellValue::Dropdown(value) => store::CellValue::Dropdown(
             value.map(|value| store::DropdownValue::new(value.label_ids().to_vec())),
         ),
+        CellValue::Tags(value) => {
+            store::CellValue::Tags(value.map(|value| store::TagsValue::new(value.tags().to_vec())))
+        }
     }
 }
 fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
@@ -590,6 +626,9 @@ fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
         store::CellValue::Dropdown(value) => {
             CellValue::Dropdown(value.map(|value| DropdownValue::new(value.label_ids().to_vec())))
         }
+        store::CellValue::Tags(value) => {
+            CellValue::Tags(value.map(|value| TagsValue::new(value.tags().to_vec())))
+        }
     }
 }
 fn error(error: store::ColumnError) -> ApiError {
@@ -617,6 +656,7 @@ fn error(error: store::ColumnError) -> ApiError {
         store::ColumnError::VoteVoters => ApiError::VoteVoters,
         store::ColumnError::PeopleVoters => ApiError::PeopleVoters,
         store::ColumnError::DropdownOptions => ApiError::DropdownOptions,
+        store::ColumnError::TagsFormat => ApiError::TagsFormat,
         store::ColumnError::TextLimit => ApiError::TextLimit,
         store::ColumnError::HistoryEncoding => ApiError::Status(500),
         store::ColumnError::Conflict => ApiError::Status(409),

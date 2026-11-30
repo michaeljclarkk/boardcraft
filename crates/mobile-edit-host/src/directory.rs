@@ -56,7 +56,7 @@ fn unavailable(_: impl std::fmt::Debug) -> u16 {
 
 /// Accept exactly one `q` parameter. Other parameters are rejected so a stale
 /// caller cannot silently search a different field.
-fn search_text(query: &str) -> Result<String, u16> {
+pub(super) fn search_text(query: &str) -> Result<String, u16> {
     if query.is_empty() {
         return Ok(String::new());
     }

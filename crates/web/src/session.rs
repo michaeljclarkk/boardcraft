@@ -330,6 +330,19 @@ pub(super) async fn list_users(
     .await?;
     Ok(users)
 }
+pub(super) async fn list_tags(
+    binding: &str,
+    board: Uuid,
+    query: &str,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<Vec<String>, EditError> {
+    let path = format!(
+        "/navigation/tags/{board}?q={}",
+        boardcraft_mobile_edit_client::encode_query(query)
+    );
+    let (tags, _) = request::<Vec<String>>(binding, "GET", &path, None, executor).await?;
+    Ok(tags)
+}
 pub(super) async fn run_button(
     binding: &str,
     board: Uuid,
