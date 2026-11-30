@@ -7,8 +7,8 @@
 | Store | options store1: rename/add/archive rewrite, preserved `{alpha,beta}` cell, stale-revision conflict and invalid-color rejection. |
 | Transport | native/wasm request paths and host conversion compile; the returned table carries the rewritten options. |
 | Shared UI | Dropdown UI2: the column menu offers Edit options and the modal lists name/color/archived/Remove/Add/Save. |
-| Live | Viewer 58058: the editor listed Alpha/Beta, Add option created a third row and Save wrote it; SQL schema `mobile_test_a88453a8dc5e420fa3cbe0475cf6e694` at column revision2, board revision6. |
-| Gap | Typing into the modal option-name field was not captured in this run; the new option saved with an empty name. |
+| Live | Viewer 58058: the editor listed Alpha/Beta, Add option created a third row, `Gamma` was typed through the page input and Save wrote it; SQL schema `mobile_test_a88453a8dc5e420fa3cbe0475cf6e694` at column revision3, board revision7 with options Alpha/Beta/`Gamma`. |
+| Gap | The native Windows type call did not reach the canvas modal; the page input path did. |
 
 Columns59→60%, Foundation89→90%.
 
