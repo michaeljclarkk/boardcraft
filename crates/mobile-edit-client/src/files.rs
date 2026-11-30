@@ -1,0 +1,370 @@
+//! Files-cell wire metadata and bounded binary transport; bytes never enter JSON.
+use crate::EditError;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub const MAXIMUM_FILE_BYTES: u64 = 10 * 1024 * 1024;
+pub const FILE_PAGE_SIZE: u32 = 50;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct FileEntry {
+    pub id: Uuid,
+    pub name: String,
+    pub size: u64,
+    pub content_type: String,
+    pub owner_id: Uuid,
+    pub created_at: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub post_id: Option<Uuid>,
+    pub can_remove: bool,
+}
+impl FileEntry {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Constructs the explicit wire metadata record, including projected remove permission"
+    )]
+    pub fn new(
+        id: Uuid,
+        name: String,
+        size: u64,
+        content_type: String,
+        owner_id: Uuid,
+        created_at: String,
+        post_id: Option<Uuid>,
+        can_remove: bool,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            size,
+            content_type,
+            owner_id,
+            created_at,
+            post_id,
+            can_remove,
+        }
+    }
+    pub fn checked(self) -> Result<Self, EditError> {
+        if self.id.is_nil()
+            || self.owner_id.is_nil()
+            || self.size == 0
+            || self.size > MAXIMUM_FILE_BYTES
+            || self.name.trim().is_empty()
+            || self.name.encode_utf16().count() > 240
+            || self.name.contains(['\r', '\n', '\0', '/', '\\'])
+            || self.created_at.is_empty()
+            || !matches!(
+                self.content_type.as_str(),
+                "image/png"
+                    | "image/jpeg"
+                    | "image/gif"
+                    | "image/webp"
+                    | "image/bmp"
+                    | "image/avif"
+                    | "application/pdf"
+                    | "application/x-litedb"
+                    | "application/octet-stream"
+            )
+        {
+            return Err(EditError::Transport);
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct FilePage {
+    pub board_id: Uuid,
+    pub column_id: Uuid,
+    pub item_id: Uuid,
+    pub item_revision: i64,
+    pub column_revision: i64,
+    pub total_count: u64,
+    pub files: Vec<FileEntry>,
+    pub has_more: bool,
+    pub offset: u32,
+}
+impl FilePage {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Constructs the explicit wire snapshot record without a second context type"
+    )]
+    pub fn new(
+        board_id: Uuid,
+        column_id: Uuid,
+        item_id: Uuid,
+        item_revision: i64,
+        column_revision: i64,
+        total_count: u64,
+        files: Vec<FileEntry>,
+        has_more: bool,
+        offset: u32,
+    ) -> Self {
+        Self {
+            board_id,
+            column_id,
+            item_id,
+            item_revision,
+            column_revision,
+            total_count,
+            files,
+            has_more,
+            offset,
+        }
+    }
+    pub fn checked(
+        self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        offset: u32,
+    ) -> Result<Self, EditError> {
+        let expected_len = self
+            .total_count
+            .saturating_sub(u64::from(offset))
+            .min(u64::from(FILE_PAGE_SIZE));
+        let mut ids = std::collections::HashSet::new();
+        if self.board_id != board
+            || self.column_id != column
+            || self.item_id != item
+            || board.is_nil()
+            || column.is_nil()
+            || item.is_nil()
+            || self.item_revision < 1
+            || self.column_revision < 1
+            || self.offset != offset
+            || offset > 100_000
+            || !offset.is_multiple_of(FILE_PAGE_SIZE)
+            || self.files.len() as u64 != expected_len
+            || self.has_more != (self.total_count > u64::from(offset) + self.files.len() as u64)
+            || self
+                .files
+                .iter()
+                .any(|file| file.clone().checked().is_err() || !ids.insert(file.id))
+        {
+            return Err(EditError::Transport);
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct UploadColumnFile {
+    pub id: Uuid,
+    pub name: String,
+    pub content: Vec<u8>,
+    pub item_revision: i64,
+    pub column_revision: i64,
+}
+impl UploadColumnFile {
+    pub fn new(
+        id: Uuid,
+        name: String,
+        content: Vec<u8>,
+        item_revision: i64,
+        column_revision: i64,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            content,
+            item_revision,
+            column_revision,
+        }
+    }
+    pub fn validate(&self) -> Result<(), EditError> {
+        if self.id.is_nil()
+            || self.content.is_empty()
+            || self.content.len() as u64 > MAXIMUM_FILE_BYTES
+            || self.item_revision < 1
+            || self.column_revision < 1
+        {
+            Err(EditError::InvalidDraft)
+        } else {
+            Ok(())
+        }
+    }
+    pub fn path(&self, board: Uuid, column: Uuid, item: Uuid) -> String {
+        format!(
+            "/navigation/files/{board}/{column}/{item}/{}?item_revision={}&column_revision={}&name={}",
+            self.id,
+            self.item_revision,
+            self.column_revision,
+            crate::encode_query(&self.name)
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RemoveColumnFile {
+    pub item_revision: i64,
+    pub column_revision: i64,
+}
+impl RemoveColumnFile {
+    pub fn new(item_revision: i64, column_revision: i64) -> Self {
+        Self {
+            item_revision,
+            column_revision,
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl crate::EditClient {
+    pub fn read_files(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        offset: u32,
+    ) -> Result<FilePage, EditError> {
+        let page: FilePage = crate::decode(
+            self.authorize(self.http.get(format!(
+                "{}/navigation/files/{board}/{column}/{item}?offset={offset}",
+                self.origin()
+            )))
+            .call(),
+        )?;
+        page.checked(board, column, item, offset)
+    }
+    pub fn upload_file(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        input: &UploadColumnFile,
+    ) -> Result<FileEntry, EditError> {
+        input.validate()?;
+        let entry: FileEntry = crate::decode(
+            self.authorize(self.http.post(format!(
+                "{}{}",
+                self.origin(),
+                input.path(board, column, item)
+            )))
+            .header("Content-Type", "application/octet-stream")
+            .send(input.content.as_slice()),
+        )?;
+        let entry = entry.checked()?;
+        if entry.id != input.id || entry.size != input.content.len() as u64 {
+            return Err(EditError::Transport);
+        }
+        Ok(entry)
+    }
+    pub fn remove_file(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        file: Uuid,
+        input: &RemoveColumnFile,
+    ) -> Result<(), EditError> {
+        let accepted: bool = crate::decode(
+            self.authorize(self.http.delete(format!(
+                "{}/navigation/files/{board}/{column}/{item}/{file}",
+                self.origin()
+            )))
+            .force_send_body()
+            .send_json(input),
+        )?;
+        if accepted {
+            Ok(())
+        } else {
+            Err(EditError::Transport)
+        }
+    }
+    pub fn read_file(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        file: Uuid,
+    ) -> Result<Vec<u8>, EditError> {
+        let mut response = self
+            .authorize(self.http.get(format!(
+                "{}/navigation/files/{board}/{column}/{item}/{file}",
+                self.origin()
+            )))
+            .call()
+            .map_err(crate::request_error)?;
+        if response.status().as_u16() != 200
+            || response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                != Some("application/octet-stream")
+        {
+            return Err(EditError::Transport);
+        }
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(MAXIMUM_FILE_BYTES)
+            .read_to_vec()
+            .map_err(|_| EditError::Transport)?;
+        if bytes.is_empty() {
+            return Err(EditError::Transport);
+        }
+        Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn files_count_round_trips_and_rejects_scalar_or_null_payloads() {
+        let value = crate::CellValue::Files(3);
+        let json = serde_json::to_value(&value).unwrap();
+        assert_eq!(json, serde_json::json!({"kind":"files","value":3}));
+        assert_eq!(
+            serde_json::from_value::<crate::CellValue>(json).unwrap(),
+            value
+        );
+        for value in [
+            serde_json::json!(null),
+            serde_json::json!(-1),
+            serde_json::json!("3"),
+        ] {
+            assert!(
+                serde_json::from_value::<crate::CellValue>(
+                    serde_json::json!({"kind":"files","value":value})
+                )
+                .is_err()
+            );
+        }
+    }
+    #[test]
+    fn page_checks_identity_paging_and_metadata_without_binary_json() {
+        let board = Uuid::from_u128(1);
+        let column = Uuid::from_u128(2);
+        let item = Uuid::from_u128(3);
+        let file = FileEntry::new(
+            Uuid::from_u128(4),
+            "test.bin".into(),
+            3,
+            "application/octet-stream".into(),
+            Uuid::from_u128(5),
+            "2026-11-30T00:00:00Z".into(),
+            None,
+            true,
+        );
+        let page = FilePage::new(board, column, item, 2, 1, 1, vec![file], false, 0);
+        let wire = serde_json::to_vec(&page).unwrap();
+        let restored: FilePage = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(restored.checked(board, column, item, 0).unwrap(), page);
+        assert!(page.clone().checked(board, column, item, 50).is_err());
+        let upload = UploadColumnFile::new(Uuid::from_u128(6), "a+b &😀".into(), vec![1], 1, 1);
+        assert!(
+            upload
+                .path(board, column, item)
+                .ends_with("name=a%2Bb%20%26%F0%9F%98%80")
+        );
+    }
+}

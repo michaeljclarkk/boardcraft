@@ -14,6 +14,10 @@ mod archive;
 mod automation;
 mod columns;
 mod directory;
+mod files;
+pub use files::{
+    FILE_PAGE_SIZE, FileEntry, FilePage, MAXIMUM_FILE_BYTES, RemoveColumnFile, UploadColumnFile,
+};
 mod group_fields;
 #[cfg(not(target_family = "wasm"))]
 mod group_order;

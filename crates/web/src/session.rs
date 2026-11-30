@@ -1,9 +1,10 @@
 //! Same-origin transport; the host alone holds the account bearer.
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BOARD_ACCESS_HEADER,
-    CellEdit, ColumnState, ColumnTable, CreateColumn, EditError, MainTableGroup, MainTableRead,
-    NameEdit, ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView,
-    SetColumnState, StatusCell, StatusEdit, StatusTable, TableCommand, TypedCell, ViewFilters,
+    CellEdit, ColumnState, ColumnTable, CreateColumn, EditError, FileEntry, FilePage,
+    MAXIMUM_FILE_BYTES, MainTableGroup, MainTableRead, NameEdit, RemoveColumnFile, ReorderColumns,
+    SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell,
+    StatusEdit, StatusTable, TableCommand, TypedCell, UploadColumnFile, ViewFilters,
 };
 use futures::{FutureExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
@@ -185,6 +186,197 @@ fn body(value: &impl Serialize) -> Result<Option<String>, EditError> {
     serde_json::to_string(value)
         .map(Some)
         .map_err(|_| EditError::Transport)
+}
+
+// Raw byte requests retain the same same-origin, redirect, binding and timeout
+// policy as JSON. Stream chunks are bounded before copying into Rust memory.
+async fn binary_request(
+    binding: &str,
+    method: &str,
+    path: &str,
+    content: Option<&[u8]>,
+    limit: usize,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<Vec<u8>, EditError> {
+    let controller = web_sys::AbortController::new().map_err(|_| EditError::Transport)?;
+    let _abort = AbortOnDrop(controller.clone());
+    let work = async {
+        let options = RequestInit::new();
+        options.set_method(method);
+        options.set_credentials(RequestCredentials::SameOrigin);
+        options.set_mode(RequestMode::SameOrigin);
+        options.set_redirect(RequestRedirect::Error);
+        options.set_signal(Some(&controller.signal()));
+        if let Some(bytes) = content {
+            let bytes = web_sys::js_sys::Uint8Array::from(bytes);
+            options.set_body(bytes.as_ref());
+        }
+        let request = Request::new_with_str_and_init(&format!("/web/api{path}"), &options)
+            .map_err(|_| EditError::Transport)?;
+        request
+            .headers()
+            .set("Boardcraft-Web", binding)
+            .map_err(|_| EditError::Transport)?;
+        if content.is_some() {
+            request
+                .headers()
+                .set("Content-Type", "application/octet-stream")
+                .map_err(|_| EditError::Transport)?;
+        }
+        let window = web_sys::window().ok_or(EditError::Transport)?;
+        let response: Response = JsFuture::from(window.fetch_with_request(&request))
+            .await
+            .map_err(|_| EditError::Transport)?
+            .dyn_into()
+            .map_err(|_| EditError::Transport)?;
+        match response.status() {
+            200 => (),
+            401 => return Err(EditError::SessionRejected),
+            403 => return Err(EditError::PermissionDenied),
+            404 => return Err(EditError::Missing),
+            409 => return Err(EditError::Conflict),
+            422 => return Err(read_validation_error(&response).await),
+            503 => return Err(EditError::AccessUnavailable),
+            _ => return Err(EditError::HostFault),
+        }
+        let expected = if method == "GET" {
+            "application/octet-stream"
+        } else {
+            "application/json"
+        };
+        if response
+            .headers()
+            .get("content-type")
+            .ok()
+            .flatten()
+            .as_deref()
+            != Some(expected)
+        {
+            return Err(EditError::Transport);
+        }
+        let stream = response.body().ok_or(EditError::Transport)?;
+        let reader =
+            web_sys::ReadableStreamDefaultReader::new(&stream).map_err(|_| EditError::Transport)?;
+        let mut bytes = Vec::new();
+        loop {
+            let result = JsFuture::from(reader.read())
+                .await
+                .map_err(|_| EditError::Transport)?;
+            let result: web_sys::ReadableStreamReadResult = result.unchecked_into();
+            if result.get_done() == Some(true) {
+                break;
+            }
+            let chunk = result
+                .get_value()
+                .dyn_into::<web_sys::js_sys::Uint8Array>()
+                .map_err(|_| EditError::Transport)?;
+            if chunk.length() as usize > limit.saturating_sub(bytes.len()) {
+                return Err(EditError::Transport);
+            }
+            bytes.extend(chunk.to_vec());
+        }
+        if bytes.is_empty() {
+            return Err(EditError::Transport);
+        }
+        Ok(bytes)
+    }
+    .boxed_local();
+    match futures::future::select(
+        work,
+        executor
+            .timer(std::time::Duration::from_secs(12))
+            .boxed_local(),
+    )
+    .await
+    {
+        Either::Left((result, _)) => result,
+        Either::Right(_) => Err(EditError::Transport),
+    }
+}
+
+pub(super) async fn read_files(
+    binding: &str,
+    board: Uuid,
+    column: Uuid,
+    item: Uuid,
+    offset: u32,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<FilePage, EditError> {
+    let (page, _) = request::<FilePage>(
+        binding,
+        "GET",
+        &format!("/navigation/files/{board}/{column}/{item}?offset={offset}"),
+        None,
+        executor,
+    )
+    .await?;
+    page.checked(board, column, item, offset)
+}
+pub(super) async fn upload_file(
+    binding: &str,
+    board: Uuid,
+    column: Uuid,
+    item: Uuid,
+    input: &UploadColumnFile,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<FileEntry, EditError> {
+    input.validate()?;
+    let bytes = binary_request(
+        binding,
+        "POST",
+        &input.path(board, column, item),
+        Some(input.content.as_slice()),
+        8192,
+        executor,
+    )
+    .await?;
+    let file: FileEntry = serde_json::from_slice(&bytes).map_err(|_| EditError::Transport)?;
+    let file = file.checked()?;
+    if file.id != input.id || file.size != input.content.len() as u64 {
+        return Err(EditError::Transport);
+    }
+    Ok(file)
+}
+pub(super) async fn remove_file(
+    binding: &str,
+    board: Uuid,
+    column: Uuid,
+    item: Uuid,
+    file: Uuid,
+    input: &RemoveColumnFile,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<(), EditError> {
+    let (accepted, _) = request::<bool>(
+        binding,
+        "DELETE",
+        &format!("/navigation/files/{board}/{column}/{item}/{file}"),
+        body(input)?,
+        executor,
+    )
+    .await?;
+    if accepted {
+        Ok(())
+    } else {
+        Err(EditError::Transport)
+    }
+}
+pub(super) async fn read_file(
+    binding: &str,
+    board: Uuid,
+    column: Uuid,
+    item: Uuid,
+    file: Uuid,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<Vec<u8>, EditError> {
+    binary_request(
+        binding,
+        "GET",
+        &format!("/navigation/files/{board}/{column}/{item}/{file}"),
+        None,
+        MAXIMUM_FILE_BYTES as usize,
+        executor,
+    )
+    .await
 }
 
 pub(super) async fn read_status(

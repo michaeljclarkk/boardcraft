@@ -2,8 +2,8 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 61
-code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
+percent: 62
+code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/board/src/store/files.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/files.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/mobile-edit-client/src/files.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs, crates/boardcraft-ui/src/groups/files.rs
 ---
 # Columns and cells
 
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: Files now has one shared count cell/manager, selection metadata recovery, lazy independent uploads, paging, removal policy and bounded text readback. Windows creation/upload and Android native-picker upload ran on58086; Windows partial-success batch/cold metadata recovery plus Android/Chrome reads ran on62094. Source Tuesday browser manager, offline recovery and native Android count/picker/text preview were observed. Chrome's protected-folder refusal was respected; Michael left its upload acceptance pending. Missing Close assets were embedded and observed on Android/Chrome. GPUI9 and focused store/client/host checks pass. Full hover/stacked/media/database preview, Download, source-update navigation, complete density/font/focus/Back/rotation and live readonly/removal-owner comparisons are not closed. Columns61→62% credits this partial Files milestone only.
 
 2026-11-30: Tags/160 now has one shared picker on Windows/browser/Android: Find or create a tag, Enter staging, removable chips, authorized suggestions and pending-term Apply at the opening revision. Tuesday0.1.10/`cefb832` comparison corrected the desktop panel to260px/14px inset,21px input/chips,19px left-aligned actions and selected-blue pills; mobile retains44px targets. The add-column trigger's full-slot anchor fixes the actual Chrome `+` → Tags → Add journey. On final53610 Windows saved Alpha/Beta, Android cold-read them and entered/applied `g` with Gboard, and Chrome removed `g`; SQL ends Alpha/Beta at Sketch/cell4 with four exact array-history entries. GPUI6/client53/store2/host2 pass; full UI228/2 existing failures. Columns60→61%, Foundation90→91% credit this milestone only. Native-reference Tags, mobile creation, full native recovery/IME/Back/rotation and prior table/realtime gaps remain open; Files is next.
 

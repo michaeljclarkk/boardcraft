@@ -1,4 +1,5 @@
 //! Ordered board columns and the shared Add a column workflow.
+use super::files::FilesCell;
 use super::text_cell::{TextCell, TextEvent};
 use super::*;
 use boardcraft_mobile_edit_client::{
@@ -41,6 +42,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::People => "People",
         ColumnKind::Dropdown => "Dropdown",
         ColumnKind::Tags => "Tags",
+        ColumnKind::Files => "Files",
         ColumnKind::Status => "Status",
     }
 }
@@ -48,6 +50,8 @@ fn kind_name(kind: ColumnKind) -> &'static str {
 pub(super) struct Columns {
     pub(super) accepted: Option<ColumnTable>,
     pub(super) text: HashMap<(Uuid, Uuid), Entity<TextCell>>,
+    pub(super) files: HashMap<(Uuid, Uuid), Entity<FilesCell>>,
+    pub(super) files_open: bool,
     pub(super) editor: Option<Entity<ColumnEditor>>,
     pub(super) picker: Option<String>,
     pub(super) menu: Option<(String, Uuid)>,
@@ -65,7 +69,7 @@ pub(super) struct Columns {
     drafts: Option<Task<()>>,
     draft_error: bool,
     retry_read_error: Option<EditError>,
-    subscriptions: Vec<Subscription>,
+    pub(super) subscriptions: Vec<Subscription>,
     _search: Subscription,
 }
 impl Columns {
@@ -75,6 +79,8 @@ impl Columns {
         Self {
             accepted: None,
             text: HashMap::new(),
+            files: HashMap::new(),
+            files_open: false,
             editor: None,
             picker: None,
             menu: None,
@@ -148,6 +154,8 @@ impl Table {
             .is_some_and(|old| old.actor_id != read.actor_id)
         {
             self.columns.text.clear();
+            self.columns.files.clear();
+            self.columns.files_open = false;
             self.columns.subscriptions.clear();
             self.columns.retry_read_error = None;
         }
@@ -180,8 +188,10 @@ impl Table {
                     | CellValue::Dropdown(_)
                     | CellValue::Tags(_)
                     | CellValue::Date(_)
+                    | CellValue::Files(_)
             )
         });
+        self.accept_files_cells(&read, w, cx);
         for (id, cell) in &self.columns.text {
             if !read
                 .cells
@@ -363,18 +373,33 @@ impl Table {
                 cell.configure(self.presentation, self.read.is_editable(), blocked, cx)
             });
         }
+        for cell in self.columns.files.values() {
+            cell.update(cx, |cell, cx| {
+                cell.configure(self.presentation, self.read.is_editable(), blocked, cx)
+            });
+        }
     }
     pub(super) fn text_pending(&self, cx: &App) -> bool {
         self.columns
             .text
             .values()
             .any(|cell| cell.read(cx).pending())
+            || self
+                .columns
+                .files
+                .values()
+                .any(|cell| cell.read(cx).pending())
     }
     pub(super) fn text_work(&self, cx: &App) -> bool {
         self.columns
             .text
             .values()
             .any(|cell| cell.read(cx).has_work())
+            || self
+                .columns
+                .files
+                .values()
+                .any(|cell| cell.read(cx).has_work())
     }
     pub(super) fn exact_commands_blocked(&self, cx: &App) -> bool {
         self.busy() || self.text_pending(cx)
@@ -411,6 +436,10 @@ impl Table {
         }
         for column in columns {
             let cell = match column.kind {
+                ColumnKind::Files => self.columns.files.get(&(column.id, item)).map_or_else(
+                    || div().child("Loading…").into_any_element(),
+                    |cell| cell.clone().into_any_element(),
+                ),
                 ColumnKind::Status => self.status_cell(item, name, cx),
                 ColumnKind::Text
                 | ColumnKind::LongText
@@ -1216,6 +1245,8 @@ impl Table {
         let dropdown_popup = popup.clone();
         let tags_owner = owner.clone();
         let tags_popup = popup.clone();
+        let files_owner = owner.clone();
+        let files_popup = popup.clone();
         let date_owner = owner.clone();
         let date_popup = popup.clone();
         let long_text_owner = owner.clone();
@@ -2068,8 +2099,37 @@ impl Table {
                             }),
                     )
             })
+            .when("files".contains(&query), |picker| {
+                picker
+                    .child(
+                        div()
+                            .id("files-column-section")
+                            .role(Role::Heading)
+                            .aria_label("Super useful")
+                            .test_support()
+                            .text_sm()
+                            .child("Super useful"),
+                    )
+                    .child(
+                        Button::new("choose-files-column")
+                            .label("Files")
+                            .w_full()
+                            .on_click(move |_, w, cx| {
+                                let _ = files_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                                let _ = files_owner.update(cx, |table, cx| {
+                                    table.open_column_form(w, cx);
+                                    if let Some(editor) = &table.columns.editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.choose_kind(ColumnKind::Files, w, cx)
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+            })
             .when(
-                !"text".contains(&query)
+                !"files".contains(&query)
+                    && !"text".contains(&query)
                     && !"numbers".contains(&query)
                     && !"date".contains(&query)
                     && !"checkbox".contains(&query)
@@ -3553,8 +3613,26 @@ impl Render for ColumnEditor {
                             }),
                         ))
                 })
+                .when("files".contains(&query), |picker| {
+                    picker
+                        .child(
+                            div()
+                                .id("files-column-section")
+                                .role(Role::Heading)
+                                .aria_label("Super useful")
+                                .test_support()
+                                .text_sm()
+                                .child("Super useful"),
+                        )
+                        .child(Button::new("choose-files-column").label("Files").on_click(
+                            cx.listener(|editor, _, w, cx| {
+                                editor.choose_kind(ColumnKind::Files, w, cx)
+                            }),
+                        ))
+                })
                 .when(
-                    !"text".contains(&query)
+                    !"files".contains(&query)
+                        && !"text".contains(&query)
                         && !"numbers".contains(&query)
                         && !"date".contains(&query)
                         && !"checkbox".contains(&query)

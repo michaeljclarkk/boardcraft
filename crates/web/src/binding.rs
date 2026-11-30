@@ -141,6 +141,8 @@ fn draft_key(key: &str) -> Result<(), ()> {
         (suffix, 3)
     } else if let Some(suffix) = key.strip_prefix("cell:") {
         (suffix, 4)
+    } else if let Some(suffix) = key.strip_prefix("column-files:") {
+        (suffix, 4)
     } else {
         return Err(());
     };

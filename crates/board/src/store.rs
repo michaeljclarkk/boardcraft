@@ -4,6 +4,7 @@ use postgres::{Client, Error};
 use crate::{Board, BoardId, Item, ItemId, RenameError, interactive_title};
 
 mod columns;
+mod files;
 pub(crate) use columns::set_date_automatic;
 pub use columns::{
     BoardColumn, CellValue, ColumnError, ColumnKind, ColumnState, ColumnTable, CountryValue,
@@ -12,6 +13,10 @@ pub use columns::{
     UserPresentation, UserTimeFormat, VoteValue, change_column_state, create_column, current_cell,
     list_tags, read_columns, read_user_presentation, reorder_columns, save_cell,
     save_dropdown_options,
+};
+pub use files::{
+    FileEntry, FileError, FilePage, RemoveColumnFile, UploadColumnFile, read_file, read_files,
+    remove_file, upload_file,
 };
 mod group_fields;
 pub use group_fields::{create_group, edit_group};
@@ -529,6 +534,16 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
     {
         tx.batch_execute(include_str!("../migrations/0049_tags_cells.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (49)", &[])?;
+    }
+    if tx
+        .query_opt(
+            "SELECT version FROM rustday_migrations WHERE version=50",
+            &[],
+        )?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0050_files_cells.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (50)", &[])?;
     }
     tx.commit()
 }

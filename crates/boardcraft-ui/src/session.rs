@@ -2,10 +2,11 @@
 use crate::automation::{AutomationFuture, AutomationTransport};
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, CellEdit, CellValue,
-    ColumnTable, CreateColumn, DirectoryUser, EditError, MainTableRead, NameEdit, ReorderColumns,
-    SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell,
-    StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TypedCell,
-    UserPresentation, UserTimeFormat, ViewFilters,
+    ColumnTable, CreateColumn, DirectoryUser, EditError, FileEntry, FilePage, MainTableRead,
+    NameEdit, RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SavedItem,
+    SavedView, SetColumnState, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels,
+    StatusTable, TableCommand, TypedCell, UploadColumnFile, UserPresentation, UserTimeFormat,
+    ViewFilters,
 };
 use futures::{
     FutureExt,
@@ -25,9 +26,41 @@ use uuid::Uuid;
 #[cfg(not(target_family = "wasm"))]
 mod native;
 #[cfg(not(target_family = "wasm"))]
-pub use native::NativeSessionTransport;
+pub use native::{NativeSessionTransport, native_file_picker};
 
 pub type BoardFuture<T> = AutomationFuture<T>;
+
+/// The picker starts in the pointer/keyboard gesture; reading bytes stays lazy.
+pub type FilePickFuture = LocalBoxFuture<'static, Result<Option<Vec<SelectedFile>>, String>>;
+
+#[derive(Clone)]
+pub struct SelectedFile {
+    name: String,
+    size: u64,
+    read: Rc<dyn Fn() -> LocalBoxFuture<'static, Result<Vec<u8>, String>>>,
+}
+impl SelectedFile {
+    pub fn new(
+        name: String,
+        size: u64,
+        read: impl Fn() -> LocalBoxFuture<'static, Result<Vec<u8>, String>> + 'static,
+    ) -> Self {
+        Self {
+            name,
+            size,
+            read: Rc::new(read),
+        }
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+    pub fn read(&self) -> LocalBoxFuture<'static, Result<Vec<u8>, String>> {
+        (self.read)()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredCellDraft {
@@ -38,6 +71,31 @@ pub struct StoredCellDraft {
 
 /// Shells implement I/O; screen state, controls and result handling stay shared.
 pub trait BoardTransport: AutomationTransport {
+    fn read_files(&self, _: Uuid, _: Uuid, _: Uuid, _: u32) -> BoardFuture<FilePage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn upload_file(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: UploadColumnFile,
+    ) -> BoardFuture<FileEntry> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn remove_file(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: RemoveColumnFile,
+    ) -> BoardFuture<()> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn read_file(&self, _: Uuid, _: Uuid, _: Uuid, _: Uuid) -> BoardFuture<Vec<u8>> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn stored_cell_drafts(&self, _: Uuid, _: Uuid) -> BoardFuture<Vec<StoredCellDraft>> {
         Box::pin(async { Ok(Vec::new()) })
     }
@@ -126,12 +184,14 @@ pub struct Session {
     screen_color_picker: Option<Rc<ScreenColorPicker>>,
     external_url_opener: Option<Rc<ExternalUrlOpener>>,
     external_url_launcher: Option<Rc<ExternalUrlLauncher>>,
+    file_picker: Option<Rc<FilePicker>>,
 }
 
 type LocalClock = dyn Fn() -> Option<(u8, u8, UserTimeFormat)>;
 type ScreenColorPicker = dyn Fn() -> LocalBoxFuture<'static, Option<String>>;
 type ExternalUrlOpener = dyn Fn(&str, ExternalUrlTarget);
 type ExternalUrlLauncher = dyn Fn(String) -> LocalBoxFuture<'static, Result<bool, ()>>;
+type FilePicker = dyn Fn(&mut gpui_kit::App) -> FilePickFuture;
 
 /// The browser context requested by the shared external-resource control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +285,7 @@ impl Session {
             screen_color_picker: None,
             external_url_opener: None,
             external_url_launcher: None,
+            file_picker: None,
         }
     }
 
@@ -236,6 +297,20 @@ impl Session {
     ) -> Self {
         self.local_clock = Some(Rc::new(read));
         self
+    }
+
+    pub fn with_file_picker(
+        mut self,
+        pick: impl Fn(&mut gpui_kit::App) -> FilePickFuture + 'static,
+    ) -> Self {
+        self.file_picker = Some(Rc::new(pick));
+        self
+    }
+    pub(crate) fn pick_column_files(&self, cx: &mut gpui_kit::App) -> FilePickFuture {
+        match &self.file_picker {
+            Some(pick) => pick(cx),
+            None => Box::pin(async { Err("File selection is unavailable on this device.".into()) }),
+        }
     }
 
     pub(crate) fn has_local_clock(&self) -> bool {
@@ -547,6 +622,58 @@ pub(crate) async fn read_columns(
 ) -> Result<ColumnTable, EditError> {
     binding.transport.read_columns(board).await
 }
+pub(crate) async fn read_files(
+    binding: &Session,
+    board: Uuid,
+    column: Uuid,
+    item: Uuid,
+    offset: u32,
+    _: &BackgroundExecutor,
+) -> Result<FilePage, EditError> {
+    binding
+        .transport
+        .read_files(board, column, item, offset)
+        .await
+}
+pub(crate) async fn upload_file(
+    binding: &Session,
+    board: Uuid,
+    column: Uuid,
+    item: Uuid,
+    input: UploadColumnFile,
+    _: &BackgroundExecutor,
+) -> Result<FileEntry, EditError> {
+    binding
+        .write_item(board, item, move |transport| {
+            transport.upload_file(board, column, item, input)
+        })
+        .await
+}
+pub(crate) async fn remove_file(
+    binding: &Session,
+    board: Uuid,
+    column: Uuid,
+    item: Uuid,
+    file: Uuid,
+    input: RemoveColumnFile,
+    _: &BackgroundExecutor,
+) -> Result<(), EditError> {
+    binding
+        .write_item(board, item, move |transport| {
+            transport.remove_file(board, column, item, file, input)
+        })
+        .await
+}
+pub(crate) async fn read_file(
+    binding: &Session,
+    board: Uuid,
+    column: Uuid,
+    item: Uuid,
+    file: Uuid,
+    _: &BackgroundExecutor,
+) -> Result<Vec<u8>, EditError> {
+    binding.transport.read_file(board, column, item, file).await
+}
 pub(crate) async fn create_column(
     binding: &Session,
     board: Uuid,
@@ -691,9 +818,161 @@ pub(crate) async fn save_view(
 mod synthetic;
 
 #[cfg(test)]
+impl Session {
+    /// A transport fixture for exercising the real shared Files controls.
+    pub(crate) fn with_file_fixture_for_tests(
+        read: MainTableRead,
+        page: FilePage,
+        writes: Rc<Cell<usize>>,
+    ) -> Self {
+        Self::new(Rc::new(FileFixtureTransport {
+            fallback: Self::with_snapshot_for_tests(read).transport,
+            page,
+            writes,
+        }))
+    }
+}
+#[cfg(test)]
+struct FileFixtureTransport {
+    fallback: Rc<dyn BoardTransport>,
+    page: FilePage,
+    writes: Rc<Cell<usize>>,
+}
+#[cfg(test)]
+impl AutomationTransport for FileFixtureTransport {
+    fn catalog(&self, b: Uuid) -> AutomationFuture<AutomationCatalog> {
+        self.fallback.catalog(b)
+    }
+    fn rules(&self, b: Uuid, a: bool, o: i64) -> AutomationFuture<Vec<AutomationRule>> {
+        self.fallback.rules(b, a, o)
+    }
+    fn history(&self, b: Uuid, r: Option<String>, o: i64) -> AutomationFuture<AutomationHistory> {
+        self.fallback.history(b, r, o)
+    }
+    fn save(&self, b: Uuid, i: SaveAutomationRule) -> AutomationFuture<AutomationRule> {
+        self.fallback.save(b, i)
+    }
+    fn set_enabled(&self, b: Uuid, i: String, r: i64, e: bool) -> AutomationFuture<AutomationRule> {
+        self.fallback.set_enabled(b, i, r, e)
+    }
+    fn set_archived(
+        &self,
+        b: Uuid,
+        i: String,
+        r: i64,
+        a: bool,
+    ) -> AutomationFuture<AutomationRule> {
+        self.fallback.set_archived(b, i, r, a)
+    }
+}
+#[cfg(test)]
+impl BoardTransport for FileFixtureTransport {
+    fn read_files(&self, b: Uuid, c: Uuid, i: Uuid, o: u32) -> BoardFuture<FilePage> {
+        let p = self.page.clone();
+        Box::pin(async move { p.checked(b, c, i, o) })
+    }
+    fn upload_file(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: UploadColumnFile,
+    ) -> BoardFuture<FileEntry> {
+        self.writes.set(self.writes.get() + 1);
+        Box::pin(async { Err(EditError::Conflict) })
+    }
+    fn remove_file(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: RemoveColumnFile,
+    ) -> BoardFuture<()> {
+        self.writes.set(self.writes.get() + 1);
+        Box::pin(async { Err(EditError::Conflict) })
+    }
+    fn read_file(&self, _: Uuid, _: Uuid, _: Uuid, _: Uuid) -> BoardFuture<Vec<u8>> {
+        Box::pin(async { Ok(vec![1, 2, 3]) })
+    }
+    fn table(&self, b: Uuid) -> BoardFuture<MainTableRead> {
+        self.fallback.table(b)
+    }
+    fn command(&self, b: Uuid, c: TableCommand) -> BoardFuture<()> {
+        self.fallback.command(b, c)
+    }
+    fn recovery(&self, b: Uuid, t: bool, c: Option<(i64, i64)>) -> BoardFuture<ArchiveRead> {
+        self.fallback.recovery(b, t, c)
+    }
+    fn name_for_retry(&self, b: Uuid, i: Uuid) -> BoardFuture<SavedItem> {
+        self.fallback.name_for_retry(b, i)
+    }
+    fn rename(&self, b: Uuid, i: Uuid, e: NameEdit) -> BoardFuture<SavedItem> {
+        self.fallback.rename(b, i, e)
+    }
+    fn read_status(&self, b: Uuid) -> BoardFuture<StatusTable> {
+        self.fallback.read_status(b)
+    }
+    fn set_status(&self, b: Uuid, c: Uuid, i: Uuid, e: StatusEdit) -> BoardFuture<StatusCell> {
+        self.fallback.set_status(b, c, i, e)
+    }
+    fn read_status_labels(&self, b: Uuid, c: Uuid) -> BoardFuture<StatusLabels> {
+        self.fallback.read_status_labels(b, c)
+    }
+    fn save_status_label(
+        &self,
+        b: Uuid,
+        c: Uuid,
+        k: String,
+        e: StatusLabelEdit,
+    ) -> BoardFuture<StatusChoice> {
+        self.fallback.save_status_label(b, c, k, e)
+    }
+    fn list_views(&self, b: Uuid) -> BoardFuture<Vec<SavedView>> {
+        self.fallback.list_views(b)
+    }
+    fn save_view(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        n: String,
+        f: String,
+        v: ViewFilters,
+    ) -> BoardFuture<SavedView> {
+        self.fallback.save_view(b, i, n, f, v)
+    }
+    fn read_label_draft(&self, k: String) -> BoardFuture<Option<String>> {
+        self.fallback.read_label_draft(k)
+    }
+    fn update_label_draft(
+        &self,
+        k: String,
+        e: Option<String>,
+        w: Option<String>,
+    ) -> BoardFuture<bool> {
+        self.fallback.update_label_draft(k, e, w)
+    }
+}
+
+#[cfg(test)]
 mod write_tests {
     use super::*;
     use futures::{channel::oneshot, task::noop_waker_ref};
+
+    #[test]
+    fn selected_files_keep_metadata_without_eagerly_reading_batches() {
+        let reads = Rc::new(Cell::new(0));
+        let observed = reads.clone();
+        let file = SelectedFile::new("original.txt".into(), 3, move || {
+            observed.set(observed.get() + 1);
+            Box::pin(async { Ok(vec![1, 2, 3]) })
+        });
+        let retained = file.clone();
+        assert_eq!((retained.name(), retained.size()), ("original.txt", 3));
+        assert_eq!(reads.get(), 0);
+        assert_eq!(retained.read().now_or_never(), Some(Ok(vec![1, 2, 3])));
+        assert_eq!(reads.get(), 1);
+    }
 
     #[test]
     fn screen_color_starts_during_the_gesture_and_validates_optional_results() {

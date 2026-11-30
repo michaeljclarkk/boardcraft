@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 91
+percent: 92
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -36,10 +36,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Hide a deleted column while keeping its values and history, and restore it from the undo notice
 - [x] Hide an active column as a recoverable board state and show it again from the hidden-columns notice
 - [x] Persist ordered freeform Tags, exact array history and authorized suggestions through the shared clients
+- [x] Persist Files assets, derived counts and independent uploads with scoped binary reads and retained pending metadata
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: Files storage/manager milestone, Foundation91→92% (not complete). Migration50 stores bounded binary assets and metadata separately from scalar cells; the same Rust operation owns filename normalization/sniffing, exact UUID replay, item/column revisions, owner removal, paging and rollback. Windows created Files/160 and uploaded the 96-byte proof; Android selected it through the packaged upstream GPUI document picker and independently uploaded/read it. Chrome cold-read both, but its File System Access picker refused AppData as a protected system folder; Michael chose to leave Chrome upload pending, with no bypass. On final62094, Windows selected proof plus an empty file: proof committed, empty selection remained with the non-empty-file error; a fresh Windows process recovered only the empty file's name/size/ID, with Upload disabled until reselection. Android and Chrome read the accepted one-file result. GPUI9, Files store/unit3, client2 and host2 focused checks pass; all three builds pass. Full preview/Download, source-update navigation, browser upload, complete geometry/Back/rotation and live readonly/ownership states remain open. The workflow register records fixture IDs and both Sol-high subagents. Continue Connect boards and the remaining Foundation scope; this is not Files100% or Foundation100%.
 
 2026-11-30: Tags storage/editor milestone, Foundation90→91% (not complete). Migration49 reuses `label_ids` with source bounds/ordinal uniqueness, typed clears/no-ops, exact JSON-array activity and atomic automation values/conditions. Authorized suggestions search active same-board/Main-board scope without the navigation limit. Windows, Chrome and Android ran together on65490 and final53610. Final SQL schema `mobile_test_1c2a9fc611c14135975f4dc733cf4465`: Tags/160 column `b17f9778` revision1, Sketch `…003f`/cell4, `{Alpha,Beta}`, four immutable activity entries after Windows save, Android Gboard addition and Chrome removal. Chrome offline failure/reload/explicit Retry ran on65490; that host expired before post-Retry SQL. Client53, Tags unit/store2, host2 and GPUI6 pass; full UI228/2 existing picker-name failures. Final Windows/WASM/Android builds and formatting pass; strict Clippy retains existing diagnostics. Tuesday0.1.10/`cefb832` browser comparison corrected panel geometry/density/alignment/chips. Native-reference Tags, mobile creation, complete native recovery/IME/Back/rotation, parent-item suggestion filtering and earlier table/realtime gaps remain open. See the workflow register for detailed evidence and both Sol-high subagent IDs. Files is next.
 

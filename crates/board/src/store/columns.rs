@@ -14,6 +14,7 @@ pub enum ColumnState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColumnKind {
+    Files,
     Text,
     LongText,
     ColorPicker,
@@ -46,6 +47,7 @@ pub enum ColumnKind {
 impl ColumnKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Files => "files",
             Self::Text => "text",
             Self::LongText => "long_text",
             Self::ColorPicker => "color_picker",
@@ -78,6 +80,7 @@ impl ColumnKind {
 
     fn read(value: &str) -> Result<Self, ColumnError> {
         match value {
+            "files" => Ok(Self::Files),
             "text" => Ok(Self::Text),
             "long_text" => Ok(Self::LongText),
             "color_picker" => Ok(Self::ColorPicker),
@@ -112,6 +115,7 @@ impl ColumnKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CellValue {
+    Files(u64),
     Text(Option<String>),
     LongText(Option<String>),
     ColorPicker(Option<String>),
@@ -144,6 +148,7 @@ pub enum CellValue {
 impl CellValue {
     pub fn kind(&self) -> ColumnKind {
         match self {
+            Self::Files(_) => ColumnKind::Files,
             Self::Text(_) => ColumnKind::Text,
             Self::LongText(_) => ColumnKind::LongText,
             Self::ColorPicker(_) => ColumnKind::ColorPicker,
@@ -176,6 +181,7 @@ impl CellValue {
 
     pub fn content(&self) -> Option<&str> {
         match self {
+            Self::Files(count) => (*count > 0).then_some("files"),
             Self::Text(value)
             | Self::LongText(value)
             | Self::ColorPicker(value)
@@ -653,7 +659,7 @@ pub fn read_columns(
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
-        WHERE c.board_id=$1 AND c.state=0 AND c.kind NOT IN ('item_id','creation_log','last_updated','auto_number','button') AND i.state=0 AND g.active
+        WHERE c.board_id=$1 AND c.state=0 AND c.kind NOT IN ('files','item_id','creation_log','last_updated','auto_number','button') AND i.state=0 AND g.active
         ORDER BY c.position,c.id,g.position,g.id,i.position,i.id",
             &[&board.as_uuid()],
         )?
@@ -661,6 +667,29 @@ pub fn read_columns(
         .map(typed_cell)
         .collect::<Result<Vec<_>, _>>()?;
     let mut cells = cells;
+    if columns
+        .iter()
+        .any(|column| column.kind == ColumnKind::Files)
+    {
+        for row in db.query(
+            "SELECT c.id,i.id,i.revision,count(f.id) FROM board_columns c
+             JOIN board_items i ON i.board_id=c.board_id
+             JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
+             LEFT JOIN column_files f ON f.item_id=i.id AND f.column_id=c.id AND NOT f.deleted
+             WHERE c.board_id=$1 AND c.state=0 AND c.kind='files' AND i.state=0 AND g.active
+             GROUP BY c.id,i.id ORDER BY c.id,i.id",
+            &[&board.as_uuid()],
+        )? {
+            cells.push(TypedCell {
+                column_id: row.get(0),
+                item_id: row.get(1),
+                revision: row.get(2),
+                value: CellValue::Files(row.get::<_, i64>(3) as u64),
+                stored_revision: None,
+                created: false,
+            });
+        }
+    }
     if columns
         .iter()
         .any(|column| column.kind == ColumnKind::ItemId)
@@ -852,6 +881,7 @@ pub fn create_column(
         || !(matches!(
             input.kind,
             ColumnKind::Text
+                | ColumnKind::Files
                 | ColumnKind::LongText
                 | ColumnKind::ColorPicker
                 | ColumnKind::Link
@@ -1186,6 +1216,7 @@ fn read_column_definitions(
 
 fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
     let value = match ColumnKind::read(row.get(3))? {
+        ColumnKind::Files => return Err(ColumnError::Invalid),
         ColumnKind::Text => CellValue::Text(row.get(4)),
         ColumnKind::LongText => CellValue::LongText(row.get(4)),
         ColumnKind::ColorPicker => CellValue::ColorPicker(row.get(4)),
@@ -1287,6 +1318,15 @@ pub fn current_cell(
     column: Uuid,
     item: ItemId,
 ) -> Result<TypedCell, ColumnError> {
+    if let Some(row) = db.query_opt("SELECT i.revision,count(f.id) FROM board_columns c
+        JOIN board_items i ON i.board_id=c.board_id
+        JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
+        LEFT JOIN column_files f ON f.column_id=c.id AND f.item_id=i.id AND NOT f.deleted
+        WHERE c.board_id=$1 AND c.id=$2 AND i.id=$3 AND c.kind='files' AND c.state=0 AND i.state=0 AND g.active
+        GROUP BY i.id", &[&board.as_uuid(),&column,&item.as_uuid()])? {
+        return Ok(TypedCell { column_id: column, item_id: item.as_uuid(), revision: row.get(0),
+            value: CellValue::Files(row.get::<_, i64>(1) as u64), stored_revision: None, created: false });
+    }
     let row = db
         .query_opt(
             "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value,
@@ -1612,6 +1652,7 @@ pub fn save_cell(
         CellValue::Dropdown(_) => None,
         CellValue::Tags(_) => None,
         CellValue::ItemId(_)
+        | CellValue::Files(_)
         | CellValue::CreationLog(_)
         | CellValue::LastUpdated(_)
         | CellValue::AutoNumber(_)
@@ -1792,6 +1833,7 @@ fn scalar_value(
     options: Option<Vec<String>>,
 ) -> CellValue {
     match kind {
+        ColumnKind::Files => unreachable!("Files are not scalar cells"),
         ColumnKind::Text => CellValue::Text(value),
         ColumnKind::LongText => CellValue::LongText(value),
         ColumnKind::ColorPicker => CellValue::ColorPicker(value),

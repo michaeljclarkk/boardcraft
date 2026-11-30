@@ -1,5 +1,5 @@
 //! Native transport and draft storage for the single shared application UI.
-use super::{BoardFuture, BoardTransport, StoredCellDraft};
+use super::{BoardFuture, BoardTransport, FilePickFuture, SelectedFile, StoredCellDraft};
 use crate::{
     NotificationAction,
     automation::{AutomationTransport, NativeAutomationTransport},
@@ -7,10 +7,11 @@ use crate::{
 };
 use boardcraft_mobile_edit_client::{
     ActivityEntry, ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardSummary,
-    CellEdit, ColumnTable, CreateColumn, DirectoryUser, EditClient, EditError, MainTableRead,
-    NameEdit, NotificationInbox, ReorderColumns, SaveAutomationRule, SaveDropdownOptions,
-    SavedItem, SavedView, SetColumnState, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit,
-    StatusLabels, StatusTable, TableCommand, TypedCell, ViewFilters,
+    CellEdit, ColumnTable, CreateColumn, DirectoryUser, EditClient, EditError, FileEntry, FilePage,
+    MainTableRead, NameEdit, NotificationInbox, RemoveColumnFile, ReorderColumns,
+    SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell,
+    StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TypedCell,
+    UploadColumnFile, ViewFilters,
 };
 use gpui_kit::BackgroundExecutor;
 use std::{
@@ -19,6 +20,76 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+
+/// One OS adapter shared by Windows and Android. Only names and lengths are
+/// collected after selection; each file's bytes are read when its upload starts.
+pub fn native_file_picker(cx: &mut gpui_kit::App) -> FilePickFuture {
+    let selected = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: None,
+    });
+    let executor = cx.background_executor().clone();
+    Box::pin(async move {
+        let paths = selected
+            .await
+            .map_err(|_| "File selection was interrupted.".to_owned())?
+            .map_err(|_| "Could not open the file picker.".to_owned())?;
+        let Some(paths) = paths else {
+            return Ok(None);
+        };
+        let details = executor
+            .spawn(async move {
+                paths
+                    .into_iter()
+                    .map(|path| {
+                        let metadata = fs::metadata(&path)
+                            .map_err(|_| "Could not read the selected file.".to_owned())?;
+                        if !metadata.is_file() {
+                            return Err("Choose a file rather than a folder.".to_owned());
+                        }
+                        let name = path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .ok_or_else(|| "The file name could not be read.".to_owned())?
+                            .to_owned();
+                        Ok((path, name, metadata.len()))
+                    })
+                    .collect::<Result<Vec<_>, String>>()
+            })
+            .await?;
+        let files = details
+            .into_iter()
+            .map(|(path, name, size)| {
+                let executor = executor.clone();
+                SelectedFile::new(name, size, move || {
+                    let path = path.clone();
+                    let work = executor.spawn(async move {
+                        let file = fs::File::open(path).map_err(|_| {
+                            "Could not read the selected file. Select it again.".to_owned()
+                        })?;
+                        let mut bytes = Vec::new();
+                        file.take(boardcraft_mobile_edit_client::MAXIMUM_FILE_BYTES + 1)
+                            .read_to_end(&mut bytes)
+                            .map_err(|_| {
+                                "Could not read the selected file. Select it again.".to_owned()
+                            })?;
+                        if bytes.is_empty()
+                            || bytes.len() as u64
+                                > boardcraft_mobile_edit_client::MAXIMUM_FILE_BYTES
+                        {
+                            return Err("Choose a non-empty file up to 10 MiB.".to_owned());
+                        }
+                        Ok(bytes)
+                    });
+                    Box::pin(work)
+                })
+            })
+            .collect();
+        Ok(Some(files))
+    })
+}
 
 pub struct NativeSessionTransport {
     client: EditClient,
@@ -56,6 +127,8 @@ impl NativeSessionTransport {
         let (suffix, count) = if let Some(suffix) = key.strip_prefix("status-labels:") {
             (suffix, 3)
         } else if let Some(suffix) = key.strip_prefix("cell:") {
+            (suffix, 4)
+        } else if let Some(suffix) = key.strip_prefix("column-files:") {
             (suffix, 4)
         } else {
             return Err(EditError::InvalidDraft);
@@ -142,6 +215,37 @@ impl AutomationTransport for NativeSessionTransport {
 }
 
 impl BoardTransport for NativeSessionTransport {
+    fn read_files(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        offset: u32,
+    ) -> BoardFuture<FilePage> {
+        self.request(move |client| client.read_files(board, column, item, offset))
+    }
+    fn upload_file(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        input: UploadColumnFile,
+    ) -> BoardFuture<FileEntry> {
+        self.request(move |client| client.upload_file(board, column, item, &input))
+    }
+    fn remove_file(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        file: Uuid,
+        input: RemoveColumnFile,
+    ) -> BoardFuture<()> {
+        self.request(move |client| client.remove_file(board, column, item, file, &input))
+    }
+    fn read_file(&self, board: Uuid, column: Uuid, item: Uuid, file: Uuid) -> BoardFuture<Vec<u8>> {
+        self.request(move |client| client.read_file(board, column, item, file))
+    }
     fn stored_cell_drafts(&self, actor: Uuid, board: Uuid) -> BoardFuture<Vec<StoredCellDraft>> {
         let directory = self.drafts.clone();
         let work = self.executor.spawn(async move {

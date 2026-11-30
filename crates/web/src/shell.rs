@@ -311,6 +311,7 @@ impl Shell {
             cx.background_executor().clone(),
         ));
         let session = Session::new(adapter.clone())
+            .with_file_picker(crate::file_picker::pick)
             .with_local_clock(local_clock)
             .with_external_url_opener(open_external_url);
         let session = if has_screen_color_picker() {

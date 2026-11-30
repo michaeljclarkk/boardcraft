@@ -4,6 +4,297 @@ mod browser_transport;
 mod status_labels;
 
 #[test]
+fn files_binary_roundtrip_is_board_scoped_owner_checked_and_browser_protected() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, EditClient, EditError, FilePage, RemoveColumnFile, UploadColumnFile,
+    };
+    use selection::{HIDDEN, SELECTED, SIBLING, Selection};
+    use uuid::Uuid;
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let column = Uuid::from_u128(9401);
+    let sibling_column = Uuid::from_u128(9402);
+    let item = Uuid::from_u128(61);
+    let mut db = f.connect();
+    for (board, column) in [(SELECTED, column), (SIBLING, sibling_column)] {
+        db.execute("INSERT INTO board_columns(id,board_id,title,kind,position) VALUES($1,$2,'Files','files',1)",&[&column,&board]).unwrap();
+    }
+    let upload = UploadColumnFile::new(
+        Uuid::from_u128(9403),
+        "C:\\picked\\a+b &😀.txt".into(),
+        b"original\0binary\xff".to_vec(),
+        1,
+        1,
+    );
+    let accepted = c.upload_file(SELECTED, column, item, &upload).unwrap();
+    assert_eq!(accepted.name, "a+b &😀.txt");
+    assert!(accepted.can_remove);
+    assert_eq!(
+        c.upload_file(SELECTED, column, item, &upload).unwrap(),
+        accepted
+    );
+    assert_eq!(
+        c.read_file(SELECTED, column, item, accepted.id).unwrap(),
+        upload.content
+    );
+    let page = c.read_files(SELECTED, column, item, 0).unwrap();
+    assert_eq!((page.item_revision, page.total_count), (2, 1));
+    assert_eq!(
+        c.read_file(SIBLING, sibling_column, item, accepted.id),
+        Err(EditError::Missing)
+    );
+    assert_eq!(
+        c.read_files(HIDDEN, column, item, 0),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(
+        EditClient::new(s.host.port).read_file(SELECTED, column, item, accepted.id),
+        Err(EditError::SessionRejected)
+    );
+    assert_eq!(
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision: 2,
+                value: CellValue::Files(0)
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(
+        c.remove_file(
+            SELECTED,
+            column,
+            item,
+            accepted.id,
+            &RemoveColumnFile::new(1, 1)
+        ),
+        Err(EditError::Conflict)
+    );
+    // A role change applies to content, count projection and every write immediately.
+    let actor: Uuid = db
+        .query_one(
+            "SELECT owner_id FROM column_files WHERE id=$1",
+            &[&accepted.id],
+        )
+        .unwrap()
+        .get(0);
+    db.execute("UPDATE accounts SET role='viewer' WHERE id=$1", &[&actor])
+        .unwrap();
+    let read = c.read_files(SELECTED, column, item, 0).unwrap();
+    assert!(!read.files[0].can_remove);
+    assert_eq!(
+        c.read_file(SELECTED, column, item, accepted.id).unwrap(),
+        upload.content
+    );
+    assert_eq!(
+        c.remove_file(
+            SELECTED,
+            column,
+            item,
+            accepted.id,
+            &RemoveColumnFile::new(2, 1)
+        ),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(
+        c.upload_file(SELECTED, column, item, &upload),
+        Err(EditError::PermissionDenied)
+    );
+    db.execute("UPDATE accounts SET role='member' WHERE id=$1", &[&actor])
+        .unwrap();
+    let other = Uuid::from_u128(9499);
+    db.execute(
+        "UPDATE column_files SET owner_id=$2 WHERE id=$1",
+        &[&accepted.id, &other],
+    )
+    .unwrap();
+    assert!(!c.read_files(SELECTED, column, item, 0).unwrap().files[0].can_remove);
+    assert_eq!(
+        c.remove_file(
+            SELECTED,
+            column,
+            item,
+            accepted.id,
+            &RemoveColumnFile::new(2, 1)
+        ),
+        Err(EditError::PermissionDenied)
+    );
+    db.execute("UPDATE accounts SET role='owner' WHERE id=$1", &[&actor])
+        .unwrap();
+    assert!(c.read_files(SELECTED, column, item, 0).unwrap().files[0].can_remove);
+    // Forced commit failure rolls back bytes and revision together.
+    db.batch_execute("CREATE FUNCTION reject_file_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'reject'; END $$;
+        CREATE CONSTRAINT TRIGGER file_commit AFTER INSERT ON column_files DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_file_commit()").unwrap();
+    let failed = UploadColumnFile::new(Uuid::from_u128(9404), "rollback".into(), vec![1], 2, 1);
+    assert_eq!(
+        c.upload_file(SELECTED, column, item, &failed),
+        Err(EditError::AccessUnavailable)
+    );
+    assert_eq!(
+        c.read_files(SELECTED, column, item, 0)
+            .unwrap()
+            .item_revision,
+        2
+    );
+    db.batch_execute("DROP TRIGGER file_commit ON column_files")
+        .unwrap();
+    // Browser login is separate from the native bearer; cookie and binding are required.
+    let password = Uuid::new_v4().to_string();
+    let browser_actor = f.seed_account("file-browser", &password, boardcraft_account::Role::Member);
+    db.execute("INSERT INTO workspace_members SELECT workspace_id,$2 FROM board_policies WHERE board_id=$1",&[&SELECTED,&browser_actor]).unwrap();
+    db.execute(
+        "INSERT INTO board_subscribers VALUES($1,$2)",
+        &[&SELECTED, &browser_actor],
+    )
+    .unwrap();
+    let web = boardcraft_mobile_edit_host::Host::start_web_api(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let authority = format!("127.0.0.1:{}", web.port);
+    let origin = format!("http://{authority}");
+    let login = browser_transport::send(
+        web.port,
+        "POST",
+        "/web/api/session",
+        &authority,
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &serde_json::json!({"identifier":"file-browser","password":password}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let pair = [("Cookie", cookie), ("Boardcraft-Web", binding.as_str())];
+    let path = format!("/web/api/navigation/files/{SELECTED}/{column}/{item}?offset=0");
+    for half in [&pair[..1], &pair[1..]] {
+        assert!(matches!(
+            browser_transport::send(web.port, "GET", &path, &authority, half, "").status,
+            401 | 403
+        ));
+    }
+    let reply = browser_transport::send(web.port, "GET", &path, &authority, &pair, "");
+    assert_eq!(reply.status, 200);
+    let browser_page: FilePage = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(browser_page.total_count, 1);
+    assert!(!browser_page.files[0].can_remove);
+    assert_eq!(
+        browser_transport::send(
+            web.port,
+            "GET",
+            &format!("{path}&item_revision=2"),
+            &authority,
+            &pair,
+            ""
+        )
+        .status,
+        400
+    );
+    // Raw binary HTTP verifies byte preservation and same-origin mutation policy.
+    let binary = |method: &str, path: &str, fields: &[(&str, &str)], body: &[u8]| {
+        use std::io::{Read, Write};
+        let mut stream =
+            std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, web.port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(6)))
+            .unwrap();
+        write!(stream,"{method} {path} HTTP/1.0\r\nHost: {authority}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n",body.len()).unwrap();
+        for (key, value) in fields {
+            write!(stream, "{key}: {value}\r\n").unwrap();
+        }
+        stream.write_all(b"\r\n").unwrap();
+        stream.write_all(body).unwrap();
+        let mut response = Vec::new();
+        stream.take(32768).read_to_end(&mut response).unwrap();
+        let split = response
+            .windows(4)
+            .position(|bytes| bytes == b"\r\n\r\n")
+            .unwrap();
+        let head = std::str::from_utf8(&response[..split]).unwrap();
+        let status = head
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        let content_type = head
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("Content-Type"))
+            .map(|(_, value)| value.trim().to_owned());
+        (status, content_type, response[split + 4..].to_vec())
+    };
+    let download = format!(
+        "/web/api/navigation/files/{SELECTED}/{column}/{item}/{}",
+        accepted.id
+    );
+    let (status, kind, bytes) = binary("GET", &download, &pair, &[]);
+    assert_eq!(status, 200);
+    assert_eq!(kind.as_deref(), Some("application/octet-stream"));
+    assert_eq!(bytes, upload.content);
+    let browser_upload = UploadColumnFile::new(
+        Uuid::from_u128(9405),
+        "web.bin".into(),
+        vec![0, 255, 1],
+        2,
+        1,
+    );
+    let upload_path = format!("/web/api{}", browser_upload.path(SELECTED, column, item));
+    assert_eq!(
+        binary("POST", &upload_path, &pair, &browser_upload.content).0,
+        403
+    );
+    assert_eq!(
+        binary(
+            "POST",
+            &upload_path,
+            &[pair[0], pair[1], ("Origin", "http://untrusted.invalid")],
+            &browser_upload.content
+        )
+        .0,
+        403
+    );
+    assert_eq!(
+        binary(
+            "POST",
+            &upload_path,
+            &[pair[0], pair[1], ("Origin", &origin)],
+            &browser_upload.content
+        )
+        .0,
+        200
+    );
+    c.remove_file(
+        SELECTED,
+        column,
+        item,
+        accepted.id,
+        &RemoveColumnFile::new(3, 1),
+    )
+    .unwrap();
+    c.remove_file(
+        SELECTED,
+        column,
+        item,
+        accepted.id,
+        &RemoveColumnFile::new(3, 1),
+    )
+    .unwrap();
+    assert_eq!(
+        c.read_file(SELECTED, column, item, accepted.id),
+        Err(EditError::Missing)
+    );
+    assert_eq!(
+        c.read_files(SELECTED, column, item, 0).unwrap().total_count,
+        1
+    );
+}
+
+#[test]
 fn tags_edits_and_suggestions_respect_board_workspace_lifecycle_and_exact_query() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, EditClient, EditError, SaveAutomationRule, TagsValue,

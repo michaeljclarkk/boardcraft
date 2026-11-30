@@ -7,6 +7,7 @@ use uuid::Uuid;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColumnKind {
+    Files,
     Text,
     LongText,
     Status,
@@ -365,6 +366,7 @@ pub struct BoardColumn {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum CellValue {
+    Files(u64),
     Text(Option<String>),
     LongText(Option<String>),
     Status(Option<String>),
@@ -399,6 +401,7 @@ impl<'de> Deserialize<'de> for CellValue {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Payload {
+            Files(u64),
             Text(String),
             Checkbox(bool),
             Date(DateValue),
@@ -423,6 +426,7 @@ impl<'de> Deserialize<'de> for CellValue {
         }
         let value = Wire::deserialize(deserializer)?;
         match (value.kind, value.value) {
+            (ColumnKind::Files, Payload::Files(value)) => Ok(Self::Files(value)),
             (ColumnKind::Text, Payload::Text(value)) => Ok(Self::Text(Some(value))),
             (ColumnKind::LongText, Payload::Text(value)) => Ok(Self::LongText(Some(value))),
             (ColumnKind::Status, Payload::Text(value)) => Ok(Self::Status(Some(value))),
@@ -480,6 +484,7 @@ impl<'de> Deserialize<'de> for CellValue {
 impl CellValue {
     pub fn kind(&self) -> ColumnKind {
         match self {
+            Self::Files(_) => ColumnKind::Files,
             Self::Text(_) => ColumnKind::Text,
             Self::LongText(_) => ColumnKind::LongText,
             Self::Status(_) => ColumnKind::Status,
@@ -511,6 +516,7 @@ impl CellValue {
     }
     pub fn content(&self) -> Option<&str> {
         match self {
+            Self::Files(count) => (*count > 0).then_some("files"),
             Self::Text(value)
             | Self::LongText(value)
             | Self::Status(value)
