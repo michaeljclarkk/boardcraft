@@ -1,5 +1,14 @@
 # Workflow and gap register
 
+**2026-11-30 - Double-click column settings.** Column titles now open the shared Column settings dialog on double-click (and keyboard activation), matching the reference's `onDoubleClick` editor; non-owners keep the title disabled. Live viewer 50621 double-clicked `Status` and the dialog prefilled `Status` and 160. Dropping the title into a shared Button also keeps the `...` menu separate.
+
+| Check | Observed result |
+|---|---|
+| Shared UI | column title double-click opens the settings form with the accepted name/width; focused UI test passes. |
+| Live | Viewer 50621: double-clicked `Status`, Column settings opened with `Status`/160. |
+
+No storage percentage change (Columns59%, Foundation89%). Remaining: Dropdown popover pointer hit-test/options settings, the other typed columns and imports/history/derived storage.
+
 **2026-11-30 - Dropdown column.** Migration47 adds the multi-select Dropdown kind on the new `dropdown_options` table and `item_cells.label_ids`. The store validates unique known option ids (`DropdownOptions`) and captures the joined ids as activity; the client/host carry `labels` and `DropdownValue`. The shared UI adds Dropdown under More columns and renders color-bar option rows with Apply/Clear selection and a `Alpha, Beta` summary.
 
 | Check | Observed result |
