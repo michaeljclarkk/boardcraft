@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 57
+percent: 58
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: the People picker and assignment are live-verified. People now uses the same shared popover as the other typed columns (the earlier standalone People button returned before the popover and never rendered the editor). The picker fetches the directory and shows `Review`; checking the member and clicking Apply saved the assignment and the cell showed the accepted username. SQL in schema `mobile_test_903b0971735b4db9add9fa7ed5cd84a5` has board revision5, People/160 column revision1 and the assigned cell at revision2 with the acting account in the `people` array. The add-column `+` popover did not activate in this Chrome session (recorded gap); the fixture column was created through the host POST the UI uses, and the assignment itself was UI-driven. Includes the wasm GET-body fix and the popover-trigger UI test. Columns57→58%, Foundation87→88%. Remaining typed columns, the add-column trigger, double-click editing and the full type grid stay open.
 
 2026-11-30: People/160 keeps unique member ids in the `people` array. The store validates UUIDs with `people_voters` and captures the joined ids as activity. The shared DTO/host and the shared UI (directory `/navigation/users` via native/wasm `list_users`, assigned usernames, searchable checkbox picker with Apply/Clear/Cancel) are implemented. People store1, client1, shared UI1 and full UI219/2 pre-existing picker-name failures pass. A live directory picker/save remains unobserved. Columns56→57%, Foundation86→87%. Remaining typed columns, live People, double-click editing and the full type grid stay open.
 

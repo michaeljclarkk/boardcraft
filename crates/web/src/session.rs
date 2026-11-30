@@ -304,11 +304,7 @@ pub(super) async fn list_users(
         format!("/navigation/users?q={query}")
     };
     let (users, _) = request::<Vec<boardcraft_mobile_edit_client::DirectoryUser>>(
-        binding,
-        "GET",
-        &path,
-        String::new(),
-        executor,
+        binding, "GET", &path, None, executor,
     )
     .await?;
     Ok(users)

@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 87
+percent: 88
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -39,6 +39,8 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: the People picker and assignment are now live-verified. The cell had an early People render branch that returned before the shared popover, so a click set the editing state but no picker ever rendered; removing it routes People through the same popover/editor as the other typed columns. On viewer 64301 the shared picker opened with the `/navigation/users` directory (`Review`), the checked member was saved with Apply, and the cell showed the accepted username. SQL in schema `mobile_test_903b0971735b4db9add9fa7ed5cd84a5` has board revision5, People column `42a1362a-8b9a-40c2-98cd-88d9edc329f8` revision1 and cell `00000000-0000-0000-0000-00000000002a` revision2 with `people = {172a0b9a-9e99-48ca-a499-8278376d5271}` (the acting account). The add-column `+` trigger did not open its picker in this Chrome session (recorded), so the fixture column was created through the same host POST the UI uses after creation had already been live-verified; the assignment itself was pointer-driven in the shared UI. Includes the wasm directory GET body fix (`None`) and the People UI test moved to the shared popover trigger. Foundation87→88%, Columns57→58%. Remaining typed columns, the add-column trigger, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 
 2026-11-30: migration46 adds the People column on the existing `people` member array. The store validates unique UUID member ids with `people_voters`, writes/reads the array and captures the joined ids as activity. The client/host carry a `people` DTO; the shared UI fetches the `/navigation/users` directory through a new native/wasm `list_users` transport, shows the assigned usernames, and opens a searchable checkbox picker with Apply/Clear/Cancel. Checks: People store1 (two/one/zero members, duplicate/non-UUID rejection, atomic history), client1 wire round-trip, shared UI1 picker/assigned summary, full UI219 passed/2 pre-existing picker-name failures, rustfmt and the locked desktop build. A live directory picker/save is not captured yet and is recorded. Foundation86→87%, Columns56→57%. Remaining typed columns, live People, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 
