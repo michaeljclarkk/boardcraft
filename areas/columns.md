@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 44
+percent: 45
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: the owner column menu now moves a column left or right. The client posts the complete visible order at the accepted board revision; the store validates the exact set, renumbers positions and bumps column/board revisions atomically without touching cells, and the host returns the new table. Boundaries disable the first/last moves and a failed order offers Reload columns. Windows browse moved Week right (schema mobile_test_05c0782cd1f642caae1bc992c3738376: Week position0, Status1, both revision2, board6); Android showed the same menu with Move left disabled and moved Week right. A live move-left after the swap was not observed because the menu intermittently ignored the pointer; the UI and store tests cover both directions and the rejection cases. Columns44→45%, Foundation74→75%. Hide/Delete, double-click editing and the full type grid remain open.
 
 2026-11-30: column headers now expose a "..." menu for Owners with Column settings/Rename column. The shared settings dialog prefills the accepted name/width, shows the existing type read-only, saves with the accepted id/board/column revisions and retains conflict drafts; a matching save reloads the table without touching cells or history. Status columns can now be renamed/resized (new Status definitions remain refused). Windows browse renamed Status to Stage/200 (schema mobile_test_4cdd3e36955749cf8d46c0e38abdf708), Chrome to Phase/180 (schema mobile_test_d7981a6983904c67a921c077d45e3d8a), and Android to Track with a cold read (schema mobile_test_94f699d19f024d3186143c293648b62e). The trigger is "..." text, not the source icon; Move left/right, Hide/Delete, double-click and the full type grid remain open. Columns43→44%, Foundation73→74%.
 

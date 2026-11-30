@@ -2,9 +2,10 @@
 use crate::automation::{AutomationFuture, AutomationTransport};
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, CellEdit, CellValue,
-    ColumnTable, CreateColumn, EditError, MainTableRead, NameEdit, SaveAutomationRule, SavedItem,
-    SavedView, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable,
-    TableCommand, TypedCell, UserPresentation, UserTimeFormat, ViewFilters,
+    ColumnTable, CreateColumn, EditError, MainTableRead, NameEdit, ReorderColumns,
+    SaveAutomationRule, SavedItem, SavedView, StatusCell, StatusChoice, StatusEdit,
+    StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TypedCell, UserPresentation,
+    UserTimeFormat, ViewFilters,
 };
 use futures::{
     FutureExt,
@@ -44,6 +45,9 @@ pub trait BoardTransport: AutomationTransport {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn create_column(&self, _: Uuid, _: CreateColumn) -> BoardFuture<ColumnTable> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn reorder_columns(&self, _: Uuid, _: ReorderColumns) -> BoardFuture<ColumnTable> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn save_cell(&self, _: Uuid, _: Uuid, _: Uuid, _: CellEdit) -> BoardFuture<TypedCell> {
@@ -530,6 +534,17 @@ pub(crate) async fn create_column(
     _: &BackgroundExecutor,
 ) -> Result<ColumnTable, EditError> {
     binding.transport.create_column(board, input.clone()).await
+}
+pub(crate) async fn reorder_columns(
+    binding: &Session,
+    board: Uuid,
+    input: &ReorderColumns,
+    _: &BackgroundExecutor,
+) -> Result<ColumnTable, EditError> {
+    binding
+        .transport
+        .reorder_columns(board, input.clone())
+        .await
 }
 pub(crate) async fn save_cell(
     binding: &Session,

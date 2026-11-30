@@ -624,6 +624,13 @@ pub struct CreateColumn {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ReorderColumns {
+    pub board_revision: i64,
+    pub column_ids: Vec<Uuid>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CellEdit {
     pub revision: i64,
     pub value: CellValue,
@@ -656,6 +663,30 @@ impl crate::EditClient {
         )?;
         let table = table.checked()?;
         if !table.columns.iter().any(|column| column.id == input.id) {
+            return Err(EditError::Transport);
+        }
+        Ok(table)
+    }
+    /// Reorder the whole visible column list at the accepted board revision.
+    pub fn reorder_columns(
+        &self,
+        board: Uuid,
+        input: &ReorderColumns,
+    ) -> Result<ColumnTable, EditError> {
+        let table: ColumnTable = crate::decode(
+            self.authorize(self.http.post(format!(
+                "{}/navigation/columns/{board}/order",
+                self.origin()
+            )))
+            .send_json(input),
+        )?;
+        let table = table.checked()?;
+        let expected = &table
+            .columns
+            .iter()
+            .map(|column| column.id)
+            .collect::<Vec<_>>();
+        if expected.as_slice() != input.column_ids.as_slice() {
             return Err(EditError::Transport);
         }
         Ok(table)
@@ -1073,6 +1104,24 @@ mod tests {
             serde_json::from_str::<CellValue>(r#"{"kind":"hour","value":"12:00","value":null}"#)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn reorder_columns_wire_requires_a_revision_and_the_exact_order() {
+        let ids = [Uuid::from_u128(1), Uuid::from_u128(2)];
+        let wire = json!({"board_revision": 4, "column_ids": ids});
+        let input: ReorderColumns = from_value(wire.clone()).unwrap();
+        assert_eq!(input.board_revision, 4);
+        assert_eq!(input.column_ids, ids);
+        assert_eq!(to_value(&input).unwrap(), wire);
+        for invalid in [
+            json!({"column_ids": ids}),
+            json!({"board_revision": 4}),
+            json!({"board_revision": 4, "column_ids": ids, "extra": true}),
+            json!({"board_revision": 4, "column_ids": [1, 2]}),
+        ] {
+            assert!(from_value::<ReorderColumns>(invalid).is_err());
+        }
     }
 
     #[test]

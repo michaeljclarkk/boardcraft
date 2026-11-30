@@ -2,8 +2,8 @@
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BOARD_ACCESS_HEADER,
     CellEdit, ColumnTable, CreateColumn, EditError, MainTableGroup, MainTableRead, NameEdit,
-    SaveAutomationRule, SavedItem, SavedView, StatusCell, StatusEdit, StatusTable, TableCommand,
-    TypedCell, ViewFilters,
+    ReorderColumns, SaveAutomationRule, SavedItem, SavedView, StatusCell, StatusEdit, StatusTable,
+    TableCommand, TypedCell, ViewFilters,
 };
 use futures::{FutureExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
@@ -236,6 +236,31 @@ pub(super) async fn create_column(
     .await?;
     let table = table.checked()?;
     if !table.columns.iter().any(|column| column.id == input.id) {
+        return Err(EditError::Transport);
+    }
+    Ok(table)
+}
+pub(super) async fn reorder_columns(
+    binding: &str,
+    board: Uuid,
+    input: &ReorderColumns,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ColumnTable, EditError> {
+    let (table, _) = request::<ColumnTable>(
+        binding,
+        "POST",
+        &format!("/navigation/columns/{board}/order"),
+        body(input)?,
+        executor,
+    )
+    .await?;
+    let table = table.checked()?;
+    let expected = table
+        .columns
+        .iter()
+        .map(|column| column.id)
+        .collect::<Vec<_>>();
+    if expected != input.column_ids {
         return Err(EditError::Transport);
     }
     Ok(table)

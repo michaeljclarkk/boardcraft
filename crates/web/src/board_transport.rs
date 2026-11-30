@@ -104,6 +104,12 @@ impl BoardTransport for BrowserSessionTransport {
             async move { session::create_column(&s.binding, board, &input, &s.executor).await },
         )
     }
+    fn reorder_columns(&self, board: Uuid, input: ReorderColumns) -> BoardFuture<ColumnTable> {
+        let s = self.clone();
+        Box::pin(
+            async move { session::reorder_columns(&s.binding, board, &input, &s.executor).await },
+        )
+    }
     fn save_cell(
         &self,
         board: Uuid,

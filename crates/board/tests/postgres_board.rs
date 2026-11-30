@@ -5722,3 +5722,104 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+fn column_reorder_swaps_positions_and_rejects_stale_or_partial_lists() {
+    use store::{ColumnError, ColumnKind, CreateColumn};
+    let config = test_config();
+    let schema = format!("column_order_{}", Uuid::new_v4().simple());
+    let mut db = config.connect(NoTls).unwrap();
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(1_711)).unwrap();
+    let ink = ItemId::new(Uuid::from_u128(1_712)).unwrap();
+    let first = Uuid::from_u128(1_713);
+    let second = Uuid::from_u128(1_714);
+    let mut seed = Board::new(board);
+    seed.add_item(ink, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let mut tx = db.transaction().unwrap();
+    for (id, title, position) in [(first, "Notes", 1), (second, "Effort", 2)] {
+        let revision = store::read_columns(&mut tx, board).unwrap().board_revision;
+        store::create_column(
+            &mut tx,
+            board,
+            &CreateColumn {
+                id,
+                board_revision: revision,
+                column_revision: 0,
+                title: title.into(),
+                kind: ColumnKind::Text,
+                position,
+                width: 160,
+            },
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    let read = store::read_columns(&mut db, board).unwrap();
+    let baseline = read.board_revision;
+    let ids = read
+        .columns
+        .iter()
+        .map(|column| column.id)
+        .collect::<Vec<_>>();
+    let positions = read
+        .columns
+        .iter()
+        .map(|column| (column.id, column.position, column.revision))
+        .collect::<Vec<_>>();
+    let index = |id: Uuid| ids.iter().position(|entry| *entry == id).unwrap();
+    let mut reordered = ids.clone();
+    reordered.swap(index(first), index(second));
+    let cells = |db: &mut Client| -> String {
+        db.query_one("SELECT COALESCE(jsonb_agg(to_jsonb(c)||jsonb_build_object('xmin',c.xmin::text) ORDER BY column_id,item_id),'[]'::jsonb)::text FROM item_cells c WHERE board_id=$1", &[&board.as_uuid()]).unwrap().get(0)
+    };
+    let before_cells = cells(&mut db);
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::reorder_columns(&mut tx, board, baseline - 1, &reordered),
+        Err(ColumnError::Conflict)
+    ));
+    assert!(matches!(
+        store::reorder_columns(&mut tx, board, baseline, &reordered[..1]),
+        Err(ColumnError::Conflict)
+    ));
+    let mut duplicate = ids.clone();
+    duplicate[1] = duplicate[0];
+    assert!(matches!(
+        store::reorder_columns(&mut tx, board, baseline, &duplicate),
+        Err(ColumnError::Conflict)
+    ));
+    store::reorder_columns(&mut tx, board, baseline, &reordered).unwrap();
+    tx.commit().unwrap();
+    let read = store::read_columns(&mut db, board).unwrap();
+    assert_eq!(read.board_revision, baseline + 1);
+    let position = |id: Uuid| {
+        positions
+            .iter()
+            .find(|(entry, _, _)| *entry == id)
+            .map(|(_, position, revision)| (*position, *revision))
+            .unwrap()
+    };
+    let (first_position, _) = position(first);
+    let (second_position, _) = position(second);
+    for column in read
+        .columns
+        .iter()
+        .filter(|column| column.id == first || column.id == second)
+    {
+        let expected = if column.id == first {
+            second_position
+        } else {
+            first_position
+        };
+        assert_eq!((column.position, column.revision), (expected, 2));
+    }
+    assert_eq!(cells(&mut db), before_cells, "cell rows stay untouched");
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}

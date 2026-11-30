@@ -8,9 +8,9 @@ use crate::{
 use boardcraft_mobile_edit_client::{
     ActivityEntry, ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardSummary,
     CellEdit, ColumnTable, CreateColumn, DirectoryUser, EditClient, EditError, MainTableRead,
-    NameEdit, NotificationInbox, SaveAutomationRule, SavedItem, SavedView, StatusCell,
-    StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TypedCell,
-    ViewFilters,
+    NameEdit, NotificationInbox, ReorderColumns, SaveAutomationRule, SavedItem, SavedView,
+    StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
+    TypedCell, ViewFilters,
 };
 use gpui_kit::BackgroundExecutor;
 use std::{
@@ -154,6 +154,9 @@ impl BoardTransport for NativeSessionTransport {
     }
     fn create_column(&self, board: Uuid, input: CreateColumn) -> BoardFuture<ColumnTable> {
         self.request(move |client| client.create_column(board, &input))
+    }
+    fn reorder_columns(&self, board: Uuid, input: ReorderColumns) -> BoardFuture<ColumnTable> {
+        self.request(move |client| client.reorder_columns(board, &input))
     }
     fn save_cell(
         &self,
