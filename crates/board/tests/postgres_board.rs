@@ -70,7 +70,8 @@ fn connections_settings_selection_noops_conflicts_unavailable_and_rollback() {
             &mut rejected,
             board,
             &definition,
-            &ConnectionConfig::new(vec![other.as_uuid(), other.as_uuid()], true)
+            &ConnectionConfig::new(vec![other.as_uuid(), other.as_uuid()], true),
+            false
         ),
         Err(store::ColumnError::Invalid)
     ));
@@ -79,7 +80,8 @@ fn connections_settings_selection_noops_conflicts_unavailable_and_rollback() {
             &mut rejected,
             board,
             &definition,
-            &ConnectionConfig::new(vec![Uuid::from_u128(999999)], true)
+            &ConnectionConfig::new(vec![Uuid::from_u128(999999)], true),
+            false
         ),
         Err(store::ColumnError::Invalid)
     ));
@@ -105,6 +107,7 @@ fn connections_settings_selection_noops_conflicts_unavailable_and_rollback() {
         board,
         &definition,
         &ConnectionConfig::new(allowed.to_vec(), true),
+        false,
     )
     .unwrap();
     // Lost create acknowledgement cannot change accepted settings on UUID replay.
@@ -113,6 +116,7 @@ fn connections_settings_selection_noops_conflicts_unavailable_and_rollback() {
         board,
         &definition,
         &ConnectionConfig::new(Vec::new(), false),
+        false,
     )
     .unwrap();
     let table = store::read_columns(&mut tx, board).unwrap();
@@ -233,6 +237,7 @@ fn connections_settings_selection_noops_conflicts_unavailable_and_rollback() {
         board,
         &definition,
         &ConnectionConfig::new(vec![board.as_uuid()], false),
+        false,
     )
     .unwrap();
     assert_eq!(

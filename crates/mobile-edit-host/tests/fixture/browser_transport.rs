@@ -509,6 +509,7 @@ fn browser_typed_text_columns_share_values_and_reject_unbound_writes() {
     let initial = read();
     let column = Uuid::new_v4();
     let input = CreateColumn {
+        preserve_text_on_connect: false,
         connection_config: None,
         id: column,
         board_revision: initial.board_revision,
@@ -623,6 +624,7 @@ fn browser_typed_text_columns_share_values_and_reject_unbound_writes() {
         .find(|definition| definition.id == column)
         .unwrap();
     let update = CreateColumn {
+        preserve_text_on_connect: false,
         connection_config: None,
         board_revision: before_update.board_revision,
         column_revision: definition.revision,
@@ -720,6 +722,7 @@ fn browser_typed_long_text_preserves_multiline_and_requires_bound_typed_writes()
     };
     let column = Uuid::new_v4();
     let input = CreateColumn {
+        preserve_text_on_connect: false,
         connection_config: None,
         id: column,
         board_revision: read().board_revision,
@@ -871,6 +874,7 @@ fn browser_typed_number_columns_preserve_digits_and_require_bound_typed_writes()
     let initial: ColumnTable = serde_json::from_str(&response.body).unwrap();
     let column = Uuid::new_v4();
     let input = CreateColumn {
+        preserve_text_on_connect: false,
         connection_config: None,
         id: column,
         board_revision: initial.board_revision,
@@ -1067,6 +1071,7 @@ fn browser_typed_rating_requires_explicit_typed_values_and_keeps_accepted_scale(
     };
     let column = Uuid::new_v4();
     let input = CreateColumn {
+        preserve_text_on_connect: false,
         connection_config: None,
         id: column,
         board_revision: read().board_revision,
@@ -1248,6 +1253,7 @@ fn browser_typed_hour_preserves_minutes_and_rejects_malformed_or_inexact_frames(
     };
     let column = Uuid::new_v4();
     let input = CreateColumn {
+        preserve_text_on_connect: false,
         connection_config: None,
         id: column,
         board_revision: read().board_revision,
@@ -1443,6 +1449,7 @@ fn browser_typed_phone_preserves_strict_pairs_country_and_typed_rejections() {
     };
     let column = Uuid::new_v4();
     let input = CreateColumn {
+        preserve_text_on_connect: false,
         connection_config: None,
         id: column,
         board_revision: read().board_revision,
@@ -1686,6 +1693,7 @@ fn browser_typed_country_preserves_exact_pairs_and_typed_rejections() {
     };
     let column = Uuid::new_v4();
     let input = CreateColumn {
+        preserve_text_on_connect: false,
         connection_config: None,
         id: column,
         board_revision: read().board_revision,
@@ -1854,6 +1862,7 @@ fn browser_typed_week_preserves_monday_keys_and_rejects_other_days() {
     };
     let column = Uuid::new_v4();
     let input = CreateColumn {
+        preserve_text_on_connect: false,
         connection_config: None,
         id: column,
         board_revision: read().board_revision,
@@ -2003,6 +2012,7 @@ fn browser_typed_email_preserves_pair_shape_nullable_events_and_typed_rejections
     };
     let column = Uuid::new_v4();
     let input = CreateColumn {
+        preserve_text_on_connect: false,
         connection_config: None,
         id: column,
         board_revision: read().board_revision,
@@ -2251,6 +2261,7 @@ fn browser_typed_link_requires_complete_pairs_and_preserves_nullable_labels() {
     };
     let column = Uuid::new_v4();
     let input = CreateColumn {
+        preserve_text_on_connect: false,
         connection_config: None,
         id: column,
         board_revision: read().board_revision,
@@ -2471,6 +2482,7 @@ fn browser_typed_color_picker_requires_exact_frames_and_preserves_case_changes()
     };
     let column = Uuid::new_v4();
     let input = CreateColumn {
+        preserve_text_on_connect: false,
         connection_config: None,
         id: column,
         board_revision: read().board_revision,
@@ -2650,6 +2662,7 @@ fn browser_typed_checkbox_columns_reject_coercion_and_share_nullable_boolean_val
     let initial: ColumnTable = serde_json::from_str(&response.body).unwrap();
     let column = Uuid::new_v4();
     let input = CreateColumn {
+        preserve_text_on_connect: false,
         connection_config: None,
         id: column,
         board_revision: initial.board_revision,
@@ -2904,6 +2917,7 @@ fn browser_typed_date_columns_require_complete_civil_pairs_and_bound_writes() {
     assert_eq!(own_read.user_presentation, presentation);
     let column = Uuid::new_v4();
     let input = CreateColumn {
+        preserve_text_on_connect: false,
         connection_config: None,
         id: column,
         board_revision: initial.board_revision,

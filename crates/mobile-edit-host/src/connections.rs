@@ -229,6 +229,7 @@ pub(super) fn masked(
         cell.total_count,
         cell.has_more,
     )
+    .with_original_text(cell.original_text)
 }
 pub(super) fn error(error: store::ConnectionError) -> ApiError {
     match error {

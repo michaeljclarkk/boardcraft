@@ -1001,6 +1001,8 @@ pub struct CreateColumn {
     pub width: i64,
     #[serde(default)]
     pub connection_config: Option<crate::ConnectionConfig>,
+    #[serde(default)]
+    pub preserve_text_on_connect: bool,
 }
 
 /// Replace a Dropdown column's options at the accepted revisions.
@@ -1059,13 +1061,24 @@ impl crate::EditClient {
         board: Uuid,
         input: &CreateColumn,
     ) -> Result<ColumnTable, EditError> {
-        let table: ColumnTable = crate::decode(
-            self.authorize(
+        let mut response = self
+            .authorize(
                 self.http
                     .post(format!("{}/navigation/columns/{board}", self.origin())),
             )
-            .send_json(input),
-        )?;
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .send_json(input)
+            .map_err(crate::request_error)?;
+        let status = response.status().as_u16();
+        if status == 422 {
+            return Err(read_validation_error(response.body_mut()));
+        }
+        if (400..600).contains(&status) {
+            return Err(crate::request_error(ureq::Error::StatusCode(status)));
+        }
+        let table: ColumnTable = crate::decode(Ok(response))?;
         let table = table.checked()?;
         if !table.columns.iter().any(|column| column.id == input.id) {
             return Err(EditError::Transport);
@@ -1214,6 +1227,35 @@ mod tests {
     use serde_json::{from_value, json, to_value};
 
     #[test]
+    fn connection_conversion_requires_explicit_preservation_on_the_existing_column_request() {
+        let wire = json!({
+            "id": Uuid::from_u128(9),
+            "board_revision": 3,
+            "column_revision": 2,
+            "title": "Connect boards",
+            "kind": "connect_boards",
+            "position": 1,
+            "width": 160,
+            "connection_config": { "board_ids": [Uuid::from_u128(1)], "allow_multiple": true }
+        });
+        let mut request: CreateColumn = from_value(wire).unwrap();
+        assert!(!request.preserve_text_on_connect);
+        request.preserve_text_on_connect = true;
+        let confirmed = to_value(&request).unwrap();
+        assert_eq!(confirmed["preserve_text_on_connect"], json!(true));
+        assert!(
+            from_value::<CreateColumn>(confirmed)
+                .unwrap()
+                .preserve_text_on_connect
+        );
+        let error = EditError::ConnectionTextConfirmation;
+        assert_eq!(
+            from_value::<EditError>(to_value(error).unwrap()).unwrap(),
+            error
+        );
+    }
+
+    #[test]
     fn tags_round_trip_exact_spellings_separate_from_dropdown_option_ids() {
         assert_eq!(to_value(ColumnKind::Tags).unwrap(), json!("tags"));
         for tags in [
@@ -1272,6 +1314,10 @@ mod tests {
             ("text_limit", EditError::TextLimit),
             ("link_format", EditError::LinkFormat),
             ("tags_format", EditError::TagsFormat),
+            (
+                "preserve_connection_text",
+                EditError::ConnectionTextConfirmation,
+            ),
         ] {
             let frame = format!(r#"{{"code":"{code}"}}"#);
             let exact = format!("{frame}{}", " ".repeat(128 - frame.len()));
@@ -1296,6 +1342,10 @@ mod tests {
             ("text_limit", EditError::TextLimit),
             ("link_format", EditError::LinkFormat),
             ("tags_format", EditError::TagsFormat),
+            (
+                "preserve_connection_text",
+                EditError::ConnectionTextConfirmation,
+            ),
         ] {
             assert_eq!(
                 EditError::from_validation_body(&format!(r#"{{"code":"{code}"}}"#)),
