@@ -120,7 +120,7 @@ pub fn record_cell_change(
             columns::Error::Store(error) => store::ColumnError::Database(error),
         });
     }
-    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('text','long_text','color_picker','link','email','phone','hour','country','week','location','number','rating','checkbox','date') AND state=0 FOR SHARE",
+    let field: String = tx.query_opt("SELECT title FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('text','long_text','color_picker','link','email','phone','hour','country','week','location','timeline','number','rating','checkbox','date') AND state=0 FOR SHARE",
         &[&board.as_uuid(),&column])?.ok_or(store::ColumnError::Missing)?.get(0);
     let changes = if let (store::CellValue::Date(before), store::CellValue::Date(after)) =
         (before, after)
@@ -208,6 +208,19 @@ pub fn record_cell_change(
             (
                 before.as_ref().map(store::LocationValue::longitude),
                 after.as_ref().map(store::LocationValue::longitude),
+            ),
+        ]
+    } else if let (store::CellValue::Timeline(before), store::CellValue::Timeline(after)) =
+        (before, after)
+    {
+        vec![
+            (
+                before.as_ref().map(store::TimelineValue::start),
+                after.as_ref().map(store::TimelineValue::start),
+            ),
+            (
+                before.as_ref().map(store::TimelineValue::end),
+                after.as_ref().map(store::TimelineValue::end),
             ),
         ]
     } else {

@@ -37,7 +37,8 @@ pub use automation::{
 pub use columns::{
     BoardColumn, CellEdit, CellValue, ColumnKind, ColumnState, ColumnTable, CountryValue,
     CreateColumn, DateValue, EmailValue, LinkValue, LocationValue, PhoneValue, ReorderColumns,
-    SetColumnState, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, sum_number_texts,
+    SetColumnState, TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
+    sum_number_texts,
 };
 pub use directory::DirectoryUser;
 pub use group_fields::GroupFields;
@@ -112,6 +113,7 @@ pub enum EditError {
     WeekStart,
     LocationFormat,
     LocationCoordinate,
+    TimelineRange,
     TextLimit,
     LinkFormat,
     Conflict,
@@ -144,6 +146,7 @@ impl EditError {
             Ok("week_start") => Self::WeekStart,
             Ok("location_format") => Self::LocationFormat,
             Ok("location_coordinate") => Self::LocationCoordinate,
+            Ok("timeline_range") => Self::TimelineRange,
             Ok("text_limit") => Self::TextLimit,
             Ok("link_format") => Self::LinkFormat,
             _ => Self::InvalidDraft,

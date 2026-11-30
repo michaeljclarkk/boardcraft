@@ -43,6 +43,7 @@ enum ApiError {
     WeekStart,
     LocationFormat,
     LocationCoordinate,
+    TimelineRange,
     TextLimit,
     LinkFormat,
 }
@@ -318,6 +319,7 @@ impl Host {
                         ApiError::LocationCoordinate => {
                             br#"{"code":"location_coordinate"}"#.to_vec()
                         }
+                        ApiError::TimelineRange => br#"{"code":"timeline_range"}"#.to_vec(),
                         ApiError::TextLimit => br#"{"code":"text_limit"}"#.to_vec(),
                         ApiError::LinkFormat => br#"{"code":"link_format"}"#.to_vec(),
                         ApiError::Status(_) => unreachable!(),

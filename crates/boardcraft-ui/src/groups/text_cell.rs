@@ -2,7 +2,7 @@
 use super::*;
 use boardcraft_mobile_edit_client::{
     CellEdit, CellValue, ColumnKind, CountryValue, DateValue, EmailValue, LinkValue, LocationValue,
-    PhoneValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
+    PhoneValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
 };
 use gpui_kit::{
     AnyElement,
@@ -80,6 +80,12 @@ struct LocationDraft {
     latitude: String,
     longitude: String,
 }
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TimelineDraft {
+    start: String,
+    end: String,
+}
 fn destination_kind(kind: ColumnKind) -> bool {
     matches!(
         kind,
@@ -146,6 +152,58 @@ fn location_raw(value: Option<&CellValue>) -> String {
 }
 fn location_summary(value: Option<&LocationValue>) -> String {
     value.map_or_else(String::new, |value| value.address().to_owned())
+}
+fn timeline_pair(value: Option<&CellValue>) -> TimelineDraft {
+    match value {
+        Some(CellValue::Timeline(Some(value))) => TimelineDraft {
+            start: value.start().to_owned(),
+            end: value.end().to_owned(),
+        },
+        _ => TimelineDraft::default(),
+    }
+}
+fn timeline_raw(value: Option<&CellValue>) -> String {
+    serde_json::to_string(&timeline_pair(value)).unwrap()
+}
+fn timeline_value(raw: &str) -> Result<CellValue, ()> {
+    let draft: TimelineDraft = serde_json::from_str(raw).map_err(|_| ())?;
+    if draft.start.is_empty() && draft.end.is_empty() {
+        return Ok(CellValue::Timeline(None));
+    }
+    if draft.start.is_empty()
+        || draft.end.is_empty()
+        || !valid_plain_date(&draft.start)
+        || !valid_plain_date(&draft.end)
+        || draft.end < draft.start
+    {
+        return Err(());
+    }
+    Ok(CellValue::Timeline(Some(TimelineValue::new(
+        draft.start,
+        draft.end,
+    ))))
+}
+fn valid_plain_date(value: &str) -> bool {
+    value.len() == 10
+        && value.as_bytes().iter().enumerate().all(|(index, byte)| {
+            matches!(index, 4 | 7) && *byte == b'-'
+                || !matches!(index, 4 | 7) && byte.is_ascii_digit()
+        })
+        && value[5..7]
+            .parse::<u32>()
+            .is_ok_and(|month| (1..=12).contains(&month))
+        && value[8..]
+            .parse::<u32>()
+            .is_ok_and(|day| (1..=31).contains(&day))
+}
+fn timeline_summary(value: Option<&TimelineValue>, presentation: &UserPresentation) -> String {
+    value.map_or_else(String::new, |value| {
+        let start_value = DateValue::new(value.start().to_owned(), None);
+        let end_value = DateValue::new(value.end().to_owned(), None);
+        let start = date_summary(Some(&start_value), presentation);
+        let end = date_summary(Some(&end_value), presentation);
+        format!("{start} – {end}")
+    })
 }
 fn ecma_trim(value: &str) -> &str {
     value.trim_matches(|ch|matches!(ch,'\u{0009}'..='\u{000d}'|'\u{0020}'|'\u{00a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'|'\u{feff}'))
@@ -1006,6 +1064,8 @@ pub(super) struct TextCell {
     location_latitude: Option<Entity<InputState>>,
     location_longitude: Option<Entity<InputState>>,
     location_events: Vec<Subscription>,
+    timeline_end: Option<Entity<InputState>>,
+    timeline_events: Vec<Subscription>,
     link_label: Option<Entity<InputState>>,
     link_events: Vec<Subscription>,
     link_scope: FocusHandle,
@@ -1176,6 +1236,8 @@ const WEEK_START_ERROR: &str = "Choose a week starting on Monday.";
 const LOCATION_FORMAT_ERROR: &str = "A location needs an address up to 4,000 characters, latitude and longitude, or clear all three.";
 const LOCATION_COORDINATE_ERROR: &str =
     "Latitude must be between -90 and 90 and longitude between -180 and 180.";
+const TIMELINE_RANGE_ERROR: &str =
+    "Choose both timeline dates with the end on or after the start, or clear both dates.";
 const RETAINED_FAILURE: &str = "This change could not be confirmed. Your draft is retained.";
 fn plain_number(value: &str) -> bool {
     let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
@@ -1210,6 +1272,7 @@ impl TextCell {
         cell.ensure_destination_inputs(w, cx);
         cell.ensure_country_inputs(w, cx);
         cell.ensure_location_inputs(w, cx);
+        cell.ensure_timeline_inputs(w, cx);
         cell.recover(w, cx);
         cell
     }
@@ -1263,6 +1326,8 @@ impl TextCell {
                     cell.apply_country(false, w, cx);
                 } else if cell.kind == ColumnKind::Location {
                     cell.apply_location(false, w, cx);
+                } else if cell.kind == ColumnKind::Timeline {
+                    cell.apply_timeline(false, w, cx);
                 } else if cell.kind == ColumnKind::Week {
                     cell.apply_week(false, w, cx);
                 } else if cell.kind != ColumnKind::LongText {
@@ -1290,6 +1355,7 @@ impl TextCell {
                         | ColumnKind::Country
                         | ColumnKind::Week
                         | ColumnKind::Location
+                        | ColumnKind::Timeline
                 ) =>
             {
                 cell.submit(false, w, cx)
@@ -1312,6 +1378,7 @@ impl TextCell {
                         | ColumnKind::Country
                         | ColumnKind::Week
                         | ColumnKind::Location
+                        | ColumnKind::Timeline
                 ) {
                     cell.submit(false, w, cx);
                 }
@@ -1345,6 +1412,8 @@ impl TextCell {
             location_latitude: None,
             location_longitude: None,
             location_events: Vec::new(),
+            timeline_end: None,
+            timeline_events: Vec::new(),
             link_label: None,
             link_events: Vec::new(),
             link_scope: cx.focus_handle().tab_stop(false),
@@ -1467,6 +1536,14 @@ impl TextCell {
         {
             return Err(());
         }
+        if draft.kind == Some(ColumnKind::Timeline)
+            && (serde_json::from_str::<TimelineDraft>(&draft.value).is_err()
+                || draft.previous_failure.as_ref().is_some_and(|failure| {
+                    serde_json::from_str::<TimelineDraft>(&failure.value).is_err()
+                }))
+        {
+            return Err(());
+        }
         if draft.kind.is_some_and(destination_kind)
             && (serde_json::from_str::<DestinationDraft>(&draft.value).is_err()
                 || draft
@@ -1502,6 +1579,8 @@ impl TextCell {
             week_raw(self.accepted.as_ref().map(|cell| &cell.value))
         } else if self.kind == ColumnKind::Location {
             location_raw(self.accepted.as_ref().map(|cell| &cell.value))
+        } else if self.kind == ColumnKind::Timeline {
+            timeline_raw(self.accepted.as_ref().map(|cell| &cell.value))
         } else if self.kind == ColumnKind::Date {
             let value = self.accepted_date();
             serde_json::to_string(&DateDraft {
@@ -1568,6 +1647,15 @@ impl TextCell {
                     .map_or_else(String::new, |input| input.read(cx).value().to_string()),
                 longitude: self
                     .location_longitude
+                    .as_ref()
+                    .map_or_else(String::new, |input| input.read(cx).value().to_string()),
+            })
+            .unwrap()
+        } else if self.kind == ColumnKind::Timeline {
+            serde_json::to_string(&TimelineDraft {
+                start: self.input.read(cx).value().to_string(),
+                end: self
+                    .timeline_end
                     .as_ref()
                     .map_or_else(String::new, |input| input.read(cx).value().to_string()),
             })
@@ -1700,6 +1788,24 @@ impl TextCell {
         }
         self.location_latitude = Some(latitude);
         self.location_longitude = Some(longitude);
+    }
+    fn ensure_timeline_inputs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Timeline || self.timeline_end.is_some() {
+            return;
+        }
+        let end = cx.new(|cx| InputState::new(w, cx));
+        self.timeline_events.push(
+            cx.subscribe_in(&end, w, |cell, _, event, w, cx| match event {
+                InputEvent::Change if cell.editing => cell.retain(w, cx),
+                InputEvent::PressEnter { .. } => {
+                    cell.apply_timeline(false, w, cx);
+                    cx.stop_propagation();
+                }
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                _ => {}
+            }),
+        );
+        self.timeline_end = Some(end);
     }
     fn change_destination_field(&mut self, label: bool, w: &mut Window, cx: &mut Context<Self>) {
         if !destination_kind(self.kind) || !self.editing || !self.editable || self.blocked {
@@ -3075,6 +3181,16 @@ impl TextCell {
                     .unwrap()
                     .update(cx, |input, cx| input.set_value(draft.longitude, w, cx));
             }
+        } else if self.kind == ColumnKind::Timeline {
+            self.ensure_timeline_inputs(w, cx);
+            if let Ok(draft) = serde_json::from_str::<TimelineDraft>(raw) {
+                self.input
+                    .update(cx, |input, cx| input.set_value(draft.start, w, cx));
+                self.timeline_end
+                    .as_ref()
+                    .unwrap()
+                    .update(cx, |input, cx| input.set_value(draft.end, w, cx));
+            }
         } else if self.kind == ColumnKind::LongText {
             self.ensure_long_text(w, cx);
             self.long_text
@@ -4129,6 +4245,8 @@ impl TextCell {
             ))
         } else if self.kind == ColumnKind::Week {
             week_value(raw).map_err(|()| WEEK_START_ERROR)
+        } else if self.kind == ColumnKind::Timeline {
+            timeline_value(raw).map_err(|()| TIMELINE_RANGE_ERROR)
         } else if self.kind == ColumnKind::Location {
             let draft: LocationDraft =
                 serde_json::from_str(raw).map_err(|_| LOCATION_FORMAT_ERROR)?;
@@ -4190,6 +4308,8 @@ impl TextCell {
             }
         } else if self.kind == ColumnKind::Week {
             week_value(raw).ok().as_ref() == Some(value)
+        } else if self.kind == ColumnKind::Timeline {
+            timeline_value(raw).ok().as_ref() == Some(value)
         } else if self.kind == ColumnKind::Location {
             if value.kind() == self.kind
                 && let Ok(draft) = serde_json::from_str::<LocationDraft>(raw)
@@ -4312,6 +4432,50 @@ impl TextCell {
             .as_ref()
             .or(self.accepted.as_ref().map(|cell| &cell.value))
             == Some(&value)
+        {
+            self.retain(w, cx);
+        } else {
+            self.unsubmitted = Some(RetainedValue {
+                value: raw.clone(),
+                revision: self.baseline,
+                reason: None,
+            });
+            self.begin_scalar(raw, value, self.baseline, w, cx);
+        }
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+    fn apply_timeline(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Timeline
+            || !self.editing
+            || !self.editable
+            || self.blocked
+            || self.accepted.is_none()
+        {
+            return;
+        }
+        self.ensure_timeline_inputs(w, cx);
+        let raw = if clear {
+            timeline_raw(None)
+        } else {
+            self.current_raw(cx)
+        };
+        let value = match self.scalar_value(&raw) {
+            Ok(value) => value,
+            Err(error) => {
+                self.error = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        self.editing = false;
+        self.unsubmitted = None;
+        self.error = None;
+        if self
+            .intent_preview
+            .as_ref()
+            .or(self.accepted.as_ref().map(|cell| &cell.value))
+            .is_some_and(|value| self.scalar_matches(&raw, value))
         {
             self.retain(w, cx);
         } else {
@@ -10205,6 +10369,162 @@ impl TextCell {
             )
             .into_any_element()
     }
+    fn timeline_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.ensure_timeline_inputs(w, cx);
+        let fields = [
+            (0, self.input.clone(), "Start date"),
+            (1, self.timeline_end.as_ref().unwrap().clone(), "End date"),
+        ];
+        let touch = self.presentation.is_touch();
+        let mut panel = div()
+            .id(key(format!(
+                "timeline-editor-{}-{}",
+                self.column, self.item
+            )))
+            .role(Role::Dialog)
+            .aria_label(format!("Edit {} for {}", self.title, self.name))
+            .test_support()
+            .when(touch, |panel| panel.track_focus(&self.focus))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .min_w_0()
+            .w((w.viewport_size().width - gpui_kit::px(16.)).min(gpui_kit::px(360.)))
+            .max_h(gpui_kit::px(380.))
+            .overflow_y_scroll()
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Escape, w, cx| {
+                    cell.close_scalar(true, w, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Enter, w, cx| {
+                    cell.apply_timeline(false, w, cx);
+                    cx.stop_propagation();
+                }),
+            );
+        for (part, input, label) in fields {
+            let focused =
+                self.editable && !self.blocked && input.read(cx).focus_handle(cx).is_focused(w);
+            let focus_color = cx.theme().ring;
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .py(rems(0.375))
+                    .min_w_0()
+                    .child(div().text_sm().line_height(rems(1.)).child(label))
+                    .child(
+                        Input::new(&input)
+                            .small()
+                            .id(key(format!(
+                                "timeline-input-{part}-{}-{}",
+                                self.column, self.item
+                            )))
+                            .aria_label(format!("{label} for {}", self.title))
+                            .disabled(!self.editable || self.blocked)
+                            .w_full()
+                            .rounded(rems(0.25))
+                            .focus_bordered(false)
+                            .when(focused, |input| input.border_color(focus_color))
+                            .when(touch, |input| input.large())
+                            .map(|input| Styled::h(input, rems(if touch { 2.75 } else { 1.375 }))),
+                    ),
+            );
+        }
+        if self.accepted_revision() > self.baseline {
+            let latest = self
+                .accepted
+                .as_ref()
+                .map(|cell| match &cell.value {
+                    CellValue::Timeline(value) => {
+                        timeline_summary(value.as_ref(), &self.binding.user_presentation())
+                    }
+                    _ => String::new(),
+                })
+                .unwrap_or_default();
+            let message = format!(
+                "Changed while you were editing. Latest saved: {}. Your draft is unchanged.",
+                if latest.is_empty() { "Empty" } else { &latest }
+            );
+            panel = panel.child(
+                div()
+                    .id(key(format!(
+                        "timeline-changed-{}-{}",
+                        self.column, self.item
+                    )))
+                    .role(Role::Status)
+                    .test_support()
+                    .text_sm()
+                    .child(message.clone().test_text(message)),
+            );
+        }
+        if let Some(error) = &self.error {
+            panel = panel.child(
+                div()
+                    .id(key(format!("timeline-error-{}-{}", self.column, self.item)))
+                    .role(Role::Alert)
+                    .test_support()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone()),
+            );
+        }
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        Button::new(key(format!("timeline-apply-{}-{}", self.column, self.item)))
+                            .label("Apply timeline")
+                            .disabled(!self.editable || self.blocked)
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .when(touch, |button| button.min_h(rems(2.75)))
+                            .on_click(
+                                cx.listener(|cell, _, w, cx| cell.apply_timeline(false, w, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new(key(format!("timeline-clear-{}-{}", self.column, self.item)))
+                            .label("Clear timeline")
+                            .disabled(!self.editable || self.blocked)
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .when(touch, |button| button.min_h(rems(2.75)))
+                            .on_click(
+                                cx.listener(|cell, _, w, cx| cell.apply_timeline(true, w, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new(key(format!(
+                            "timeline-cancel-{}-{}",
+                            self.column, self.item
+                        )))
+                        .label("Cancel")
+                        .ghost()
+                        .w_full()
+                        .h(rems(1.125))
+                        .py_0()
+                        .text_sm()
+                        .when(touch, |button| button.min_h(rems(2.75)))
+                        .on_click(cx.listener(|cell, _, w, cx| cell.discard_scalar(w, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
     fn week_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let touch = self.presentation.is_touch();
         let focused =
@@ -10803,6 +11123,7 @@ impl Render for TextCell {
                 | ColumnKind::Hour
                 | ColumnKind::Country
                 | ColumnKind::Location
+                | ColumnKind::Timeline
                 | ColumnKind::Week
         ) {
             let value = if matches!(self.kind, ColumnKind::Country | ColumnKind::Week) {
@@ -10825,6 +11146,9 @@ impl Render for TextCell {
                 ),
                 Some(CellValue::Country(value)) => country_summary(value.as_ref()),
                 Some(CellValue::Location(value)) => location_summary(value.as_ref()),
+                Some(CellValue::Timeline(value)) => {
+                    timeline_summary(value.as_ref(), &self.binding.user_presentation())
+                }
                 Some(CellValue::Week(value)) => {
                     value.as_deref().map_or_else(String::new, |monday| {
                         week_summary(monday, self.binding.user_presentation().date_format)
@@ -10941,6 +11265,8 @@ impl Render for TextCell {
                                 cell.country_editor(w, cx)
                             } else if cell.kind == ColumnKind::Location {
                                 cell.location_editor(w, cx)
+                            } else if cell.kind == ColumnKind::Timeline {
+                                cell.timeline_editor(w, cx)
                             } else if cell.kind == ColumnKind::Week {
                                 cell.week_editor(w, cx)
                             } else {
@@ -11177,6 +11503,25 @@ mod tests {
     }
     fn location_id(part: &str) -> String {
         format!("location-{part}-{}-{}", ids().0, ids().1)
+    }
+    fn timeline_snapshot(
+        start: Option<&str>,
+        end: Option<&str>,
+    ) -> boardcraft_mobile_edit_client::ColumnTable {
+        let mut read = crate::groups::columns::tests::snapshot(160);
+        read.columns[1].kind = ColumnKind::Timeline;
+        read.columns[1].title = "Timeline".into();
+        for cell in &mut read.cells {
+            cell.value = CellValue::Timeline(None);
+        }
+        read.cells[0].value =
+            CellValue::Timeline(start.map(|start| {
+                TimelineValue::new(start.to_owned(), end.unwrap_or_default().to_owned())
+            }));
+        read
+    }
+    fn timeline_id(part: &str) -> String {
+        format!("timeline-{part}-{}-{}", ids().0, ids().1)
     }
     fn week_snapshot(monday: Option<&str>) -> boardcraft_mobile_edit_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
@@ -11513,6 +11858,53 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(writes.get(), 0);
     }
+    #[gpui_kit::test]
+    fn timeline_editor_two_fields_seed_and_apply_keep_the_pair(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        let writes = Rc::new(Cell::new(0));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = timeline_snapshot(Some("2026-11-30"), Some("2026-12-06"));
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(trigger(ids().1), cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(
+                w.find(timeline_id("editor")).bounds().size.width,
+                gpui_kit::px(360.)
+            );
+            assert_eq!(w.find(timeline_id("input-0")).value(), Some("2026-11-30"));
+            assert_eq!(
+                w.find(timeline_id("input-0")).label(),
+                Some("Start date for Timeline")
+            );
+            assert_eq!(w.find(timeline_id("input-1")).value(), Some("2026-12-06"));
+            assert_eq!(
+                w.find(timeline_id("input-1")).label(),
+                Some("End date for Timeline")
+            );
+            assert_eq!(w.find(timeline_id("apply")).label(), Some("Apply timeline"));
+            assert_eq!(w.find(timeline_id("clear")).label(), Some("Clear timeline"));
+            assert_eq!(w.find(timeline_id("cancel")).label(), Some("Cancel"));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 0);
+    }
+    #[gpui_kit::test]
     fn country_mobile_touch_uses_the_same_two_field_editor_with_touch_sizes(
         cx: &mut TestAppContext,
     ) {

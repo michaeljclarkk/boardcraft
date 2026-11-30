@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 48
+percent: 49
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: Timeline/160 is a new typed column on exact start/end civil dates. The store/check constraints require both dates or neither, valid `YYYY-MM-DD` values and end on or after start (`timeline_range`), and capture start/end as independent history properties with the usual first-created arrays. The shared DTO/host expose `timeline` and the shared UI offers Timeline under More columns with Start date/End date, Apply timeline/Clear timeline/Cancel, the retained draft/recovery path and a formatted start–end summary. Timeline store1, client1, shared UI2 and full UI209/2 pre-existing picker-name failures pass. A live Timeline creation/cell save was not captured; that gap is recorded. Columns48→49%, Foundation78→79%. Remaining typed columns, double-click editing and the full type grid stay open.
 
 2026-11-30: Location/160 is a new typed column on exact address/latitude/longitude columns. The store/check constraints require the complete triple or a full clear, exact coordinate strings with no surrounding spaces and the source ranges, and capture address/latitude/longitude as independent history properties with the usual first-created arrays. The shared DTO/host expose `location` and the shared UI offers Location under More columns with Address/Latitude/Longitude, Apply/Clear/Cancel, the retained draft/recovery path and the address summary. Location store1, client1, shared UI1 and full UI205/2 pre-existing picker-name failures pass. A live Chrome column creation/cell save was not captured because injected text did not reach the wasm picker search; that gap is recorded. Columns47→48%, Foundation77→78%. Remaining typed columns, double-click editing and the full type grid stay open.
 

@@ -22,6 +22,7 @@ pub enum ColumnKind {
     Country,
     Week,
     Location,
+    Timeline,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +160,28 @@ impl LocationValue {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct TimelineValue {
+    start: String,
+    end: String,
+}
+
+impl TimelineValue {
+    pub fn new(start: String, end: String) -> Self {
+        Self { start, end }
+    }
+
+    pub fn start(&self) -> &str {
+        &self.start
+    }
+
+    pub fn end(&self) -> &str {
+        &self.end
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UserDateFormat {
@@ -223,6 +246,7 @@ pub enum CellValue {
     Country(Option<CountryValue>),
     Week(Option<String>),
     Location(Option<LocationValue>),
+    Timeline(Option<TimelineValue>),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -238,6 +262,7 @@ impl<'de> Deserialize<'de> for CellValue {
             Phone(PhoneValue),
             Country(CountryValue),
             Location(LocationValue),
+            Timeline(TimelineValue),
             Null(()),
         }
         #[derive(Deserialize)]
@@ -263,6 +288,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Hour, Payload::Text(value)) => Ok(Self::Hour(Some(value))),
             (ColumnKind::Week, Payload::Text(value)) => Ok(Self::Week(Some(value))),
             (ColumnKind::Location, Payload::Location(value)) => Ok(Self::Location(Some(value))),
+            (ColumnKind::Timeline, Payload::Timeline(value)) => Ok(Self::Timeline(Some(value))),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
             (ColumnKind::LongText, Payload::Null(())) => Ok(Self::LongText(None)),
             (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
@@ -277,6 +303,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Country, Payload::Null(())) => Ok(Self::Country(None)),
             (ColumnKind::Week, Payload::Null(())) => Ok(Self::Week(None)),
             (ColumnKind::Location, Payload::Null(())) => Ok(Self::Location(None)),
+            (ColumnKind::Timeline, Payload::Null(())) => Ok(Self::Timeline(None)),
             (ColumnKind::Hour, Payload::Null(())) => Ok(Self::Hour(None)),
             _ => Err(serde::de::Error::custom("value does not match column kind")),
         }
@@ -301,6 +328,7 @@ impl CellValue {
             Self::Country(_) => ColumnKind::Country,
             Self::Week(_) => ColumnKind::Week,
             Self::Location(_) => ColumnKind::Location,
+            Self::Timeline(_) => ColumnKind::Timeline,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -320,6 +348,7 @@ impl CellValue {
             Self::Country(value) => value.as_ref().map(CountryValue::code),
             Self::Week(value) => value.as_deref(),
             Self::Location(value) => value.as_ref().map(LocationValue::address),
+            Self::Timeline(value) => value.as_ref().map(TimelineValue::start),
         }
     }
 
@@ -466,6 +495,7 @@ impl TypedCell {
                 CellValue::Country(Some(value)) => valid_country(value),
                 CellValue::Week(Some(value)) => valid_week(value),
                 CellValue::Location(Some(value)) => valid_location(value),
+                CellValue::Timeline(Some(value)) => valid_timeline(value),
                 _ => true,
             }
     }
@@ -516,6 +546,12 @@ fn valid_coordinate(value: &str, maximum: f64) -> bool {
         && value
             .parse::<f64>()
             .is_ok_and(|parsed| parsed.is_finite() && parsed >= -maximum && parsed <= maximum)
+}
+
+fn valid_timeline(value: &TimelineValue) -> bool {
+    valid_date_value(&DateValue::new(value.start().to_owned(), None))
+        && valid_date_value(&DateValue::new(value.end().to_owned(), None))
+        && value.end() >= value.start()
 }
 
 fn valid_link_value(value: &LinkValue) -> bool {
@@ -1449,6 +1485,54 @@ mod tests {
             assert_eq!(
                 TypedCell {
                     value: CellValue::Location(Some(value)),
+                    ..cell.clone()
+                }
+                .checked(),
+                Err(EditError::Transport)
+            );
+        }
+    }
+
+    #[test]
+    fn timeline_pair_round_trips_and_rejects_malformed_frames() {
+        assert_eq!(to_value(ColumnKind::Timeline).unwrap(), json!("timeline"));
+        for value in [
+            None,
+            Some(TimelineValue::new("2026-11-30".into(), "2026-12-06".into())),
+            Some(TimelineValue::new("2026-11-30".into(), "2026-11-30".into())),
+        ] {
+            let cell = CellValue::Timeline(value.clone());
+            assert_eq!(cell.kind(), ColumnKind::Timeline);
+            assert_eq!(cell.content(), value.as_ref().map(TimelineValue::start));
+            let wire = to_value(&cell).unwrap();
+            assert_eq!(wire["kind"], json!("timeline"));
+            assert_eq!(from_value::<CellValue>(wire).unwrap(), cell);
+        }
+        for wire in [
+            json!({"kind":"timeline"}),
+            json!({"kind":"timeline","value":"2026-11-30"}),
+            json!({"kind":"timeline","value":{"start":"2026-11-30"}}),
+            json!({"kind":"timeline","value":{"start":null,"end":"2026-12-06"}}),
+            json!({"kind":"timeline","value":{"start":"2026-11-30","end":"2026-12-06","x":1}}),
+            json!({"kind":"location","value":{"start":"2026-11-30","end":"2026-12-06"}}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
+        }
+        let cell = TypedCell {
+            column_id: Uuid::from_u128(61),
+            item_id: Uuid::from_u128(62),
+            revision: 1,
+            value: CellValue::Timeline(None),
+        };
+        for value in [
+            TimelineValue::new(String::new(), "2026-12-06".into()),
+            TimelineValue::new("2026-12-06".into(), "2026-11-30".into()),
+            TimelineValue::new("2026-02-30".into(), "2026-03-01".into()),
+            TimelineValue::new("2026-11-30".into(), String::new()),
+        ] {
+            assert_eq!(
+                TypedCell {
+                    value: CellValue::Timeline(Some(value)),
                     ..cell.clone()
                 }
                 .checked(),
