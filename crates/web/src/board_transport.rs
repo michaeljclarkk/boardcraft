@@ -87,6 +87,62 @@ impl AutomationTransport for BrowserSessionTransport {
     }
 }
 impl BoardTransport for BrowserSessionTransport {
+    fn connection_boards(
+        &self,
+        board: Uuid,
+        search: String,
+        offset: u32,
+    ) -> BoardFuture<ConnectionBoardPage> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::connection_boards(&s.binding, board, &search, offset, &s.executor).await
+        })
+    }
+    fn connection_items(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        target_board: Uuid,
+        search: String,
+        offset: u32,
+    ) -> BoardFuture<ConnectionItemPage> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::connection_items(
+                &s.binding,
+                board,
+                column,
+                target_board,
+                &search,
+                offset,
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn connection_cell(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+    ) -> BoardFuture<ConnectionCell> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::connection_cell(&s.binding, board, column, item, &s.executor).await
+        })
+    }
+    fn save_connections(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        input: SaveBoardConnections,
+    ) -> BoardFuture<ConnectionCell> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::save_connections(&s.binding, board, column, item, &input, &s.executor).await
+        })
+    }
     fn read_files(
         &self,
         board: Uuid,

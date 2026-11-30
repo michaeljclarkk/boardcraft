@@ -19,7 +19,9 @@ mod native_smoke;
 
 assets::icon_assets!(
     MainTableIcons,
-    [Archive, Trash, Clock, Keyboard, File, Paperclip, Close]
+    [
+        Archive, Trash, Clock, Keyboard, File, Paperclip, Close, Settings2, Search, ListFilter
+    ]
 );
 
 struct DesktopAssets;

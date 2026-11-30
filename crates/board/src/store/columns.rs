@@ -14,6 +14,7 @@ pub enum ColumnState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColumnKind {
+    ConnectBoards,
     Files,
     Text,
     LongText,
@@ -47,6 +48,7 @@ pub enum ColumnKind {
 impl ColumnKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::ConnectBoards => "connect_boards",
             Self::Files => "files",
             Self::Text => "text",
             Self::LongText => "long_text",
@@ -80,6 +82,7 @@ impl ColumnKind {
 
     fn read(value: &str) -> Result<Self, ColumnError> {
         match value {
+            "connect_boards" => Ok(Self::ConnectBoards),
             "files" => Ok(Self::Files),
             "text" => Ok(Self::Text),
             "long_text" => Ok(Self::LongText),
@@ -115,6 +118,7 @@ impl ColumnKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CellValue {
+    ConnectBoards(super::connections::ConnectionCell),
     Files(u64),
     Text(Option<String>),
     LongText(Option<String>),
@@ -148,6 +152,7 @@ pub enum CellValue {
 impl CellValue {
     pub fn kind(&self) -> ColumnKind {
         match self {
+            Self::ConnectBoards(_) => ColumnKind::ConnectBoards,
             Self::Files(_) => ColumnKind::Files,
             Self::Text(_) => ColumnKind::Text,
             Self::LongText(_) => ColumnKind::LongText,
@@ -181,6 +186,7 @@ impl CellValue {
 
     pub fn content(&self) -> Option<&str> {
         match self {
+            Self::ConnectBoards(value) => value.links.first().map(|link| link.item_name.as_str()),
             Self::Files(count) => (*count > 0).then_some("files"),
             Self::Text(value)
             | Self::LongText(value)
@@ -535,6 +541,7 @@ pub struct BoardColumn {
     pub revision: i64,
     /// Configured options for Dropdown columns; empty for other kinds.
     pub labels: Vec<DropdownOption>,
+    pub connection_config: Option<super::connections::ConnectionConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -659,7 +666,7 @@ pub fn read_columns(
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
-        WHERE c.board_id=$1 AND c.state=0 AND c.kind NOT IN ('files','item_id','creation_log','last_updated','auto_number','button') AND i.state=0 AND g.active
+        WHERE c.board_id=$1 AND c.state=0 AND c.kind NOT IN ('connect_boards','files','item_id','creation_log','last_updated','auto_number','button') AND i.state=0 AND g.active
         ORDER BY c.position,c.id,g.position,g.id,i.position,i.id",
             &[&board.as_uuid()],
         )?
@@ -667,6 +674,21 @@ pub fn read_columns(
         .map(typed_cell)
         .collect::<Result<Vec<_>, _>>()?;
     let mut cells = cells;
+    if columns
+        .iter()
+        .any(|column| column.kind == ColumnKind::ConnectBoards)
+    {
+        for (column_id, item_id, value) in super::connections::grid_connection_cells(db, board)? {
+            cells.push(TypedCell {
+                column_id,
+                item_id,
+                revision: value.item_revision,
+                value: CellValue::ConnectBoards(value),
+                stored_revision: None,
+                created: false,
+            });
+        }
+    }
     if columns
         .iter()
         .any(|column| column.kind == ColumnKind::Files)
@@ -881,6 +903,7 @@ pub fn create_column(
         || !(matches!(
             input.kind,
             ColumnKind::Text
+                | ColumnKind::ConnectBoards
                 | ColumnKind::Files
                 | ColumnKind::LongText
                 | ColumnKind::ColorPicker
@@ -1155,7 +1178,7 @@ fn read_column_definitions(
 ) -> Result<Vec<BoardColumn>, ColumnError> {
     let definitions = db
         .query(
-            "SELECT id,title,kind,position,width,revision FROM board_columns
+            "SELECT id,title,kind,position,width,revision,connected_board_ids,allow_multiple_connections FROM board_columns
         WHERE board_id=$1 AND state=$2 ORDER BY position,id",
             &[&board.as_uuid(), &state],
         )?
@@ -1169,6 +1192,7 @@ fn read_column_definitions(
                 width: row.get(4),
                 revision: row.get(5),
                 labels: Vec::new(),
+                connection_config: (row.get::<_, &str>(2) == "connect_boards").then(|| super::connections::ConnectionConfig::new(row.get(6),row.get(7))),
             })
         })
         .collect::<Result<Vec<_>, ColumnError>>()?;
@@ -1216,7 +1240,7 @@ fn read_column_definitions(
 
 fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
     let value = match ColumnKind::read(row.get(3))? {
-        ColumnKind::Files => return Err(ColumnError::Invalid),
+        ColumnKind::Files | ColumnKind::ConnectBoards => return Err(ColumnError::Invalid),
         ColumnKind::Text => CellValue::Text(row.get(4)),
         ColumnKind::LongText => CellValue::LongText(row.get(4)),
         ColumnKind::ColorPicker => CellValue::ColorPicker(row.get(4)),
@@ -1318,6 +1342,16 @@ pub fn current_cell(
     column: Uuid,
     item: ItemId,
 ) -> Result<TypedCell, ColumnError> {
+    if db.query_opt("SELECT id FROM board_columns WHERE board_id=$1 AND id=$2 AND kind='connect_boards' AND state=0", &[&board.as_uuid(),&column])?.is_some() {
+        let value = super::connections::read_connection_cell(db, board, column, item).map_err(|error| match error {
+            super::connections::ConnectionError::Missing => ColumnError::Missing,
+            super::connections::ConnectionError::Invalid => ColumnError::Invalid,
+            super::connections::ConnectionError::Conflict => ColumnError::Conflict,
+            super::connections::ConnectionError::Database(error) => ColumnError::Database(error),
+        })?;
+        return Ok(TypedCell { column_id: column, item_id: item.as_uuid(), revision: value.item_revision,
+            value: CellValue::ConnectBoards(value), stored_revision: None, created: false });
+    }
     if let Some(row) = db.query_opt("SELECT i.revision,count(f.id) FROM board_columns c
         JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
@@ -1652,6 +1686,7 @@ pub fn save_cell(
         CellValue::Dropdown(_) => None,
         CellValue::Tags(_) => None,
         CellValue::ItemId(_)
+        | CellValue::ConnectBoards(_)
         | CellValue::Files(_)
         | CellValue::CreationLog(_)
         | CellValue::LastUpdated(_)
@@ -1833,7 +1868,9 @@ fn scalar_value(
     options: Option<Vec<String>>,
 ) -> CellValue {
     match kind {
-        ColumnKind::Files => unreachable!("Files are not scalar cells"),
+        ColumnKind::Files | ColumnKind::ConnectBoards => {
+            unreachable!("Attachments and relationships are not scalar cells")
+        }
         ColumnKind::Text => CellValue::Text(value),
         ColumnKind::LongText => CellValue::LongText(value),
         ColumnKind::ColorPicker => CellValue::ColorPicker(value),

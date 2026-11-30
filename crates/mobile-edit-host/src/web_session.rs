@@ -165,6 +165,8 @@ fn board_request(
         crate::activity::read_as(db, req, path, Ok(actor)).map_err(ApiError::from)
     } else if path.starts_with("/navigation/columns/") {
         crate::column_cells::route(db, req, path, Ok(actor))
+    } else if path.starts_with("/navigation/connections/") {
+        crate::connections::route(db, req, path, Ok(actor))
     } else if path.starts_with("/navigation/files/") {
         crate::files::route(db, req, path, Ok(actor))
     } else if path.starts_with("/navigation/tags/") {

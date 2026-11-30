@@ -18,6 +18,7 @@ mod files;
 pub use files::{
     FILE_PAGE_SIZE, FileEntry, FilePage, MAXIMUM_FILE_BYTES, RemoveColumnFile, UploadColumnFile,
 };
+mod connections;
 mod group_fields;
 #[cfg(not(target_family = "wasm"))]
 mod group_order;
@@ -44,6 +45,10 @@ pub use columns::{
     LocationValue, PeopleValue, PhoneValue, ReorderColumns, SaveDropdownOptions, SetColumnState,
     TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
     VoteValue, sum_number_texts,
+};
+pub use connections::{
+    ConnectionBoardChoice, ConnectionBoardPage, ConnectionCell, ConnectionConfig,
+    ConnectionItemChoice, ConnectionItemPage, ConnectionLink, SaveBoardConnections,
 };
 pub use directory::{DirectoryUser, encode_query};
 pub use group_fields::GroupFields;

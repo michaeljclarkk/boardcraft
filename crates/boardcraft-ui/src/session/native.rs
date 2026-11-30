@@ -13,6 +13,9 @@ use boardcraft_mobile_edit_client::{
     StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TypedCell,
     UploadColumnFile, ViewFilters,
 };
+use boardcraft_mobile_edit_client::{
+    ConnectionBoardPage, ConnectionCell, ConnectionItemPage, SaveBoardConnections,
+};
 use gpui_kit::BackgroundExecutor;
 use std::{
     fs,
@@ -215,6 +218,43 @@ impl AutomationTransport for NativeSessionTransport {
 }
 
 impl BoardTransport for NativeSessionTransport {
+    fn connection_boards(
+        &self,
+        board: Uuid,
+        search: String,
+        offset: u32,
+    ) -> BoardFuture<ConnectionBoardPage> {
+        self.request(move |client| client.connection_boards(board, &search, offset))
+    }
+    fn connection_items(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        target_board: Uuid,
+        search: String,
+        offset: u32,
+    ) -> BoardFuture<ConnectionItemPage> {
+        self.request(move |client| {
+            client.connection_items(board, column, target_board, &search, offset)
+        })
+    }
+    fn connection_cell(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+    ) -> BoardFuture<ConnectionCell> {
+        self.request(move |client| client.connection_cell(board, column, item))
+    }
+    fn save_connections(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        input: SaveBoardConnections,
+    ) -> BoardFuture<ConnectionCell> {
+        self.request(move |client| client.save_connections(board, column, item, &input))
+    }
     fn read_files(
         &self,
         board: Uuid,

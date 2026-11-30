@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 92
+percent: 93
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -37,10 +37,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Hide an active column as a recoverable board state and show it again from the hidden-columns notice
 - [x] Persist ordered freeform Tags, exact array history and authorized suggestions through the shared clients
 - [x] Persist Files assets, derived counts and independent uploads with scoped binary reads and retained pending metadata
+- [x] Persist native Connect boards settings and complete selections with bounded masked reads, field conflicts and immediate shared editing
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: Connect boards native settings/selection milestone, Foundation92→93% (not complete). Migration51 and named Rust operations own configured boards, single/multiple selections, max100 distinct targets, eligible additions, self-links, set no-ops, item/field revisions, unavailable retention and rollback. Settings replay/hide/show retain edges; imports and Text conversion are not implemented. Actual Windows creation/save, Android cold read/self-link and Chrome offline→review→explicit-save ran on54533, ending Sketch3 `{Ink,Sketch}`, Ink2 `{Sketch}` with matching field stamps. Corrected final50876 reseeded those same accepted selections through ordinary operations and all three fresh clients opened/read the same shared picker; SQL confirms the edges/stamps. GPUI4/store1/client1/host units2/HTTP2, Files regression1 and all three final builds pass. Preview/navigation, Text conversion/matching, imported provenance/precedence/duplication, parent eligibility, complete recovery/readonly and recorded UI gaps remain open. The workflow register records fixtures and both Sol-high session IDs. Continue linked-item preview/navigation and the remaining Foundation goal; neither Connect boards nor Foundation is100%.
 
 2026-11-30: Files storage/manager milestone, Foundation91→92% (not complete). Migration50 stores bounded binary assets and metadata separately from scalar cells; the same Rust operation owns filename normalization/sniffing, exact UUID replay, item/column revisions, owner removal, paging and rollback. Windows created Files/160 and uploaded the 96-byte proof; Android selected it through the packaged upstream GPUI document picker and independently uploaded/read it. Chrome cold-read both. The earlier agent File System Access picker attempt refused protected AppData without bypass; Michael subsequently independently verified Chrome upload worked and closed that gap. He also confirmed Android picker packaging resolved and closed, not full Files manager UI parity. On final62094, Windows selected proof plus an empty file: proof committed, empty selection remained with the non-empty-file error; a fresh Windows process recovered only the empty file's name/size/ID, with Upload disabled until reselection. Android and Chrome read the accepted one-file result. GPUI9, Files store/unit3, client2 and host2 focused checks pass; all three builds pass. Full preview/Download, source-update navigation, complete geometry/Back/rotation and live readonly/ownership states remain open. The workflow register records fixture IDs and both Sol-high subagents. Foundation92% is unchanged by this acceptance correction. Continue Connect boards and the remaining Foundation scope; this is not Files100% or Foundation100%.
 

@@ -35,6 +35,7 @@ pub enum ColumnKind {
     People,
     Dropdown,
     Tags,
+    ConnectBoards,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,6 +362,10 @@ pub struct BoardColumn {
     /// Configured options for Dropdown columns; empty/absent for other kinds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<DropdownOption>,
+    #[serde(default)]
+    pub connection_config: Option<crate::ConnectionConfig>,
+    #[serde(default)]
+    pub connected_boards: Vec<crate::ConnectionBoardChoice>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -394,6 +399,7 @@ pub enum CellValue {
     People(Option<PeopleValue>),
     Dropdown(Option<DropdownValue>),
     Tags(Option<TagsValue>),
+    ConnectBoards(crate::ConnectionCell),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -416,6 +422,7 @@ impl<'de> Deserialize<'de> for CellValue {
             People(PeopleValue),
             Dropdown(DropdownValue),
             Tags(TagsValue),
+            ConnectBoards(crate::ConnectionCell),
             Null(()),
         }
         #[derive(Deserialize)]
@@ -426,6 +433,9 @@ impl<'de> Deserialize<'de> for CellValue {
         }
         let value = Wire::deserialize(deserializer)?;
         match (value.kind, value.value) {
+            (ColumnKind::ConnectBoards, Payload::ConnectBoards(value)) => {
+                Ok(Self::ConnectBoards(value))
+            }
             (ColumnKind::Files, Payload::Files(value)) => Ok(Self::Files(value)),
             (ColumnKind::Text, Payload::Text(value)) => Ok(Self::Text(Some(value))),
             (ColumnKind::LongText, Payload::Text(value)) => Ok(Self::LongText(Some(value))),
@@ -484,6 +494,7 @@ impl<'de> Deserialize<'de> for CellValue {
 impl CellValue {
     pub fn kind(&self) -> ColumnKind {
         match self {
+            Self::ConnectBoards(_) => ColumnKind::ConnectBoards,
             Self::Files(_) => ColumnKind::Files,
             Self::Text(_) => ColumnKind::Text,
             Self::LongText(_) => ColumnKind::LongText,
@@ -516,6 +527,7 @@ impl CellValue {
     }
     pub fn content(&self) -> Option<&str> {
         match self {
+            Self::ConnectBoards(value) => value.links.first().map(|link| link.item_name.as_str()),
             Self::Files(count) => (*count > 0).then_some("files"),
             Self::Text(value)
             | Self::LongText(value)
@@ -675,6 +687,9 @@ impl TypedCell {
             && !self.item_id.is_nil()
             && self.revision > 0
             && match &self.value {
+                CellValue::ConnectBoards(value) => {
+                    value.item_revision == self.revision && value.clone().checked().is_ok()
+                }
                 CellValue::Number(Some(value)) => valid_number_text(value),
                 CellValue::Rating(Some(value)) => valid_rating_stars(value).is_some(),
                 CellValue::ColorPicker(Some(value)) => valid_color_hex(value),
@@ -927,17 +942,36 @@ impl ColumnTable {
     pub fn checked(self) -> Result<Self, EditError> {
         let mut columns = HashMap::new();
         let mut cells = HashSet::new();
+        let valid_connections = |column: &BoardColumn| {
+            if column.kind != ColumnKind::ConnectBoards {
+                return column.connection_config.is_none() && column.connected_boards.is_empty();
+            }
+            let Some(config) = &column.connection_config else {
+                return column.connected_boards.is_empty();
+            };
+            let ids: HashSet<_> = config.board_ids.iter().copied().collect();
+            let mut names = HashSet::new();
+            ids.len() == config.board_ids.len()
+                && ids.len() <= 50
+                && !ids.contains(&Uuid::nil())
+                && column
+                    .connected_boards
+                    .iter()
+                    .all(|board| ids.contains(&board.id) && names.insert(board.id))
+        };
         if self.actor_id.is_nil()
             || !(0..=i64::from(i32::MAX)).contains(&self.user_presentation.revision)
             || self.board_revision < 1
             || self.columns.iter().any(|column| {
                 column.id.is_nil()
+                    || !valid_connections(column)
                     || column.revision < 1
                     || !(48..=800).contains(&column.width)
                     || columns.insert(column.id, column.kind).is_some()
             })
             || self.hidden_columns.iter().any(|column| {
                 column.id.is_nil()
+                    || !valid_connections(column)
                     || column.revision < 1
                     || !(48..=800).contains(&column.width)
                     || columns.insert(column.id, column.kind).is_some()
@@ -965,6 +999,8 @@ pub struct CreateColumn {
     pub kind: ColumnKind,
     pub position: i64,
     pub width: i64,
+    #[serde(default)]
+    pub connection_config: Option<crate::ConnectionConfig>,
 }
 
 /// Replace a Dropdown column's options at the accepted revisions.
@@ -1393,6 +1429,8 @@ mod tests {
                 position: 1,
                 width: 160,
                 revision: 1,
+                connection_config: None,
+                connected_boards: Vec::new(),
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -1465,6 +1503,8 @@ mod tests {
                 position: 1,
                 width: 160,
                 revision: 1,
+                connection_config: None,
+                connected_boards: Vec::new(),
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2437,6 +2477,8 @@ mod tests {
                 position: 1,
                 width: 160,
                 revision: 1,
+                connection_config: None,
+                connected_boards: Vec::new(),
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2508,6 +2550,8 @@ mod tests {
                 position: 1,
                 width: 160,
                 revision: 1,
+                connection_config: None,
+                connected_boards: Vec::new(),
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2677,6 +2721,8 @@ mod tests {
                 position: 1,
                 width: 160,
                 revision: 1,
+                connection_config: None,
+                connected_boards: Vec::new(),
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2753,6 +2799,8 @@ mod tests {
                 position: 1,
                 width: 160,
                 revision: 1,
+                connection_config: None,
+                connected_boards: Vec::new(),
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
