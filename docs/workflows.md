@@ -1,5 +1,16 @@
 # Workflow and gap register
 
+**2026-11-30 - Foundation column settings rename/resize.** Every Owner column header now has a "..." menu with Column settings and Rename column. The shared dialog prefills the accepted name/width, shows the type read-only, saves with the accepted column/board revisions, retains conflict drafts for latest-board review, and reloads without touching cells or history. Status columns can be renamed/resized; new Status definitions remain refused.
+
+| Check | Observed result |
+|---|---|
+| Windows | Viewer 53977: header menu → Column settings showed Status/Existing type/160; renamed to Stage, width 200, Save column; headers updated. SQL schema `mobile_test_4cdd3e36955749cf8d46c0e38abdf708` shows Stage/status/200 at column revision2 with the Review board at revision5 and zero cells/activity. |
+| Chrome | Viewer 62661: renamed Status to Phase, width 180, Save column; headers updated and a reload kept Phase. SQL schema `mobile_test_d7981a6983904c67a921c077d45e3d8a` shows Phase/status/180 at column revision2. |
+| Android | Viewer 52039: "..." menu → Column settings opened the shared form; renamed Status to Track through the device input, hid the keyboard, tapped Save column; headers updated. SQL schema `mobile_test_94f699d19f024d3186143c293648b62e` shows Track/status/160 at column revision2; force-stop/relaunch and a pan read Track. |
+| Checks | Settings UI1, full UI199 passed/2 pre-existing picker-name failures, PostgreSQL23 (settings update keeps cells/history; stale, kind-change and blank-title rejection; Status update), rustfmt and locked Windows/WASM/Android builds. |
+
+Foundation73→74%, Columns43→44%. The trigger is "..." text rather than the source icon; Move left/right, Hide column, Delete column, double-click-to-edit and the full type grid remain open.
+
 **2026-11-30 - Foundation Week cells and retained week editing.** Migration36 stores Week in the existing date payload with a Monday-only rule; one shared TextCell renders the personal-format Monday–Sunday summary, the hover/touch `‹`/`›` ±7-day steps and the single `YYYY-Www` field that converts to the Monday, with Apply/Clear/Cancel, Enter/Escape, retained recovery and mobile sizing. Week appears under More columns and in the group summary.
 
 | Check | Observed result |

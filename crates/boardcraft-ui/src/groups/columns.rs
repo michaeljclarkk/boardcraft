@@ -36,6 +36,7 @@ pub(super) struct Columns {
     pub(super) text: HashMap<(Uuid, Uuid), Entity<TextCell>>,
     pub(super) editor: Option<Entity<ColumnEditor>>,
     pub(super) picker: Option<String>,
+    pub(super) menu: Option<(String, Uuid)>,
     pub(super) picker_scroll: ScrollHandle,
     pub(super) refresh_needed: bool,
     loading: bool,
@@ -58,6 +59,7 @@ impl Columns {
             text: HashMap::new(),
             editor: None,
             picker: None,
+            menu: None,
             picker_scroll: ScrollHandle::new(),
             refresh_needed: false,
             loading: false,
@@ -200,6 +202,7 @@ impl Table {
         }
         self.columns.error = false;
         self.columns.loading = false;
+        self.columns.menu = None;
         self.columns.accepted = Some(read);
         self.configure_text_cells(cx);
         self.discover_cell_drafts(w, cx);
@@ -387,7 +390,13 @@ impl Table {
             row = row.cell(self.status_header());
         }
         for column in columns {
-            let header = div()
+            let can_manage = self.read.is_manageable()
+                && self
+                    .columns
+                    .accepted
+                    .as_ref()
+                    .is_some_and(|read| read.can_manage);
+            let mut header = div()
                 .id(key(format!("column-header-{group}-{}", column.id)))
                 .role(Role::ColumnHeader)
                 .test_support()
@@ -396,10 +405,101 @@ impl Table {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(column.title);
+                .gap_1()
+                .child(column.title.clone());
+            if can_manage {
+                header = header.child(self.column_menu(&column, group, cx));
+            }
             row = row.cell_with_width(header, column.width);
         }
         row.trailing(self.add_column_trigger(group, cx))
+    }
+    fn column_menu(&self, column: &BoardColumn, group: &str, cx: &mut Context<Self>) -> AnyElement {
+        let owner = cx.weak_entity();
+        let open = owner.clone();
+        let id = column.id;
+        let title = column.title.clone();
+        let group_key = group.to_owned();
+        let group_open = group_key.clone();
+        let enabled = !self.busy() && !self.text_pending(cx);
+        Popover::new(key(format!("column-menu-picker-{group}-{id}")))
+            .open(self.columns.menu.as_ref() == Some(&(group_key.clone(), id)))
+            .on_open_change(move |shown, _, cx| {
+                let _ = open.update(cx, |table, cx| {
+                    let entry = (group_open.clone(), id);
+                    if *shown {
+                        table.columns.menu = Some(entry);
+                    } else if table.columns.menu.as_ref() == Some(&entry) {
+                        table.columns.menu = None;
+                    }
+                    cx.notify();
+                });
+            })
+            .trigger(
+                Button::new(key(format!("column-menu-{group}-{id}")))
+                    .label("...")
+                    .accessibility_label(format!("Column menu for {title}"))
+                    .ghost()
+                    .rounded_none()
+                    .when(self.presentation.is_touch(), |button| {
+                        button.min_w(rems(2.75)).min_h(rems(2.75))
+                    })
+                    .disabled(!enabled),
+            )
+            .content(move |_, _, cx| {
+                let popup = cx.weak_entity();
+                let group = group_key.clone();
+                owner
+                    .update(cx, |table, cx| {
+                        table.column_menu_content(&group, id, popup, cx)
+                    })
+                    .unwrap_or_else(|_| div().into_any_element())
+            })
+            .into_any_element()
+    }
+    fn column_menu_content(
+        &self,
+        group: &str,
+        id: Uuid,
+        popup: WeakEntity<PopoverState>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let owner = cx.weak_entity();
+        let settings_popup = popup.clone();
+        let rename_popup = popup;
+        let settings_owner = owner.clone();
+        let rename_owner = owner;
+        div()
+            .id(key(format!("column-menu-{group}")))
+            .role(Role::Dialog)
+            .aria_label("Column menu")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w(rems(14.))
+            .p_2()
+            .child(
+                Button::new(key(format!("column-settings-{group}")))
+                    .label("Column settings")
+                    .w_full()
+                    .on_click(move |_, w, cx| {
+                        let _ = settings_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                        let _ = settings_owner
+                            .update(cx, |table, cx| table.open_column_settings(id, w, cx));
+                    }),
+            )
+            .child(
+                Button::new(key(format!("column-rename-{group}")))
+                    .label("Rename column")
+                    .w_full()
+                    .on_click(move |_, w, cx| {
+                        let _ = rename_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                        let _ = rename_owner
+                            .update(cx, |table, cx| table.open_column_settings(id, w, cx));
+                    }),
+            )
+            .into_any_element()
     }
     pub(super) fn blank_column_cells(&self, mut row: crate::BoardRow) -> crate::BoardRow {
         let columns = self.ordered_columns();
@@ -1108,6 +1208,24 @@ impl Table {
     pub(super) fn open_column_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.open_column_dialog(false, w, cx);
     }
+    pub(super) fn open_column_settings(
+        &mut self,
+        column: Uuid,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.columns.menu = None;
+        self.open_column_dialog(false, w, cx);
+        let Some(editor) = &self.columns.editor else {
+            return;
+        };
+        let snapshot = self.columns.accepted.clone();
+        if let Some(snapshot) = snapshot {
+            editor.update(cx, |editor, cx| {
+                editor.prepare_settings(column, &snapshot, w, cx)
+            });
+        }
+    }
     pub(super) fn open_column_picker_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.open_column_dialog(true, w, cx);
     }
@@ -1163,7 +1281,11 @@ impl Table {
                         .px(if compact { rems(0.875) } else { rems(1.5) })
                         .border_b_1()
                         .border_color(cx.theme().border)
-                        .child("Add a column"),
+                        .child(if editor.read(cx).editing {
+                            "Column settings"
+                        } else {
+                            "Add a column"
+                        }),
                 )
                 .width(w.rem_size() * 35.)
                 .centered()
@@ -1221,6 +1343,7 @@ pub(super) struct ColumnEditor {
     width: Entity<InputState>,
     search: Entity<InputState>,
     choosing: bool,
+    editing: bool,
     presentation: UiPresentation,
     busy: bool,
     uncertain: bool,
@@ -1267,6 +1390,7 @@ impl ColumnEditor {
             width,
             search,
             choosing: false,
+            editing: false,
             presentation,
             busy: false,
             uncertain: false,
@@ -1282,6 +1406,34 @@ impl ColumnEditor {
                 .owner
                 .update(cx, |table, cx| table.finish_column_form(w, cx));
         }
+    }
+    /// Fill the existing column settings form; the type stays read-only.
+    fn prepare_settings(
+        &mut self,
+        column: Uuid,
+        snapshot: &ColumnTable,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(accepted) = snapshot.columns.iter().find(|entry| entry.id == column) else {
+            let _ = self
+                .owner
+                .update(cx, |table, cx| table.finish_column_form(w, cx));
+            return;
+        };
+        self.editing = true;
+        self.id = accepted.id;
+        self.column_revision = accepted.revision;
+        self.kind = accepted.kind;
+        let name = accepted.title.clone();
+        let width = accepted.width.to_string();
+        self.snapshot = snapshot.clone();
+        self.name
+            .update(cx, |input, cx| input.set_value(name, w, cx));
+        self.width
+            .update(cx, |input, cx| input.set_value(width, w, cx));
+        self.name.update(cx, |input, cx| input.focus(w, cx));
+        cx.notify();
     }
     fn choose_kind(&mut self, kind: ColumnKind, w: &mut Window, cx: &mut Context<Self>) {
         // Source create/change-type catalog always applies the chosen kind's name.
@@ -1703,20 +1855,39 @@ impl Render for ColumnEditor {
             )
             .child("Column name")
             .child(input(&self.name, "column-name", "Column name"))
-            .child(
-                Button::new("column-change-type")
-                    .label(format!("{} · Change type", kind_name(self.kind)))
-                    .self_start()
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|editor, _, w, cx| {
-                        editor.choosing = true;
-                        editor.search.update(cx, |input, cx| {
-                            input.set_value("", w, cx);
-                            input.focus(w, cx);
-                        });
-                        cx.notify();
-                    })),
-            )
+            .when(!self.editing, |body| {
+                body.child(
+                    Button::new("column-change-type")
+                        .label(format!("{} · Change type", kind_name(self.kind)))
+                        .self_start()
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|editor, _, w, cx| {
+                            editor.choosing = true;
+                            editor.search.update(cx, |input, cx| {
+                                input.set_value("", w, cx);
+                                input.focus(w, cx);
+                            });
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(self.editing, |body| {
+                body.child(
+                    div()
+                        .id("column-existing-type")
+                        .aria_label(format!("{} · Existing type", kind_name(self.kind)))
+                        .test_support()
+                        .text_sm()
+                        .child(format!("{} · Existing type", kind_name(self.kind))),
+                )
+                .child(
+                    div()
+                        .id("column-existing-note")
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Existing values keep their column type."),
+                )
+            })
             .child("Width (pixels)")
             .child(input(&self.width, "column-width", "Width (pixels)"));
         if let Some(error) = &self.error {
@@ -1770,7 +1941,13 @@ impl Render for ColumnEditor {
                     )
                     .child(
                         Button::new("column-create")
-                            .label(if self.busy { "Saving…" } else { "Add column" })
+                            .label(if self.busy {
+                                "Saving…"
+                            } else if self.editing {
+                                "Save column"
+                            } else {
+                                "Add column"
+                            })
                             .primary()
                             .disabled(
                                 self.busy
@@ -1997,6 +2174,38 @@ pub(super) mod tests {
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window,|_,w,cx|{w.render_frame(cx);assert!(w.try_find("number-total-g-a-00000000-0000-0000-0000-0000000001f5").is_none());assert_eq!(w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),Some("Country for Ink: Empty"));}).unwrap();
+    }
+    #[gpui_kit::test]
+    fn column_settings_rename_prefills_type_name_width_and_revision(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        let id = Uuid::from_u128(501);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("column-menu-g-a-00000000-0000-0000-0000-0000000001f5", cx);
+            w.render_frame(cx);
+            w.click("column-settings-g-a", cx);
+            w.render_frame(cx);
+            let editor = table
+                .read(cx)
+                .columns
+                .editor
+                .clone()
+                .expect("settings form");
+            assert!(editor.read(cx).editing);
+            assert_eq!(editor.read(cx).id, id);
+            assert_eq!(editor.read(cx).column_revision, 1);
+            assert_eq!(w.find("column-name").value(), Some("Notes"));
+            assert_eq!(w.find("column-width").value(), Some("240"));
+            assert!(w.try_find("column-change-type").is_none());
+            assert_eq!(
+                w.find("column-existing-type").label(),
+                Some("Text · Existing type")
+            );
+            assert_eq!(w.find("column-create").label(), Some("Save column"));
+            w.click("column-cancel", cx);
+            assert!(table.read(cx).columns.editor.is_none());
+        })
+        .unwrap();
     }
     #[gpui_kit::test]
     fn week_column_defaults_search_group_and_blank_summary(cx: &mut TestAppContext) {

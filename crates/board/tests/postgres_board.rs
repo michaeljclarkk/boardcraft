@@ -5530,3 +5530,195 @@ fn week_requires_monday_and_preserves_date_history_atomically() {
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+fn column_settings_update_title_width_and_revision_without_touching_cells() {
+    use boardcraft_board::history;
+    use store::{CellValue, ColumnError, ColumnKind, CreateColumn};
+    let config = test_config();
+    let schema = format!("column_settings_{}", Uuid::new_v4().simple());
+    let mut db = config.connect(NoTls).unwrap();
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(1_701)).unwrap();
+    let ink = ItemId::new(Uuid::from_u128(1_702)).unwrap();
+    let column = Uuid::from_u128(1_703);
+    let actor = Uuid::from_u128(1_704);
+    let mut seed = Board::new(board);
+    seed.add_item(ink, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let definition = CreateColumn {
+        id: column,
+        board_revision: 1,
+        column_revision: 0,
+        title: "Notes".into(),
+        kind: ColumnKind::Text,
+        position: 1,
+        width: 160,
+    };
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    tx.commit().unwrap();
+    let read = store::read_columns(&mut db, board).unwrap();
+    assert_eq!(read.board_revision, 2);
+    let accepted = read
+        .columns
+        .iter()
+        .find(|entry| entry.id == column)
+        .unwrap();
+    assert_eq!(
+        (accepted.title.as_str(), accepted.width, accepted.revision),
+        ("Notes", 160, 1)
+    );
+    let mut tx = db.transaction().unwrap();
+    let (saved, previous) = store::save_cell(
+        &mut tx,
+        board,
+        column,
+        ink,
+        1,
+        CellValue::Text(Some("ink".into())),
+    )
+    .unwrap();
+    let durable = store::current_cell(&mut tx, board, column, ink).unwrap();
+    history::record_cell_change(
+        &mut tx,
+        board,
+        column,
+        ink,
+        saved.revision,
+        saved.was_created(),
+        &previous,
+        &durable.value,
+        actor,
+        "Review",
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let cells = |db: &mut Client| -> String {
+        db.query_one("SELECT jsonb_agg(to_jsonb(c)||jsonb_build_object('xmin',c.xmin::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1", &[&board.as_uuid()]).unwrap().get(0)
+    };
+    let before_cells = cells(&mut db);
+    let before_history = history::entries(&mut db.transaction().unwrap(), board, ink)
+        .unwrap()
+        .len();
+    let settings = CreateColumn {
+        id: column,
+        board_revision: 2,
+        column_revision: 1,
+        title: "  Details  ".into(),
+        kind: ColumnKind::Text,
+        position: 1,
+        width: 240,
+    };
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &settings).unwrap();
+    tx.commit().unwrap();
+    let read = store::read_columns(&mut db, board).unwrap();
+    assert_eq!(read.board_revision, 3);
+    let accepted = read
+        .columns
+        .iter()
+        .find(|entry| entry.id == column)
+        .unwrap();
+    assert_eq!(
+        (accepted.title.as_str(), accepted.width, accepted.revision),
+        ("Details", 240, 2)
+    );
+    assert_eq!(cells(&mut db), before_cells, "cell rows stay untouched");
+    assert_eq!(
+        history::entries(&mut db.transaction().unwrap(), board, ink)
+            .unwrap()
+            .len(),
+        before_history
+    );
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::create_column(
+            &mut tx,
+            board,
+            &CreateColumn {
+                id: column,
+                board_revision: 2,
+                column_revision: 1,
+                title: "Stale".into(),
+                kind: ColumnKind::Text,
+                position: 1,
+                width: 160,
+            }
+        ),
+        Err(ColumnError::Conflict)
+    ));
+    assert!(matches!(
+        store::create_column(
+            &mut tx,
+            board,
+            &CreateColumn {
+                id: column,
+                board_revision: 3,
+                column_revision: 2,
+                title: "Details".into(),
+                kind: ColumnKind::Number,
+                position: 1,
+                width: 240,
+            }
+        ),
+        Err(ColumnError::Missing)
+    ));
+    assert!(matches!(
+        store::create_column(
+            &mut tx,
+            board,
+            &CreateColumn {
+                id: column,
+                board_revision: 3,
+                column_revision: 2,
+                title: "   ".into(),
+                kind: ColumnKind::Text,
+                position: 1,
+                width: 240,
+            }
+        ),
+        Err(ColumnError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1 AND kind='status' ORDER BY position,id LIMIT 1",
+            &[&board.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    let mut tx = db.transaction().unwrap();
+    store::create_column(
+        &mut tx,
+        board,
+        &CreateColumn {
+            id: status,
+            board_revision: 3,
+            column_revision: 1,
+            title: "Stage".into(),
+            kind: ColumnKind::Status,
+            position: 0,
+            width: 200,
+        },
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let read = store::read_columns(&mut db, board).unwrap();
+    assert_eq!(read.board_revision, 4);
+    let stage = read
+        .columns
+        .iter()
+        .find(|entry| entry.id == status)
+        .unwrap();
+    assert_eq!(
+        (stage.title.as_str(), stage.width, stage.revision),
+        ("Stage", 200, 2)
+    );
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}

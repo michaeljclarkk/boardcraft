@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 73
+percent: 74
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -31,10 +31,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Persist minute-precision Hour values with captured history and retained shared editing
 - [x] Persist uppercase Country code/name pairs with atomic history and retained shared editing
 - [x] Persist Monday Week keys with day/sunday summaries, week steps and retained shared editing
+- [x] Rename and resize an existing column from its settings dialog without touching cells or history
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: existing columns now open a shared "Column settings" dialog from the header menu (Column settings/Rename column). The form prefills the accepted name and width, shows the type read-only with the source note, and saves through the existing idempotent create/update store path with the accepted column and board revisions; a conflict retains the draft and offers the latest board, and a matching save reloads without changing cells or history. The store now permits updating an existing Status column while still refusing new Status definitions. Actual Windows browse on viewer 53977 renamed Status to Stage and resized it to 200 (schema mobile_test_4cdd3e36955749cf8d46c0e38abdf708, column revision2, board revision5, zero cells/activity); Chrome on viewer 62661 renamed it to Phase/180 (schema mobile_test_d7981a6983904c67a921c077d45e3d8a, column revision2) and reloaded the new header; Android on viewer 52039 opened the same menu and settings, saved Track (schema mobile_test_94f699d19f024d3186143c293648b62e, column revision2) and read it back after force-stop/relaunch. The menu trigger renders as "..." text rather than the source icon. Move left/right, Hide and Delete column, double-click-to-edit and the full type grid remain open. Checks: shared settings UI1, full UI199/2 pre-existing picker-name failures, PostgreSQL23 (settings update preserves cells/history, stale/kind/blank rejection and Status update), rustfmt and all three builds. Foundation73→74%, Columns43→44%.
 
 2026-11-30: migration36 adds Week on the existing `date_value` payload and accepts only date keys whose ISO weekday is Monday. Store, history lookup, automation values, the client `week` DTO with `valid_week`, `EditError::WeekStart`/`422 week_start` and the host conversions share one contract. One shared TextCell owns the personal-format Monday–Sunday summary, the `‹`/`›` ±7-day steps saved at the accepted revision, the single `YYYY-Www` field converting to the Monday, Apply/Clear/Cancel, Enter/Escape, the retained journal/recovery, the changed-elsewhere notice and mobile sizing; Week appears under More columns and in the group summary. Actual Windows browse on viewer 65325 saved/stepped/cleared/re-saved and cold-read Week/160 (schema mobile_test_98607096eff24fa081d37c6163645143 ends at 2026-11-30, cell/item revision5, six Week activity rows). Actual Chrome on viewer 60361 saved/reloaded/cleared/reloaded-empty (schema mobile_test_21aaee75da75491fbdc84344329b2bce). Android on the shared 54243 host saved 2026-11-30 and cold-read it after force-stop/relaunch (schema mobile_test_ab814757b560405283ccb29c13be1212); its picker showed More columns → Week after the Gboard search but tapping Week did not open the form, so Android column creation is unverified and stays recorded. Checks: client40, PostgreSQL22, host Week2, shared UI Week6, full UI198/2 pre-existing picker-name failures, rustfmt and locked Windows/WASM/Android builds. Foundation72→73%, Columns42→43%; remaining typed columns, lifecycle/settings, atomic multi-column saves, imports/provenance/checkpoints, broader history/derived storage and the recorded mobile picker interaction remain open.
 

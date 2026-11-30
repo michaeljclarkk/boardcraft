@@ -441,7 +441,7 @@ pub fn create_column(
         || title.encode_utf16().count() > 160
         || !(48..=800).contains(&input.width)
         || i32::try_from(input.position).is_err()
-        || !matches!(
+        || !(matches!(
             input.kind,
             ColumnKind::Text
                 | ColumnKind::LongText
@@ -456,7 +456,7 @@ pub fn create_column(
                 | ColumnKind::Rating
                 | ColumnKind::Checkbox
                 | ColumnKind::Date
-        )
+        ) || (input.column_revision > 0 && input.kind == ColumnKind::Status))
         || input.column_revision < 0
     {
         return Err(ColumnError::Invalid);

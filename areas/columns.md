@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 43
+percent: 44
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: column headers now expose a "..." menu for Owners with Column settings/Rename column. The shared settings dialog prefills the accepted name/width, shows the existing type read-only, saves with the accepted id/board/column revisions and retains conflict drafts; a matching save reloads the table without touching cells or history. Status columns can now be renamed/resized (new Status definitions remain refused). Windows browse renamed Status to Stage/200 (schema mobile_test_4cdd3e36955749cf8d46c0e38abdf708), Chrome to Phase/180 (schema mobile_test_d7981a6983904c67a921c077d45e3d8a), and Android to Track with a cold read (schema mobile_test_94f699d19f024d3186143c293648b62e). The trigger is "..." text, not the source icon; Move left/right, Hide/Delete, double-click and the full type grid remain open. Columns43→44%, Foundation73→74%.
 
 2026-11-30: Week/160 now uses the existing date payload with a Monday-only rule, a personal-format Monday–Sunday summary, hover/touch `‹`/`›` ±7-day steps saved at the accepted revision, and one shared editor whose single `Week` field shows `YYYY-Www` and stores that ISO week's Monday. Apply/Clear/Cancel, Enter/Escape, the retained journal/recovery and the changed-elsewhere notice follow the scalar pattern; the picker offers Week under More columns and Week contributes to the group summary. Windows browse created, saved, stepped, cleared, re-saved and cold-read it (schema mobile_test_98607096eff24fa081d37c6163645143, final 2026-11-30 at cell/item revision5); Chrome saved/reloaded/cleared/reloaded-empty (schema mobile_test_21aaee75da75491fbdc84344329b2bce); Android saved 2026-11-30 and cold-read it (schema mobile_test_ab814757b560405283ccb29c13be1212), but tapping the Week picker entry did not open the form, so Android creation remains unverified. Shared UI Week6, full UI198/2 pre-existing picker-name failures, client40, PostgreSQL22, host2 and all three builds pass. Columns42→43%, Foundation72→73%; the other typed columns, lifecycle/settings, imports and derived storage remain open.
 
