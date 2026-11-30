@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 83
+percent: 84
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -39,6 +39,8 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: migration43 adds read-only Creation log and Last updated columns. `read_columns` synthesizes a `"<created_by id> · <created_at>"` label for each active item and a `"<last actor> · <occurred_at>"` label from the latest `item_activity` row; writes are rejected with `Invalid` and the shared UI forces both kinds read-only. The created_by id is rendered instead of the account name because the board store must not join the account schema; that name-resolution gap and the locale timestamp formatting are recorded. The client/host carry `creation_log`/`last_updated` DTOs. Checks: audit store1 (both synthesized labels, write rejection), client1 wire round-trip, shared UI1 picker/read-only label, full UI216 passed/2 pre-existing picker-name failures, rustfmt and the desktop build. Foundation83→84%, Columns53→54%. Remaining typed columns, audit name resolution/locale formatting, live reads, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 
 2026-11-30: migration42 adds Item ID as a read-only system column. `read_columns` synthesizes one `item_id` cell per active item from the item identity and revision, the store rejects any write with `Invalid`, and the shared UI shows the id in a disabled cell (editable is forced off for Item ID). The client/host carry an `item_id` DTO. Checks: Item ID store1 (synthesized cells for both items, write rejection), client1 wire/UUID checks, shared UI1 picker/read-only label, full UI215 passed/2 pre-existing picker-name failures, rustfmt and the desktop build. A live Item ID read was not captured and is recorded. Foundation82→83%, Columns52→53%. Remaining typed columns, live Item ID, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 

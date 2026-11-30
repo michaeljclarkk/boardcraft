@@ -27,6 +27,8 @@ pub enum ColumnKind {
     Doc,
     Vote,
     ItemId,
+    CreationLog,
+    LastUpdated,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,6 +301,8 @@ pub enum CellValue {
     Doc(Option<DocValue>),
     Vote(Option<VoteValue>),
     ItemId(String),
+    CreationLog(String),
+    LastUpdated(String),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -347,6 +351,8 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Doc, Payload::Doc(value)) => Ok(Self::Doc(Some(value))),
             (ColumnKind::Vote, Payload::Vote(value)) => Ok(Self::Vote(Some(value))),
             (ColumnKind::ItemId, Payload::Text(value)) => Ok(Self::ItemId(value)),
+            (ColumnKind::CreationLog, Payload::Text(value)) => Ok(Self::CreationLog(value)),
+            (ColumnKind::LastUpdated, Payload::Text(value)) => Ok(Self::LastUpdated(value)),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
             (ColumnKind::LongText, Payload::Null(())) => Ok(Self::LongText(None)),
             (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
@@ -394,6 +400,8 @@ impl CellValue {
             Self::Doc(_) => ColumnKind::Doc,
             Self::Vote(_) => ColumnKind::Vote,
             Self::ItemId(_) => ColumnKind::ItemId,
+            Self::CreationLog(_) => ColumnKind::CreationLog,
+            Self::LastUpdated(_) => ColumnKind::LastUpdated,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -420,6 +428,7 @@ impl CellValue {
                 .as_ref()
                 .and_then(|value| value.voters().first().map(String::as_str)),
             Self::ItemId(value) => Some(value.as_str()),
+            Self::CreationLog(value) | Self::LastUpdated(value) => Some(value.as_str()),
         }
     }
 
@@ -570,6 +579,7 @@ impl TypedCell {
                 CellValue::Doc(Some(value)) => valid_doc(value),
                 CellValue::Vote(Some(value)) => valid_vote(value),
                 CellValue::ItemId(value) => !value.is_empty() && Uuid::parse_str(value).is_ok(),
+                CellValue::CreationLog(_) | CellValue::LastUpdated(_) => true,
                 _ => true,
             }
     }
@@ -1792,6 +1802,36 @@ mod tests {
             .checked(),
             Err(EditError::Transport)
         );
+    }
+
+    #[test]
+    fn audit_columns_round_trip_the_derived_text() {
+        for (kind, value) in [
+            (
+                ColumnKind::CreationLog,
+                CellValue::CreationLog("Review · 2026-11-30 10:15".into()),
+            ),
+            (
+                ColumnKind::LastUpdated,
+                CellValue::LastUpdated("Review · 2026-11-30 11:00".into()),
+            ),
+        ] {
+            assert_eq!(value.kind(), kind);
+            let text = match &value {
+                CellValue::CreationLog(value) | CellValue::LastUpdated(value) => value.as_str(),
+                _ => unreachable!(),
+            };
+            assert_eq!(value.content(), Some(text));
+            let wire = to_value(&value).unwrap();
+            assert_eq!(from_value::<CellValue>(wire).unwrap(), value);
+        }
+        for wire in [
+            json!({"kind":"creation_log"}),
+            json!({"kind":"creation_log","value":true}),
+            json!({"kind":"last_updated","value":true}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
+        }
     }
 
     #[test]

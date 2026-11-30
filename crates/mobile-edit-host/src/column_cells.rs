@@ -302,6 +302,9 @@ fn values(value: &store::CellValue) -> Vec<String> {
             .flat_map(|value| value.voters().iter().cloned())
             .collect(),
         store::CellValue::ItemId(value) => vec![value.clone()],
+        store::CellValue::CreationLog(value) | store::CellValue::LastUpdated(value) => {
+            vec![value.clone()]
+        }
     }
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
@@ -326,6 +329,8 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::Doc => store::ColumnKind::Doc,
         ColumnKind::Vote => store::ColumnKind::Vote,
         ColumnKind::ItemId => store::ColumnKind::ItemId,
+        ColumnKind::CreationLog => store::ColumnKind::CreationLog,
+        ColumnKind::LastUpdated => store::ColumnKind::LastUpdated,
     }
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
@@ -350,6 +355,8 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::Doc => ColumnKind::Doc,
         store::ColumnKind::Vote => ColumnKind::Vote,
         store::ColumnKind::ItemId => ColumnKind::ItemId,
+        store::ColumnKind::CreationLog => ColumnKind::CreationLog,
+        store::ColumnKind::LastUpdated => ColumnKind::LastUpdated,
     }
 }
 fn to_value(value: CellValue) -> store::CellValue {
@@ -401,6 +408,8 @@ fn to_value(value: CellValue) -> store::CellValue {
             value.map(|value| store::VoteValue::new(value.voters().to_vec())),
         ),
         CellValue::ItemId(value) => store::CellValue::ItemId(value),
+        CellValue::CreationLog(value) => store::CellValue::CreationLog(value),
+        CellValue::LastUpdated(value) => store::CellValue::LastUpdated(value),
     }
 }
 fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
@@ -456,6 +465,8 @@ fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
             VoteValue::new(value.voters().to_vec(), checked)
         })),
         store::CellValue::ItemId(value) => CellValue::ItemId(value),
+        store::CellValue::CreationLog(value) => CellValue::CreationLog(value),
+        store::CellValue::LastUpdated(value) => CellValue::LastUpdated(value),
     }
 }
 fn error(error: store::ColumnError) -> ApiError {

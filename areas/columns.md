@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 53
+percent: 54
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: Creation log/160 and Last updated/160 are read-only derived columns. `read_columns` synthesizes the created_by id + creation time per active item and the latest activity actor + time; writes are rejected and the shared UI forces both kinds read-only. The shared DTO/host are implemented. Audit store1, client1, shared UI1 and full UI216/2 pre-existing picker-name failures pass. The created_by id is rendered instead of the account name (board store layering) and the locale timestamp formatting remains a recorded gap. Columns53→54%, Foundation83→84%. Remaining typed columns, audit name resolution/locale formatting, live reads, double-click editing and the full type grid stay open.
 
 2026-11-30: Item ID/160 is a read-only system column. `read_columns` synthesizes one cell per active item from its identity/revision, the store rejects writes, and the shared UI shows the id in a disabled cell. The client/host DTO is implemented. Item ID store1, client1, shared UI1 and full UI215/2 pre-existing picker-name failures pass. A live read was not captured. Columns52→53%, Foundation82→83%. Remaining typed columns, live Item ID, double-click editing and the full type grid stay open.
 

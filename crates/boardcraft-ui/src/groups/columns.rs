@@ -34,6 +34,8 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::Doc => "monday Doc",
         ColumnKind::Vote => "Vote",
         ColumnKind::ItemId => "Item ID",
+        ColumnKind::CreationLog => "Creation log",
+        ColumnKind::LastUpdated => "Last updated",
         ColumnKind::Status => "Status",
     }
 }
@@ -165,6 +167,8 @@ impl Table {
                     | CellValue::Doc(_)
                     | CellValue::Vote(_)
                     | CellValue::ItemId(_)
+                    | CellValue::CreationLog(_)
+                    | CellValue::LastUpdated(_)
                     | CellValue::Date(_)
             )
         });
@@ -200,6 +204,8 @@ impl Table {
                             | ColumnKind::Doc
                             | ColumnKind::Vote
                             | ColumnKind::ItemId
+                            | ColumnKind::CreationLog
+                            | ColumnKind::LastUpdated
                             | ColumnKind::Date
                     )
             }) else {
@@ -405,6 +411,8 @@ impl Table {
                 | ColumnKind::Doc
                 | ColumnKind::Vote
                 | ColumnKind::ItemId
+                | ColumnKind::CreationLog
+                | ColumnKind::LastUpdated
                 | ColumnKind::Date => self.columns.text.get(&(column.id, item)).map_or_else(
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
@@ -1107,6 +1115,10 @@ impl Table {
         let vote_popup = popup.clone();
         let item_id_owner = owner.clone();
         let item_id_popup = popup.clone();
+        let creation_log_owner = owner.clone();
+        let creation_log_popup = popup.clone();
+        let last_updated_owner = owner.clone();
+        let last_updated_popup = popup.clone();
         let date_owner = owner.clone();
         let date_popup = popup.clone();
         let long_text_owner = owner.clone();
@@ -1752,6 +1764,70 @@ impl Table {
                     )
             })
             .when(
+                !query.is_empty() && "creation log".contains(&query),
+                |picker| {
+                    picker
+                        .child(
+                            div()
+                                .id("creation-log-column-section")
+                                .role(Role::Heading)
+                                .aria_label("More columns")
+                                .test_support()
+                                .text_sm()
+                                .child("More columns"),
+                        )
+                        .child(
+                            Button::new("choose-creation-log-column")
+                                .label("Creation log")
+                                .w_full()
+                                .on_click(move |_, w, cx| {
+                                    let _ = creation_log_popup
+                                        .update(cx, |popup, cx| popup.dismiss(w, cx));
+                                    let _ = creation_log_owner.update(cx, |table, cx| {
+                                        table.open_column_form(w, cx);
+                                        if let Some(editor) = &table.columns.editor {
+                                            editor.update(cx, |editor, cx| {
+                                                editor.choose_kind(ColumnKind::CreationLog, w, cx)
+                                            });
+                                        }
+                                    });
+                                }),
+                        )
+                },
+            )
+            .when(
+                !query.is_empty() && "last updated".contains(&query),
+                |picker| {
+                    picker
+                        .child(
+                            div()
+                                .id("last-updated-column-section")
+                                .role(Role::Heading)
+                                .aria_label("More columns")
+                                .test_support()
+                                .text_sm()
+                                .child("More columns"),
+                        )
+                        .child(
+                            Button::new("choose-last-updated-column")
+                                .label("Last updated")
+                                .w_full()
+                                .on_click(move |_, w, cx| {
+                                    let _ = last_updated_popup
+                                        .update(cx, |popup, cx| popup.dismiss(w, cx));
+                                    let _ = last_updated_owner.update(cx, |table, cx| {
+                                        table.open_column_form(w, cx);
+                                        if let Some(editor) = &table.columns.editor {
+                                            editor.update(cx, |editor, cx| {
+                                                editor.choose_kind(ColumnKind::LastUpdated, w, cx)
+                                            });
+                                        }
+                                    });
+                                }),
+                        )
+                },
+            )
+            .when(
                 !"text".contains(&query)
                     && !"numbers".contains(&query)
                     && !"date".contains(&query)
@@ -1770,7 +1846,9 @@ impl Table {
                     && !"world clock".contains(&query)
                     && !"doc".contains(&query)
                     && !"vote".contains(&query)
-                    && !"item id".contains(&query),
+                    && !"item id".contains(&query)
+                    && !"creation log".contains(&query)
+                    && !"last updated".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
             .into_any_element()
@@ -2849,6 +2927,48 @@ impl Render for ColumnEditor {
                         )
                 })
                 .when(
+                    !query.is_empty() && "creation log".contains(&query),
+                    |picker| {
+                        picker
+                            .child(
+                                div()
+                                    .id("creation-log-column-section")
+                                    .role(Role::Heading)
+                                    .aria_label("More columns")
+                                    .test_support()
+                                    .child("More columns"),
+                            )
+                            .child(
+                                Button::new("choose-creation-log-column")
+                                    .label("Creation log")
+                                    .on_click(cx.listener(|editor, _, w, cx| {
+                                        editor.choose_kind(ColumnKind::CreationLog, w, cx)
+                                    })),
+                            )
+                    },
+                )
+                .when(
+                    !query.is_empty() && "last updated".contains(&query),
+                    |picker| {
+                        picker
+                            .child(
+                                div()
+                                    .id("last-updated-column-section")
+                                    .role(Role::Heading)
+                                    .aria_label("More columns")
+                                    .test_support()
+                                    .child("More columns"),
+                            )
+                            .child(
+                                Button::new("choose-last-updated-column")
+                                    .label("Last updated")
+                                    .on_click(cx.listener(|editor, _, w, cx| {
+                                        editor.choose_kind(ColumnKind::LastUpdated, w, cx)
+                                    })),
+                            )
+                    },
+                )
+                .when(
                     !"text".contains(&query)
                         && !"numbers".contains(&query)
                         && !"date".contains(&query)
@@ -2867,7 +2987,9 @@ impl Render for ColumnEditor {
                         && !"world clock".contains(&query)
                         && !"doc".contains(&query)
                         && !"vote".contains(&query)
-                        && !"item id".contains(&query),
+                        && !"item id".contains(&query)
+                        && !"creation log".contains(&query)
+                        && !"last updated".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
         }
@@ -3407,6 +3529,34 @@ pub(super) mod tests {
             assert_eq!(
                 w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),
                 Some("Item ID for Ink: 00000000-0000-0000-0000-00000000003b")
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn audit_columns_are_read_only_and_show_the_derived_text(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            w.input("creation log", cx);
+            w.click("choose-creation-log-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Creation log"));
+            w.click("column-cancel", cx);
+            let item = "00000000-0000-0000-0000-00000000003b";
+            let mut read = snapshot(160);
+            read.columns[1].kind = ColumnKind::CreationLog;
+            read.columns[1].title = "Creation log".into();
+            read.cells[0].value = CellValue::CreationLog("Review · 2026-11-30 10:15".into());
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),
+                Some("Creation log for Ink: Review · 2026-11-30 10:15")
             );
         })
         .unwrap();

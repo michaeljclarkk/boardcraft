@@ -1,5 +1,16 @@
 # Workflow and gap register
 
+**2026-11-30 - Creation log and Last updated columns.** Migration43 adds read-only derived columns. `read_columns` synthesizes `"<created_by id> · <created_at>"` per active item and `"<last actor> · <occurred_at>"` from the latest activity; writes are rejected and the shared UI forces both kinds read-only. The created_by id is rendered instead of the account name (board store layering) and locale timestamp formatting is a recorded gap.
+
+| Check | Observed result |
+|---|---|
+| Store | Audit store1: both synthesized labels for the item, `save_cell` rejects with `Invalid`; other cells preserved. |
+| Client | Audit client1: wire round-trip for both kinds and malformed-frame rejection. |
+| Shared UI | Audit UI1: picker section for Creation log and a read-only derived label; full UI216 passed/2 pre-existing picker-name failures. |
+| Live | Not captured in this slice; a live read remains unobserved and recorded. |
+
+Foundation83→84%, Columns53→54%. Remaining typed columns, audit name resolution/locale formatting, live reads, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
+
 **2026-11-30 - Item ID system column.** Migration42 adds the read-only Item ID kind. `read_columns` synthesizes one cell per active item from its identity/revision, the store rejects writes, and the shared UI shows the id in a disabled cell (editable forced off). The client/host carry an `item_id` DTO.
 
 | Check | Observed result |

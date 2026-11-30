@@ -6670,3 +6670,89 @@ fn item_id_columns_read_the_item_identity_and_reject_writes() {
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+fn audit_columns_read_creation_and_last_update_and_reject_writes() {
+    use store::{CellValue, ColumnError, ColumnKind, CreateColumn};
+    let config = test_config();
+    let schema = format!("audit_cells_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(2_281)).unwrap();
+    let sketch = ItemId::new(Uuid::from_u128(2_282)).unwrap();
+    let ink = ItemId::new(Uuid::from_u128(2_283)).unwrap();
+    let actor = Uuid::from_u128(2_285);
+    let mut seed = Board::new(board);
+    seed.add_item(sketch, "Sketch").unwrap();
+    seed.add_item(ink, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    db.execute(
+        "UPDATE board_items SET created_by=$3, creation_title=title, created_at='2026-11-30 10:15:00+00' WHERE board_id=$1 AND id=$2",
+        &[&board.as_uuid(), &sketch.as_uuid(), &actor],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value) VALUES($1,$2,2,$3,'Review','name','Before','Sketch')",
+        &[&board.as_uuid(), &sketch.as_uuid(), &actor],
+    )
+    .unwrap();
+    let creation = Uuid::from_u128(2_299);
+    let updated = Uuid::from_u128(2_298);
+    for (index, (id, title, kind)) in [
+        (creation, "Creation log", ColumnKind::CreationLog),
+        (updated, "Last updated", ColumnKind::LastUpdated),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let definition = CreateColumn {
+            id,
+            board_revision: 1 + index as i64,
+            column_revision: 0,
+            title: title.into(),
+            kind,
+            position: 2 + index as i64,
+            width: 160,
+        };
+        let mut tx = db.transaction().unwrap();
+        store::create_column(&mut tx, board, &definition).unwrap();
+        tx.commit().unwrap();
+    }
+    let read = store::read_columns(&mut db, board).unwrap();
+    let creation_cell = read
+        .cells
+        .iter()
+        .find(|cell| cell.column_id == creation && cell.item_id == sketch.as_uuid())
+        .unwrap();
+    assert!(
+        matches!(&creation_cell.value, CellValue::CreationLog(value) if value.contains(&actor.to_string()))
+    );
+    let updated_cell = read
+        .cells
+        .iter()
+        .find(|cell| cell.column_id == updated && cell.item_id == sketch.as_uuid())
+        .unwrap();
+    assert!(
+        matches!(&updated_cell.value, CellValue::LastUpdated(value) if value.contains("Review"))
+    );
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::save_cell(
+            &mut tx,
+            board,
+            creation,
+            sketch,
+            1,
+            CellValue::CreationLog("x".into()),
+        ),
+        Err(ColumnError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
