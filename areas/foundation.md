@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 77
+percent: 78
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -39,6 +39,8 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: migration37 adds Location on new `location_address`/`location_latitude`/`location_longitude` columns while preserving every earlier kind, cell and history row. The store requires a non-blank address up to 4,000 UTF-16 units and exact plain-decimal latitude/longitude strings up to 40 characters with no surrounding spaces, latitude -90..90 and longitude -180..180; all three or clear all three, and the check constraints keep the triple null for other kinds. Validation errors are `location_format`/`location_coordinate`; activity captures address/latitude/longitude independently and first-created cells keep their two default arrays. The shared client/host carry a `location` DTO, and the shared UI adds Location under More columns on desktop and mobile with Address/Latitude/Longitude fields, Apply/Clear/Cancel, the changed-elsewhere notice and the address summary. Checks: Location store1 (atomic history, clear and rejected triples), client1 wire/round-trip, shared UI1 picker/blank summary, full UI205 passed/2 pre-existing picker-name failures, rustfmt and the desktop build. Live Chrome column creation could not be completed because injected text did not reach the wasm picker search, so a live Location cell save/SQL read remains unobserved and is recorded. This credits the verified storage/client/UI only; Foundation77→78%, Columns47→48%. Remaining typed columns, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 
 2026-11-30: the dialog Show path and Android Hide were observed live on one shared host. A fresh Windows desktop process (the previous one accepted hover but not clicks) opened the Status Column menu dialog, clicked Show Week, and the Week header returned with its accepted `30 Nov, 2026 - 6 Dec, 2026` cell; SQL schema mobile_test_02f6c0fbcc2948d899f7b8b87383c126 showed state=0, column revision3, cell `2026-11-30` at revision2 and board revision7. Android on the same host used its Week menu to hide the column and SQL showed state=1, column revision4, cell retained and board revision8; the header disappeared and the hidden-columns notice appeared. The notice's Show button again did not activate on Windows or Android, and the Android far-right Status menu did not re-open, so Android show remains unobserved and is recorded. This verifies the already-credited hide/show workflow, so Foundation stays77% and Columns47%; double-click editing, the full type grid, remaining typed columns and imports/history/derived storage remain open.
 

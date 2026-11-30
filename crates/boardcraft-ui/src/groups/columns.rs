@@ -28,6 +28,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::Hour => "Hour",
         ColumnKind::Country => "Country",
         ColumnKind::Week => "Week",
+        ColumnKind::Location => "Location",
         ColumnKind::Status => "Status",
     }
 }
@@ -153,6 +154,7 @@ impl Table {
                     | CellValue::Hour(_)
                     | CellValue::Country(_)
                     | CellValue::Week(_)
+                    | CellValue::Location(_)
                     | CellValue::Date(_)
             )
         });
@@ -182,6 +184,7 @@ impl Table {
                             | ColumnKind::Hour
                             | ColumnKind::Country
                             | ColumnKind::Week
+                            | ColumnKind::Location
                             | ColumnKind::Date
                     )
             }) else {
@@ -381,6 +384,7 @@ impl Table {
                 | ColumnKind::Hour
                 | ColumnKind::Country
                 | ColumnKind::Week
+                | ColumnKind::Location
                 | ColumnKind::Date => self.columns.text.get(&(column.id, item)).map_or_else(
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
@@ -1071,6 +1075,8 @@ impl Table {
         let hour_popup = popup.clone();
         let week_owner = owner.clone();
         let week_popup = popup.clone();
+        let location_owner = owner.clone();
+        let location_popup = popup.clone();
         let date_owner = owner.clone();
         let date_popup = popup.clone();
         let long_text_owner = owner.clone();
@@ -1456,6 +1462,46 @@ impl Table {
                             }),
                     )
             })
+            .when(!query.is_empty() && "location".contains(&query), |picker| {
+                picker
+                    .when(
+                        !"rating".contains(&query)
+                            && !"color picker".contains(&query)
+                            && !"link".contains(&query)
+                            && !"country".contains(&query)
+                            && !"email".contains(&query)
+                            && !"phone".contains(&query)
+                            && !"hour".contains(&query)
+                            && !"week".contains(&query),
+                        |picker| {
+                            picker.child(
+                                div()
+                                    .id("location-column-section")
+                                    .role(Role::Heading)
+                                    .aria_label("More columns")
+                                    .test_support()
+                                    .text_sm()
+                                    .child("More columns"),
+                            )
+                        },
+                    )
+                    .child(
+                        Button::new("choose-location-column")
+                            .label("Location")
+                            .w_full()
+                            .on_click(move |_, w, cx| {
+                                let _ = location_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                                let _ = location_owner.update(cx, |table, cx| {
+                                    table.open_column_form(w, cx);
+                                    if let Some(editor) = &table.columns.editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.choose_kind(ColumnKind::Location, w, cx)
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+            })
             .when(
                 !"text".contains(&query)
                     && !"numbers".contains(&query)
@@ -1469,7 +1515,8 @@ impl Table {
                     && !"email".contains(&query)
                     && !"phone".contains(&query)
                     && !"hour".contains(&query)
-                    && !"week".contains(&query),
+                    && !"week".contains(&query)
+                    && !"location".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
             .into_any_element()
@@ -2351,6 +2398,36 @@ impl Render for ColumnEditor {
                             }),
                         ))
                 })
+                .when(!query.is_empty() && "location".contains(&query), |picker| {
+                    picker
+                        .when(
+                            !"rating".contains(&query)
+                                && !"color picker".contains(&query)
+                                && !"link".contains(&query)
+                                && !"country".contains(&query)
+                                && !"email".contains(&query)
+                                && !"phone".contains(&query)
+                                && !"hour".contains(&query)
+                                && !"week".contains(&query),
+                            |picker| {
+                                picker.child(
+                                    div()
+                                        .id("location-column-section")
+                                        .role(Role::Heading)
+                                        .aria_label("More columns")
+                                        .test_support()
+                                        .child("More columns"),
+                                )
+                            },
+                        )
+                        .child(
+                            Button::new("choose-location-column")
+                                .label("Location")
+                                .on_click(cx.listener(|editor, _, w, cx| {
+                                    editor.choose_kind(ColumnKind::Location, w, cx)
+                                })),
+                        )
+                })
                 .when(
                     !"text".contains(&query)
                         && !"numbers".contains(&query)
@@ -2364,7 +2441,8 @@ impl Render for ColumnEditor {
                         && !"email".contains(&query)
                         && !"phone".contains(&query)
                         && !"hour".contains(&query)
-                        && !"week".contains(&query),
+                        && !"week".contains(&query)
+                        && !"location".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
         }
@@ -2710,6 +2788,38 @@ pub(super) mod tests {
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window,|_,w,cx|{w.render_frame(cx);assert!(w.try_find("number-total-g-a-00000000-0000-0000-0000-0000000001f5").is_none());assert_eq!(w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),Some("Country for Ink: Empty"));}).unwrap();
+    }
+    #[gpui_kit::test]
+    fn location_column_defaults_search_group_and_blank_summary(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            assert!(w.try_find("choose-location-column").is_none());
+            w.input("location", cx);
+            assert_eq!(
+                w.find("location-column-section").label(),
+                Some("More columns")
+            );
+            w.click("choose-location-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Location"));
+            assert_eq!(w.find("column-width").value(), Some("160"));
+            assert_eq!(
+                w.find("column-change-type").label(),
+                Some("Location · Change type")
+            );
+            w.click("column-cancel", cx);
+            let mut read = snapshot(160);
+            read.columns[1].kind = ColumnKind::Location;
+            read.columns[1].title = "Location".into();
+            for cell in &mut read.cells {
+                cell.value = CellValue::Location(None);
+            }
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window,|_,w,cx|{w.render_frame(cx);assert!(w.try_find("number-total-g-a-00000000-0000-0000-0000-0000000001f5").is_none());assert_eq!(w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),Some("Location for Ink: Empty"));}).unwrap();
     }
     #[gpui_kit::test]
     fn column_menu_lists_hidden_columns_and_shows_them(cx: &mut TestAppContext) {

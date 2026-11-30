@@ -1,8 +1,8 @@
 //! One retained Text editor, shared by every board presentation.
 use super::*;
 use boardcraft_mobile_edit_client::{
-    CellEdit, CellValue, ColumnKind, CountryValue, DateValue, EmailValue, LinkValue, PhoneValue,
-    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
+    CellEdit, CellValue, ColumnKind, CountryValue, DateValue, EmailValue, LinkValue, LocationValue,
+    PhoneValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
 };
 use gpui_kit::{
     AnyElement,
@@ -73,6 +73,13 @@ struct WeekDraft {
     // to that week's Monday date key.
     week: String,
 }
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocationDraft {
+    address: String,
+    latitude: String,
+    longitude: String,
+}
 fn destination_kind(kind: ColumnKind) -> bool {
     matches!(
         kind,
@@ -123,6 +130,22 @@ fn week_value(raw: &str) -> Result<CellValue, ()> {
     week_monday(week)
         .map(|monday| CellValue::Week(Some(monday)))
         .ok_or(())
+}
+fn location_pair(value: Option<&CellValue>) -> LocationDraft {
+    match value {
+        Some(CellValue::Location(Some(value))) => LocationDraft {
+            address: value.address().to_owned(),
+            latitude: value.latitude().to_owned(),
+            longitude: value.longitude().to_owned(),
+        },
+        _ => LocationDraft::default(),
+    }
+}
+fn location_raw(value: Option<&CellValue>) -> String {
+    serde_json::to_string(&location_pair(value)).unwrap()
+}
+fn location_summary(value: Option<&LocationValue>) -> String {
+    value.map_or_else(String::new, |value| value.address().to_owned())
 }
 fn ecma_trim(value: &str) -> &str {
     value.trim_matches(|ch|matches!(ch,'\u{0009}'..='\u{000d}'|'\u{0020}'|'\u{00a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'|'\u{feff}'))
@@ -980,6 +1003,9 @@ pub(super) struct TextCell {
     time_input: Option<Entity<InputState>>,
     country_name: Option<Entity<InputState>>,
     country_events: Vec<Subscription>,
+    location_latitude: Option<Entity<InputState>>,
+    location_longitude: Option<Entity<InputState>>,
+    location_events: Vec<Subscription>,
     link_label: Option<Entity<InputState>>,
     link_events: Vec<Subscription>,
     link_scope: FocusHandle,
@@ -1147,6 +1173,9 @@ const NUMBER_INEXACT_ERROR: &str = "This number cannot be represented exactly wi
 const COUNTRY_FORMAT_ERROR: &str =
     "A country needs its uppercase two-letter code and name up to 160 characters, or clear both.";
 const WEEK_START_ERROR: &str = "Choose a week starting on Monday.";
+const LOCATION_FORMAT_ERROR: &str = "A location needs an address up to 4,000 characters, latitude and longitude, or clear all three.";
+const LOCATION_COORDINATE_ERROR: &str =
+    "Latitude must be between -90 and 90 and longitude between -180 and 180.";
 const RETAINED_FAILURE: &str = "This change could not be confirmed. Your draft is retained.";
 fn plain_number(value: &str) -> bool {
     let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
@@ -1180,6 +1209,7 @@ impl TextCell {
         cell.ensure_long_text(w, cx);
         cell.ensure_destination_inputs(w, cx);
         cell.ensure_country_inputs(w, cx);
+        cell.ensure_location_inputs(w, cx);
         cell.recover(w, cx);
         cell
     }
@@ -1231,6 +1261,8 @@ impl TextCell {
                     cell.apply_hour(false, w, cx);
                 } else if cell.kind == ColumnKind::Country {
                     cell.apply_country(false, w, cx);
+                } else if cell.kind == ColumnKind::Location {
+                    cell.apply_location(false, w, cx);
                 } else if cell.kind == ColumnKind::Week {
                     cell.apply_week(false, w, cx);
                 } else if cell.kind != ColumnKind::LongText {
@@ -1257,6 +1289,7 @@ impl TextCell {
                         | ColumnKind::Hour
                         | ColumnKind::Country
                         | ColumnKind::Week
+                        | ColumnKind::Location
                 ) =>
             {
                 cell.submit(false, w, cx)
@@ -1278,6 +1311,7 @@ impl TextCell {
                         | ColumnKind::Hour
                         | ColumnKind::Country
                         | ColumnKind::Week
+                        | ColumnKind::Location
                 ) {
                     cell.submit(false, w, cx);
                 }
@@ -1308,6 +1342,9 @@ impl TextCell {
             time_input: None,
             country_name: None,
             country_events: Vec::new(),
+            location_latitude: None,
+            location_longitude: None,
+            location_events: Vec::new(),
             link_label: None,
             link_events: Vec::new(),
             link_scope: cx.focus_handle().tab_stop(false),
@@ -1422,6 +1459,14 @@ impl TextCell {
         {
             return Err(());
         }
+        if draft.kind == Some(ColumnKind::Location)
+            && (serde_json::from_str::<LocationDraft>(&draft.value).is_err()
+                || draft.previous_failure.as_ref().is_some_and(|failure| {
+                    serde_json::from_str::<LocationDraft>(&failure.value).is_err()
+                }))
+        {
+            return Err(());
+        }
         if draft.kind.is_some_and(destination_kind)
             && (serde_json::from_str::<DestinationDraft>(&draft.value).is_err()
                 || draft
@@ -1455,6 +1500,8 @@ impl TextCell {
             country_raw(self.accepted.as_ref().map(|cell| &cell.value))
         } else if self.kind == ColumnKind::Week {
             week_raw(self.accepted.as_ref().map(|cell| &cell.value))
+        } else if self.kind == ColumnKind::Location {
+            location_raw(self.accepted.as_ref().map(|cell| &cell.value))
         } else if self.kind == ColumnKind::Date {
             let value = self.accepted_date();
             serde_json::to_string(&DateDraft {
@@ -1510,6 +1557,19 @@ impl TextCell {
         } else if self.kind == ColumnKind::Week {
             serde_json::to_string(&WeekDraft {
                 week: self.input.read(cx).value().to_string(),
+            })
+            .unwrap()
+        } else if self.kind == ColumnKind::Location {
+            serde_json::to_string(&LocationDraft {
+                address: self.input.read(cx).value().to_string(),
+                latitude: self
+                    .location_latitude
+                    .as_ref()
+                    .map_or_else(String::new, |input| input.read(cx).value().to_string()),
+                longitude: self
+                    .location_longitude
+                    .as_ref()
+                    .map_or_else(String::new, |input| input.read(cx).value().to_string()),
             })
             .unwrap()
         } else {
@@ -1614,6 +1674,32 @@ impl TextCell {
             }),
         );
         self.country_name = Some(name);
+    }
+    fn ensure_location_inputs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Location || self.location_latitude.is_some() {
+            return;
+        }
+        self.input.update(cx, |input, cx| {
+            input.set_validator(move |raw, _| raw.encode_utf16().count() <= 4_000, cx)
+        });
+        let latitude = cx.new(|cx| InputState::new(w, cx));
+        let longitude = cx.new(|cx| InputState::new(w, cx));
+        for input in [&latitude, &longitude] {
+            self.location_events
+                .push(
+                    cx.subscribe_in(input, w, move |cell, _, event, w, cx| match event {
+                        InputEvent::Change if cell.editing => cell.retain(w, cx),
+                        InputEvent::PressEnter { .. } => {
+                            cell.apply_location(false, w, cx);
+                            cx.stop_propagation();
+                        }
+                        InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                        _ => {}
+                    }),
+                );
+        }
+        self.location_latitude = Some(latitude);
+        self.location_longitude = Some(longitude);
     }
     fn change_destination_field(&mut self, label: bool, w: &mut Window, cx: &mut Context<Self>) {
         if !destination_kind(self.kind) || !self.editing || !self.editable || self.blocked {
@@ -4029,6 +4115,34 @@ impl TextCell {
             ))
         } else if self.kind == ColumnKind::Week {
             week_value(raw).map_err(|()| WEEK_START_ERROR)
+        } else if self.kind == ColumnKind::Location {
+            let draft: LocationDraft =
+                serde_json::from_str(raw).map_err(|_| LOCATION_FORMAT_ERROR)?;
+            if draft.address.is_empty() && draft.latitude.is_empty() && draft.longitude.is_empty() {
+                Ok(CellValue::Location(None))
+            } else if draft.address.trim().is_empty()
+                || draft.address.encode_utf16().count() > 4_000
+                || draft.latitude.is_empty()
+                || draft.longitude.is_empty()
+            {
+                Err(LOCATION_FORMAT_ERROR)
+            } else {
+                let coordinate = |value: &str, maximum: f64| {
+                    value.len() <= 40
+                        && value == value.trim()
+                        && value.parse::<f64>().is_ok_and(|parsed| {
+                            parsed.is_finite() && parsed >= -maximum && parsed <= maximum
+                        })
+                };
+                if !coordinate(&draft.latitude, 90.0) || !coordinate(&draft.longitude, 180.0) {
+                    return Err(LOCATION_COORDINATE_ERROR);
+                }
+                Ok(CellValue::Location(Some(LocationValue::new(
+                    draft.address,
+                    draft.latitude,
+                    draft.longitude,
+                ))))
+            }
         } else if self.kind == ColumnKind::LongText {
             Ok(CellValue::LongText(
                 (!raw.is_empty()).then(|| raw.to_owned()),
@@ -4062,6 +4176,17 @@ impl TextCell {
             }
         } else if self.kind == ColumnKind::Week {
             week_value(raw).ok().as_ref() == Some(value)
+        } else if self.kind == ColumnKind::Location {
+            if value.kind() == self.kind
+                && let Ok(draft) = serde_json::from_str::<LocationDraft>(raw)
+            {
+                let accepted = location_pair(Some(value));
+                draft.address == accepted.address
+                    && draft.latitude == accepted.latitude
+                    && draft.longitude == accepted.longitude
+            } else {
+                false
+            }
         } else if matches!(
             self.kind,
             ColumnKind::LongText | ColumnKind::ColorPicker | ColumnKind::Hour
@@ -4173,6 +4298,50 @@ impl TextCell {
             .as_ref()
             .or(self.accepted.as_ref().map(|cell| &cell.value))
             == Some(&value)
+        {
+            self.retain(w, cx);
+        } else {
+            self.unsubmitted = Some(RetainedValue {
+                value: raw.clone(),
+                revision: self.baseline,
+                reason: None,
+            });
+            self.begin_scalar(raw, value, self.baseline, w, cx);
+        }
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+    fn apply_location(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Location
+            || !self.editing
+            || !self.editable
+            || self.blocked
+            || self.accepted.is_none()
+        {
+            return;
+        }
+        self.ensure_location_inputs(w, cx);
+        let raw = if clear {
+            location_raw(None)
+        } else {
+            self.current_raw(cx)
+        };
+        let value = match self.scalar_value(&raw) {
+            Ok(value) => value,
+            Err(error) => {
+                self.error = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        self.editing = false;
+        self.unsubmitted = None;
+        self.error = None;
+        if self
+            .intent_preview
+            .as_ref()
+            .or(self.accepted.as_ref().map(|cell| &cell.value))
+            .is_some_and(|value| self.scalar_matches(&raw, value))
         {
             self.retain(w, cx);
         } else {
@@ -9859,6 +10028,169 @@ impl TextCell {
             )
             .into_any_element()
     }
+    fn location_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.ensure_location_inputs(w, cx);
+        let fields = [
+            (0, self.input.clone(), "Address"),
+            (
+                1,
+                self.location_latitude.as_ref().unwrap().clone(),
+                "Latitude",
+            ),
+            (
+                2,
+                self.location_longitude.as_ref().unwrap().clone(),
+                "Longitude",
+            ),
+        ];
+        let touch = self.presentation.is_touch();
+        let mut panel = div()
+            .id(key(format!(
+                "location-editor-{}-{}",
+                self.column, self.item
+            )))
+            .role(Role::Dialog)
+            .aria_label(format!("Edit {} for {}", self.title, self.name))
+            .test_support()
+            .when(touch, |panel| panel.track_focus(&self.focus))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .min_w_0()
+            .w((w.viewport_size().width - gpui_kit::px(16.)).min(gpui_kit::px(360.)))
+            .max_h(gpui_kit::px(380.))
+            .overflow_y_scroll()
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Escape, w, cx| {
+                    cell.close_scalar(true, w, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .capture_action(
+                cx.listener(|cell, _: &gpui_kit::component::input::Enter, w, cx| {
+                    cell.apply_location(false, w, cx);
+                    cx.stop_propagation();
+                }),
+            );
+        for (part, input, label) in fields {
+            let focused =
+                self.editable && !self.blocked && input.read(cx).focus_handle(cx).is_focused(w);
+            let focus_color = cx.theme().ring;
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .py(rems(0.375))
+                    .min_w_0()
+                    .child(div().text_sm().line_height(rems(1.)).child(label))
+                    .child(
+                        Input::new(&input)
+                            .small()
+                            .id(key(format!(
+                                "location-input-{part}-{}-{}",
+                                self.column, self.item
+                            )))
+                            .aria_label(format!("{label} for {}", self.title))
+                            .disabled(!self.editable || self.blocked)
+                            .w_full()
+                            .rounded(rems(0.25))
+                            .focus_bordered(false)
+                            .when(focused, |input| input.border_color(focus_color))
+                            .when(touch, |input| input.large())
+                            .map(|input| Styled::h(input, rems(if touch { 2.75 } else { 1.375 }))),
+                    ),
+            );
+        }
+        if self.accepted_revision() > self.baseline {
+            let latest = self
+                .accepted
+                .as_ref()
+                .map(|cell| match &cell.value {
+                    CellValue::Location(value) => location_summary(value.as_ref()),
+                    _ => String::new(),
+                })
+                .unwrap_or_default();
+            let message = format!(
+                "Changed while you were editing. Latest saved: {}. Your draft is unchanged.",
+                if latest.is_empty() { "Empty" } else { &latest }
+            );
+            panel = panel.child(
+                div()
+                    .id(key(format!(
+                        "location-changed-{}-{}",
+                        self.column, self.item
+                    )))
+                    .role(Role::Status)
+                    .test_support()
+                    .text_sm()
+                    .child(message.clone().test_text(message)),
+            );
+        }
+        if let Some(error) = &self.error {
+            panel = panel.child(
+                div()
+                    .id(key(format!("location-error-{}-{}", self.column, self.item)))
+                    .role(Role::Alert)
+                    .test_support()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone()),
+            );
+        }
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        Button::new(key(format!("location-apply-{}-{}", self.column, self.item)))
+                            .label("Apply")
+                            .disabled(!self.editable || self.blocked)
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .when(touch, |button| button.min_h(rems(2.75)))
+                            .on_click(
+                                cx.listener(|cell, _, w, cx| cell.apply_location(false, w, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new(key(format!("location-clear-{}-{}", self.column, self.item)))
+                            .label("Clear value")
+                            .disabled(!self.editable || self.blocked)
+                            .ghost()
+                            .w_full()
+                            .h(rems(1.125))
+                            .py_0()
+                            .text_sm()
+                            .when(touch, |button| button.min_h(rems(2.75)))
+                            .on_click(
+                                cx.listener(|cell, _, w, cx| cell.apply_location(true, w, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new(key(format!(
+                            "location-cancel-{}-{}",
+                            self.column, self.item
+                        )))
+                        .label("Cancel")
+                        .ghost()
+                        .w_full()
+                        .h(rems(1.125))
+                        .py_0()
+                        .text_sm()
+                        .when(touch, |button| button.min_h(rems(2.75)))
+                        .on_click(cx.listener(|cell, _, w, cx| cell.discard_scalar(w, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
     fn week_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let touch = self.presentation.is_touch();
         let focused =
@@ -10477,6 +10809,7 @@ impl Render for TextCell {
                     &self.binding.user_presentation(),
                 ),
                 Some(CellValue::Country(value)) => country_summary(value.as_ref()),
+                Some(CellValue::Location(value)) => location_summary(value.as_ref()),
                 Some(CellValue::Week(value)) => {
                     value.as_deref().map_or_else(String::new, |monday| {
                         week_summary(monday, self.binding.user_presentation().date_format)
@@ -10591,6 +10924,8 @@ impl Render for TextCell {
                                 cell.hour_editor(w, cx)
                             } else if cell.kind == ColumnKind::Country {
                                 cell.country_editor(w, cx)
+                            } else if cell.kind == ColumnKind::Location {
+                                cell.location_editor(w, cx)
                             } else if cell.kind == ColumnKind::Week {
                                 cell.week_editor(w, cx)
                             } else {

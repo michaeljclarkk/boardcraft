@@ -36,8 +36,8 @@ pub use automation::{
 };
 pub use columns::{
     BoardColumn, CellEdit, CellValue, ColumnKind, ColumnState, ColumnTable, CountryValue,
-    CreateColumn, DateValue, EmailValue, LinkValue, PhoneValue, ReorderColumns, SetColumnState,
-    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, sum_number_texts,
+    CreateColumn, DateValue, EmailValue, LinkValue, LocationValue, PhoneValue, ReorderColumns,
+    SetColumnState, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, sum_number_texts,
 };
 pub use directory::DirectoryUser;
 pub use group_fields::GroupFields;
@@ -110,6 +110,8 @@ pub enum EditError {
     HourFormat,
     CountryFormat,
     WeekStart,
+    LocationFormat,
+    LocationCoordinate,
     TextLimit,
     LinkFormat,
     Conflict,
@@ -140,6 +142,8 @@ impl EditError {
             Ok("hour_format") => Self::HourFormat,
             Ok("country_format") => Self::CountryFormat,
             Ok("week_start") => Self::WeekStart,
+            Ok("location_format") => Self::LocationFormat,
+            Ok("location_coordinate") => Self::LocationCoordinate,
             Ok("text_limit") => Self::TextLimit,
             Ok("link_format") => Self::LinkFormat,
             _ => Self::InvalidDraft,

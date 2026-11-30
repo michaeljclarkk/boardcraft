@@ -3,8 +3,8 @@ use crate::{ApiError, ApiResult, access, read_json, read_json_limit};
 use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use boardcraft_mobile_edit_client::{
     BoardColumn, CellEdit, CellValue, ColumnKind, ColumnState, ColumnTable, CountryValue,
-    CreateColumn, DateValue, EmailValue, LinkValue, PhoneValue, ReorderColumns, SetColumnState,
-    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
+    CreateColumn, DateValue, EmailValue, LinkValue, LocationValue, PhoneValue, ReorderColumns,
+    SetColumnState, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
 };
 use postgres::Client;
 use tiny_http::{Method, Request};
@@ -261,6 +261,16 @@ fn values(value: &store::CellValue) -> Vec<String> {
             })
             .collect(),
         store::CellValue::Week(value) => value.iter().cloned().collect(),
+        store::CellValue::Location(value) => value
+            .iter()
+            .flat_map(|value| {
+                [
+                    value.address().to_owned(),
+                    value.latitude().to_owned(),
+                    value.longitude().to_owned(),
+                ]
+            })
+            .collect(),
     }
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
@@ -279,6 +289,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::Hour => store::ColumnKind::Hour,
         ColumnKind::Country => store::ColumnKind::Country,
         ColumnKind::Week => store::ColumnKind::Week,
+        ColumnKind::Location => store::ColumnKind::Location,
     }
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
@@ -297,6 +308,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::Hour => ColumnKind::Hour,
         store::ColumnKind::Country => ColumnKind::Country,
         store::ColumnKind::Week => ColumnKind::Week,
+        store::ColumnKind::Location => ColumnKind::Location,
     }
 }
 fn to_value(value: CellValue) -> store::CellValue {
@@ -327,6 +339,13 @@ fn to_value(value: CellValue) -> store::CellValue {
         CellValue::Week(value) => store::CellValue::Week(value),
         CellValue::Country(value) => store::CellValue::Country(value.map(|value| {
             store::CountryValue::new(value.code().to_owned(), value.name().to_owned())
+        })),
+        CellValue::Location(value) => store::CellValue::Location(value.map(|value| {
+            store::LocationValue::new(
+                value.address().to_owned(),
+                value.latitude().to_owned(),
+                value.longitude().to_owned(),
+            )
         })),
     }
 }
@@ -361,6 +380,13 @@ fn from_value(value: store::CellValue) -> CellValue {
         store::CellValue::Country(value) => CellValue::Country(
             value.map(|value| CountryValue::new(value.code().to_owned(), value.name().to_owned())),
         ),
+        store::CellValue::Location(value) => CellValue::Location(value.map(|value| {
+            LocationValue::new(
+                value.address().to_owned(),
+                value.latitude().to_owned(),
+                value.longitude().to_owned(),
+            )
+        })),
     }
 }
 fn error(error: store::ColumnError) -> ApiError {
@@ -380,6 +406,8 @@ fn error(error: store::ColumnError) -> ApiError {
         store::ColumnError::HourFormat => ApiError::HourFormat,
         store::ColumnError::CountryFormat => ApiError::CountryFormat,
         store::ColumnError::WeekStart => ApiError::WeekStart,
+        store::ColumnError::LocationFormat => ApiError::LocationFormat,
+        store::ColumnError::LocationCoordinate => ApiError::LocationCoordinate,
         store::ColumnError::TextLimit => ApiError::TextLimit,
         store::ColumnError::HistoryEncoding => ApiError::Status(500),
         store::ColumnError::Conflict => ApiError::Status(409),

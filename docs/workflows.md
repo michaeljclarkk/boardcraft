@@ -1,5 +1,16 @@
 # Workflow and gap register
 
+**2026-11-30 - Location typed column.** Migration37 adds exact address/latitude/longitude storage; the store requires a non-blank address up to 4,000 UTF-16 units and exact plain-decimal coordinates up to 40 characters with no surrounding spaces and source ranges, all three or clear all three. Activity captures the three properties independently with the first-created default arrays, and the client/host/shared UI carry `location` with Address/Latitude/Longitude, Apply/Clear/Cancel, retained recovery and the address summary.
+
+| Check | Observed result |
+|---|---|
+| Store | Location store1: first save (3 property rows + 2 default arrays), clear (3 rows), blank-address/range/spacing rejections write nothing; other cells preserved. |
+| Client | Location client1: wire round-trip and malformed-frame/snapshot rejection. |
+| Shared UI | Location UI1: picker "More columns" section, default Location/160, blank summary; full UI205 passed/2 pre-existing picker-name failures. |
+| Live | Not captured: injected text did not reach the wasm picker search in Chrome, so a live column creation and cell save/SQL read are unobserved and recorded. |
+
+Foundation77→78%, Columns47→48%. Remaining typed columns, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
+
 **2026-11-30 - Foundation column hide/show.** Hide column stores board column state 1 at the accepted revision, keeps every cell and history row, and lists hidden columns in a "Hidden columns" notice with per-column Show actions restoring state 0. The header menu is now a modal Column menu dialog rather than the reference's anchored action menu because the popover content's pointer hit-testing on Windows routed clicks to the table underneath; this deviation is recorded.
 
 | Check | Observed result |

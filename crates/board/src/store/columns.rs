@@ -23,6 +23,7 @@ pub enum ColumnKind {
     Hour,
     Country,
     Week,
+    Location,
     Number,
     Rating,
     Checkbox,
@@ -42,6 +43,7 @@ impl ColumnKind {
             Self::Hour => "hour",
             Self::Country => "country",
             Self::Week => "week",
+            Self::Location => "location",
             Self::Number => "number",
             Self::Rating => "rating",
             Self::Checkbox => "checkbox",
@@ -61,6 +63,7 @@ impl ColumnKind {
             "hour" => Ok(Self::Hour),
             "country" => Ok(Self::Country),
             "week" => Ok(Self::Week),
+            "location" => Ok(Self::Location),
             "number" => Ok(Self::Number),
             "rating" => Ok(Self::Rating),
             "checkbox" => Ok(Self::Checkbox),
@@ -82,6 +85,7 @@ pub enum CellValue {
     Hour(Option<String>),
     Country(Option<CountryValue>),
     Week(Option<String>),
+    Location(Option<LocationValue>),
     Number(Option<String>),
     Rating(Option<String>),
     Checkbox(Option<bool>),
@@ -101,6 +105,7 @@ impl CellValue {
             Self::Hour(_) => ColumnKind::Hour,
             Self::Country(_) => ColumnKind::Country,
             Self::Week(_) => ColumnKind::Week,
+            Self::Location(_) => ColumnKind::Location,
             Self::Number(_) => ColumnKind::Number,
             Self::Rating(_) => ColumnKind::Rating,
             Self::Checkbox(_) => ColumnKind::Checkbox,
@@ -127,6 +132,7 @@ impl CellValue {
             Self::Phone(value) => value.as_ref().map(PhoneValue::number),
             Self::Country(value) => value.as_ref().map(CountryValue::code),
             Self::Week(value) => value.as_deref(),
+            Self::Location(value) => value.as_ref().map(LocationValue::address),
         }
     }
 }
@@ -212,6 +218,36 @@ impl CountryValue {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+}
+
+/// Exact address and latitude/longitude coordinate strings, tracked as separate properties.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocationValue {
+    address: String,
+    latitude: String,
+    longitude: String,
+}
+
+impl LocationValue {
+    pub fn new(address: String, latitude: String, longitude: String) -> Self {
+        Self {
+            address,
+            latitude,
+            longitude,
+        }
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    pub fn latitude(&self) -> &str {
+        &self.latitude
+    }
+
+    pub fn longitude(&self) -> &str {
+        &self.longitude
     }
 }
 
@@ -370,6 +406,8 @@ pub enum ColumnError {
     HourFormat,
     CountryFormat,
     WeekStart,
+    LocationFormat,
+    LocationCoordinate,
     TextLimit,
     DateClock,
     DateRange,
@@ -405,7 +443,8 @@ pub fn read_columns(
     let cells = db
         .query(
             "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value,
-            to_char(v.date_value,'YYYY-MM-DD'),to_char(v.time_value,'HH24:MI:SS'),v.link_url,v.link_text
+            to_char(v.date_value,'YYYY-MM-DD'),to_char(v.time_value,'HH24:MI:SS'),v.link_url,v.link_text,
+            v.location_address,v.location_latitude,v.location_longitude
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
@@ -447,6 +486,7 @@ pub fn create_column(
                 | ColumnKind::Hour
                 | ColumnKind::Country
                 | ColumnKind::Week
+                | ColumnKind::Location
                 | ColumnKind::Number
                 | ColumnKind::Rating
                 | ColumnKind::Checkbox
@@ -657,6 +697,14 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
                 .map(|date| DateValue::new(date, row.get(10))),
         ),
         ColumnKind::Week => CellValue::Week(row.get(9)),
+        ColumnKind::Location => CellValue::Location(
+            row.get::<_, Option<String>>(13)
+                .zip(row.get::<_, Option<String>>(14))
+                .zip(row.get::<_, Option<String>>(15))
+                .map(|((address, latitude), longitude)| {
+                    LocationValue::new(address, latitude, longitude)
+                }),
+        ),
         ColumnKind::Status => CellValue::Status(row.get(5)),
     };
     let stored_revision = if matches!(value.kind(), ColumnKind::Number | ColumnKind::Rating) {
@@ -683,7 +731,8 @@ pub fn current_cell(
     let row = db
         .query_opt(
             "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value,
-            to_char(v.date_value,'YYYY-MM-DD'),to_char(v.time_value,'HH24:MI:SS'),v.link_url,v.link_text
+            to_char(v.date_value,'YYYY-MM-DD'),to_char(v.time_value,'HH24:MI:SS'),v.link_url,v.link_text,
+            v.location_address,v.location_latitude,v.location_longitude
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
@@ -744,6 +793,28 @@ pub fn save_cell(
     };
     let checked = match &value {
         CellValue::Checkbox(checked) => *checked,
+        _ => None,
+    };
+    let location = match &value {
+        CellValue::Location(Some(value)) => {
+            if value.address().trim().is_empty() || value.address().encode_utf16().count() > 4_000 {
+                return Err(ColumnError::LocationFormat);
+            }
+            for (coordinate, maximum) in [(value.latitude(), "90"), (value.longitude(), "180")] {
+                if coordinate.len() > 40
+                    || coordinate != coordinate.trim()
+                    || exact_number(coordinate).is_none()
+                    || !decimal_within(coordinate, maximum)
+                {
+                    return Err(ColumnError::LocationCoordinate);
+                }
+            }
+            Some((
+                value.address().to_owned(),
+                value.latitude().to_owned(),
+                value.longitude().to_owned(),
+            ))
+        }
         _ => None,
     };
     let mut label = match &value {
@@ -893,6 +964,7 @@ pub fn save_cell(
         CellValue::Email(value) => value.map(|value| value.address),
         CellValue::Phone(value) => value.map(|value| value.number),
         CellValue::Country(value) => value.map(|value| value.code),
+        CellValue::Location(value) => value.map(|value| value.address),
         CellValue::Status(_) => unreachable!(),
     };
     if kind == ColumnKind::Rating
@@ -920,7 +992,8 @@ pub fn save_cell(
         .query_opt(
             "SELECT CASE WHEN kind IN ('number','rating') THEN number_value::text WHEN kind='checkbox' THEN checked_value::text
             WHEN kind IN ('date','week') THEN to_char(date_value,'YYYY-MM-DD') WHEN kind='link' THEN link_url ELSE text_value END,revision,
-            number_value IS NOT DISTINCT FROM $3::text::numeric,checked_value,to_char(time_value,'HH24:MI:SS'),link_text
+            number_value IS NOT DISTINCT FROM $3::text::numeric,checked_value,to_char(time_value,'HH24:MI:SS'),link_text,
+            location_address,location_latitude,location_longitude
             FROM item_cells WHERE column_id=$1 AND item_id=$2",
             &[&column, &item.as_uuid(), &number],
         )?;
@@ -933,6 +1006,12 @@ pub fn save_cell(
     let previous_label = stored
         .as_ref()
         .and_then(|row| row.get::<_, Option<String>>(5));
+    let previous_location = stored.as_ref().and_then(|row| {
+        row.get::<_, Option<String>>(6)
+            .zip(row.get::<_, Option<String>>(7))
+            .zip(row.get::<_, Option<String>>(8))
+            .map(|((address, latitude), longitude)| (address, latitude, longitude))
+    });
     if kind == ColumnKind::Link
         && stored.is_some()
         && previous == value
@@ -952,6 +1031,7 @@ pub fn save_cell(
         || previous != value
         || previous_time != time
         || previous_label != label
+        || previous_location != location
     {
         let next: i64 = db.query_one("UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2 RETURNING revision",
             &[&board.as_uuid(),&item.as_uuid()])?.get(0);
@@ -962,14 +1042,18 @@ pub fn save_cell(
             // does not issue a durable cell write or fire its row triggers.
             stored.get(1)
         } else {
-            db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,revision,date_value,time_value,link_url,link_text)
+            db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,revision,date_value,time_value,link_url,link_text,location_address,location_latitude,location_longitude)
                 VALUES($1,$2,$3,$6,CASE WHEN $6 IN ('text','long_text','color_picker','email','phone','hour','country') THEN $4::text END,CASE WHEN $6 IN ('number','rating') THEN $4::text::numeric END,$7,$5,
-                CASE WHEN $6 IN ('date','week') THEN $4::text::date END,$8::text::time,CASE WHEN $6='link' THEN $4::text END,$9)
+                CASE WHEN $6 IN ('date','week') THEN $4::text::date END,$8::text::time,CASE WHEN $6='link' THEN $4::text END,$9,$10,$11,$12)
                 ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,number_value=excluded.number_value,
                 checked_value=excluded.checked_value,date_value=excluded.date_value,time_value=excluded.time_value,
-                link_url=excluded.link_url,link_text=excluded.link_text,revision=excluded.revision
+                link_url=excluded.link_url,link_text=excluded.link_text,location_address=excluded.location_address,
+                location_latitude=excluded.location_latitude,location_longitude=excluded.location_longitude,revision=excluded.revision
                 RETURNING revision",
-                &[&board.as_uuid(),&column,&item.as_uuid(),&value,&next,&kind.as_str(),&checked,&time,&label])?.get(0)
+                &[&board.as_uuid(),&column,&item.as_uuid(),&value,&next,&kind.as_str(),&checked,&time,&label,
+                  &location.as_ref().map(|(address,_,_)| address),
+                  &location.as_ref().map(|(_,latitude,_)| latitude),
+                  &location.as_ref().map(|(_,_,longitude)| longitude)])?.get(0)
         };
         db.execute(
             "INSERT INTO item_field_revisions(board_id,item_id,field,revision) VALUES($1,$2,$3,$4)
@@ -990,7 +1074,7 @@ pub fn save_cell(
             column_id: column,
             item_id: item.as_uuid(),
             revision,
-            value: scalar_value(kind, value, checked, time, label),
+            value: scalar_value(kind, value, checked, time, label, location.clone()),
             stored_revision: if matches!(kind, ColumnKind::Number | ColumnKind::Rating) {
                 stored_revision
             } else {
@@ -1004,6 +1088,7 @@ pub fn save_cell(
             stored.as_ref().and_then(|row| row.get(3)),
             previous_time,
             previous_label,
+            previous_location,
         ),
     ))
 }
@@ -1014,6 +1099,7 @@ fn scalar_value(
     checked: Option<bool>,
     time: Option<String>,
     label: Option<String>,
+    location: Option<(String, String, String)>,
 ) -> CellValue {
     match kind {
         ColumnKind::Text => CellValue::Text(value),
@@ -1028,6 +1114,11 @@ fn scalar_value(
                 .zip(label)
                 .map(|(code, name)| CountryValue::new(code, name)),
         ),
+        ColumnKind::Location => {
+            CellValue::Location(location.map(|(address, latitude, longitude)| {
+                LocationValue::new(address, latitude, longitude)
+            }))
+        }
         ColumnKind::Number => CellValue::Number(value),
         ColumnKind::Rating => CellValue::Rating(value),
         ColumnKind::Checkbox => CellValue::Checkbox(checked),
@@ -1187,6 +1278,26 @@ fn exact_number(source: &str) -> Option<String> {
 /// Distinguish Tuesday's two validation failures without accepting a rounded
 /// value. Decimal.TryParse succeeds when a rounded 96-bit representation exists;
 /// ExactDecimal then rejects it with the more specific preservation message.
+/// Compare a canonical exact decimal's magnitude with a non-negative bound
+/// without passing through a float.
+fn decimal_within(value: &str, maximum: &str) -> bool {
+    let value = value.strip_prefix('-').unwrap_or(value);
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let (bound_whole, bound_fraction) = maximum.split_once('.').unwrap_or((maximum, ""));
+    let whole = whole.trim_start_matches('0');
+    let bound_whole = bound_whole.trim_start_matches('0');
+    if whole.len() != bound_whole.len() {
+        return whole.len() < bound_whole.len();
+    }
+    if whole != bound_whole {
+        return whole < bound_whole;
+    }
+    let length = fraction.len().max(bound_fraction.len());
+    let fraction = format!("{fraction:0<length$}");
+    let bound_fraction = format!("{bound_fraction:0<length$}");
+    fraction <= bound_fraction
+}
+
 fn number_can_round(source: &str) -> bool {
     const MAX: u128 = 79_228_162_514_264_337_593_543_950_335;
     if source.is_empty() || source.len() > 10_000 {

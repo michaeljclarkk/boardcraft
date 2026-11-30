@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 47
+percent: 48
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: Location/160 is a new typed column on exact address/latitude/longitude columns. The store/check constraints require the complete triple or a full clear, exact coordinate strings with no surrounding spaces and the source ranges, and capture address/latitude/longitude as independent history properties with the usual first-created arrays. The shared DTO/host expose `location` and the shared UI offers Location under More columns with Address/Latitude/Longitude, Apply/Clear/Cancel, the retained draft/recovery path and the address summary. Location store1, client1, shared UI1 and full UI205/2 pre-existing picker-name failures pass. A live Chrome column creation/cell save was not captured because injected text did not reach the wasm picker search; that gap is recorded. Columns47→48%, Foundation77→78%. Remaining typed columns, double-click editing and the full type grid stay open.
 
 2026-11-30: the dialog Show path and Android Hide now have live evidence on schema mobile_test_02f6c0fbcc2948d899f7b8b87383c126. Windows opened the Status Column menu dialog, clicked Show Week and the header returned with the retained cell; SQL showed state=0, column revision3, cell `2026-11-30` at revision2 and board revision7. Android used the Week menu to hide the column; SQL showed state=1, column revision4, cell retained and board revision8, and the hidden-columns notice appeared. The notice's Show button still did not activate, and Android's far-right Status menu did not re-open, so Android show is unobserved. Columns47% unchanged; this verifies the existing hide/show workflow.
 
