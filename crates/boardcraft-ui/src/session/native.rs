@@ -8,9 +8,9 @@ use crate::{
 use boardcraft_mobile_edit_client::{
     ActivityEntry, ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardSummary,
     CellEdit, ColumnTable, CreateColumn, DirectoryUser, EditClient, EditError, MainTableRead,
-    NameEdit, NotificationInbox, ReorderColumns, SaveAutomationRule, SavedItem, SavedView,
-    SetColumnState, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels,
-    StatusTable, TableCommand, TypedCell, ViewFilters,
+    NameEdit, NotificationInbox, ReorderColumns, SaveAutomationRule, SaveDropdownOptions,
+    SavedItem, SavedView, SetColumnState, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit,
+    StatusLabels, StatusTable, TableCommand, TypedCell, ViewFilters,
 };
 use gpui_kit::BackgroundExecutor;
 use std::{
@@ -177,6 +177,14 @@ impl BoardTransport for NativeSessionTransport {
     }
     fn run_button(&self, board: Uuid, column: Uuid, item: Uuid) -> BoardFuture<ColumnTable> {
         self.request(move |client| client.run_button(board, column, item))
+    }
+    fn save_dropdown_options(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        input: SaveDropdownOptions,
+    ) -> BoardFuture<ColumnTable> {
+        self.request(move |client| client.save_dropdown_options(board, column, &input))
     }
     fn list_users(&self, query: String) -> BoardFuture<Vec<DirectoryUser>> {
         self.request(move |client| client.list_users(&query))

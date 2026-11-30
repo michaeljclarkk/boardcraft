@@ -3,9 +3,9 @@ use crate::automation::{AutomationFuture, AutomationTransport};
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, CellEdit, CellValue,
     ColumnTable, CreateColumn, DirectoryUser, EditError, MainTableRead, NameEdit, ReorderColumns,
-    SaveAutomationRule, SavedItem, SavedView, SetColumnState, StatusCell, StatusChoice, StatusEdit,
-    StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TypedCell, UserPresentation,
-    UserTimeFormat, ViewFilters,
+    SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell,
+    StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TypedCell,
+    UserPresentation, UserTimeFormat, ViewFilters,
 };
 use futures::{
     FutureExt,
@@ -51,6 +51,14 @@ pub trait BoardTransport: AutomationTransport {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn set_column_state(&self, _: Uuid, _: Uuid, _: SetColumnState) -> BoardFuture<ColumnTable> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn save_dropdown_options(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: SaveDropdownOptions,
+    ) -> BoardFuture<ColumnTable> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn run_button(&self, _: Uuid, _: Uuid, _: Uuid) -> BoardFuture<ColumnTable> {
@@ -565,6 +573,18 @@ pub(crate) async fn set_column_state(
     binding
         .transport
         .set_column_state(board, column, input.clone())
+        .await
+}
+pub(crate) async fn save_dropdown_options(
+    binding: &Session,
+    board: Uuid,
+    column: Uuid,
+    input: &SaveDropdownOptions,
+    _: &BackgroundExecutor,
+) -> Result<ColumnTable, EditError> {
+    binding
+        .transport
+        .save_dropdown_options(board, column, input.clone())
         .await
 }
 pub(crate) async fn list_users(

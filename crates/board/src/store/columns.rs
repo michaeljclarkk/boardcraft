@@ -954,6 +954,97 @@ pub fn reorder_columns(
     Ok(())
 }
 
+/// Replace a Dropdown column's configured options at the accepted revisions.
+/// Removed options are archived instead of deleted so existing cells stay readable.
+pub fn save_dropdown_options(
+    db: &mut postgres::Transaction<'_>,
+    board: BoardId,
+    column: Uuid,
+    baseline_board: i64,
+    baseline_column: i64,
+    labels: &[DropdownOption],
+) -> Result<(), ColumnError> {
+    let revision: i64 = db
+        .query_opt(
+            "SELECT revision FROM boards WHERE id=$1 FOR UPDATE",
+            &[&board.as_uuid()],
+        )?
+        .ok_or(ColumnError::Missing)?
+        .get(0);
+    if baseline_board < 1 || baseline_column < 1 {
+        return Err(ColumnError::Invalid);
+    }
+    if baseline_board != revision {
+        return Err(ColumnError::Conflict);
+    }
+    let row = db
+        .query_opt(
+            "SELECT kind,state,revision FROM board_columns WHERE board_id=$1 AND id=$2 FOR UPDATE",
+            &[&board.as_uuid(), &column],
+        )?
+        .ok_or(ColumnError::Missing)?;
+    if ColumnKind::read(row.get(0))? != ColumnKind::Dropdown || row.get::<_, i16>(1) != 0 {
+        return Err(ColumnError::Missing);
+    }
+    if row.get::<_, i64>(2) != baseline_column {
+        return Err(ColumnError::Conflict);
+    }
+    if labels.len() > 250 {
+        return Err(ColumnError::Invalid);
+    }
+    let mut seen = HashSet::new();
+    for (position, label) in labels.iter().enumerate() {
+        if label.id.is_empty()
+            || label.id.len() > 80
+            || !seen.insert(label.id.clone())
+            || label.name.encode_utf16().count() > 160
+            || label.color.len() != 7
+            || !label.color.starts_with('#')
+            || !label.color[1..]
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(ColumnError::Invalid);
+        }
+        db.execute(
+            "INSERT INTO dropdown_options(column_id,id,name,color,position,archived)
+             VALUES($1,$2,$3,$4,$5,$6)
+             ON CONFLICT(column_id,id) DO UPDATE SET name=excluded.name,color=excluded.color,
+             position=excluded.position,archived=excluded.archived",
+            &[
+                &column,
+                &label.id,
+                &label.name,
+                &label.color,
+                &(position as i16),
+                &label.archived,
+            ],
+        )?;
+    }
+    let ids = labels
+        .iter()
+        .map(|label| label.id.clone())
+        .collect::<Vec<_>>();
+    db.execute(
+        "WITH ranked AS (
+            SELECT id, row_number() OVER (ORDER BY position, id) AS rn
+            FROM dropdown_options WHERE column_id=$1 AND NOT (id = ANY($2))
+         )
+         UPDATE dropdown_options o SET archived=true, position=30000 - ranked.rn
+         FROM ranked WHERE o.column_id=$1 AND o.id=ranked.id",
+        &[&column, &ids],
+    )?;
+    db.execute(
+        "UPDATE board_columns SET revision=revision+1 WHERE board_id=$1 AND id=$2",
+        &[&board.as_uuid(), &column],
+    )?;
+    db.execute(
+        "UPDATE boards SET revision=revision+1 WHERE id=$1",
+        &[&board.as_uuid()],
+    )?;
+    Ok(())
+}
+
 /// Soft delete, hide or restore one column; its cells and history stay in place.
 pub fn change_column_state(
     db: &mut postgres::Transaction<'_>,

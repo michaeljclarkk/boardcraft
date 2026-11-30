@@ -2,8 +2,8 @@
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BOARD_ACCESS_HEADER,
     CellEdit, ColumnState, ColumnTable, CreateColumn, EditError, MainTableGroup, MainTableRead,
-    NameEdit, ReorderColumns, SaveAutomationRule, SavedItem, SavedView, SetColumnState, StatusCell,
-    StatusEdit, StatusTable, TableCommand, TypedCell, ViewFilters,
+    NameEdit, ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView,
+    SetColumnState, StatusCell, StatusEdit, StatusTable, TableCommand, TypedCell, ViewFilters,
 };
 use futures::{FutureExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
@@ -289,6 +289,27 @@ pub(super) async fn set_column_state(
         ColumnState::Deleted => !present && !hidden,
     };
     if !valid {
+        return Err(EditError::Transport);
+    }
+    Ok(table)
+}
+pub(super) async fn save_dropdown_options(
+    binding: &str,
+    board: Uuid,
+    column: Uuid,
+    input: &SaveDropdownOptions,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ColumnTable, EditError> {
+    let (table, _) = request::<ColumnTable>(
+        binding,
+        "PUT",
+        &format!("/navigation/columns/{board}/{column}/options"),
+        body(input)?,
+        executor,
+    )
+    .await?;
+    let table = table.checked()?;
+    if !table.columns.iter().any(|entry| entry.id == column) {
         return Err(EditError::Transport);
     }
     Ok(table)

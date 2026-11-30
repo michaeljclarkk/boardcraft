@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+**2026-11-30 - Dropdown options storage.** Migration48 orders `dropdown_options` by `position,id` (no unique position). `save_dropdown_options` replaces the options at the accepted board/column revisions, archives removed options at a stable tail and keeps cells readable. The client DTO/method, host `PUT /navigation/columns/{board}/{column}/options` and native/wasm transports are wired.
+
+| Check | Observed result |
+|---|---|
+| Store | options store1: rename/add/archive rewrite, preserved `{alpha,beta}` cell, stale-revision conflict and invalid-color rejection. |
+| Transport | native/wasm request paths and host conversion compile; the returned table carries the rewritten options. |
+| Gap | The modal options editor UI is not built yet, so no live user-visible options edit was observed. |
+
+No percentage change (Columns59%, Foundation89%).
+
 **2026-11-30 - Double-click column settings.** Column titles now open the shared Column settings dialog on double-click (and keyboard activation), matching the reference's `onDoubleClick` editor; non-owners keep the title disabled. Live viewer 50621 double-clicked `Status` and the dialog prefilled `Status` and 160. Dropping the title into a shared Button also keeps the `...` menu separate.
 
 | Check | Observed result |

@@ -121,6 +121,17 @@ impl BoardTransport for BrowserSessionTransport {
             session::set_column_state(&s.binding, board, column, &input, &s.executor).await
         })
     }
+    fn save_dropdown_options(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        input: SaveDropdownOptions,
+    ) -> BoardFuture<ColumnTable> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::save_dropdown_options(&s.binding, board, column, &input, &s.executor).await
+        })
+    }
     fn save_cell(
         &self,
         board: Uuid,

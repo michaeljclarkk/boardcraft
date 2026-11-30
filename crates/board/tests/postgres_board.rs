@@ -6995,6 +6995,132 @@ fn dropdown_keeps_selected_options_and_atomic_history() {
 }
 
 #[test]
+fn dropdown_options_save_rewrites_archives_and_keeps_cells() {
+    use store::{ColumnError, ColumnKind, CreateColumn, DropdownOption, DropdownValue};
+    let config = test_config();
+    let schema = format!("dropdown_options_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(2_781)).unwrap();
+    let sketch = ItemId::new(Uuid::from_u128(2_782)).unwrap();
+    let dropdown = Uuid::from_u128(2_799);
+    let mut seed = Board::new(board);
+    seed.add_item(sketch, "Sketch").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let mut tx = db.transaction().unwrap();
+    store::create_column(
+        &mut tx,
+        board,
+        &CreateColumn {
+            id: dropdown,
+            board_revision: 1,
+            column_revision: 0,
+            title: "Dropdown".into(),
+            kind: ColumnKind::Dropdown,
+            position: 1,
+            width: 160,
+        },
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    db.execute(
+        "INSERT INTO dropdown_options(column_id,id,name,color,position) VALUES
+         ($1,'alpha','Alpha','#0073ea',0),($1,'beta','Beta','#00c875',1)",
+        &[&dropdown],
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    store::save_cell(
+        &mut tx,
+        board,
+        dropdown,
+        sketch,
+        1,
+        store::CellValue::Dropdown(Some(DropdownValue::new(vec![
+            "alpha".into(),
+            "beta".into(),
+        ]))),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let options = vec![
+        DropdownOption {
+            id: "alpha".into(),
+            name: "Alpha!".into(),
+            color: "#123456".into(),
+            position: 0,
+            archived: false,
+        },
+        DropdownOption {
+            id: "gamma".into(),
+            name: "Gamma".into(),
+            color: "#00c875".into(),
+            position: 1,
+            archived: false,
+        },
+    ];
+    let mut tx = db.transaction().unwrap();
+    store::save_dropdown_options(&mut tx, board, dropdown, 2, 1, &options).unwrap();
+    tx.commit().unwrap();
+    let read = store::read_columns(&mut db, board).unwrap();
+    let column = read
+        .columns
+        .iter()
+        .find(|column| column.id == dropdown)
+        .unwrap();
+    assert_eq!(column.revision, 2);
+    assert_eq!(read.board_revision, 3);
+    let names = column
+        .labels
+        .iter()
+        .map(|label| (label.id.as_str(), label.name.as_str(), label.archived))
+        .collect::<Vec<_>>();
+    assert_eq!(names[0], ("alpha", "Alpha!", false));
+    assert_eq!(names[1], ("gamma", "Gamma", false));
+    assert_eq!(names[2].0, "beta");
+    assert!(names[2].2);
+    assert!(read.cells.iter().any(|cell| {
+        cell.column_id == dropdown
+            && matches!(
+                &cell.value,
+                store::CellValue::Dropdown(Some(value))
+                    if value.label_ids() == ["alpha", "beta"]
+            )
+    }));
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::save_dropdown_options(&mut tx, board, dropdown, 2, 2, &options),
+        Err(ColumnError::Conflict)
+    ));
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::save_dropdown_options(
+            &mut tx,
+            board,
+            dropdown,
+            3,
+            2,
+            &[DropdownOption {
+                id: "alpha".into(),
+                name: "Alpha".into(),
+                color: "blue".into(),
+                position: 0,
+                archived: false,
+            }],
+        ),
+        Err(ColumnError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn people_keeps_assigned_members_and_atomic_history() {
     use boardcraft_board::history;
     use store::{CellValue, ColumnError, ColumnKind, CreateColumn, PeopleValue};
