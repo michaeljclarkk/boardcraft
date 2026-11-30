@@ -47,14 +47,16 @@ pub(crate) fn build(root: &Path, output: &Path) -> Result<()> {
     fs::copy(library, lib.join("libboardcraft_kit_fixture.so"))?;
     let classes = work.path().join("classes");
     fs::create_dir(&classes)?;
-    // The transparent IME proxy remains byte-for-byte upstream. No authored Java is packaged.
+    // Both Android OS bridges remain byte-for-byte from the prepared GPUI host.
+    // The Files screen uses its existing Storage Access Framework picker.
     checked(
         Command::new(process::tool("JAVA_HOME", "bin/javac.exe", "javac"))
             .args(["--release", "8", "-classpath"])
             .arg(&platform)
             .args(["-encoding", "UTF-8", "-d"])
             .arg(&classes)
-            .arg(proxy),
+            .arg(&proxy)
+            .arg(proxy.with_file_name("GpuiPathPicker.java")),
         SHORT,
     )?;
     let mut bytecode = Vec::new();
