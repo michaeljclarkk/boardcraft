@@ -4,12 +4,12 @@
 
 | Check | Observed result |
 |---|---|
-| Windows | Viewer 64572: Week hidden from the header, "Hidden columns: Show Week" shown, SQL schema `mobile_test_a7d718374c6a4d17a0fde8f62573d9bf` has Week state=1 at column revision2 with its cell retained; Review board revision6. The notice's Show button did not activate. |
+| Windows | Viewer 64572: Week hidden from the header, "Hidden columns: Show Week" shown, SQL schema `mobile_test_a7d718374c6a4d17a0fde8f62573d9bf` has Week state=1 at column revision2 with its cell retained; Review board revision6. On viewer 51355 the Status Column menu dialog's Show Week restored the header and its `30 Nov, 2026 - 6 Dec, 2026` cell; schema `mobile_test_02f6c0fbcc2948d899f7b8b87383c126` shows state=0, column revision3, cell `2026-11-30` retained at revision2 and board revision7. The notice's Show button still did not activate. |
 | Chrome | Viewer 58744: hide removed the Week header and showed "Hidden columns: Show Week"; SQL schema `mobile_test_bb9e88f4a21f4829a162a10490d89317` has state=1, revision2, cell retained, board revision6. The notice's Show button did not activate, so a Show path was added inside the Column menu dialog. |
-| Android | Not exercised in this run (the APK with hide was built but no session was driven). |
+| Android | Viewer 51355: the table scrolled to the Week menu, Hide column removed the header and showed the hidden-columns notice; SQL shows state=1 at column revision4 with the cell retained and board revision8. The notice's Show button did not activate and the far-right Status menu did not re-open, so Android show remains unobserved. |
 | Tests | Hide UI2 (hide action, hidden notice, dialog Show path), full UI204 passed/2 pre-existing picker-name failures, PostgreSQL25 (hide/show keeps values and rejects stale/repeated states), client42, typed host2, rustfmt and all three builds. |
 
-Foundation76→77%, Columns46→47%. Live show through the dialog and Android hide/show remain open, as do double-click editing, the full type grid, remaining typed columns and imports/history/derived storage.
+Foundation77%, Columns47%. The dialog Show and Android Hide are now observed; Android Show remains open, as do double-click editing, the full type grid, remaining typed columns and imports/history/derived storage.
 
 **2026-11-30 - Foundation column delete and restore.** Delete column is a recoverable soft delete. The owner menu opens a shared confirmation with the source copy ("<name> will be hidden. Existing values are retained. Restore it from Archived & deleted content."), Cancel and Delete column. Confirming posts the column state at the accepted board revision; the store validates the revision/active state, sets state=2, bumps column/board revisions and keeps every cell and history row. The board drops the column and shows "<name> was removed." with Undo/Dismiss; Undo posts state=active.
 
