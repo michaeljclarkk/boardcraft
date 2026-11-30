@@ -277,7 +277,7 @@ fn typed_text_column_create_edit_clear_reopen_and_atomic_failures() {
         ),
         Err(EditError::Missing)
     );
-    let exact = "  Keep spaces\n🪴 notes  ";
+    let exact = "  Keep spaces\nðŸª´ notes  ";
     let saved = save(1, Some(exact)).unwrap();
     assert_eq!(
         (saved.revision, saved.value.clone()),
@@ -440,13 +440,13 @@ fn typed_long_text_columns_preserve_raw_strings_limits_and_reopened_reads() {
     let empty = save(1, Some("")).unwrap();
     assert_eq!(empty.value, CellValue::LongText(Some(String::new())));
     assert!(c.read_columns(SELECTED).unwrap().cells.contains(&empty));
-    let raw = "  first\r\nsecond\n\n\t😀 last  ";
+    let raw = "  first\r\nsecond\n\n\tðŸ˜€ last  ";
     let saved = save(1, Some(raw)).unwrap();
     assert_eq!(saved.value, CellValue::LongText(Some(raw.into())));
     assert!(c.read_columns(SELECTED).unwrap().cells.contains(&saved));
     let accepted = c.read_columns(SELECTED).unwrap();
     let history = c.item_activity(SELECTED, item).unwrap();
-    let split_surrogate = format!("{}😀", "a".repeat(999));
+    let split_surrogate = format!("{}ðŸ˜€", "a".repeat(999));
     assert_eq!(save(1, Some(&split_surrogate)), Err(EditError::HostFault));
     assert_eq!(c.read_columns(SELECTED).unwrap(), accepted);
     assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
@@ -1336,7 +1336,7 @@ fn typed_hour_preserves_minutes_null_noops_history_effects_and_atomic_reopen() {
         "12:00:00",
         " 12:00",
         "12:00 ",
-        "１２:００",
+        "ï¼‘ï¼’:ï¼ï¼",
         "12:00\n",
     ] {
         assert_eq!(save(1, Some(raw)), Err(EditError::HourFormat), "{raw:?}");
@@ -1610,6 +1610,184 @@ fn typed_country_pair_preserves_code_name_events_errors_and_atomic_reopen() {
 }
 
 #[test]
+fn typed_week_preserves_monday_keys_events_and_atomic_reopen() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, CreateColumn, EditClient, EditError, SaveAutomationRule,
+    };
+    use selection::{SELECTED, SIBLING, Selection};
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let initial = c.read_columns(SELECTED).unwrap();
+    let column = uuid::Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: initial.board_revision,
+        column_revision: 0,
+        title: "Week".into(),
+        kind: ColumnKind::Week,
+        position: 1,
+        width: 160,
+    };
+    assert_eq!(
+        c.create_column(SELECTED, &input),
+        Err(EditError::PermissionDenied)
+    );
+    f.connect()
+        .execute(
+            "UPDATE accounts SET role='owner' WHERE username='reader'",
+            &[],
+        )
+        .unwrap();
+    assert!(
+        c.create_column(SELECTED, &input)
+            .unwrap()
+            .columns
+            .iter()
+            .any(|v| v.id == column && v.kind == ColumnKind::Week)
+    );
+    let item = uuid::Uuid::from_u128(61);
+    let save = |revision, value: Option<&str>| {
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision,
+                value: CellValue::Week(value.map(str::to_owned)),
+            },
+        )
+    };
+    let empty = save(1, None).unwrap();
+    assert_eq!(
+        (empty.revision, empty.value.clone()),
+        (2, CellValue::Week(None))
+    );
+    assert_eq!(save(1, None).unwrap(), empty);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap().len(), 2);
+    let first = save(1, Some("2026-11-30")).unwrap();
+    assert_eq!(
+        (first.revision, first.value.clone()),
+        (3, CellValue::Week(Some("2026-11-30".into())))
+    );
+    assert_eq!(save(1, Some("2026-11-30")).unwrap(), first);
+    let catalog = c.automation_catalog(SELECTED).unwrap();
+    let definition = catalog
+        .columns
+        .iter()
+        .find(|v| v.id == column.to_string())
+        .unwrap();
+    assert_eq!(definition.kind, "week");
+    assert!(definition.choices.is_empty());
+    let status = initial.columns[0].id;
+    let recipe = SaveAutomationRule { id:format!("custom-{}",uuid::Uuid::new_v4().simple()),expected_revision:0,name:"Week completes item".into(),enabled:true,
+        definition:serde_json::from_value(serde_json::json!({"trigger":{"kind":"column_changed","column_id":column},"conditions":[{"column_id":column,"operator":"is_not_empty"}],"actions":[{"kind":"change_status","column_id":status,"value":"done"}]})).unwrap() };
+    c.save_automation_rule(SELECTED, &recipe).unwrap();
+    let last = save(1, Some("2026-12-07")).unwrap();
+    assert_eq!(
+        (last.revision, last.value.clone()),
+        (4, CellValue::Week(Some("2026-12-07".into())))
+    );
+    assert!(
+        c.read_status(SELECTED)
+            .unwrap()
+            .cells
+            .iter()
+            .any(|v| v.item_id == item && v.revision == 4 && v.value.as_deref() == Some("done"))
+    );
+    let runs = c.automation_history(SELECTED, None, 0).unwrap();
+    let run = runs.runs.iter().find(|v| v.rule_id == recipe.id).unwrap();
+    let snapshot: serde_json::Value = serde_json::from_str(&run.trigger_snapshot).unwrap();
+    assert_eq!(
+        snapshot["trigger"]["before"],
+        serde_json::json!(["2026-11-30"])
+    );
+    assert_eq!(
+        snapshot["trigger"]["after"],
+        serde_json::json!(["2026-12-07"])
+    );
+    assert_eq!(run.item_revision, 4);
+    let accepted = c.read_columns(SELECTED).unwrap();
+    let history = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(history.len(), 5);
+    for value in ["2026-12-01", "2026-11-29", "2026-12-06"] {
+        assert_eq!(save(1, Some(value)), Err(EditError::WeekStart), "{value}");
+    }
+    for value in ["2026-02-30", "2026-11-30T00:00", "", "30-11-2026"] {
+        assert_eq!(
+            save(1, Some(value)),
+            Err(EditError::InvalidDraft),
+            "{value}"
+        );
+    }
+    assert_eq!(save(0, None), Err(EditError::Conflict));
+    assert_eq!(save(5, None), Err(EditError::Conflict));
+    assert_eq!(
+        c.save_cell(
+            SELECTED,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Text(Some("2026-11-30".into()))
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(
+        c.save_cell(
+            SIBLING,
+            column,
+            item,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Week(None)
+            }
+        ),
+        Err(EditError::Missing)
+    );
+    assert_eq!(c.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
+    let cleared = save(1, None).unwrap();
+    assert_eq!(
+        (cleared.revision, cleared.value.clone()),
+        (5, CellValue::Week(None))
+    );
+    assert_eq!(save(1, None).unwrap(), cleared);
+    let accepted = c.read_columns(SELECTED).unwrap();
+    let history = c.item_activity(SELECTED, item).unwrap();
+    assert_eq!(history.len(), 6);
+    assert!(
+        history
+            .iter()
+            .any(|v| v.revision == 5 && v.before == "2026-12-07" && v.after.is_empty())
+    );
+    f.connect()
+        .batch_execute("ALTER TABLE item_activity ADD CHECK (after_value <> '2030-01-07')")
+        .unwrap();
+    assert!(save(1, Some("2030-01-07")).is_err());
+    assert_eq!(c.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(c.item_activity(SELECTED, item).unwrap(), history);
+    let reopened = boardcraft_mobile_edit_host::Host::start_with_navigation(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let fresh = EditClient::with_bearer(reopened.port, s.token.encoded()).unwrap();
+    assert_eq!(fresh.read_columns(SELECTED).unwrap(), accepted);
+    assert_eq!(fresh.item_activity(SELECTED, item).unwrap(), history);
+    s.membership(&f, false);
+    assert_eq!(
+        fresh.read_columns(SELECTED),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(
+        save(1, Some("2026-11-30")),
+        Err(EditError::PermissionDenied)
+    );
+}
+
+#[test]
 fn typed_phone_pair_preserves_raw_country_events_errors_and_atomic_reopen() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, CreateColumn, EditClient, EditError, PhoneValue,
@@ -1720,14 +1898,14 @@ fn typed_phone_pair_preserves_raw_country_events_errors_and_atomic_reopen() {
     assert_eq!(run.item_revision, 5);
     let accepted = c.read_columns(SELECTED).unwrap();
     let history = c.item_activity(SELECTED, item).unwrap();
-    for raw in ["", "plain", "１２", "1\n", "1\t", "1\u{0085}"] {
+    for raw in ["", "plain", "ï¼‘ï¼’", "1\n", "1\t", "1\u{0085}"] {
         assert_eq!(
             save(1, Some(raw), None),
             Err(EditError::PhoneFormat),
             "{raw:?}"
         );
     }
-    for country in ["", "au", "A", "A1", " AU ", "😀"] {
+    for country in ["", "au", "A", "A1", " AU ", "ðŸ˜€"] {
         assert_eq!(
             save(1, Some(number), Some(country)),
             Err(EditError::PhoneCountry),
@@ -1788,11 +1966,11 @@ fn typed_phone_pair_preserves_raw_country_events_errors_and_atomic_reopen() {
             second,
             &CellEdit {
                 revision: 1,
-                value: CellValue::Phone(Some(PhoneValue::new("1😀 letters / ()".into(), None))),
+                value: CellValue::Phone(Some(PhoneValue::new("1ðŸ˜€ letters / ()".into(), None))),
             },
         )
         .unwrap();
-    assert_eq!(unusual.value.content(), Some("1😀 letters / ()"));
+    assert_eq!(unusual.value.content(), Some("1ðŸ˜€ letters / ()"));
     let accepted = c.read_columns(SELECTED).unwrap();
     let reopened = boardcraft_mobile_edit_host::Host::start_with_navigation(
         &f.schema.config,
@@ -1914,7 +2092,7 @@ fn typed_email_pair_keeps_nullable_labels_exact_events_errors_and_atomic_reopen(
     assert_eq!(definition.kind, "email");
     assert!(definition.choices.is_empty());
     c.save_automation_rule(SELECTED, &recipe).unwrap();
-    let label = "  Mail reference\t😀  ";
+    let label = "  Mail reference\tðŸ˜€  ";
     let labeled = save(1, Some(address), Some(label)).unwrap();
     assert_eq!(
         (labeled.revision, labeled.value.clone()),
@@ -2141,7 +2319,7 @@ fn typed_link_pairs_preserve_raw_fields_noops_activity_events_and_atomic_reopen(
         .unwrap(),
     };
     c.save_automation_rule(SELECTED, &recipe).unwrap();
-    let label = "  Label\t\r\n😀  ";
+    let label = "  Label\t\r\nðŸ˜€  ";
     let labeled = save(1, Some(url), Some(label)).unwrap();
     assert_eq!(
         (labeled.revision, labeled.value.clone()),
@@ -2180,7 +2358,7 @@ fn typed_link_pairs_preserve_raw_fields_noops_activity_events_and_atomic_reopen(
         (String::new(), None),
         (" \t\u{0085}\u{3000}".into(), None),
         ("x".repeat(8193), None),
-        ("x".into(), Some("😀".repeat(501))),
+        ("x".into(), Some("ðŸ˜€".repeat(501))),
     ] {
         assert_eq!(
             save(1, Some(&url), label.as_deref()),
@@ -2386,7 +2564,7 @@ fn typed_color_picker_preserves_case_events_history_and_atomic_reopened_values()
         "#12345678",
         " #abcdef",
         "#abcdef ",
-        "#１２３ＡＢＣ",
+        "#ï¼‘ï¼’ï¼“ï¼¡ï¼¢ï¼£",
         "#G00000",
     ] {
         assert_eq!(

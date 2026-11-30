@@ -20,6 +20,7 @@ pub enum ColumnKind {
     Phone,
     Hour,
     Country,
+    Week,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,6 +189,7 @@ pub enum CellValue {
     Phone(Option<PhoneValue>),
     Hour(Option<String>),
     Country(Option<CountryValue>),
+    Week(Option<String>),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -225,6 +227,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Phone, Payload::Phone(value)) => Ok(Self::Phone(Some(value))),
             (ColumnKind::Country, Payload::Country(value)) => Ok(Self::Country(Some(value))),
             (ColumnKind::Hour, Payload::Text(value)) => Ok(Self::Hour(Some(value))),
+            (ColumnKind::Week, Payload::Text(value)) => Ok(Self::Week(Some(value))),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
             (ColumnKind::LongText, Payload::Null(())) => Ok(Self::LongText(None)),
             (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
@@ -237,6 +240,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Email, Payload::Null(())) => Ok(Self::Email(None)),
             (ColumnKind::Phone, Payload::Null(())) => Ok(Self::Phone(None)),
             (ColumnKind::Country, Payload::Null(())) => Ok(Self::Country(None)),
+            (ColumnKind::Week, Payload::Null(())) => Ok(Self::Week(None)),
             (ColumnKind::Hour, Payload::Null(())) => Ok(Self::Hour(None)),
             _ => Err(serde::de::Error::custom("value does not match column kind")),
         }
@@ -259,6 +263,7 @@ impl CellValue {
             Self::Phone(_) => ColumnKind::Phone,
             Self::Hour(_) => ColumnKind::Hour,
             Self::Country(_) => ColumnKind::Country,
+            Self::Week(_) => ColumnKind::Week,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -276,6 +281,7 @@ impl CellValue {
             Self::Email(value) => value.as_ref().map(EmailValue::address),
             Self::Phone(value) => value.as_ref().map(PhoneValue::number),
             Self::Country(value) => value.as_ref().map(CountryValue::code),
+            Self::Week(value) => value.as_deref(),
         }
     }
 
@@ -420,6 +426,7 @@ impl TypedCell {
                             .is_none_or(|country| country.encode_utf16().count() <= 1000)
                 }
                 CellValue::Country(Some(value)) => valid_country(value),
+                CellValue::Week(Some(value)) => valid_week(value),
                 _ => true,
             }
     }
@@ -435,6 +442,19 @@ fn valid_hour(value: &str) -> bool {
         && value[4].is_ascii_digit()
         && (value[0] - b'0') * 10 + value[1] - b'0' < 24
         && (value[3] - b'0') * 10 + value[4] - b'0' < 60
+}
+
+fn valid_week(value: &str) -> bool {
+    if !valid_date_value(&DateValue::new(value.to_owned(), None)) {
+        return false;
+    }
+    // Sakamoto: 0=Sunday..6=Saturday; a week key is always its Monday.
+    let year: i32 = value[..4].parse().unwrap();
+    let month: usize = value[5..7].parse().unwrap();
+    let day: i32 = value[8..].parse().unwrap();
+    let offsets = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let year = if month < 3 { year - 1 } else { year };
+    (year + year / 4 - year / 100 + year / 400 + offsets[month - 1] + day) % 7 == 1
 }
 
 fn valid_country(value: &CountryValue) -> bool {
@@ -1053,6 +1073,71 @@ mod tests {
             serde_json::from_str::<CellValue>(r#"{"kind":"hour","value":"12:00","value":null}"#)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn week_requires_a_monday_date_key_and_round_trips_the_wire() {
+        assert_eq!(to_value(ColumnKind::Week).unwrap(), json!("week"));
+        for value in [
+            None,
+            Some("2026-11-30".to_owned()),
+            Some("2024-02-26".to_owned()),
+        ] {
+            let cell = CellValue::Week(value.clone());
+            assert_eq!(cell.kind(), ColumnKind::Week);
+            assert_eq!(cell.content(), value.as_deref());
+            let wire = to_value(&cell).unwrap();
+            assert_eq!(wire["kind"], json!("week"));
+            assert_eq!(from_value::<CellValue>(wire).unwrap(), cell);
+        }
+        for wire in [
+            json!({"kind":"week"}),
+            json!({"kind":"week","value":20261130}),
+            json!({"kind":"week","value":null,"text":"mixed"}),
+            json!({"kind":"country","value":"2026-11-30"}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
+        }
+        assert!(
+            serde_json::from_str::<CellValue>(r#"{"kind":"week","value":null,"value":null}"#)
+                .is_err()
+        );
+
+        let cell = TypedCell {
+            column_id: Uuid::from_u128(41),
+            item_id: Uuid::from_u128(42),
+            revision: 1,
+            value: CellValue::Week(None),
+        };
+        for value in ["2026-11-30", "2024-02-26", "2025-12-29"] {
+            assert!(
+                TypedCell {
+                    value: CellValue::Week(Some(value.into())),
+                    ..cell.clone()
+                }
+                .checked()
+                .is_ok(),
+                "{value}"
+            );
+        }
+        for value in [
+            "2026-12-01",
+            "2026-11-29",
+            "2026-02-30",
+            "2026-11-30T00:00",
+            "2026-1-30",
+            "",
+        ] {
+            assert_eq!(
+                TypedCell {
+                    value: CellValue::Week(Some(value.into())),
+                    ..cell.clone()
+                }
+                .checked(),
+                Err(EditError::Transport),
+                "{value}"
+            );
+        }
     }
 
     #[test]

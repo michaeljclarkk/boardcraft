@@ -1808,6 +1808,153 @@ fn browser_typed_country_preserves_exact_pairs_and_typed_rejections() {
 }
 
 #[test]
+fn browser_typed_week_preserves_monday_keys_and_rejects_other_days() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, EditError, TypedCell,
+    };
+    use selection::SELECTED;
+    use serde_json::json;
+    use uuid::Uuid;
+    let f = Fixture::start();
+    let password = Uuid::new_v4().to_string();
+    let owner = f.seed_account("week-owner", &password, Role::Owner);
+    let catalog = selection::Catalog::new(&f, owner);
+    let host = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let authority = format!("127.0.0.1:{}", host.port);
+    let origin = format!("http://{authority}");
+    let login = send(
+        host.port,
+        "POST",
+        "/web/api/session",
+        &authority,
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"week-owner","password":password}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let pair = [("Cookie", cookie), ("Boardcraft-Web", binding.as_str())];
+    let headers = [pair[0], pair[1], ("Origin", origin.as_str())];
+    let path = format!("/web/api/navigation/columns/{SELECTED}");
+    let read = || {
+        let response = send(host.port, "GET", &path, &authority, &pair, "");
+        assert_eq!(response.status, 200);
+        serde_json::from_str::<ColumnTable>(&response.body)
+            .unwrap()
+            .checked()
+            .unwrap()
+    };
+    let column = Uuid::new_v4();
+    let input = CreateColumn {
+        id: column,
+        board_revision: read().board_revision,
+        column_revision: 0,
+        title: "Week".into(),
+        kind: ColumnKind::Week,
+        position: 1,
+        width: 160,
+    };
+    assert_eq!(
+        send(
+            host.port,
+            "POST",
+            &path,
+            &authority,
+            &headers,
+            &serde_json::to_string(&input).unwrap()
+        )
+        .status,
+        200
+    );
+    let item = Uuid::from_u128(61);
+    let cell_path = format!("{path}/{column}/{item}");
+    let raw_write = |body: &str| send(host.port, "PUT", &cell_path, &authority, &headers, body);
+    for value in [
+        json!({"kind":"week"}),
+        json!({"kind":"week","value":20261130}),
+        json!({"kind":"week","value":null,"text":"mixed"}),
+        json!({"kind":"date","value":"2026-11-30"}),
+    ] {
+        assert_eq!(
+            raw_write(&json!({"revision":1,"value":value}).to_string()).status,
+            400
+        );
+    }
+    let write = |revision, value: Option<&str>| {
+        raw_write(
+            &serde_json::to_string(&CellEdit {
+                revision,
+                value: CellValue::Week(value.map(str::to_owned)),
+            })
+            .unwrap(),
+        )
+    };
+    let clear = write(1, None);
+    assert_eq!(clear.status, 200);
+    let clear = serde_json::from_str::<TypedCell>(&clear.body).unwrap();
+    assert_eq!(
+        (clear.revision, clear.value.clone()),
+        (2, CellValue::Week(None))
+    );
+    let first = write(1, Some("2026-11-30"));
+    assert_eq!(first.status, 200);
+    let first = serde_json::from_str::<TypedCell>(&first.body)
+        .unwrap()
+        .checked()
+        .unwrap();
+    assert_eq!(
+        (first.revision, first.value.clone()),
+        (3, CellValue::Week(Some("2026-11-30".into())))
+    );
+    assert_eq!(
+        serde_json::from_str::<TypedCell>(&write(1, Some("2026-11-30")).body).unwrap(),
+        first
+    );
+    let token = boardcraft_account::sign_in(&f.schema.config, "week-owner", &password).unwrap();
+    let native = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let history = native.item_activity(SELECTED, item).unwrap();
+    assert_eq!(history.len(), 3);
+    for value in ["2026-12-01", "2026-11-29", "2026-12-06"] {
+        let rejected = write(1, Some(value));
+        assert_eq!(rejected.status, 422, "{value}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&rejected.body).unwrap(),
+            json!({"code":"week_start"})
+        );
+        assert_eq!(
+            EditError::from_validation_body(&rejected.body),
+            EditError::WeekStart
+        );
+    }
+    for value in ["2026-02-30", "2026-11-30T00:00", ""] {
+        let rejected = write(1, Some(value));
+        assert_eq!(rejected.status, 422, "{value:?}");
+        assert_eq!(
+            EditError::from_validation_body(&rejected.body),
+            EditError::InvalidDraft
+        );
+    }
+    assert_eq!(write(5, None).status, 409);
+    assert_eq!(
+        raw_write(&json!({"revision":1,"value":{"kind":"text","value":"2026-11-30"}}).to_string())
+            .status,
+        422
+    );
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair[..1], "").status,
+        401
+    );
+    assert_eq!(native.item_activity(SELECTED, item).unwrap(), history);
+    assert_eq!(read(), native.read_columns(SELECTED).unwrap());
+    catalog.membership(&f, false);
+    assert_eq!(
+        send(host.port, "GET", &path, &authority, &pair, "").status,
+        403
+    );
+    assert_eq!(write(1, Some("2026-11-30")).status, 403);
+}
+
+#[test]
 fn browser_typed_email_preserves_pair_shape_nullable_events_and_typed_rejections() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, EditError, EmailValue,

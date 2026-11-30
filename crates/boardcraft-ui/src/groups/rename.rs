@@ -36,6 +36,7 @@ fn reason(error: &EditError) -> &'static str {
         EditError::CountryFormat => {
             "A country needs its uppercase two-letter code and name up to 160 characters, or clear both."
         }
+        EditError::WeekStart => "Choose a week starting on Monday.",
         EditError::HostFault
         | EditError::NumberFormat
         | EditError::NumberInexact

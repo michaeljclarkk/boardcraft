@@ -40,6 +40,7 @@ enum ApiError {
     PhoneCountry,
     HourFormat,
     CountryFormat,
+    WeekStart,
     TextLimit,
     LinkFormat,
 }
@@ -310,6 +311,7 @@ impl Host {
                         ApiError::PhoneCountry => br#"{"code":"phone_country"}"#.to_vec(),
                         ApiError::HourFormat => br#"{"code":"hour_format"}"#.to_vec(),
                         ApiError::CountryFormat => br#"{"code":"country_format"}"#.to_vec(),
+                        ApiError::WeekStart => br#"{"code":"week_start"}"#.to_vec(),
                         ApiError::TextLimit => br#"{"code":"text_limit"}"#.to_vec(),
                         ApiError::LinkFormat => br#"{"code":"link_format"}"#.to_vec(),
                         ApiError::Status(_) => unreachable!(),

@@ -141,10 +141,10 @@ fn load_item(
         .collect();
     let texts = db
         .query(
-            "SELECT c.column_id,CASE WHEN s.kind IN ('number','rating') THEN c.number_value::text WHEN s.kind='checkbox' THEN c.checked_value::text ELSE c.text_value END FROM item_cells c
+            "SELECT c.column_id,CASE WHEN s.kind IN ('number','rating') THEN c.number_value::text WHEN s.kind='checkbox' THEN c.checked_value::text WHEN s.kind='week' THEN to_char(c.date_value,'YYYY-MM-DD') ELSE c.text_value END FROM item_cells c
         JOIN board_columns s ON s.id=c.column_id WHERE c.board_id=$1 AND c.item_id=$2
-        AND s.kind IN ('text','long_text','color_picker','hour','country','number','rating','checkbox') AND s.state=0
-        AND (c.checked_value IS NOT NULL OR c.number_value IS NOT NULL OR (c.text_value IS NOT NULL AND c.text_value<>''))",
+        AND s.kind IN ('text','long_text','color_picker','hour','country','number','rating','checkbox','week') AND s.state=0
+        AND (c.checked_value IS NOT NULL OR c.number_value IS NOT NULL OR (s.kind='week' AND c.date_value IS NOT NULL) OR (c.text_value IS NOT NULL AND c.text_value<>''))",
             &[&board.as_uuid(), &item.as_uuid()],
         )?
         .into_iter()
@@ -153,7 +153,7 @@ fn load_item(
     let dates = db.query(
         "SELECT c.column_id,to_char(c.date_value,'YYYY-MM-DD'),to_char(c.time_value,'HH24:MI:SS') FROM item_cells c
         JOIN board_columns s ON s.id=c.column_id WHERE c.board_id=$1 AND c.item_id=$2
-        AND s.kind='date' AND s.state=0 AND c.date_value IS NOT NULL",
+        AND s.kind IN ('date','week') AND s.state=0 AND c.date_value IS NOT NULL",
         &[&board.as_uuid(),&item.as_uuid()],
     )?.into_iter().map(|row| (row.get::<_,Uuid>(0).to_string(),crate::store::DateValue::new(row.get(1),row.get(2)))).collect();
     let links = db

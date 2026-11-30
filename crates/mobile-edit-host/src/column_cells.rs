@@ -225,6 +225,7 @@ fn values(value: &store::CellValue) -> Vec<String> {
                     .chain(std::iter::once(value.name().to_owned()))
             })
             .collect(),
+        store::CellValue::Week(value) => value.iter().cloned().collect(),
     }
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
@@ -242,6 +243,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::Phone => store::ColumnKind::Phone,
         ColumnKind::Hour => store::ColumnKind::Hour,
         ColumnKind::Country => store::ColumnKind::Country,
+        ColumnKind::Week => store::ColumnKind::Week,
     }
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
@@ -259,6 +261,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::Phone => ColumnKind::Phone,
         store::ColumnKind::Hour => ColumnKind::Hour,
         store::ColumnKind::Country => ColumnKind::Country,
+        store::ColumnKind::Week => ColumnKind::Week,
     }
 }
 fn to_value(value: CellValue) -> store::CellValue {
@@ -286,6 +289,7 @@ fn to_value(value: CellValue) -> store::CellValue {
                 value.country().map(str::to_owned),
             )
         })),
+        CellValue::Week(value) => store::CellValue::Week(value),
         CellValue::Country(value) => store::CellValue::Country(value.map(|value| {
             store::CountryValue::new(value.code().to_owned(), value.name().to_owned())
         })),
@@ -318,6 +322,7 @@ fn from_value(value: store::CellValue) -> CellValue {
                 value.country().map(str::to_owned),
             )
         })),
+        store::CellValue::Week(value) => CellValue::Week(value),
         store::CellValue::Country(value) => CellValue::Country(
             value.map(|value| CountryValue::new(value.code().to_owned(), value.name().to_owned())),
         ),
@@ -339,6 +344,7 @@ fn error(error: store::ColumnError) -> ApiError {
         store::ColumnError::PhoneCountry => ApiError::PhoneCountry,
         store::ColumnError::HourFormat => ApiError::HourFormat,
         store::ColumnError::CountryFormat => ApiError::CountryFormat,
+        store::ColumnError::WeekStart => ApiError::WeekStart,
         store::ColumnError::TextLimit => ApiError::TextLimit,
         store::ColumnError::HistoryEncoding => ApiError::Status(500),
         store::ColumnError::Conflict => ApiError::Status(409),

@@ -1,5 +1,19 @@
 # Workflow and gap register
 
+**2026-11-30 - Foundation Week cells and retained week editing.** Migration36 stores Week in the existing date payload with a Monday-only rule; one shared TextCell renders the personal-format Monday–Sunday summary, the hover/touch `‹`/`›` ±7-day steps and the single `YYYY-Www` field that converts to the Monday, with Apply/Clear/Cancel, Enter/Escape, retained recovery and mobile sizing. Week appears under More columns and in the group summary.
+
+| Check | Observed result |
+|---|---|
+| Windows create/save | Native viewer 65325: Add column → search `week` → More columns → Week → Week/160. Apply `2026-W49` rendered `30 Nov, 2026 - 6 Dec, 2026`; SQL schema `mobile_test_98607096eff24fa081d37c6163645143` stored `2026-11-30` at cell/item revision2. |
+| Windows step/clear | `›` saved `2026-12-07` at revision3 with the summary updated; Clear value saved null at revision4; re-saving `2026-W49` left `2026-11-30` at revision5 with six Week activity rows. |
+| Windows cold read | Closing and relaunching `browse 65325`, signing in again and opening Review showed `30 Nov, 2026 - 6 Dec, 2026`. |
+| Chrome | Viewer 60361: created Week/160, saved `2026-W49` (`2026-11-30` at revision2), reloaded the summary, cleared to null at revision3 and reloaded an empty cell; schema `mobile_test_21aaee75da75491fbdc84344329b2bce` matches. |
+| Android editor/save | Shared 54243 host: the picker showed More columns → Week after the Gboard search, but tapping Week did not open the form, so Windows created Week/160 on the same board. The shared Week editor saved `2026-W49` as `2026-11-30` at cell/item revision2 (schema `mobile_test_ab814757b560405283ccb29c13be1212`, three activity rows). |
+| Android cold read | Full force-stop/relaunch reopened Review and read `30 Nov, 2026 - 6 Dec, 20…` with the group summary pill. |
+| Checks | Client40, PostgreSQL22 (Monday enforcement, atomic history/rollback), host Week2, shared UI Week6, full UI198 passed/2 pre-existing picker-name failures, rustfmt and locked Windows/WASM/Android builds. |
+
+Foundation72→73%, Columns42→43%. Android picker activation, the remaining typed columns, lifecycle/settings, atomic multi-column saves, imports/provenance/checkpoints and broader history/derived storage remain open.
+
 **2026-11-30 — Foundation Android Hour completion.** With the emulator IME reset to Gboard, Android's add-column picker accepted the search `hour` through the device keyboard, showed Hour under More columns and created Hour/160. The shared mobile Hour editor opened the native-style clock dialog; staging 02:53 AM and applying saved the value, SQL showed `02:53` at cell/item revision2 in schema `mobile_test_72b6a2a147174cd986465bea402f773f`, and a full app force-stop/relaunch read `02:53` in the Review row.
 
 | Check | Observed result |

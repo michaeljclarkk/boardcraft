@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 72
+percent: 73
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -30,10 +30,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Persist raw Phone number/nullable-country pairs with atomic history and retained recovery
 - [x] Persist minute-precision Hour values with captured history and retained shared editing
 - [x] Persist uppercase Country code/name pairs with atomic history and retained shared editing
+- [x] Persist Monday Week keys with day/sunday summaries, week steps and retained shared editing
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: migration36 adds Week on the existing `date_value` payload and accepts only date keys whose ISO weekday is Monday. Store, history lookup, automation values, the client `week` DTO with `valid_week`, `EditError::WeekStart`/`422 week_start` and the host conversions share one contract. One shared TextCell owns the personal-format Monday–Sunday summary, the `‹`/`›` ±7-day steps saved at the accepted revision, the single `YYYY-Www` field converting to the Monday, Apply/Clear/Cancel, Enter/Escape, the retained journal/recovery, the changed-elsewhere notice and mobile sizing; Week appears under More columns and in the group summary. Actual Windows browse on viewer 65325 saved/stepped/cleared/re-saved and cold-read Week/160 (schema mobile_test_98607096eff24fa081d37c6163645143 ends at 2026-11-30, cell/item revision5, six Week activity rows). Actual Chrome on viewer 60361 saved/reloaded/cleared/reloaded-empty (schema mobile_test_21aaee75da75491fbdc84344329b2bce). Android on the shared 54243 host saved 2026-11-30 and cold-read it after force-stop/relaunch (schema mobile_test_ab814757b560405283ccb29c13be1212); its picker showed More columns → Week after the Gboard search but tapping Week did not open the form, so Android column creation is unverified and stays recorded. Checks: client40, PostgreSQL22, host Week2, shared UI Week6, full UI198/2 pre-existing picker-name failures, rustfmt and locked Windows/WASM/Android builds. Foundation72→73%, Columns42→43%; remaining typed columns, lifecycle/settings, atomic multi-column saves, imports/provenance/checkpoints, broader history/derived storage and the recorded mobile picker interaction remain open.
 
 2026-11-30: Android Hour is now verified end to end with the normal Gboard IME. The Android picker accepted the search query "hour" through the device keyboard, showed Hour under More columns, and created Hour/160. The shared mobile Hour editor opened its native-style clock dialog; setting 02:53 AM staged the value, Apply saved it, and SQL showed `02:53` at cell/item revision2 in schema mobile_test_72b6a2a147174cd986465bea402f773f. A full app force-stop/relaunch restored the session, reopened Review with the Hour column, and read `02:53` in the cell. This closes the previous Android Hour gap; the remaining gaps are the other typed columns, column lifecycle/system identity, atomic multi-column saves, imports/provenance/checkpoints, broader history/derived storage and the two pre-existing picker-name tests. Foundation71→72%, Columns41→42% credit the Android completion only. Continue the next Foundation typed column.
 
