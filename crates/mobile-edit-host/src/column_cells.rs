@@ -305,6 +305,7 @@ fn values(value: &store::CellValue) -> Vec<String> {
         store::CellValue::CreationLog(value) | store::CellValue::LastUpdated(value) => {
             vec![value.clone()]
         }
+        store::CellValue::AutoNumber(value) => vec![value.clone()],
     }
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
@@ -331,6 +332,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::ItemId => store::ColumnKind::ItemId,
         ColumnKind::CreationLog => store::ColumnKind::CreationLog,
         ColumnKind::LastUpdated => store::ColumnKind::LastUpdated,
+        ColumnKind::AutoNumber => store::ColumnKind::AutoNumber,
     }
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
@@ -357,6 +359,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::ItemId => ColumnKind::ItemId,
         store::ColumnKind::CreationLog => ColumnKind::CreationLog,
         store::ColumnKind::LastUpdated => ColumnKind::LastUpdated,
+        store::ColumnKind::AutoNumber => ColumnKind::AutoNumber,
     }
 }
 fn to_value(value: CellValue) -> store::CellValue {
@@ -410,6 +413,7 @@ fn to_value(value: CellValue) -> store::CellValue {
         CellValue::ItemId(value) => store::CellValue::ItemId(value),
         CellValue::CreationLog(value) => store::CellValue::CreationLog(value),
         CellValue::LastUpdated(value) => store::CellValue::LastUpdated(value),
+        CellValue::AutoNumber(value) => store::CellValue::AutoNumber(value),
     }
 }
 fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
@@ -467,6 +471,7 @@ fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
         store::CellValue::ItemId(value) => CellValue::ItemId(value),
         store::CellValue::CreationLog(value) => CellValue::CreationLog(value),
         store::CellValue::LastUpdated(value) => CellValue::LastUpdated(value),
+        store::CellValue::AutoNumber(value) => CellValue::AutoNumber(value),
     }
 }
 fn error(error: store::ColumnError) -> ApiError {

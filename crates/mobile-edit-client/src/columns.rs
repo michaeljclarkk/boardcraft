@@ -29,6 +29,7 @@ pub enum ColumnKind {
     ItemId,
     CreationLog,
     LastUpdated,
+    AutoNumber,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -303,6 +304,7 @@ pub enum CellValue {
     ItemId(String),
     CreationLog(String),
     LastUpdated(String),
+    AutoNumber(String),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -353,6 +355,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::ItemId, Payload::Text(value)) => Ok(Self::ItemId(value)),
             (ColumnKind::CreationLog, Payload::Text(value)) => Ok(Self::CreationLog(value)),
             (ColumnKind::LastUpdated, Payload::Text(value)) => Ok(Self::LastUpdated(value)),
+            (ColumnKind::AutoNumber, Payload::Text(value)) => Ok(Self::AutoNumber(value)),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
             (ColumnKind::LongText, Payload::Null(())) => Ok(Self::LongText(None)),
             (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
@@ -402,6 +405,7 @@ impl CellValue {
             Self::ItemId(_) => ColumnKind::ItemId,
             Self::CreationLog(_) => ColumnKind::CreationLog,
             Self::LastUpdated(_) => ColumnKind::LastUpdated,
+            Self::AutoNumber(_) => ColumnKind::AutoNumber,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -429,6 +433,7 @@ impl CellValue {
                 .and_then(|value| value.voters().first().map(String::as_str)),
             Self::ItemId(value) => Some(value.as_str()),
             Self::CreationLog(value) | Self::LastUpdated(value) => Some(value.as_str()),
+            Self::AutoNumber(value) => Some(value.as_str()),
         }
     }
 
@@ -580,6 +585,7 @@ impl TypedCell {
                 CellValue::Vote(Some(value)) => valid_vote(value),
                 CellValue::ItemId(value) => !value.is_empty() && Uuid::parse_str(value).is_ok(),
                 CellValue::CreationLog(_) | CellValue::LastUpdated(_) => true,
+                CellValue::AutoNumber(_) => true,
                 _ => true,
             }
     }
@@ -1829,6 +1835,27 @@ mod tests {
             json!({"kind":"creation_log"}),
             json!({"kind":"creation_log","value":true}),
             json!({"kind":"last_updated","value":true}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
+        }
+    }
+
+    #[test]
+    fn auto_number_round_trips_the_derived_text() {
+        assert_eq!(
+            to_value(ColumnKind::AutoNumber).unwrap(),
+            json!("auto_number")
+        );
+        let value = CellValue::AutoNumber("P-1".into());
+        assert_eq!(value.kind(), ColumnKind::AutoNumber);
+        assert_eq!(value.content(), Some("P-1"));
+        let wire = to_value(&value).unwrap();
+        assert_eq!(wire["kind"], json!("auto_number"));
+        assert_eq!(from_value::<CellValue>(wire).unwrap(), value);
+        for wire in [
+            json!({"kind":"auto_number"}),
+            json!({"kind":"auto_number","value":true}),
+            json!({"kind":"vote","value":"1"}),
         ] {
             assert!(from_value::<CellValue>(wire).is_err());
         }

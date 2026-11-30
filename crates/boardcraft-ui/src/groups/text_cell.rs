@@ -3343,7 +3343,10 @@ impl TextCell {
             self.accepted = Some(accepted.clone());
             if matches!(
                 self.kind,
-                ColumnKind::ItemId | ColumnKind::CreationLog | ColumnKind::LastUpdated
+                ColumnKind::ItemId
+                    | ColumnKind::CreationLog
+                    | ColumnKind::LastUpdated
+                    | ColumnKind::AutoNumber
             ) {
                 self.editable = false;
             }
@@ -3367,7 +3370,10 @@ impl TextCell {
         self.editable = editable
             && !matches!(
                 self.kind,
-                ColumnKind::ItemId | ColumnKind::CreationLog | ColumnKind::LastUpdated
+                ColumnKind::ItemId
+                    | ColumnKind::CreationLog
+                    | ColumnKind::LastUpdated
+                    | ColumnKind::AutoNumber
             );
         self.blocked = blocked;
         if !editable || blocked {
@@ -3578,6 +3584,7 @@ impl TextCell {
                 | ColumnKind::ItemId
                 | ColumnKind::CreationLog
                 | ColumnKind::LastUpdated
+                | ColumnKind::AutoNumber
         ) || self.editing
             || !self.editable
             || self.blocked

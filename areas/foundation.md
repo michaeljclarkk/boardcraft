@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 84
+percent: 85
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -39,6 +39,8 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: migration44 adds the read-only Auto number column with default prefix "", per-group and ascending settings. `read_columns` computes the item rank/size with window functions (across board or within group, descending supported by the settings columns) and synthesizes `prefix + number`; writes are rejected and the shared UI forces it read-only. The settings columns exist but the column settings editor for prefix/across-board/descending is not exposed yet and is recorded. The client/host carry an `auto_number` DTO. Checks: Auto number store1 (per-group 1/2 ranks, write rejection), client1 wire round-trip, shared UI1 picker/read-only rank, full UI217 passed/2 pre-existing picker-name failures, rustfmt and the desktop build. Foundation84→85%, Columns54→55%. Remaining typed columns, the Auto number settings editor, live reads, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 
 2026-11-30: migration43 adds read-only Creation log and Last updated columns. `read_columns` synthesizes a `"<created_by id> · <created_at>"` label for each active item and a `"<last actor> · <occurred_at>"` label from the latest `item_activity` row; writes are rejected with `Invalid` and the shared UI forces both kinds read-only. The created_by id is rendered instead of the account name because the board store must not join the account schema; that name-resolution gap and the locale timestamp formatting are recorded. The client/host carry `creation_log`/`last_updated` DTOs. Checks: audit store1 (both synthesized labels, write rejection), client1 wire round-trip, shared UI1 picker/read-only label, full UI216 passed/2 pre-existing picker-name failures, rustfmt and the desktop build. Foundation83→84%, Columns53→54%. Remaining typed columns, audit name resolution/locale formatting, live reads, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
 

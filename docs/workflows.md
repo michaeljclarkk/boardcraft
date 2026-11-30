@@ -1,5 +1,16 @@
 # Workflow and gap register
 
+**2026-11-30 - Auto number column.** Migration44 adds the read-only Auto number kind with default prefix "", per-group and ascending settings. `read_columns` computes per-group or across-board ranks/sizes with window functions and synthesizes `prefix + number`; writes are rejected and the shared UI forces it read-only. The settings columns exist but the settings editor is a recorded gap.
+
+| Check | Observed result |
+|---|---|
+| Store | Auto number store1: per-group 1/2 ranks for the two items, `save_cell` rejects with `Invalid`; other cells preserved. |
+| Client | Auto number client1: wire round-trip and malformed-frame rejection. |
+| Shared UI | Auto number UI1: picker section, default Auto number/160 and a read-only rank label; full UI217 passed/2 pre-existing picker-name failures. |
+| Live | Not captured in this slice; a live read remains unobserved and recorded. |
+
+Foundation84→85%, Columns54→55%. Remaining typed columns, the Auto number settings editor, live reads, double-click editing, the full type grid, atomic multi-column saves and imports/history/derived storage remain open.
+
 **2026-11-30 - Creation log and Last updated columns.** Migration43 adds read-only derived columns. `read_columns` synthesizes `"<created_by id> · <created_at>"` per active item and `"<last actor> · <occurred_at>"` from the latest activity; writes are rejected and the shared UI forces both kinds read-only. The created_by id is rendered instead of the account name (board store layering) and locale timestamp formatting is a recorded gap.
 
 | Check | Observed result |
