@@ -49,6 +49,9 @@ fn reason(error: &EditError) -> &'static str {
         EditError::WorldClockZone => {
             "Choose a recognized IANA time zone such as Australia/Brisbane."
         }
+        EditError::DocFormat => {
+            "Document values require a Doc column, a title up to 240 characters and content up to 100,000 characters."
+        }
         EditError::HostFault
         | EditError::NumberFormat
         | EditError::NumberInexact

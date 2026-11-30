@@ -24,6 +24,7 @@ pub enum ColumnKind {
     Location,
     Timeline,
     WorldClock,
+    Doc,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +184,28 @@ impl TimelineValue {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DocValue {
+    title: String,
+    html: String,
+}
+
+impl DocValue {
+    pub fn new(title: String, html: String) -> Self {
+        Self { title, html }
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn html(&self) -> &str {
+        &self.html
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UserDateFormat {
@@ -249,6 +272,7 @@ pub enum CellValue {
     Location(Option<LocationValue>),
     Timeline(Option<TimelineValue>),
     WorldClock(Option<String>),
+    Doc(Option<DocValue>),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -265,6 +289,7 @@ impl<'de> Deserialize<'de> for CellValue {
             Country(CountryValue),
             Location(LocationValue),
             Timeline(TimelineValue),
+            Doc(DocValue),
             Null(()),
         }
         #[derive(Deserialize)]
@@ -292,6 +317,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Location, Payload::Location(value)) => Ok(Self::Location(Some(value))),
             (ColumnKind::Timeline, Payload::Timeline(value)) => Ok(Self::Timeline(Some(value))),
             (ColumnKind::WorldClock, Payload::Text(value)) => Ok(Self::WorldClock(Some(value))),
+            (ColumnKind::Doc, Payload::Doc(value)) => Ok(Self::Doc(Some(value))),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
             (ColumnKind::LongText, Payload::Null(())) => Ok(Self::LongText(None)),
             (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
@@ -308,6 +334,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Location, Payload::Null(())) => Ok(Self::Location(None)),
             (ColumnKind::Timeline, Payload::Null(())) => Ok(Self::Timeline(None)),
             (ColumnKind::WorldClock, Payload::Null(())) => Ok(Self::WorldClock(None)),
+            (ColumnKind::Doc, Payload::Null(())) => Ok(Self::Doc(None)),
             (ColumnKind::Hour, Payload::Null(())) => Ok(Self::Hour(None)),
             _ => Err(serde::de::Error::custom("value does not match column kind")),
         }
@@ -334,6 +361,7 @@ impl CellValue {
             Self::Location(_) => ColumnKind::Location,
             Self::Timeline(_) => ColumnKind::Timeline,
             Self::WorldClock(_) => ColumnKind::WorldClock,
+            Self::Doc(_) => ColumnKind::Doc,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -355,6 +383,7 @@ impl CellValue {
             Self::Location(value) => value.as_ref().map(LocationValue::address),
             Self::Timeline(value) => value.as_ref().map(TimelineValue::start),
             Self::WorldClock(value) => value.as_deref(),
+            Self::Doc(value) => value.as_ref().map(DocValue::title),
         }
     }
 
@@ -502,6 +531,7 @@ impl TypedCell {
                 CellValue::Week(Some(value)) => valid_week(value),
                 CellValue::Location(Some(value)) => valid_location(value),
                 CellValue::Timeline(Some(value)) => valid_timeline(value),
+                CellValue::Doc(Some(value)) => valid_doc(value),
                 _ => true,
             }
     }
@@ -558,6 +588,10 @@ fn valid_timeline(value: &TimelineValue) -> bool {
     valid_date_value(&DateValue::new(value.start().to_owned(), None))
         && valid_date_value(&DateValue::new(value.end().to_owned(), None))
         && value.end() >= value.start()
+}
+
+fn valid_doc(value: &DocValue) -> bool {
+    value.title().encode_utf16().count() <= 240 && value.html().encode_utf16().count() <= 100_000
 }
 
 fn valid_link_value(value: &LinkValue) -> bool {
@@ -1571,6 +1605,55 @@ mod tests {
             json!({"kind":"timeline","value":"UTC"}),
         ] {
             assert!(from_value::<CellValue>(wire).is_err());
+        }
+    }
+
+    #[test]
+    fn doc_pair_round_trips_and_rejects_malformed_frames() {
+        assert_eq!(to_value(ColumnKind::Doc).unwrap(), json!("doc"));
+        for value in [
+            None,
+            Some(DocValue::new(
+                "Spec".into(),
+                "<p>Hello <strong>world</strong></p>".into(),
+            )),
+            Some(DocValue::new(String::new(), "<p>Only content</p>".into())),
+        ] {
+            let cell = CellValue::Doc(value.clone());
+            assert_eq!(cell.kind(), ColumnKind::Doc);
+            assert_eq!(cell.content(), value.as_ref().map(DocValue::title));
+            let wire = to_value(&cell).unwrap();
+            assert_eq!(wire["kind"], json!("doc"));
+            assert_eq!(from_value::<CellValue>(wire).unwrap(), cell);
+        }
+        for wire in [
+            json!({"kind":"doc"}),
+            json!({"kind":"doc","value":"Spec"}),
+            json!({"kind":"doc","value":{"title":"Spec"}}),
+            json!({"kind":"doc","value":{"title":null,"html":"<p>x</p>"}}),
+            json!({"kind":"doc","value":{"title":"Spec","html":"<p>x</p>","x":1}}),
+            json!({"kind":"world_clock","value":{"title":"Spec","html":"<p>x</p>"}}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
+        }
+        let cell = TypedCell {
+            column_id: Uuid::from_u128(71),
+            item_id: Uuid::from_u128(72),
+            revision: 1,
+            value: CellValue::Doc(None),
+        };
+        for value in [
+            DocValue::new("x".repeat(241), String::new()),
+            DocValue::new("Spec".into(), "x".repeat(100_001)),
+        ] {
+            assert_eq!(
+                TypedCell {
+                    value: CellValue::Doc(Some(value)),
+                    ..cell.clone()
+                }
+                .checked(),
+                Err(EditError::Transport)
+            );
         }
     }
 

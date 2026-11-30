@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 50
+percent: 51
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-11-30: monday Doc/160 stores a title in the label and HTML content in the text payload. The store enforces the 240/100,000 UTF-16 limits with `doc_format`, and activity captures title/content independently with the first-created arrays. The shared DTO/host and the shared UI picker/editor (Title + Content textarea, Apply/Clear/Cancel) are implemented; the reference's rich-text rendering is a recorded gap. Doc store1, client1, shared UI2 and full UI213/2 pre-existing picker-name failures pass. Columns50→51%, Foundation80→81%. Remaining typed columns, rich-text Doc, double-click editing and the full type grid stay open.
 
 2026-11-30: World clock/160 stores a recognized IANA zone id in the text payload. The store accepts `UTC` or a `pg_timezone_names` entry and rejects the rest with `world_clock_zone`; the shared DTO/host and the shared UI picker/editor/summary are implemented. WorldClock store1, client1, shared UI2 and full UI211/2 pre-existing picker-name failures pass. The reference's live zone clock is not rendered yet and is recorded. Columns49→50%, Foundation79→80%. Remaining typed columns, the live zone clock, double-click editing and the full type grid stay open.
 
