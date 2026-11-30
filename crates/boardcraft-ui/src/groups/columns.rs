@@ -2,8 +2,8 @@
 use super::text_cell::{TextCell, TextEvent};
 use super::*;
 use boardcraft_mobile_edit_client::{
-    BoardColumn, CellValue, ColumnKind, ColumnState, ColumnTable, CreateColumn, ReorderColumns,
-    SetColumnState, UserDateFormat,
+    BoardColumn, CellValue, ColumnKind, ColumnState, ColumnTable, CreateColumn, DropdownOption,
+    ReorderColumns, SaveDropdownOptions, SetColumnState, UserDateFormat,
 };
 use gpui_kit::{
     AnyElement, ScrollHandle,
@@ -535,6 +535,50 @@ impl Table {
                 .overlay_closable(false)
                 .keyboard(false)
                 .child(menu.clone())
+                .on_close(move |_, _, _| {})
+        });
+        cx.notify();
+    }
+    pub(super) fn open_dropdown_options(
+        &mut self,
+        id: Uuid,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self.columns.accepted.clone() else {
+            return;
+        };
+        if !self.read.is_manageable() || !snapshot.can_manage || self.busy() {
+            return;
+        }
+        let Some(column) = snapshot
+            .columns
+            .iter()
+            .find(|column| column.id == id && column.kind == ColumnKind::Dropdown)
+        else {
+            return;
+        };
+        let owner = cx.weak_entity();
+        let editor = cx.new(|cx| {
+            DropdownOptionsEditor::new(
+                owner.clone(),
+                self.binding.clone(),
+                self.board,
+                id,
+                snapshot.board_revision,
+                column.revision,
+                column.labels.clone(),
+                w,
+                cx,
+            )
+        });
+        w.open_dialog(cx, move |dialog, _w, _cx| {
+            dialog
+                .title("Dropdown options")
+                .close_button(true)
+                .overlay_closable(false)
+                .keyboard(false)
+                .child(editor.clone())
                 .on_close(move |_, _, _| {})
         });
         cx.notify();
@@ -2171,6 +2215,16 @@ impl Render for ColumnMenu {
                     .unwrap_or_default()
             })
             .unwrap_or_default();
+        let is_dropdown = self
+            .owner
+            .read_with(cx, |table, _| {
+                table.columns.accepted.as_ref().is_some_and(|read| {
+                    read.columns
+                        .iter()
+                        .any(|column| column.id == self.id && column.kind == ColumnKind::Dropdown)
+                })
+            })
+            .unwrap_or(false);
         let mut body = div()
             .id("column-menu-dialog")
             .role(Role::Dialog)
@@ -2205,6 +2259,20 @@ impl Render for ColumnMenu {
                             .update(cx, |table, cx| table.open_column_settings(id, w, cx));
                     })),
             )
+            .when(is_dropdown, |body| {
+                body.child(
+                    Button::new("column-menu-options")
+                        .label("Edit options")
+                        .w_full()
+                        .on_click(cx.listener(|menu, _, w, cx| {
+                            let id = menu.id;
+                            w.close_dialog(cx);
+                            let _ = menu
+                                .owner
+                                .update(cx, |table, cx| table.open_dropdown_options(id, w, cx));
+                        })),
+                )
+            })
             .child(
                 Button::new("column-menu-left")
                     .label("Move column left")
@@ -2275,6 +2343,230 @@ impl Render for ColumnMenu {
             }
         }
         body.into_any_element()
+    }
+}
+
+struct DropdownOptionDraft {
+    id: String,
+    name: Entity<InputState>,
+    color: Entity<InputState>,
+    archived: bool,
+}
+
+pub(super) struct DropdownOptionsEditor {
+    owner: WeakEntity<Table>,
+    binding: session::Session,
+    board: Uuid,
+    column: Uuid,
+    board_revision: i64,
+    column_revision: i64,
+    options: Vec<DropdownOptionDraft>,
+    next_id: usize,
+    busy: bool,
+    error: Option<String>,
+    request: Option<Task<()>>,
+}
+
+impl DropdownOptionsEditor {
+    fn new(
+        owner: WeakEntity<Table>,
+        binding: session::Session,
+        board: Uuid,
+        column: Uuid,
+        board_revision: i64,
+        column_revision: i64,
+        labels: Vec<DropdownOption>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let options = labels
+            .into_iter()
+            .map(|label| DropdownOptionDraft {
+                id: label.id,
+                name: cx.new(|cx| InputState::new(w, cx).default_value(label.name)),
+                color: cx.new(|cx| InputState::new(w, cx).default_value(label.color)),
+                archived: label.archived,
+            })
+            .collect();
+        Self {
+            owner,
+            binding,
+            board,
+            column,
+            board_revision,
+            column_revision,
+            options,
+            next_id: 0,
+            busy: false,
+            error: None,
+            request: None,
+        }
+    }
+
+    fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let labels = self
+            .options
+            .iter()
+            .enumerate()
+            .map(|(position, option)| {
+                DropdownOption::new(
+                    option.id.clone(),
+                    option.name.read(cx).value().to_string(),
+                    option.color.read(cx).value().to_string(),
+                    position as i64,
+                    option.archived,
+                )
+            })
+            .collect::<Vec<_>>();
+        let input = SaveDropdownOptions {
+            board_revision: self.board_revision,
+            column_revision: self.column_revision,
+            labels,
+        };
+        self.busy = true;
+        self.error = None;
+        let (binding, board, column, owner, executor) = (
+            self.binding.clone(),
+            self.board,
+            self.column,
+            self.owner.clone(),
+            cx.background_executor().clone(),
+        );
+        self.request = Some(cx.spawn_in(w, async move |editor, cx| {
+            let result =
+                session::save_dropdown_options(&binding, board, column, &input, &executor).await;
+            let _ = editor.update_in(cx, |editor, w, cx| {
+                editor.busy = false;
+                match result {
+                    Ok(read) => {
+                        let _ = owner.update(cx, |table, cx| {
+                            table.accept_columns(read, w, cx);
+                            w.close_dialog(cx);
+                        });
+                    }
+                    Err(error) => {
+                        editor.error = Some(
+                            match error {
+                                EditError::Conflict => {
+                                    "The column changed. Close and reopen the options."
+                                }
+                                EditError::InvalidDraft => {
+                                    "Use unique option names and #rrggbb colors."
+                                }
+                                _ => "The options could not be saved. Try again.",
+                            }
+                            .into(),
+                        );
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+        cx.notify();
+    }
+}
+
+impl Render for DropdownOptionsEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut body = div()
+            .id("dropdown-options-dialog")
+            .role(Role::Dialog)
+            .aria_label("Dropdown options")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .w(rems(22.))
+            .max_h(gpui_kit::px(420.))
+            .overflow_y_scroll();
+        for (index, option) in self.options.iter().enumerate() {
+            let archived = option.archived;
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Input::new(&option.name)
+                            .small()
+                            .id(key(format!("dropdown-option-name-{index}")))
+                            .aria_label("Option name"),
+                    )
+                    .child(
+                        Input::new(&option.color)
+                            .small()
+                            .id(key(format!("dropdown-option-color-{index}")))
+                            .aria_label("Option color"),
+                    )
+                    .child(
+                        Checkbox::new(key(format!("dropdown-option-archived-{index}")))
+                            .checked(archived)
+                            .on_change(cx.listener(move |editor, checked, _, cx| {
+                                if let Some(option) = editor.options.get_mut(index) {
+                                    option.archived = *checked;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(key(format!("dropdown-option-remove-{index}")))
+                            .label("Remove")
+                            .on_click(cx.listener(move |editor, _, _, cx| {
+                                if index < editor.options.len() {
+                                    editor.options.remove(index);
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        body = body.child(
+            Button::new("dropdown-option-add")
+                .label("Add option")
+                .on_click(cx.listener(|editor, _, w, cx| {
+                    let id = format!("option-{}", editor.next_id);
+                    editor.next_id += 1;
+                    let name = cx.new(|cx| InputState::new(w, cx));
+                    let color = cx.new(|cx| InputState::new(w, cx).default_value("#c4c4c4"));
+                    editor.options.push(DropdownOptionDraft {
+                        id,
+                        name,
+                        color,
+                        archived: false,
+                    });
+                    cx.notify();
+                })),
+        );
+        if let Some(error) = &self.error {
+            body = body.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone()),
+            );
+        }
+        body.child(
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .gap_2()
+                .child(
+                    Button::new("dropdown-options-save")
+                        .label("Save options")
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|editor, _, w, cx| editor.save(w, cx))),
+                )
+                .child(
+                    Button::new("dropdown-options-cancel")
+                        .label("Cancel")
+                        .on_click(cx.listener(|_, _, w, cx| w.close_dialog(cx))),
+                ),
+        )
     }
 }
 
@@ -4111,6 +4403,45 @@ pub(super) mod tests {
             assert_eq!(w.find("column-create").label(), Some("Save column"));
             w.click("column-cancel", cx);
             assert!(table.read(cx).columns.editor.is_none());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn dropdown_options_editor_lists_and_adds_options(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let mut read = snapshot(160);
+            read.columns[1].kind = ColumnKind::Dropdown;
+            read.columns[1].title = "Dropdown".into();
+            read.columns[1].labels = vec![
+                boardcraft_mobile_edit_client::DropdownOption::new(
+                    "alpha".into(),
+                    "Alpha".into(),
+                    "#0073ea".into(),
+                    0,
+                    false,
+                ),
+                boardcraft_mobile_edit_client::DropdownOption::new(
+                    "beta".into(),
+                    "Beta".into(),
+                    "#00c875".into(),
+                    1,
+                    false,
+                ),
+            ];
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.click("column-menu-g-a-00000000-0000-0000-0000-0000000001f5", cx);
+            w.render_frame(cx);
+            w.click("column-menu-options", cx);
+            w.render_frame(cx);
+            assert_eq!(w.find("dropdown-option-name-0").value(), Some("Alpha"));
+            assert_eq!(w.find("dropdown-option-color-0").value(), Some("#0073ea"));
+            w.click("dropdown-option-add", cx);
+            w.render_frame(cx);
+            assert_eq!(w.find("dropdown-option-name-2").value(), Some(""));
+            w.click("dropdown-options-cancel", cx);
         })
         .unwrap();
     }

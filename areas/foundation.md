@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 89
+percent: 90
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
