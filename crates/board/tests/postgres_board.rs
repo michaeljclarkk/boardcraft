@@ -5823,3 +5823,121 @@ fn column_reorder_swaps_positions_and_rejects_stale_or_partial_lists() {
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+fn column_delete_hides_the_column_and_keeps_values_and_history_for_restore() {
+    use boardcraft_board::history;
+    use store::{CellValue, ColumnError, ColumnKind, CreateColumn};
+    let config = test_config();
+    let schema = format!("column_delete_{}", Uuid::new_v4().simple());
+    let mut db = config.connect(NoTls).unwrap();
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(1_721)).unwrap();
+    let ink = ItemId::new(Uuid::from_u128(1_722)).unwrap();
+    let column = Uuid::from_u128(1_723);
+    let actor = Uuid::from_u128(1_724);
+    let mut seed = Board::new(board);
+    seed.add_item(ink, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let mut tx = db.transaction().unwrap();
+    let revision = store::read_columns(&mut tx, board).unwrap().board_revision;
+    store::create_column(
+        &mut tx,
+        board,
+        &CreateColumn {
+            id: column,
+            board_revision: revision,
+            column_revision: 0,
+            title: "Notes".into(),
+            kind: ColumnKind::Text,
+            position: 1,
+            width: 160,
+        },
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let (saved, previous) = store::save_cell(
+        &mut tx,
+        board,
+        column,
+        ink,
+        1,
+        CellValue::Text(Some("ink".into())),
+    )
+    .unwrap();
+    let durable = store::current_cell(&mut tx, board, column, ink).unwrap();
+    history::record_cell_change(
+        &mut tx,
+        board,
+        column,
+        ink,
+        saved.revision,
+        saved.was_created(),
+        &previous,
+        &durable.value,
+        actor,
+        "Review",
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let history_rows = history::entries(&mut db.transaction().unwrap(), board, ink)
+        .unwrap()
+        .len();
+    let read = store::read_columns(&mut db, board).unwrap();
+    assert!(read.columns.iter().any(|entry| entry.id == column));
+    let baseline = read.board_revision;
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::change_column_state(&mut tx, board, column, baseline - 1, false),
+        Err(ColumnError::Conflict)
+    ));
+    store::change_column_state(&mut tx, board, column, baseline, false).unwrap();
+    tx.commit().unwrap();
+    let read = store::read_columns(&mut db, board).unwrap();
+    assert_eq!(read.board_revision, baseline + 1);
+    assert!(!read.columns.iter().any(|entry| entry.id == column));
+    assert!(!read.cells.iter().any(|cell| cell.column_id == column));
+    let stored: i64 = db
+        .query_one(
+            "SELECT count(*) FROM item_cells WHERE board_id=$1 AND column_id=$2",
+            &[&board.as_uuid(), &column],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(stored, 1, "deleted column values are retained");
+    assert_eq!(
+        history::entries(&mut db.transaction().unwrap(), board, ink)
+            .unwrap()
+            .len(),
+        history_rows
+    );
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::change_column_state(&mut tx, board, column, baseline + 1, false),
+        Err(ColumnError::Missing)
+    ));
+    let baseline = read.board_revision;
+    store::change_column_state(&mut tx, board, column, baseline, true).unwrap();
+    tx.commit().unwrap();
+    let read = store::read_columns(&mut db, board).unwrap();
+    let restored = read
+        .columns
+        .iter()
+        .find(|entry| entry.id == column)
+        .expect("restored column");
+    assert_eq!(restored.revision, 3);
+    assert_eq!(
+        read.cells
+            .iter()
+            .find(|cell| cell.column_id == column)
+            .map(|cell| cell.value.clone()),
+        Some(CellValue::Text(Some("ink".into())))
+    );
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}

@@ -2,9 +2,9 @@
 use crate::{ApiError, ApiResult, access, read_json, read_json_limit};
 use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use boardcraft_mobile_edit_client::{
-    BoardColumn, CellEdit, CellValue, ColumnKind, ColumnTable, CountryValue, CreateColumn,
-    DateValue, EmailValue, LinkValue, PhoneValue, ReorderColumns, TypedCell, UserDateFormat,
-    UserPresentation, UserTimeFormat,
+    BoardColumn, CellEdit, CellValue, ColumnKind, ColumnState, ColumnTable, CountryValue,
+    CreateColumn, DateValue, EmailValue, LinkValue, PhoneValue, ReorderColumns, SetColumnState,
+    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
 };
 use postgres::Client;
 use tiny_http::{Method, Request};
@@ -27,12 +27,16 @@ pub(super) fn route(
         Read,
         Create(CreateColumn),
         Reorder(ReorderColumns),
+        State(Uuid, SetColumnState),
         Save(Uuid, ItemId, CellEdit),
     }
     let action = match (req.method(), parts.next(), parts.next(), parts.next()) {
         (&Method::Get, None, None, None) => Action::Read,
         (&Method::Post, None, None, None) => Action::Create(read_json(req)?),
         (&Method::Post, Some("order"), None, None) => Action::Reorder(read_json(req)?),
+        (&Method::Post, Some(column), Some("state"), None) => {
+            Action::State(column.parse().map_err(|_| 404u16)?, read_json(req)?)
+        }
         (&Method::Put, Some(column), Some(item), None) => Action::Save(
             column.parse().map_err(|_| 404u16)?,
             item.parse().ok().and_then(ItemId::new).ok_or(404u16)?,
@@ -48,7 +52,9 @@ pub(super) fn route(
         board,
         match &action {
             Action::Read => access::Operation::SelectedRead,
-            Action::Create(_) | Action::Reorder(_) => access::Operation::SelectedOwner,
+            Action::Create(_) | Action::Reorder(_) | Action::State(..) => {
+                access::Operation::SelectedOwner
+            }
             Action::Save(..) => access::Operation::SelectedWrite,
         },
     )?;
@@ -75,6 +81,17 @@ pub(super) fn route(
         Action::Reorder(input) => {
             store::reorder_columns(&mut tx, board, input.board_revision, &input.column_ids)
                 .map_err(error)?;
+            table(&mut tx, board, account.id, true)
+        }
+        Action::State(column, input) => {
+            store::change_column_state(
+                &mut tx,
+                board,
+                column,
+                input.board_revision,
+                input.state == ColumnState::Active,
+            )
+            .map_err(error)?;
             table(&mut tx, board, account.id, true)
         }
         Action::Save(column, item, input) => {

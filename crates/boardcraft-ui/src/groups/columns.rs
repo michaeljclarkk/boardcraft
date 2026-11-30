@@ -2,7 +2,8 @@
 use super::text_cell::{TextCell, TextEvent};
 use super::*;
 use boardcraft_mobile_edit_client::{
-    BoardColumn, CellValue, ColumnKind, ColumnTable, CreateColumn, ReorderColumns, UserDateFormat,
+    BoardColumn, CellValue, ColumnKind, ColumnState, ColumnTable, CreateColumn, ReorderColumns,
+    SetColumnState, UserDateFormat,
 };
 use gpui_kit::{
     AnyElement, ScrollHandle,
@@ -38,6 +39,8 @@ pub(super) struct Columns {
     pub(super) picker: Option<String>,
     pub(super) menu: Option<(String, Uuid)>,
     pub(super) order_error: bool,
+    pub(super) undo: Option<(Uuid, String)>,
+    pub(super) undo_error: bool,
     pub(super) picker_scroll: ScrollHandle,
     pub(super) refresh_needed: bool,
     loading: bool,
@@ -62,6 +65,8 @@ impl Columns {
             picker: None,
             menu: None,
             order_error: false,
+            undo: None,
+            undo_error: false,
             picker_scroll: ScrollHandle::new(),
             refresh_needed: false,
             loading: false,
@@ -471,11 +476,13 @@ impl Table {
         let settings_popup = popup.clone();
         let rename_popup = popup.clone();
         let left_popup = popup.clone();
-        let right_popup = popup;
+        let right_popup = popup.clone();
+        let delete_popup = popup;
         let settings_owner = owner.clone();
         let rename_owner = owner.clone();
         let left_owner = owner.clone();
-        let right_owner = owner;
+        let right_owner = owner.clone();
+        let delete_owner = owner;
         let columns = self.ordered_columns();
         let index = columns.iter().position(|column| column.id == id);
         let can_left = index.is_some_and(|index| index > 0);
@@ -530,7 +537,104 @@ impl Table {
                         let _ = right_owner.update(cx, |table, cx| table.move_column(id, 1, w, cx));
                     }),
             )
+            .child(
+                Button::new(key(format!("column-delete-{group}")))
+                    .label("Delete column")
+                    .w_full()
+                    .text_color(cx.theme().danger)
+                    .on_click(move |_, w, cx| {
+                        let _ = delete_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                        let _ = delete_owner
+                            .update(cx, |table, cx| table.open_column_removal(id, w, cx));
+                    }),
+            )
             .into_any_element()
+    }
+    pub(super) fn open_column_removal(&mut self, id: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.columns.accepted.clone() else {
+            return;
+        };
+        if !self.read.is_manageable() || !snapshot.can_manage || self.busy() {
+            return;
+        }
+        let Some(column) = snapshot.columns.iter().find(|column| column.id == id) else {
+            return;
+        };
+        let title = column.title.clone();
+        self.columns.menu = None;
+        let owner = cx.weak_entity();
+        let removal = cx.new(|_cx| ColumnRemoval {
+            owner: owner.clone(),
+            binding: self.binding.clone(),
+            board: self.board,
+            snapshot: snapshot.clone(),
+            column: id,
+            title: title.clone(),
+            busy: false,
+            error: None,
+            request: None,
+        });
+        let cancel = removal.downgrade();
+        w.open_dialog(cx, move |dialog, _w, cx| {
+            let removal = removal.clone();
+            let cancel = cancel.clone();
+            let busy = removal.read(cx).busy;
+            dialog
+                .title("Delete this column?")
+                .close_button(!busy)
+                .overlay_closable(false)
+                .keyboard(false)
+                .child(removal)
+                .on_close(move |_, _, _| {})
+                .on_cancel(move |_, w, cx| {
+                    let _ = cancel.update(cx, |removal, cx| removal.cancel(w, cx));
+                    false
+                })
+        });
+        cx.notify();
+    }
+    pub(super) fn restore_column(&mut self, id: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.columns.accepted.clone() else {
+            return;
+        };
+        if !self.read.is_manageable() || !snapshot.can_manage || self.busy() {
+            return;
+        }
+        self.columns.undo_error = false;
+        let input = SetColumnState {
+            board_revision: snapshot.board_revision,
+            state: ColumnState::Active,
+        };
+        let (binding, board, executor) = (
+            self.binding.clone(),
+            self.board,
+            cx.background_executor().clone(),
+        );
+        let table = cx.weak_entity();
+        cx.spawn_in(w, async move |_, cx| {
+            let result = session::set_column_state(&binding, board, id, &input, &executor).await;
+            let _ = table.update_in(cx, |table, w, cx| {
+                match result {
+                    Ok(read) => {
+                        table.accept_columns(read, w, cx);
+                        table.columns.undo = None;
+                        table.reconcile = true;
+                    }
+                    Err(error) => {
+                        table.columns.undo_error = true;
+                        if matches!(
+                            error,
+                            EditError::PermissionDenied | EditError::SessionRejected
+                        ) {
+                            cx.emit(AccessLost(error));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
     pub(super) fn move_column(
         &mut self,
@@ -810,6 +914,51 @@ impl Table {
                     .child("Could not move the column.")
                     .child(
                         Button::new("reload-column-order")
+                            .label("Reload columns")
+                            .disabled(self.columns.loading)
+                            .on_click(cx.listener(|table, _, w, cx| table.load_columns(w, cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some((id, title)) = &self.columns.undo {
+            let id = *id;
+            let message = format!("{title} was removed.");
+            notices.push(
+                div()
+                    .id("column-undo")
+                    .role(Role::Status)
+                    .aria_label(message.clone())
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(message)
+                    .child(Button::new("column-undo-action").label("Undo").on_click(
+                        cx.listener(move |table, _, w, cx| table.restore_column(id, w, cx)),
+                    ))
+                    .child(
+                        Button::new("column-undo-dismiss")
+                            .label("Dismiss")
+                            .on_click(cx.listener(|table, _, _, cx| {
+                                table.columns.undo = None;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if self.columns.undo_error {
+            notices.push(
+                div()
+                    .id("column-undo-error")
+                    .role(Role::Status)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child("Could not restore the column.")
+                    .child(
+                        Button::new("reload-column-undo")
                             .label("Reload columns")
                             .disabled(self.columns.loading)
                             .on_click(cx.listener(|table, _, w, cx| table.load_columns(w, cx))),
@@ -1439,6 +1588,137 @@ impl Table {
             return true;
         }
         false
+    }
+}
+
+pub(super) struct ColumnRemoval {
+    owner: WeakEntity<Table>,
+    binding: session::Session,
+    board: Uuid,
+    snapshot: ColumnTable,
+    column: Uuid,
+    title: String,
+    busy: bool,
+    error: Option<String>,
+    request: Option<Task<()>>,
+}
+impl ColumnRemoval {
+    fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.busy {
+            w.close_dialog(cx);
+        }
+    }
+    fn confirm(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        let input = SetColumnState {
+            board_revision: self.snapshot.board_revision,
+            state: ColumnState::Deleted,
+        };
+        let (binding, board, column, executor) = (
+            self.binding.clone(),
+            self.board,
+            self.column,
+            cx.background_executor().clone(),
+        );
+        self.request = Some(cx.spawn_in(w, async move |removal, cx| {
+            let result =
+                session::set_column_state(&binding, board, column, &input, &executor).await;
+            let _ = removal.update_in(cx, |removal, w, cx| {
+                removal.busy = false;
+                match result {
+                    Ok(read) => {
+                        let owner = removal.owner.clone();
+                        let title = removal.title.clone();
+                        let _ = owner.update(cx, |table, cx| {
+                            table.accept_columns(read, w, cx);
+                            table.columns.undo = Some((column, title));
+                            table.reconcile = true;
+                            table.reload(w, cx);
+                        });
+                        w.close_dialog(cx);
+                    }
+                    Err(error) => {
+                        removal.error = Some(match error {
+                            EditError::Conflict => {
+                                "The board changed. Reload the latest board before deleting.".into()
+                            }
+                            EditError::Missing => "This column is no longer available.".to_string(),
+                            _ => {
+                                "Could not delete the column. Your board is unchanged.".to_string()
+                            }
+                        });
+                        if matches!(
+                            error,
+                            EditError::PermissionDenied | EditError::SessionRejected
+                        ) {
+                            let owner = removal.owner.clone();
+                            let _ = owner.update(cx, |_, cx| cx.emit(AccessLost(error)));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+}
+impl Render for ColumnRemoval {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let message = format!(
+            "{} will be hidden. Existing values are retained. Restore it from Archived & deleted content.",
+            self.title
+        );
+        div()
+            .id("column-removal")
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .min_w_0()
+            .child(
+                div()
+                    .id("column-removal-message")
+                    .aria_label(message.clone())
+                    .test_support()
+                    .text_sm()
+                    .child(message),
+            )
+            .when_some(self.error.clone(), |body, error| {
+                body.child(
+                    div()
+                        .id("column-removal-error")
+                        .role(Role::Alert)
+                        .text_color(cx.theme().danger)
+                        .child(error),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("column-delete-cancel")
+                            .label("Cancel")
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|removal, _, w, cx| removal.cancel(w, cx))),
+                    )
+                    .child(
+                        Button::new("column-delete-confirm")
+                            .label(if self.busy {
+                                "Deleting…"
+                            } else {
+                                "Delete column"
+                            })
+                            .primary()
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|removal, _, w, cx| removal.confirm(w, cx))),
+                    ),
+            )
     }
 }
 
@@ -2285,6 +2565,40 @@ pub(super) mod tests {
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window,|_,w,cx|{w.render_frame(cx);assert!(w.try_find("number-total-g-a-00000000-0000-0000-0000-0000000001f5").is_none());assert_eq!(w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),Some("Country for Ink: Empty"));}).unwrap();
+    }
+    #[gpui_kit::test]
+    fn column_delete_confirmation_copy_cancel_and_undo_notice(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("column-menu-g-a-00000000-0000-0000-0000-0000000001f5", cx);
+            w.render_frame(cx);
+            w.click("column-delete-g-a", cx);
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("column-removal-message").label(),
+                Some(
+                    "Notes will be hidden. Existing values are retained. Restore it from Archived & deleted content."
+                )
+            );
+            assert_eq!(
+                w.find("column-delete-confirm").label(),
+                Some("Delete column")
+            );
+            w.click("column-delete-cancel", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("column-removal-message").is_none());
+            table.update(cx, |table, cx| {
+                table.columns.undo = Some((Uuid::from_u128(501), "Notes".into()));
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find("column-undo").label(), Some("Notes was removed."));
+            w.click("column-undo-dismiss", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("column-undo").is_none());
+        })
+        .unwrap();
     }
     #[gpui_kit::test]
     fn column_menu_move_actions_follow_boundaries_and_surface_a_failed_order(
