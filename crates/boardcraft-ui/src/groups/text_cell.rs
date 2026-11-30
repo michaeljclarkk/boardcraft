@@ -3061,6 +3061,20 @@ impl TextCell {
                 self.input
                     .update(cx, |input, cx| input.set_value(draft.week, w, cx));
             }
+        } else if self.kind == ColumnKind::Location {
+            self.ensure_location_inputs(w, cx);
+            if let Ok(draft) = serde_json::from_str::<LocationDraft>(raw) {
+                self.input
+                    .update(cx, |input, cx| input.set_value(draft.address, w, cx));
+                self.location_latitude
+                    .as_ref()
+                    .unwrap()
+                    .update(cx, |input, cx| input.set_value(draft.latitude, w, cx));
+                self.location_longitude
+                    .as_ref()
+                    .unwrap()
+                    .update(cx, |input, cx| input.set_value(draft.longitude, w, cx));
+            }
         } else if self.kind == ColumnKind::LongText {
             self.ensure_long_text(w, cx);
             self.long_text
@@ -10788,6 +10802,7 @@ impl Render for TextCell {
                 | ColumnKind::Phone
                 | ColumnKind::Hour
                 | ColumnKind::Country
+                | ColumnKind::Location
                 | ColumnKind::Week
         ) {
             let value = if matches!(self.kind, ColumnKind::Country | ColumnKind::Week) {
@@ -11140,6 +11155,29 @@ mod tests {
     fn country_id(part: &str) -> String {
         format!("country-{part}-{}-{}", ids().0, ids().1)
     }
+    fn location_snapshot(
+        address: Option<&str>,
+        latitude: Option<&str>,
+        longitude: Option<&str>,
+    ) -> boardcraft_mobile_edit_client::ColumnTable {
+        let mut read = crate::groups::columns::tests::snapshot(160);
+        read.columns[1].kind = ColumnKind::Location;
+        read.columns[1].title = "Location".into();
+        for cell in &mut read.cells {
+            cell.value = CellValue::Location(None);
+        }
+        read.cells[0].value = CellValue::Location(address.map(|address| {
+            LocationValue::new(
+                address.to_owned(),
+                latitude.unwrap_or_default().to_owned(),
+                longitude.unwrap_or_default().to_owned(),
+            )
+        }));
+        read
+    }
+    fn location_id(part: &str) -> String {
+        format!("location-{part}-{}-{}", ids().0, ids().1)
+    }
     fn week_snapshot(monday: Option<&str>) -> boardcraft_mobile_edit_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
         read.columns[1].kind = ColumnKind::Week;
@@ -11413,6 +11451,68 @@ mod tests {
         assert_eq!(writes.get(), 1);
     }
     #[gpui_kit::test]
+    #[gpui_kit::test]
+    fn location_editor_three_fields_seed_and_apply_keep_the_triple(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        let writes = Rc::new(Cell::new(0));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = location_snapshot(
+                    Some("1 George Street"),
+                    Some("-27.469771"),
+                    Some("153.025124"),
+                );
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    writes.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(trigger(ids().1)).label(),
+                Some("Location for Ink: 1 George Street")
+            );
+            w.click(trigger(ids().1), cx);
+            assert!(cell.read(cx).editing);
+            assert_eq!(
+                w.find(location_id("editor")).bounds().size.width,
+                gpui_kit::px(360.)
+            );
+            assert_eq!(
+                w.find(location_id("input-0")).value(),
+                Some("1 George Street")
+            );
+            assert_eq!(
+                w.find(location_id("input-0")).label(),
+                Some("Address for Location")
+            );
+            assert_eq!(w.find(location_id("input-1")).value(), Some("-27.469771"));
+            assert_eq!(
+                w.find(location_id("input-1")).label(),
+                Some("Latitude for Location")
+            );
+            assert_eq!(w.find(location_id("input-2")).value(), Some("153.025124"));
+            assert_eq!(
+                w.find(location_id("input-2")).label(),
+                Some("Longitude for Location")
+            );
+            assert_eq!(w.find(location_id("apply")).label(), Some("Apply"));
+            assert_eq!(w.find(location_id("clear")).label(), Some("Clear value"));
+            assert_eq!(w.find(location_id("cancel")).label(), Some("Cancel"));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 0);
+    }
     fn country_mobile_touch_uses_the_same_two_field_editor_with_touch_sizes(
         cx: &mut TestAppContext,
     ) {
