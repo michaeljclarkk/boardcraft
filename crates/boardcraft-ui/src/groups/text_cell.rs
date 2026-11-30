@@ -11972,38 +11972,6 @@ impl Render for TextCell {
                     .on_click(cx.listener(|cell, _, w, cx| cell.run_button(w, cx))),
             );
         }
-        if self.kind == ColumnKind::People {
-            let names = people_summary(
-                self.accepted.as_ref().and_then(|cell| match &cell.value {
-                    CellValue::People(Some(value)) => Some(value),
-                    _ => None,
-                }),
-                &self.people_users,
-            );
-            let shown = if names.is_empty() {
-                "Empty".to_owned()
-            } else {
-                names
-            };
-            return lane.justify_center().child(
-                Button::new(key(format!("cell-people-{}-{}", self.item, self.column)))
-                    .ghost()
-                    .rounded_none()
-                    .w_full()
-                    .h_full()
-                    .disabled(!self.editable || self.blocked || !self.loaded)
-                    .accessibility_label(format!("People for {}: {shown}", self.name))
-                    .on_click(cx.listener(|cell, _, w, cx| cell.open(w, cx)))
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .truncate()
-                            .text_center()
-                            .child(shown),
-                    ),
-            );
-        }
         if self.kind == ColumnKind::Vote {
             let (voters, checked) = self.intent_preview.as_ref().map_or_else(
                 || match self.accepted.as_ref().map(|cell| &cell.value) {
