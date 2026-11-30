@@ -4,6 +4,330 @@ mod browser_transport;
 mod status_labels;
 
 #[test]
+fn connections_http_board_search_pages_beyond_navigation_cap_and_checks_bounds() {
+    use boardcraft_mobile_edit_client::EditClient;
+    use selection::{HIDDEN, SELECTED, Selection};
+    use uuid::Uuid;
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let ids: Vec<_> = (1..=2005).map(|n| Uuid::from_u128(50_000 + n)).collect();
+    let mut db = f.connect();
+    let mut tx = db.transaction().unwrap();
+    tx.execute("INSERT INTO boards(id) SELECT unnest($1::uuid[])", &[&ids])
+        .unwrap();
+    tx.execute("INSERT INTO board_policies(board_id,workspace_id,name,position,kind,creator_id,active) SELECT targets.id,w.workspace_id,'Connection page',0,'shareable',a.id,true FROM unnest($1::uuid[]) targets(id) CROSS JOIN (SELECT workspace_id FROM board_policies WHERE board_id=$2) w CROSS JOIN (SELECT id FROM accounts WHERE username='reader') a", &[&ids, &SELECTED]).unwrap();
+    tx.execute(
+        "UPDATE board_policies SET name='Connection page' WHERE board_id=$1",
+        &[&HIDDEN],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let first = c
+        .connection_boards(SELECTED, " Connection page ", 0)
+        .unwrap();
+    assert_eq!(first.items.len(), 50);
+    assert!(first.has_more);
+    assert_eq!(
+        first.items.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        ids[..50]
+    );
+    let last = c
+        .connection_boards(SELECTED, "Connection page", 2000)
+        .unwrap();
+    assert!(!last.has_more);
+    assert_eq!(
+        last.items.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        ids[2000..]
+    );
+    assert!(
+        c.connection_boards(SELECTED, "%_", 0)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    let authority = format!("127.0.0.1:{}", s.host.port);
+    let bearer = format!("Bearer {}", s.token.encoded());
+    for (suffix, status) in [
+        ("offset=100001", 422),
+        ("offset=-1", 422),
+        ("offset=no", 400),
+        ("search=%FF", 400),
+        ("search=x&search=y", 400),
+    ] {
+        let reply = browser_transport::send(
+            s.host.port,
+            "GET",
+            &format!("/navigation/connections/{SELECTED}/boards?{suffix}"),
+            &authority,
+            &[("Authorization", &bearer)],
+            "",
+        );
+        assert_eq!(reply.status, status, "{suffix}");
+    }
+    let search = boardcraft_mobile_edit_client::encode_query(&"😀".repeat(121));
+    let reply = browser_transport::send(
+        s.host.port,
+        "GET",
+        &format!("/navigation/connections/{SELECTED}/boards?search={search}"),
+        &authority,
+        &[("Authorization", &bearer)],
+        "",
+    );
+    assert_eq!(reply.status, 422);
+}
+
+#[test]
+fn connections_http_native_browser_visibility_conflicts_and_retained_removal() {
+    use boardcraft_mobile_edit_client::{
+        CellValue, ColumnKind, ConnectionCell, ConnectionConfig, ConnectionItemPage, CreateColumn,
+        EditClient, EditError, SaveBoardConnections,
+    };
+    use selection::{HIDDEN, SELECTED, SIBLING, Selection};
+    use uuid::Uuid;
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let mut db = f.connect();
+    db.execute(
+        "UPDATE accounts SET role='owner' WHERE username='reader'",
+        &[],
+    )
+    .unwrap();
+    let column = Uuid::from_u128(9801);
+    let item = Uuid::from_u128(61);
+    let target = Uuid::from_u128(62);
+    let initial = c.read_columns(SELECTED).unwrap();
+    let mut create = CreateColumn {
+        id: column,
+        board_revision: initial.board_revision,
+        column_revision: 0,
+        title: "Connect boards".into(),
+        kind: ColumnKind::ConnectBoards,
+        position: 1,
+        width: 180,
+        connection_config: Some(ConnectionConfig::new(vec![SIBLING], true)),
+    };
+    let table = c.create_column(SELECTED, &create).unwrap();
+    let definition = table
+        .columns
+        .iter()
+        .find(|entry| entry.id == column)
+        .unwrap();
+    assert_eq!(definition.connected_boards[0].id, SIBLING);
+    let boards = c.connection_boards(SELECTED, "", 0).unwrap();
+    assert!(boards.items.iter().any(|entry| entry.id == SIBLING));
+    assert!(!boards.items.iter().any(|entry| entry.id == HIDDEN));
+    let items = c
+        .connection_items(SELECTED, column, SIBLING, "Outline", 0)
+        .unwrap();
+    assert_eq!(
+        items.items.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        [target]
+    );
+    assert_eq!(
+        c.connection_items(SELECTED, column, SELECTED, "", 0),
+        Err(EditError::InvalidDraft)
+    );
+    let empty = c.connection_cell(SELECTED, column, item).unwrap();
+    let save = SaveBoardConnections::new(empty.item_revision, empty.column_revision, vec![target]);
+    let accepted = c.save_connections(SELECTED, column, item, &save).unwrap();
+    assert_eq!(accepted.links[0].item_name, "Outline");
+    assert_eq!(accepted.item_revision, empty.item_revision + 1);
+    assert_eq!(
+        c.save_connections(SELECTED, column, item, &save),
+        Err(EditError::Conflict)
+    );
+    let unchanged = SaveBoardConnections::new(
+        accepted.item_revision,
+        accepted.column_revision,
+        vec![target],
+    );
+    assert_eq!(
+        c.save_connections(SELECTED, column, item, &unchanged)
+            .unwrap(),
+        accepted
+    );
+
+    // The browser uses the same authorized routes and the same response DTOs.
+    let password = Uuid::new_v4().to_string();
+    let browser_actor = f.seed_account(
+        "connections-browser",
+        &password,
+        boardcraft_account::Role::Owner,
+    );
+    db.execute("INSERT INTO workspace_members(workspace_id,account_id) SELECT workspace_id,$2 FROM board_policies WHERE board_id=$1", &[&SELECTED, &browser_actor]).unwrap();
+    for board in [SELECTED, SIBLING] {
+        db.execute(
+            "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2)",
+            &[&board, &browser_actor],
+        )
+        .unwrap();
+    }
+    let web = boardcraft_mobile_edit_host::Host::start_web_api(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let authority = format!("127.0.0.1:{}", web.port);
+    let origin = format!("http://{authority}");
+    let login = browser_transport::send(
+        web.port,
+        "POST",
+        "/web/api/session",
+        &authority,
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &serde_json::json!({"identifier":"connections-browser","password":password}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.unwrap().split(';').next().unwrap().to_owned();
+    let fields = [
+        ("Origin", origin.as_str()),
+        ("Cookie", cookie.as_str()),
+        ("Boardcraft-Web", binding.as_str()),
+    ];
+    let path = format!("/web/api/navigation/connections/{SELECTED}/{column}/{item}");
+    let read = browser_transport::send(web.port, "GET", &path, &authority, &fields, "");
+    assert_eq!(read.status, 200);
+    assert_eq!(
+        serde_json::from_str::<ConnectionCell>(&read.body).unwrap(),
+        accepted
+    );
+    let search = browser_transport::send(
+        web.port,
+        "GET",
+        &format!(
+            "/web/api/navigation/connections/{SELECTED}/{column}/items?target_board={SIBLING}&search=Outline&offset=0"
+        ),
+        &authority,
+        &fields,
+        "",
+    );
+    assert_eq!(search.status, 200);
+    assert_eq!(
+        serde_json::from_str::<ConnectionItemPage>(&search.body).unwrap(),
+        items
+    );
+    let bad = browser_transport::send(
+        web.port,
+        "GET",
+        &format!("/web/api/navigation/connections/{SELECTED}/boards?search=a&search=b"),
+        &authority,
+        &fields,
+        "",
+    );
+    assert_eq!(bad.status, 400);
+    let save_web = browser_transport::send(
+        web.port,
+        "PUT",
+        &path,
+        &authority,
+        &fields,
+        &serde_json::to_string(&unchanged).unwrap(),
+    );
+    assert_eq!(save_web.status, 200);
+
+    // Current role applies to every route, not just the opening table snapshot.
+    db.execute(
+        "UPDATE accounts SET role='viewer' WHERE username='reader'",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(c.connection_cell(SELECTED, column, item).unwrap(), accepted);
+    assert_eq!(
+        c.save_connections(SELECTED, column, item, &unchanged),
+        Err(EditError::PermissionDenied)
+    );
+    db.execute(
+        "UPDATE accounts SET role='member' WHERE username='reader'",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        c.save_connections(SELECTED, column, item, &unchanged)
+            .unwrap(),
+        accepted
+    );
+    assert_eq!(
+        c.create_column(SELECTED, &create),
+        Err(EditError::PermissionDenied)
+    );
+    db.execute(
+        "UPDATE accounts SET role='owner' WHERE username='reader'",
+        &[],
+    )
+    .unwrap();
+    // Losing a target policy grant masks names in both cell and table snapshots.
+    db.execute(
+        "DELETE FROM board_subscribers WHERE board_id=$1",
+        &[&SIBLING],
+    )
+    .unwrap();
+    let masked = c.connection_cell(SELECTED, column, item).unwrap();
+    assert!(!masked.links[0].available);
+    assert_eq!(masked.links[0].item_name, "Unavailable item");
+    let table = c.read_columns(SELECTED).unwrap();
+    let cell = table
+        .cells
+        .iter()
+        .find(|entry| entry.column_id == column && entry.item_id == item)
+        .unwrap();
+    assert!(matches!(&cell.value, CellValue::ConnectBoards(value) if value == &masked));
+    let definition = table
+        .columns
+        .iter()
+        .find(|entry| entry.id == column)
+        .unwrap();
+    assert!(definition.connected_boards.is_empty());
+    assert_eq!(
+        definition.connection_config.as_ref().unwrap().board_ids,
+        [SIBLING]
+    );
+    assert_eq!(
+        c.connection_items(SELECTED, column, SIBLING, "", 0),
+        Err(EditError::PermissionDenied)
+    );
+    create.board_revision = table.board_revision;
+    create.column_revision = definition.revision;
+    assert_eq!(
+        c.create_column(SELECTED, &create),
+        Err(EditError::PermissionDenied)
+    );
+    let removed = c
+        .save_connections(
+            SELECTED,
+            column,
+            item,
+            &SaveBoardConnections::new(masked.item_revision, masked.column_revision, vec![]),
+        )
+        .unwrap();
+    assert!(removed.links.is_empty());
+    assert_eq!(
+        c.save_connections(
+            SELECTED,
+            column,
+            item,
+            &SaveBoardConnections::new(
+                removed.item_revision,
+                removed.column_revision,
+                vec![target]
+            )
+        ),
+        Err(EditError::InvalidDraft)
+    );
+    db.execute(
+        "UPDATE board_policies SET active=false WHERE board_id=$1",
+        &[&SELECTED],
+    )
+    .unwrap();
+    assert_eq!(
+        c.connection_cell(SELECTED, column, item),
+        Err(EditError::PermissionDenied)
+    );
+}
+
+#[test]
 fn files_binary_roundtrip_is_board_scoped_owner_checked_and_browser_protected() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, EditClient, EditError, FilePage, RemoveColumnFile, UploadColumnFile,
@@ -886,6 +1210,7 @@ fn typed_text_column_create_edit_clear_reopen_and_atomic_failures() {
     assert_eq!(initial.columns[0].kind, ColumnKind::Status);
     let column = uuid::Uuid::new_v4();
     let input = CreateColumn {
+        connection_config: None,
         id: column,
         board_revision: initial.board_revision,
         column_revision: 0,
@@ -1044,6 +1369,7 @@ fn typed_text_column_create_edit_clear_reopen_and_atomic_failures() {
         .find(|definition| definition.id == column)
         .unwrap();
     let update = CreateColumn {
+        connection_config: None,
         board_revision: before_definition.board_revision,
         column_revision: definition.revision,
         title: "Updated Notes".into(),
@@ -1093,6 +1419,7 @@ fn typed_long_text_columns_preserve_raw_strings_limits_and_reopened_reads() {
     let initial = c.read_columns(SELECTED).unwrap();
     let column = uuid::Uuid::new_v4();
     let input = CreateColumn {
+        connection_config: None,
         id: column,
         board_revision: initial.board_revision,
         column_revision: 0,
@@ -1252,6 +1579,7 @@ fn typed_number_columns_keep_exact_values_history_effects_and_clear_after_reopen
     let column = uuid::Uuid::new_v4();
     let item = uuid::Uuid::from_u128(61);
     let input = CreateColumn {
+        connection_config: None,
         id: column,
         board_revision: initial.board_revision,
         column_revision: 0,
@@ -1499,6 +1827,7 @@ fn typed_number_scale_only_ack_differs_from_durable_read_and_drives_effects_once
     c.create_column(
         SELECTED,
         &CreateColumn {
+            connection_config: None,
             id: column,
             board_revision: initial.board_revision,
             column_revision: 0,
@@ -1715,6 +2044,7 @@ fn typed_rating_columns_keep_stars_scale_history_and_reopened_values() {
     let initial = c.read_columns(SELECTED).unwrap();
     let column = uuid::Uuid::new_v4();
     let input = CreateColumn {
+        connection_config: None,
         id: column,
         board_revision: initial.board_revision,
         column_revision: 0,
@@ -1941,6 +2271,7 @@ fn typed_hour_preserves_minutes_null_noops_history_effects_and_atomic_reopen() {
     let initial = c.read_columns(SELECTED).unwrap();
     let column = uuid::Uuid::new_v4();
     let input = CreateColumn {
+        connection_config: None,
         id: column,
         board_revision: initial.board_revision,
         column_revision: 0,
@@ -2118,6 +2449,7 @@ fn typed_country_pair_preserves_code_name_events_errors_and_atomic_reopen() {
     let initial = c.read_columns(SELECTED).unwrap();
     let column = uuid::Uuid::new_v4();
     let input = CreateColumn {
+        connection_config: None,
         id: column,
         board_revision: initial.board_revision,
         column_revision: 0,
@@ -2317,6 +2649,7 @@ fn typed_week_preserves_monday_keys_events_and_atomic_reopen() {
     let initial = c.read_columns(SELECTED).unwrap();
     let column = uuid::Uuid::new_v4();
     let input = CreateColumn {
+        connection_config: None,
         id: column,
         board_revision: initial.board_revision,
         column_revision: 0,
@@ -2496,6 +2829,7 @@ fn typed_phone_pair_preserves_raw_country_events_errors_and_atomic_reopen() {
     let initial = c.read_columns(SELECTED).unwrap();
     let column = uuid::Uuid::new_v4();
     let input = CreateColumn {
+        connection_config: None,
         id: column,
         board_revision: initial.board_revision,
         column_revision: 0,
@@ -2700,6 +3034,7 @@ fn typed_email_pair_keeps_nullable_labels_exact_events_errors_and_atomic_reopen(
     let initial = c.read_columns(SELECTED).unwrap();
     let column = uuid::Uuid::new_v4();
     let input = CreateColumn {
+        connection_config: None,
         id: column,
         board_revision: initial.board_revision,
         column_revision: 0,
@@ -2922,6 +3257,7 @@ fn typed_link_pairs_preserve_raw_fields_noops_activity_events_and_atomic_reopen(
     let initial = c.read_columns(SELECTED).unwrap();
     let column = uuid::Uuid::new_v4();
     let input = CreateColumn {
+        connection_config: None,
         id: column,
         board_revision: initial.board_revision,
         column_revision: 0,
@@ -3133,6 +3469,7 @@ fn typed_color_picker_preserves_case_events_history_and_atomic_reopened_values()
     let initial = c.read_columns(SELECTED).unwrap();
     let column = uuid::Uuid::new_v4();
     let input = CreateColumn {
+        connection_config: None,
         id: column,
         board_revision: initial.board_revision,
         column_revision: 0,
@@ -3366,6 +3703,7 @@ fn typed_checkbox_columns_keep_false_null_history_and_atomic_effects_after_reope
     let column = uuid::Uuid::new_v4();
     let item = uuid::Uuid::from_u128(61);
     let input = CreateColumn {
+        connection_config: None,
         id: column,
         board_revision: initial.board_revision,
         column_revision: 0,
@@ -3700,6 +4038,7 @@ fn typed_date_columns_preserve_optional_seconds_history_effects_and_recovery() {
     let column = uuid::Uuid::new_v4();
     let item = uuid::Uuid::from_u128(61);
     let input = CreateColumn {
+        connection_config: None,
         id: column,
         board_revision: initial.board_revision,
         column_revision: 0,
@@ -5231,6 +5570,7 @@ fn typed_text_and_automation_routes_save_list_toggle_archive_and_record_runs() {
     c.create_column(
         f.board,
         &boardcraft_mobile_edit_client::CreateColumn {
+            connection_config: None,
             id: text_column,
             board_revision: columns.board_revision,
             column_revision: 0,

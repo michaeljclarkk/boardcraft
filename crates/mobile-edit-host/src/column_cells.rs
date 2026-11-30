@@ -104,6 +104,33 @@ pub(super) fn route(
             account.role == boardcraft_account::Role::Owner,
         ),
         Action::Create(input) => {
+            let config = input.connection_config.clone();
+            if config.is_some() && input.kind != ColumnKind::ConnectBoards {
+                return Err(422.into());
+            }
+            if let Some(config) = &config {
+                if config.board_ids.len() > 50
+                    || config.board_ids.iter().any(Uuid::is_nil)
+                    || config
+                        .board_ids
+                        .iter()
+                        .collect::<std::collections::HashSet<_>>()
+                        .len()
+                        != config.board_ids.len()
+                {
+                    return Err(422.into());
+                }
+                let mut targets = config.board_ids.clone();
+                targets.sort_unstable();
+                for target in targets {
+                    access::authorize(
+                        &mut tx,
+                        &account,
+                        BoardId::new(target).ok_or(422u16)?,
+                        access::Operation::SelectedRead,
+                    )?;
+                }
+            }
             let input = store::CreateColumn {
                 id: input.id,
                 board_revision: input.board_revision,
@@ -113,7 +140,17 @@ pub(super) fn route(
                 position: input.position,
                 width: input.width,
             };
-            store::create_column(&mut tx, board, &input).map_err(error)?;
+            if let Some(config) = config {
+                store::configure_connections(
+                    &mut tx,
+                    board,
+                    &input,
+                    &store::ConnectionConfig::new(config.board_ids, config.allow_multiple),
+                )
+                .map_err(error)?;
+            } else {
+                store::create_column(&mut tx, board, &input).map_err(error)?;
+            }
             table(&mut tx, board, account.id, true)
         }
         Action::Reorder(input) => {
@@ -155,6 +192,10 @@ pub(super) fn route(
             table(&mut tx, board, account.id, true)
         }
         Action::Save(column, item, input) => {
+            // Connect boards must use its dedicated revision and eligibility operation.
+            if matches!(input.value, CellValue::ConnectBoards(_)) {
+                return Err(422.into());
+            }
             let actor_name: String = tx
                 .query_one("SELECT username FROM accounts WHERE id=$1", &[&account.id])
                 .map_err(|_| 503u16)?
@@ -264,7 +305,37 @@ fn table(
     actor_id: Uuid,
     can_manage: bool,
 ) -> Result<Vec<u8>, ApiError> {
-    let read = store::read_columns(tx, board).map_err(error)?;
+    let mut read = store::read_columns(tx, board).map_err(error)?;
+    let mut target_ids: Vec<_> = read
+        .columns
+        .iter()
+        .chain(&read.hidden_columns)
+        .filter_map(|column| column.connection_config.as_ref())
+        .flat_map(|config| config.board_ids.iter().copied())
+        .chain(read.cells.iter().flat_map(|cell| {
+            match &cell.value {
+                store::CellValue::ConnectBoards(value) => value
+                    .links
+                    .iter()
+                    .map(|link| link.board_id)
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            }
+        }))
+        .collect();
+    target_ids.sort_unstable();
+    target_ids.dedup();
+    let visible = access::visible_connection_boards(tx, actor_id, &target_ids)?;
+    for cell in &mut read.cells {
+        if let store::CellValue::ConnectBoards(value) = &mut cell.value {
+            for link in &mut value.links {
+                if !visible.iter().any(|board| board.id == link.board_id) {
+                    link.available = false;
+                    link.item_name = "Unavailable item".into();
+                }
+            }
+        }
+    }
     let presentation = store::read_user_presentation(tx, actor_id).map_err(error)?;
     serde_json::to_vec(&ColumnTable {
         actor_id,
@@ -291,6 +362,22 @@ fn table(
                 position: column.position,
                 width: column.width,
                 revision: column.revision,
+                connected_boards: column.connection_config.as_ref().map_or_else(
+                    Vec::new,
+                    |config| {
+                        visible
+                            .iter()
+                            .filter(|board| config.board_ids.contains(&board.id))
+                            .cloned()
+                            .collect()
+                    },
+                ),
+                connection_config: column.connection_config.map(|config| {
+                    boardcraft_mobile_edit_client::ConnectionConfig::new(
+                        config.board_ids,
+                        config.allow_multiple,
+                    )
+                }),
                 labels: column
                     .labels
                     .into_iter()
@@ -321,6 +408,22 @@ fn table(
                 position: column.position,
                 width: column.width,
                 revision: column.revision,
+                connected_boards: column.connection_config.as_ref().map_or_else(
+                    Vec::new,
+                    |config| {
+                        visible
+                            .iter()
+                            .filter(|board| config.board_ids.contains(&board.id))
+                            .cloned()
+                            .collect()
+                    },
+                ),
+                connection_config: column.connection_config.map(|config| {
+                    boardcraft_mobile_edit_client::ConnectionConfig::new(
+                        config.board_ids,
+                        config.allow_multiple,
+                    )
+                }),
                 labels: column
                     .labels
                     .into_iter()
@@ -349,6 +452,11 @@ fn cell_with_actor(cell: store::TypedCell, actor: Uuid) -> TypedCell {
 }
 fn values(value: &store::CellValue) -> Vec<String> {
     match value {
+        store::CellValue::ConnectBoards(value) => value
+            .links
+            .iter()
+            .map(|link| link.item_id.to_string())
+            .collect(),
         store::CellValue::Files(count) => {
             if *count > 0 {
                 vec!["files".into()]
@@ -446,6 +554,7 @@ fn values(value: &store::CellValue) -> Vec<String> {
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
     match kind {
+        ColumnKind::ConnectBoards => store::ColumnKind::ConnectBoards,
         ColumnKind::Files => store::ColumnKind::Files,
         ColumnKind::Text => store::ColumnKind::Text,
         ColumnKind::LongText => store::ColumnKind::LongText,
@@ -478,6 +587,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
 }
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
     match kind {
+        store::ColumnKind::ConnectBoards => ColumnKind::ConnectBoards,
         store::ColumnKind::Files => ColumnKind::Files,
         store::ColumnKind::Text => ColumnKind::Text,
         store::ColumnKind::LongText => ColumnKind::LongText,
@@ -510,6 +620,26 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
 }
 fn to_value(value: CellValue) -> store::CellValue {
     match value {
+        CellValue::ConnectBoards(value) => {
+            store::CellValue::ConnectBoards(store::ConnectionCell::new(
+                value.item_revision,
+                value.column_revision,
+                value
+                    .links
+                    .into_iter()
+                    .map(|link| {
+                        store::ConnectionLink::new(
+                            link.item_id,
+                            link.board_id,
+                            link.item_name,
+                            link.available,
+                        )
+                    })
+                    .collect(),
+                value.total_count,
+                value.has_more,
+            ))
+        }
         CellValue::Files(count) => store::CellValue::Files(count),
         CellValue::Text(value) => store::CellValue::Text(value),
         CellValue::LongText(value) => store::CellValue::LongText(value),
@@ -575,6 +705,26 @@ fn to_value(value: CellValue) -> store::CellValue {
 }
 fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
     match value {
+        store::CellValue::ConnectBoards(value) => {
+            CellValue::ConnectBoards(boardcraft_mobile_edit_client::ConnectionCell::new(
+                value.item_revision,
+                value.column_revision,
+                value
+                    .links
+                    .into_iter()
+                    .map(|link| {
+                        boardcraft_mobile_edit_client::ConnectionLink::new(
+                            link.item_id,
+                            link.board_id,
+                            link.item_name,
+                            link.available,
+                        )
+                    })
+                    .collect(),
+                value.total_count,
+                value.has_more,
+            ))
+        }
         store::CellValue::Files(count) => CellValue::Files(count),
         store::CellValue::Text(value) => CellValue::Text(value),
         store::CellValue::LongText(value) => CellValue::LongText(value),

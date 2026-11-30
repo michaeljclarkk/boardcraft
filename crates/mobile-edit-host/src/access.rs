@@ -148,6 +148,67 @@ pub(super) enum Operation {
     SelectedOwner,
 }
 
+/// Resolve only metadata requested by the loaded grid/configuration/cell.
+/// Visibility stays identical to selected-board authorization, without a Main-only restriction.
+pub(super) fn visible_connection_boards(
+    tx: &mut Transaction<'_>,
+    account_id: uuid::Uuid,
+    board_ids: &[uuid::Uuid],
+) -> Result<Vec<boardcraft_mobile_edit_client::ConnectionBoardChoice>, u16> {
+    if board_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "SELECT b.board_id,b.name,w.name FROM board_policies b JOIN workspaces w ON w.id=b.workspace_id WHERE b.board_id=ANY($2) AND {} AND {} ORDER BY b.name,b.board_id",
+        board_visible(""),
+        workspace_visible("")
+    );
+    Ok(tx
+        .query(&sql, &[&account_id, &board_ids])
+        .map_err(navigation_unavailable)?
+        .into_iter()
+        .map(|row| {
+            boardcraft_mobile_edit_client::ConnectionBoardChoice::new(
+                row.get(0),
+                row.get(1),
+                row.get(2),
+            )
+        })
+        .collect())
+}
+
+/// Search the full authorized catalog while materializing at most one 51-row page.
+pub(super) fn connection_board_page(
+    tx: &mut Transaction<'_>,
+    account_id: uuid::Uuid,
+    search: &str,
+    offset: u32,
+) -> Result<boardcraft_mobile_edit_client::ConnectionBoardPage, u16> {
+    let sql = format!(
+        "SELECT b.board_id,b.name,w.name FROM board_policies b JOIN workspaces w ON w.id=b.workspace_id WHERE {} AND {} AND strpos(lower(b.name),lower($2))>0 ORDER BY b.name,b.board_id LIMIT 51 OFFSET $3",
+        board_visible(""),
+        workspace_visible("")
+    );
+    let rows = tx
+        .query(&sql, &[&account_id, &search, &i64::from(offset)])
+        .map_err(navigation_unavailable)?;
+    let has_more = rows.len() > 50;
+    let items = rows
+        .into_iter()
+        .take(50)
+        .map(|row| {
+            boardcraft_mobile_edit_client::ConnectionBoardChoice::new(
+                row.get(0),
+                row.get(1),
+                row.get(2),
+            )
+        })
+        .collect();
+    Ok(boardcraft_mobile_edit_client::ConnectionBoardPage::new(
+        items, has_more,
+    ))
+}
+
 pub(super) fn authorize(
     tx: &mut Transaction<'_>,
     account: &Account,

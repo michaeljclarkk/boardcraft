@@ -4,6 +4,11 @@ use postgres::{Client, Error};
 use crate::{Board, BoardId, Item, ItemId, RenameError, interactive_title};
 
 mod columns;
+mod connections;
+pub use connections::{
+    ConnectionCell, ConnectionConfig, ConnectionError, ConnectionLink, SaveBoardConnections,
+    configure_connections, read_connection_cell, save_board_connections,
+};
 mod files;
 pub(crate) use columns::set_date_automatic;
 pub use columns::{
@@ -544,6 +549,16 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
     {
         tx.batch_execute(include_str!("../migrations/0050_files_cells.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (50)", &[])?;
+    }
+    if tx
+        .query_opt(
+            "SELECT version FROM rustday_migrations WHERE version=51",
+            &[],
+        )?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0051_board_connections.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (51)", &[])?;
     }
     tx.commit()
 }

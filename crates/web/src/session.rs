@@ -6,9 +6,84 @@ use boardcraft_mobile_edit_client::{
     SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell,
     StatusEdit, StatusTable, TableCommand, TypedCell, UploadColumnFile, ViewFilters,
 };
+use boardcraft_mobile_edit_client::{
+    ConnectionBoardPage, ConnectionCell, ConnectionItemPage, SaveBoardConnections,
+};
 use futures::{FutureExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
+
+pub(super) async fn connection_boards(
+    binding: &str,
+    board: Uuid,
+    search: &str,
+    offset: u32,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ConnectionBoardPage, EditError> {
+    let (page, _): (ConnectionBoardPage, _) = request(
+        binding,
+        "GET",
+        &format!(
+            "/navigation/connections/{board}/boards?search={}&offset={offset}",
+            boardcraft_mobile_edit_client::encode_query(search)
+        ),
+        None,
+        executor,
+    )
+    .await?;
+    page.checked()
+}
+pub(super) async fn connection_items(
+    binding: &str,
+    board: Uuid,
+    column: Uuid,
+    target_board: Uuid,
+    search: &str,
+    offset: u32,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ConnectionItemPage, EditError> {
+    let (page, _): (ConnectionItemPage, _) = request(binding, "GET", &format!("/navigation/connections/{board}/{column}/items?target_board={target_board}&search={}&offset={offset}", boardcraft_mobile_edit_client::encode_query(search)), None, executor).await?;
+    page.checked(target_board, offset)
+}
+pub(super) async fn connection_cell(
+    binding: &str,
+    board: Uuid,
+    column: Uuid,
+    item: Uuid,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ConnectionCell, EditError> {
+    let (cell, _): (ConnectionCell, _) = request(
+        binding,
+        "GET",
+        &format!("/navigation/connections/{board}/{column}/{item}"),
+        None,
+        executor,
+    )
+    .await?;
+    cell.checked()
+}
+pub(super) async fn save_connections(
+    binding: &str,
+    board: Uuid,
+    column: Uuid,
+    item: Uuid,
+    input: &SaveBoardConnections,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ConnectionCell, EditError> {
+    let (cell, _): (ConnectionCell, _) = request(
+        binding,
+        "PUT",
+        &format!("/navigation/connections/{board}/{column}/{item}"),
+        Some(serde_json::to_string(input).map_err(|_| EditError::InvalidDraft)?),
+        executor,
+    )
+    .await?;
+    let cell = cell.checked()?;
+    if cell.item_revision < input.item_revision || cell.column_revision != input.column_revision {
+        return Err(EditError::Transport);
+    }
+    Ok(cell)
+}
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestCredentials, RequestInit, RequestMode, RequestRedirect, Response};

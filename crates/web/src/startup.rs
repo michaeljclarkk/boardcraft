@@ -34,6 +34,8 @@ gpui_kit::assets::icon_assets!(
         File,
         Paperclip,
         Close,
+        Settings2,
+        ListFilter,
         Trash,
         ArrowRight
     ]

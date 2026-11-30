@@ -4,6 +4,7 @@ mod activity;
 pub(crate) mod automation_routes;
 mod column_cells;
 mod columns;
+mod connections;
 mod directory;
 mod files;
 mod notifications;
@@ -213,6 +214,10 @@ impl Host {
                         _ if navigation && path.starts_with("/navigation/columns/") => {
                             let actor = access::bearer(&req).map(access::Actor::Session);
                             column_cells::route(&mut db, &mut req, &path, actor)
+                        }
+                        _ if navigation && path.starts_with("/navigation/connections/") => {
+                            let actor = access::bearer(&req).map(access::Actor::Session);
+                            connections::route(&mut db, &mut req, &path, actor)
                         }
                         _ if navigation && path.starts_with("/navigation/files/") => {
                             let actor = access::bearer(&req).map(access::Actor::Session);

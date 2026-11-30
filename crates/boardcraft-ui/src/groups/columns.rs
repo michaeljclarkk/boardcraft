@@ -1,4 +1,5 @@
 //! Ordered board columns and the shared Add a column workflow.
+use super::connections::{ConnectionPicker, ConnectionSettings};
 use super::files::FilesCell;
 use super::text_cell::{TextCell, TextEvent};
 use super::*;
@@ -43,6 +44,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::Dropdown => "Dropdown",
         ColumnKind::Tags => "Tags",
         ColumnKind::Files => "Files",
+        ColumnKind::ConnectBoards => "Connect boards",
         ColumnKind::Status => "Status",
     }
 }
@@ -52,6 +54,8 @@ pub(super) struct Columns {
     pub(super) text: HashMap<(Uuid, Uuid), Entity<TextCell>>,
     pub(super) files: HashMap<(Uuid, Uuid), Entity<FilesCell>>,
     pub(super) files_open: bool,
+    pub(super) connections: HashMap<(Uuid, Uuid), Entity<ConnectionPicker>>,
+    pub(super) connections_open: bool,
     pub(super) editor: Option<Entity<ColumnEditor>>,
     pub(super) picker: Option<String>,
     pub(super) menu: Option<(String, Uuid)>,
@@ -81,6 +85,8 @@ impl Columns {
             text: HashMap::new(),
             files: HashMap::new(),
             files_open: false,
+            connections: HashMap::new(),
+            connections_open: false,
             editor: None,
             picker: None,
             menu: None,
@@ -155,6 +161,8 @@ impl Table {
         {
             self.columns.text.clear();
             self.columns.files.clear();
+            self.columns.connections.clear();
+            self.columns.connections_open = false;
             self.columns.files_open = false;
             self.columns.subscriptions.clear();
             self.columns.retry_read_error = None;
@@ -189,9 +197,11 @@ impl Table {
                     | CellValue::Tags(_)
                     | CellValue::Date(_)
                     | CellValue::Files(_)
+                    | CellValue::ConnectBoards(_)
             )
         });
         self.accept_files_cells(&read, w, cx);
+        self.accept_connection_cells(&read, w, cx);
         for (id, cell) in &self.columns.text {
             if !read
                 .cells
@@ -378,6 +388,17 @@ impl Table {
                 cell.configure(self.presentation, self.read.is_editable(), blocked, cx)
             });
         }
+        for cell in self.columns.connections.values() {
+            cell.update(cx, |cell, cx| {
+                cell.configure(
+                    self.presentation,
+                    self.read.is_editable(),
+                    self.read.is_manageable(),
+                    blocked,
+                    cx,
+                )
+            });
+        }
     }
     pub(super) fn text_pending(&self, cx: &App) -> bool {
         self.columns
@@ -389,6 +410,11 @@ impl Table {
                 .files
                 .values()
                 .any(|cell| cell.read(cx).pending())
+            || self
+                .columns
+                .connections
+                .values()
+                .any(|cell| cell.read(cx).pending())
     }
     pub(super) fn text_work(&self, cx: &App) -> bool {
         self.columns
@@ -398,6 +424,11 @@ impl Table {
             || self
                 .columns
                 .files
+                .values()
+                .any(|cell| cell.read(cx).has_work())
+            || self
+                .columns
+                .connections
                 .values()
                 .any(|cell| cell.read(cx).has_work())
     }
@@ -436,6 +467,14 @@ impl Table {
         }
         for column in columns {
             let cell = match column.kind {
+                ColumnKind::ConnectBoards => self
+                    .columns
+                    .connections
+                    .get(&(column.id, item))
+                    .map_or_else(
+                        || div().child("Loading…").into_any_element(),
+                        |cell| cell.clone().into_any_element(),
+                    ),
                 ColumnKind::Files => self.columns.files.get(&(column.id, item)).map_or_else(
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
@@ -1251,6 +1290,8 @@ impl Table {
         let date_popup = popup.clone();
         let long_text_owner = owner.clone();
         let long_text_popup = popup.clone();
+        let connect_owner = owner.clone();
+        let connect_popup = popup.clone();
         let query = self.columns.search.read(cx).value().trim().to_lowercase();
         div()
             .id("column-type-picker")
@@ -1269,6 +1310,24 @@ impl Table {
                     .id("column-search")
                     .aria_label("Search columns"),
             )
+            .when("connect boards".contains(&query), |picker| {
+                picker.child(div().text_sm().child("More columns")).child(
+                    Button::new("choose-connect-boards-column")
+                        .label("Connect boards")
+                        .w_full()
+                        .on_click(move |_, w, cx| {
+                            let _ = connect_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                            let _ = connect_owner.update(cx, |table, cx| {
+                                table.open_column_form(w, cx);
+                                if let Some(editor) = &table.columns.editor {
+                                    editor.update(cx, |editor, cx| {
+                                        editor.choose_kind(ColumnKind::ConnectBoards, w, cx)
+                                    });
+                                }
+                            });
+                        }),
+                )
+            })
             .when("text".contains(&query), |picker| {
                 picker.child(div().text_sm().child("Essentials")).child(
                     Button::new("choose-text-column")
@@ -2154,7 +2213,8 @@ impl Table {
                     && !"button".contains(&query)
                     && !"people".contains(&query)
                     && !"dropdown".contains(&query)
-                    && !"tags".contains(&query),
+                    && !"tags".contains(&query)
+                    && !"connect boards".contains(&query),
                 |picker| picker.child("No matching column types"),
             )
             .into_any_element()
@@ -2811,6 +2871,7 @@ pub(super) struct ColumnEditor {
     width: Entity<InputState>,
     search: Entity<InputState>,
     choosing: bool,
+    pub(super) connections: Entity<ConnectionSettings>,
     editing: bool,
     presentation: UiPresentation,
     busy: bool,
@@ -2833,6 +2894,9 @@ impl ColumnEditor {
         let name = cx.new(|cx| InputState::new(w, cx).default_value("Text"));
         let width = cx.new(|cx| InputState::new(w, cx).default_value("160"));
         let search = cx.new(|cx| InputState::new(w, cx).placeholder("Search columns"));
+        let connections = cx.new(|cx| {
+            ConnectionSettings::new(binding.clone(), board, presentation.is_touch(), w, cx)
+        });
         let inputs = [&name, &width, &search]
             .into_iter()
             .map(|input| {
@@ -2858,6 +2922,7 @@ impl ColumnEditor {
             width,
             search,
             choosing: false,
+            connections,
             editing: false,
             presentation,
             busy: false,
@@ -2893,6 +2958,10 @@ impl ColumnEditor {
         self.id = accepted.id;
         self.column_revision = accepted.revision;
         self.kind = accepted.kind;
+        if accepted.kind == ColumnKind::ConnectBoards {
+            self.connections
+                .update(cx, |settings, cx| settings.prepare(Some(accepted), w, cx));
+        }
         let name = accepted.title.clone();
         let width = accepted.width.to_string();
         self.snapshot = snapshot.clone();
@@ -2908,6 +2977,10 @@ impl ColumnEditor {
         self.name
             .update(cx, |input, cx| input.set_value(kind_name(kind), w, cx));
         self.kind = kind;
+        if kind == ColumnKind::ConnectBoards {
+            self.connections
+                .update(cx, |settings, cx| settings.prepare(None, w, cx));
+        }
         self.choosing = false;
         self.name.update(cx, |input, cx| input.focus(w, cx));
         cx.notify();
@@ -2928,6 +3001,8 @@ impl ColumnEditor {
         }
         self.busy = true;
         self.error = None;
+        self.connections
+            .update(cx, |settings, cx| settings.set_disabled(true, cx));
         let input = CreateColumn {
             id: self.id,
             column_revision: self.column_revision,
@@ -2952,6 +3027,8 @@ impl ColumnEditor {
                     |column| column.position,
                 ),
             width: width.unwrap(),
+            connection_config: (self.kind == ColumnKind::ConnectBoards)
+                .then(|| self.connections.read(cx).config()),
         };
         let (binding, board, executor) = (
             self.binding.clone(),
@@ -2962,6 +3039,7 @@ impl ColumnEditor {
             let result=session::create_column(&binding,board,&input,&executor).await;
             let _=editor.update_in(cx,|editor,w,cx|{
                 editor.busy=false;
+                editor.connections.update(cx, |settings, cx| settings.set_disabled(false, cx));
                 match result{
                     Ok(read)=>editor.accept_review(read,w,cx),
                     Err(error)=>{editor.uncertain=error!=EditError::InvalidDraft;editor.error=Some(match error{EditError::InvalidDraft=>"The column could not be saved. Check its name and width.",EditError::Conflict=>"The board changed. Review the latest board before applying your retained draft.",_=>"The column could not be confirmed. Your draft is retained. Review the latest board before retrying."}.into());if matches!(error,EditError::PermissionDenied|EditError::SessionRejected){let _=editor.owner.update(cx,|_,cx|cx.emit(AccessLost(error)));}}
@@ -2976,6 +3054,8 @@ impl ColumnEditor {
             return;
         }
         self.busy = true;
+        self.connections
+            .update(cx, |settings, cx| settings.set_disabled(true, cx));
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
@@ -2985,6 +3065,9 @@ impl ColumnEditor {
             let read = session::read_columns(&binding, board, &executor).await;
             let _ = editor.update_in(cx, |editor, w, cx| {
                 editor.busy = false;
+                editor
+                    .connections
+                    .update(cx, |settings, cx| settings.set_disabled(false, cx));
                 match read {
                     Ok(read) => editor.accept_review(read, w, cx),
                     Err(error) => {
@@ -3008,6 +3091,9 @@ impl ColumnEditor {
             if column.kind == self.kind
                 && column.title == self.name.read(cx).value().trim()
                 && Some(column.width) == self.width.read(cx).value().parse::<i64>().ok()
+                && (self.kind != ColumnKind::ConnectBoards
+                    || column.connection_config.as_ref()
+                        == Some(&self.connections.read(cx).config()))
             {
                 let _ = self.owner.update(cx, |table, cx| {
                     table.accept_columns(read, w, cx);
@@ -3054,6 +3140,15 @@ impl Render for ColumnEditor {
                         .id("column-search")
                         .aria_label("Search columns"),
                 )
+                .when("connect boards".contains(&query), |picker| {
+                    picker.child("More columns").child(
+                        Button::new("choose-connect-boards-column")
+                            .label("Connect boards")
+                            .on_click(cx.listener(|editor, _, w, cx| {
+                                editor.choose_kind(ColumnKind::ConnectBoards, w, cx)
+                            })),
+                    )
+                })
                 .when("text".contains(&query), |picker| {
                     picker.child("Essentials").child(
                         Button::new("choose-text-column")
@@ -3657,7 +3752,8 @@ impl Render for ColumnEditor {
                         && !"button".contains(&query)
                         && !"people".contains(&query)
                         && !"dropdown".contains(&query)
-                        && !"tags".contains(&query),
+                        && !"tags".contains(&query)
+                        && !"connect boards".contains(&query),
                     |picker| picker.child("No matching column types"),
                 );
         }
@@ -3718,6 +3814,9 @@ impl Render for ColumnEditor {
             })
             .child("Width (pixels)")
             .child(input(&self.width, "column-width", "Width (pixels)"));
+        if self.kind == ColumnKind::ConnectBoards {
+            body = body.child(self.connections.clone());
+        }
         if let Some(error) = &self.error {
             body = body
                 .child(
@@ -3810,6 +3909,8 @@ pub(super) mod tests {
                     width: 160,
                     revision: 1,
                     labels: Vec::new(),
+                    connection_config: None,
+                    connected_boards: Vec::new(),
                 },
                 BoardColumn {
                     id: Uuid::from_u128(501),
@@ -3819,6 +3920,8 @@ pub(super) mod tests {
                     width,
                     revision: 1,
                     labels: Vec::new(),
+                    connection_config: None,
+                    connected_boards: Vec::new(),
                 },
             ],
             cells: [59, 61]
@@ -5422,6 +5525,8 @@ pub(super) mod tests {
                 width: 160,
                 revision: 1,
                 labels: Vec::new(),
+                connection_config: None,
+                connected_boards: Vec::new(),
             });
             editor.update(cx, |editor, cx| {
                 editor.uncertain = true;

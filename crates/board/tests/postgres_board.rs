@@ -23,6 +23,410 @@ fn reconnect(config: &Config, schema: &str) -> Client {
 }
 
 #[test]
+fn connections_settings_selection_noops_conflicts_unavailable_and_rollback() {
+    use store::{ConnectionConfig, ConnectionError, SaveBoardConnections};
+    let config = test_config();
+    let schema = format!("connections_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(9501)).unwrap();
+    let other = BoardId::new(Uuid::from_u128(9502)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(9510)).unwrap();
+    let first = ItemId::new(Uuid::from_u128(9511)).unwrap();
+    let second = ItemId::new(Uuid::from_u128(9512)).unwrap();
+    let column = Uuid::from_u128(9520);
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Sketch").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let mut targets = Board::new(other);
+    targets.add_item(first, "Ink").unwrap();
+    targets.add_item(second, "Paint").unwrap();
+    store::create_board(&mut db, &targets).unwrap();
+    let revision: i64 = db
+        .query_one(
+            "SELECT revision FROM boards WHERE id=$1",
+            &[&board.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    let mut definition = store::CreateColumn {
+        id: column,
+        board_revision: revision,
+        column_revision: 0,
+        title: "Connect boards".into(),
+        kind: store::ColumnKind::ConnectBoards,
+        position: 1,
+        width: 160,
+    };
+    let allowed = [board.as_uuid(), other.as_uuid()];
+    let mut rejected = db.transaction().unwrap();
+    assert!(matches!(
+        store::configure_connections(
+            &mut rejected,
+            board,
+            &definition,
+            &ConnectionConfig::new(vec![other.as_uuid(), other.as_uuid()], true)
+        ),
+        Err(store::ColumnError::Invalid)
+    ));
+    assert!(matches!(
+        store::configure_connections(
+            &mut rejected,
+            board,
+            &definition,
+            &ConnectionConfig::new(vec![Uuid::from_u128(999999)], true)
+        ),
+        Err(store::ColumnError::Invalid)
+    ));
+    rejected.rollback().unwrap();
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM board_columns WHERE id=$1", &[&column])
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT revision FROM boards WHERE id=$1",
+            &[&board.as_uuid()]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        revision
+    );
+    let mut tx = db.transaction().unwrap();
+    store::configure_connections(
+        &mut tx,
+        board,
+        &definition,
+        &ConnectionConfig::new(allowed.to_vec(), true),
+    )
+    .unwrap();
+    // Lost create acknowledgement cannot change accepted settings on UUID replay.
+    store::configure_connections(
+        &mut tx,
+        board,
+        &definition,
+        &ConnectionConfig::new(Vec::new(), false),
+    )
+    .unwrap();
+    let table = store::read_columns(&mut tx, board).unwrap();
+    assert_eq!(
+        table
+            .columns
+            .iter()
+            .find(|c| c.id == column)
+            .unwrap()
+            .connection_config,
+        Some(ConnectionConfig::new(allowed.to_vec(), true))
+    );
+    assert!(
+        matches!(&table.cells.iter().find(|c| c.column_id==column).unwrap().value, store::CellValue::ConnectBoards(cell) if cell.total_count==0)
+    );
+    assert!(matches!(
+        store::save_board_connections(
+            &mut tx,
+            board,
+            column,
+            item,
+            &SaveBoardConnections::new(1, 1, vec![first.as_uuid()]),
+            &[]
+        ),
+        Err(ConnectionError::Invalid)
+    ));
+    let accepted = store::save_board_connections(
+        &mut tx,
+        board,
+        column,
+        item,
+        &SaveBoardConnections::new(
+            1,
+            1,
+            vec![second.as_uuid(), first.as_uuid(), item.as_uuid()],
+        ),
+        &allowed,
+    )
+    .unwrap();
+    assert_eq!((accepted.item_revision, accepted.total_count), (2, 3));
+    // Cold projection has UUID order, not submission order, and self-links are valid.
+    assert_eq!(
+        accepted.links.iter().map(|l| l.item_id).collect::<Vec<_>>(),
+        vec![item.as_uuid(), first.as_uuid(), second.as_uuid()]
+    );
+    let reordered = store::save_board_connections(
+        &mut tx,
+        board,
+        column,
+        item,
+        &SaveBoardConnections::new(
+            2,
+            1,
+            vec![item.as_uuid(), second.as_uuid(), first.as_uuid()],
+        ),
+        &allowed,
+    )
+    .unwrap();
+    assert_eq!(reordered.item_revision, 2);
+    assert!(matches!(
+        store::save_board_connections(
+            &mut tx,
+            board,
+            column,
+            item,
+            &SaveBoardConnections::new(1, 1, Vec::new()),
+            &allowed
+        ),
+        Err(ConnectionError::Conflict)
+    ));
+    assert!(matches!(
+        store::save_board_connections(
+            &mut tx,
+            board,
+            column,
+            item,
+            &SaveBoardConnections::new(2, 1, vec![first.as_uuid(), first.as_uuid()]),
+            &allowed
+        ),
+        Err(ConnectionError::Invalid)
+    ));
+    assert!(matches!(
+        store::save_cell(
+            &mut tx,
+            board,
+            column,
+            item,
+            2,
+            store::CellValue::ConnectBoards(accepted.clone())
+        ),
+        Err(store::ColumnError::Invalid)
+    ));
+    tx.commit().unwrap();
+    // An unrelated accepted name write need not invalidate this field's baseline.
+    db.execute(
+        "UPDATE board_items SET title='Sketch renamed',revision=revision+1 WHERE id=$1",
+        &[&item.as_uuid()],
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    let accepted = store::save_board_connections(
+        &mut tx,
+        board,
+        column,
+        item,
+        &SaveBoardConnections::new(2, 1, vec![first.as_uuid()]),
+        &allowed,
+    )
+    .unwrap();
+    assert_eq!(accepted.item_revision, 4);
+    tx.commit().unwrap();
+    // Removing a board setting preserves existing edges and does not bump the item.
+    definition.board_revision = revision + 1;
+    definition.column_revision = 1;
+    let mut tx = db.transaction().unwrap();
+    store::configure_connections(
+        &mut tx,
+        board,
+        &definition,
+        &ConnectionConfig::new(vec![board.as_uuid()], false),
+    )
+    .unwrap();
+    assert_eq!(
+        store::read_connection_cell(&mut tx, board, column, item)
+            .unwrap()
+            .total_count,
+        1
+    );
+    tx.commit().unwrap();
+    db.execute(
+        "UPDATE board_items SET state=1 WHERE id=$1",
+        &[&first.as_uuid()],
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    let unavailable = store::read_connection_cell(&mut tx, board, column, item).unwrap();
+    assert_eq!(unavailable.links[0].item_name, "Unavailable item");
+    assert!(!unavailable.links[0].available);
+    // Retain an unavailable, no-longer-configured selection; only additions are checked.
+    assert_eq!(
+        store::save_board_connections(
+            &mut tx,
+            board,
+            column,
+            item,
+            &SaveBoardConnections::new(4, 2, vec![first.as_uuid()]),
+            &[]
+        )
+        .unwrap()
+        .item_revision,
+        4
+    );
+    assert!(matches!(
+        store::save_board_connections(
+            &mut tx,
+            board,
+            column,
+            item,
+            &SaveBoardConnections::new(4, 2, vec![first.as_uuid(), item.as_uuid()]),
+            &allowed
+        ),
+        Err(ConnectionError::Invalid)
+    ));
+    assert!(matches!(
+        store::save_board_connections(
+            &mut tx,
+            board,
+            column,
+            item,
+            &SaveBoardConnections::new(4, 1, Vec::new()),
+            &allowed
+        ),
+        Err(ConnectionError::Conflict)
+    ));
+    let clear = store::save_board_connections(
+        &mut tx,
+        board,
+        column,
+        item,
+        &SaveBoardConnections::new(4, 2, Vec::new()),
+        &[],
+    )
+    .unwrap();
+    assert_eq!((clear.total_count, clear.item_revision), (0, 5));
+    tx.rollback().unwrap();
+    assert_eq!(
+        store::read_connection_cell(&mut db, board, column, item)
+            .unwrap()
+            .total_count,
+        1
+    );
+    // Replacing with a self-link is permitted in single mode; another board is not configured.
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::save_board_connections(
+            &mut tx,
+            board,
+            column,
+            item,
+            &SaveBoardConnections::new(4, 2, vec![second.as_uuid()]),
+            &allowed
+        ),
+        Err(ConnectionError::Invalid)
+    ));
+    let replace = store::save_board_connections(
+        &mut tx,
+        board,
+        column,
+        item,
+        &SaveBoardConnections::new(4, 2, vec![item.as_uuid()]),
+        &allowed,
+    )
+    .unwrap();
+    assert_eq!(replace.links[0].item_id, item.as_uuid());
+    tx.commit().unwrap();
+    // Commit-time rejection must roll back the new edge AND item/field stamps.
+    db.batch_execute("CREATE FUNCTION reject_connection_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic commit rejection'; END $$;
+        CREATE CONSTRAINT TRIGGER reject_connection_commit AFTER INSERT ON item_connections DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_connection_commit()").unwrap();
+    db.execute(
+        "UPDATE board_columns SET connected_board_ids=$2 WHERE id=$1",
+        &[&column, &allowed.to_vec()],
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    store::save_board_connections(
+        &mut tx,
+        board,
+        column,
+        item,
+        &SaveBoardConnections::new(5, 2, vec![second.as_uuid()]),
+        &allowed,
+    )
+    .unwrap();
+    assert!(tx.commit().is_err());
+    let after = store::read_connection_cell(&mut db, board, column, item).unwrap();
+    assert_eq!(
+        (after.item_revision, after.links[0].item_id),
+        (5, item.as_uuid())
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT revision FROM item_field_revisions WHERE item_id=$1 AND field=$2",
+            &[&item.as_uuid(), &format!("cell:{column}")]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        5
+    );
+    db.batch_execute("DROP TRIGGER reject_connection_commit ON item_connections; DROP FUNCTION reject_connection_commit()").unwrap();
+    // Bounded grid/full-cell projections retain counts when old data exceeds the edit limit.
+    db.execute("UPDATE board_columns SET allow_multiple_connections=true,connected_board_ids=$2 WHERE id=$1", &[&column,&allowed.to_vec()]).unwrap();
+    for index in 0..101u128 {
+        let target = Uuid::from_u128(9600 + index);
+        db.execute(
+            "INSERT INTO board_items(id,board_id,position,title) VALUES($1,$2,$3,'page')",
+            &[&target, &other.as_uuid(), &(index as i64 + 10)],
+        )
+        .unwrap();
+        db.execute("INSERT INTO item_connections(board_id,column_id,item_id,target_item_id) VALUES($1,$2,$3,$4)", &[&board.as_uuid(),&column,&item.as_uuid(),&target]).unwrap();
+    }
+    let full = store::read_connection_cell(&mut db, board, column, item).unwrap();
+    assert_eq!(
+        (full.links.len(), full.total_count, full.has_more),
+        (100, 102, true)
+    );
+    let grid = store::read_columns(&mut db, board).unwrap();
+    assert!(
+        matches!(&grid.cells.iter().find(|c| c.column_id==column).unwrap().value,store::CellValue::ConnectBoards(cell) if cell.links.len()==5 && cell.total_count==102 && cell.has_more)
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT revision FROM board_items WHERE id=$1",
+            &[&item.as_uuid()]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        5
+    );
+    let mut tx = db.transaction().unwrap();
+    let baseline = store::read_columns(&mut tx, board).unwrap().board_revision;
+    store::change_column_state(&mut tx, board, column, baseline, store::ColumnState::Hidden)
+        .unwrap();
+    assert!(matches!(
+        store::read_connection_cell(&mut tx, board, column, item),
+        Err(ConnectionError::Missing)
+    ));
+    let hidden = store::read_columns(&mut tx, board).unwrap();
+    assert!(hidden.cells.iter().all(|cell| cell.column_id != column));
+    assert!(
+        hidden
+            .hidden_columns
+            .iter()
+            .any(|entry| entry.id == column && entry.connection_config.is_some())
+    );
+    store::change_column_state(
+        &mut tx,
+        board,
+        column,
+        hidden.board_revision,
+        store::ColumnState::Active,
+    )
+    .unwrap();
+    assert_eq!(
+        store::read_connection_cell(&mut tx, board, column, item)
+            .unwrap()
+            .total_count,
+        102
+    );
+    tx.commit().unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn files_assets_replay_revisions_owner_paging_lifecycle_and_rollback() {
     use store::{CellValue, FileError, RemoveColumnFile, UploadColumnFile};
     let config = test_config();

@@ -8,6 +8,9 @@ use boardcraft_mobile_edit_client::{
     StatusTable, TableCommand, TypedCell, UploadColumnFile, UserPresentation, UserTimeFormat,
     ViewFilters,
 };
+use boardcraft_mobile_edit_client::{
+    ConnectionBoardPage, ConnectionCell, ConnectionItemPage, SaveBoardConnections,
+};
 use futures::{
     FutureExt,
     future::{LocalBoxFuture, Shared, poll_fn},
@@ -71,6 +74,31 @@ pub struct StoredCellDraft {
 
 /// Shells implement I/O; screen state, controls and result handling stay shared.
 pub trait BoardTransport: AutomationTransport {
+    fn connection_boards(&self, _: Uuid, _: String, _: u32) -> BoardFuture<ConnectionBoardPage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn connection_items(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: String,
+        _: u32,
+    ) -> BoardFuture<ConnectionItemPage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn connection_cell(&self, _: Uuid, _: Uuid, _: Uuid) -> BoardFuture<ConnectionCell> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn save_connections(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: SaveBoardConnections,
+    ) -> BoardFuture<ConnectionCell> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn read_files(&self, _: Uuid, _: Uuid, _: Uuid, _: u32) -> BoardFuture<FilePage> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -276,6 +304,44 @@ async fn admit_item_write(state: EditState, board: Uuid) -> Result<ItemWritePerm
 }
 
 impl Session {
+    pub fn connection_boards(
+        &self,
+        board: Uuid,
+        search: String,
+        offset: u32,
+    ) -> BoardFuture<ConnectionBoardPage> {
+        self.transport.connection_boards(board, search, offset)
+    }
+    pub fn connection_items(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        target_board: Uuid,
+        search: String,
+        offset: u32,
+    ) -> BoardFuture<ConnectionItemPage> {
+        self.transport
+            .connection_items(board, column, target_board, search, offset)
+    }
+    pub fn connection_cell(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+    ) -> BoardFuture<ConnectionCell> {
+        self.transport.connection_cell(board, column, item)
+    }
+    pub fn save_connections(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        input: SaveBoardConnections,
+    ) -> BoardFuture<ConnectionCell> {
+        self.write_item(board, item, move |transport| {
+            transport.save_connections(board, column, item, input)
+        })
+    }
     pub fn new(transport: Rc<dyn BoardTransport>) -> Self {
         Self {
             transport,
