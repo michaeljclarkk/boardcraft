@@ -39,6 +39,7 @@ pub(super) struct Columns {
     pub(super) picker: Option<String>,
     pub(super) menu: Option<(String, Uuid)>,
     pub(super) order_error: bool,
+    pub(super) state_error: bool,
     pub(super) undo: Option<(Uuid, String)>,
     pub(super) undo_error: bool,
     pub(super) picker_scroll: ScrollHandle,
@@ -65,6 +66,7 @@ impl Columns {
             picker: None,
             menu: None,
             order_error: false,
+            state_error: false,
             undo: None,
             undo_error: false,
             picker_scroll: ScrollHandle::new(),
@@ -211,6 +213,7 @@ impl Table {
         self.columns.loading = false;
         self.columns.menu = None;
         self.columns.order_error = false;
+        self.columns.state_error = false;
         self.columns.accepted = Some(read);
         self.configure_text_cells(cx);
         self.discover_cell_drafts(w, cx);
@@ -416,139 +419,57 @@ impl Table {
                 .gap_1()
                 .child(column.title.clone());
             if can_manage {
-                header = header.child(self.column_menu(&column, group, cx));
+                header = header.child(self.column_menu_button(&column, group, cx));
             }
             row = row.cell_with_width(header, column.width);
         }
         row.trailing(self.add_column_trigger(group, cx))
     }
-    fn column_menu(&self, column: &BoardColumn, group: &str, cx: &mut Context<Self>) -> AnyElement {
-        let owner = cx.weak_entity();
-        let open = owner.clone();
-        let id = column.id;
-        let title = column.title.clone();
-        let group_key = group.to_owned();
-        let group_open = group_key.clone();
-        let enabled = !self.busy() && !self.text_pending(cx);
-        Popover::new(key(format!("column-menu-picker-{group}-{id}")))
-            .open(self.columns.menu.as_ref() == Some(&(group_key.clone(), id)))
-            .on_open_change(move |shown, _, cx| {
-                let _ = open.update(cx, |table, cx| {
-                    let entry = (group_open.clone(), id);
-                    if *shown {
-                        table.columns.menu = Some(entry);
-                    } else if table.columns.menu.as_ref() == Some(&entry) {
-                        table.columns.menu = None;
-                    }
-                    cx.notify();
-                });
-            })
-            .trigger(
-                Button::new(key(format!("column-menu-{group}-{id}")))
-                    .label("...")
-                    .accessibility_label(format!("Column menu for {title}"))
-                    .ghost()
-                    .rounded_none()
-                    .when(self.presentation.is_touch(), |button| {
-                        button.min_w(rems(2.75)).min_h(rems(2.75))
-                    })
-                    .disabled(!enabled),
-            )
-            .content(move |_, _, cx| {
-                let popup = cx.weak_entity();
-                let group = group_key.clone();
-                owner
-                    .update(cx, |table, cx| {
-                        table.column_menu_content(&group, id, popup, cx)
-                    })
-                    .unwrap_or_else(|_| div().into_any_element())
-            })
-            .into_any_element()
-    }
-    fn column_menu_content(
+    fn column_menu_button(
         &self,
+        column: &BoardColumn,
         group: &str,
-        id: Uuid,
-        popup: WeakEntity<PopoverState>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let owner = cx.weak_entity();
-        let settings_popup = popup.clone();
-        let rename_popup = popup.clone();
-        let left_popup = popup.clone();
-        let right_popup = popup.clone();
-        let delete_popup = popup;
-        let settings_owner = owner.clone();
-        let rename_owner = owner.clone();
-        let left_owner = owner.clone();
-        let right_owner = owner.clone();
-        let delete_owner = owner;
-        let columns = self.ordered_columns();
-        let index = columns.iter().position(|column| column.id == id);
-        let can_left = index.is_some_and(|index| index > 0);
-        let can_right = index.is_some_and(|index| index + 1 < columns.len());
-        div()
-            .id(key(format!("column-menu-{group}")))
-            .role(Role::Dialog)
-            .aria_label("Column menu")
-            .test_support()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .w(rems(14.))
-            .p_2()
-            .child(
-                Button::new(key(format!("column-settings-{group}")))
-                    .label("Column settings")
-                    .w_full()
-                    .on_click(move |_, w, cx| {
-                        let _ = settings_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
-                        let _ = settings_owner
-                            .update(cx, |table, cx| table.open_column_settings(id, w, cx));
-                    }),
-            )
-            .child(
-                Button::new(key(format!("column-rename-{group}")))
-                    .label("Rename column")
-                    .w_full()
-                    .on_click(move |_, w, cx| {
-                        let _ = rename_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
-                        let _ = rename_owner
-                            .update(cx, |table, cx| table.open_column_settings(id, w, cx));
-                    }),
-            )
-            .child(
-                Button::new(key(format!("column-move-left-{group}")))
-                    .label("Move column left")
-                    .w_full()
-                    .disabled(!can_left)
-                    .on_click(move |_, w, cx| {
-                        let _ = left_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
-                        let _ = left_owner.update(cx, |table, cx| table.move_column(id, -1, w, cx));
-                    }),
-            )
-            .child(
-                Button::new(key(format!("column-move-right-{group}")))
-                    .label("Move column right")
-                    .w_full()
-                    .disabled(!can_right)
-                    .on_click(move |_, w, cx| {
-                        let _ = right_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
-                        let _ = right_owner.update(cx, |table, cx| table.move_column(id, 1, w, cx));
-                    }),
-            )
-            .child(
-                Button::new(key(format!("column-delete-{group}")))
-                    .label("Delete column")
-                    .w_full()
-                    .text_color(cx.theme().danger)
-                    .on_click(move |_, w, cx| {
-                        let _ = delete_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
-                        let _ = delete_owner
-                            .update(cx, |table, cx| table.open_column_removal(id, w, cx));
-                    }),
-            )
+        let id = column.id;
+        let title = column.title.clone();
+        Button::new(key(format!("column-menu-{group}-{id}")))
+            .label("...")
+            .accessibility_label(format!("Column menu for {title}"))
+            .ghost()
+            .rounded_none()
+            .when(self.presentation.is_touch(), |button| {
+                button.min_w(rems(2.75)).min_h(rems(2.75))
+            })
+            .on_click(cx.listener(move |table, _, w, cx| table.open_column_menu(id, w, cx)))
             .into_any_element()
+    }
+
+    pub(super) fn open_column_menu(&mut self, id: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.columns.accepted.clone() else {
+            return;
+        };
+        if !self.read.is_manageable() || !snapshot.can_manage || self.busy() {
+            return;
+        }
+        if !snapshot.columns.iter().any(|column| column.id == id) {
+            return;
+        }
+        let owner = cx.weak_entity();
+        let menu = cx.new(|_cx| ColumnMenu {
+            owner: owner.clone(),
+            id,
+        });
+        w.open_dialog(cx, move |dialog, _w, _cx| {
+            dialog
+                .title("Column menu")
+                .close_button(true)
+                .overlay_closable(false)
+                .keyboard(false)
+                .child(menu.clone())
+                .on_close(move |_, _, _| {})
+        });
+        cx.notify();
     }
     pub(super) fn open_column_removal(&mut self, id: Uuid, w: &mut Window, cx: &mut Context<Self>) {
         let Some(snapshot) = self.columns.accepted.clone() else {
@@ -591,6 +512,52 @@ impl Table {
                     false
                 })
         });
+        cx.notify();
+    }
+    pub(super) fn hide_column(&mut self, id: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.columns.accepted.clone() else {
+            return;
+        };
+        if !self.read.is_manageable() || !snapshot.can_manage || self.busy() {
+            return;
+        }
+        if !snapshot.columns.iter().any(|column| column.id == id) {
+            return;
+        }
+        self.columns.menu = None;
+        self.columns.state_error = false;
+        let input = SetColumnState {
+            board_revision: snapshot.board_revision,
+            state: ColumnState::Hidden,
+        };
+        let (binding, board, executor) = (
+            self.binding.clone(),
+            self.board,
+            cx.background_executor().clone(),
+        );
+        let table = cx.weak_entity();
+        cx.spawn_in(w, async move |_, cx| {
+            let result = session::set_column_state(&binding, board, id, &input, &executor).await;
+            let _ = table.update_in(cx, |table, w, cx| {
+                match result {
+                    Ok(read) => {
+                        table.accept_columns(read, w, cx);
+                        table.reconcile = true;
+                    }
+                    Err(error) => {
+                        table.columns.state_error = true;
+                        if matches!(
+                            error,
+                            EditError::PermissionDenied | EditError::SessionRejected
+                        ) {
+                            cx.emit(AccessLost(error));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
     pub(super) fn restore_column(&mut self, id: Uuid, w: &mut Window, cx: &mut Context<Self>) {
@@ -965,6 +932,48 @@ impl Table {
                     )
                     .into_any_element(),
             );
+        }
+        if self.columns.state_error {
+            notices.push(
+                div()
+                    .id("column-state-error")
+                    .role(Role::Status)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child("Could not update the column.")
+                    .child(
+                        Button::new("reload-column-state")
+                            .label("Reload columns")
+                            .disabled(self.columns.loading)
+                            .on_click(cx.listener(|table, _, w, cx| table.load_columns(w, cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some(read) = &self.columns.accepted {
+            if !read.hidden_columns.is_empty() {
+                let mut notice = div()
+                    .id("column-hidden-notice")
+                    .role(Role::Status)
+                    .aria_label("Hidden columns")
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child("Hidden columns:");
+                for column in &read.hidden_columns {
+                    let id = column.id;
+                    notice = notice.child(
+                        Button::new(key(format!("column-show-{id}")))
+                            .label(format!("Show {}", column.title))
+                            .on_click(
+                                cx.listener(move |table, _, w, cx| table.restore_column(id, w, cx)),
+                            ),
+                    );
+                }
+                notices.push(notice.into_any_element());
+            }
         }
         if self.columns.draft_error {
             notices.push(div().id("cell-draft-recovery-error").role(Role::Status).flex().items_center().gap_2().child("Some saved cell changes could not be read. Their saved contents have been kept.")
@@ -1588,6 +1597,111 @@ impl Table {
             return true;
         }
         false
+    }
+}
+
+pub(super) struct ColumnMenu {
+    owner: WeakEntity<Table>,
+    id: Uuid,
+}
+impl Render for ColumnMenu {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (can_left, can_right) = self
+            .owner
+            .read_with(cx, |table, _| {
+                let columns = table.ordered_columns();
+                let index = columns.iter().position(|column| column.id == self.id);
+                (
+                    index.is_some_and(|index| index > 0),
+                    index.is_some_and(|index| index + 1 < columns.len()),
+                )
+            })
+            .unwrap_or((false, false));
+        div()
+            .id("column-menu-dialog")
+            .role(Role::Dialog)
+            .aria_label("Column menu")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .w(rems(14.))
+            .child(
+                Button::new("column-menu-settings")
+                    .label("Column settings")
+                    .w_full()
+                    .on_click(cx.listener(|menu, _, w, cx| {
+                        let id = menu.id;
+                        w.close_dialog(cx);
+                        let _ = menu
+                            .owner
+                            .update(cx, |table, cx| table.open_column_settings(id, w, cx));
+                    })),
+            )
+            .child(
+                Button::new("column-menu-rename")
+                    .label("Rename column")
+                    .w_full()
+                    .on_click(cx.listener(|menu, _, w, cx| {
+                        let id = menu.id;
+                        w.close_dialog(cx);
+                        let _ = menu
+                            .owner
+                            .update(cx, |table, cx| table.open_column_settings(id, w, cx));
+                    })),
+            )
+            .child(
+                Button::new("column-menu-left")
+                    .label("Move column left")
+                    .w_full()
+                    .disabled(!can_left)
+                    .on_click(cx.listener(|menu, _, w, cx| {
+                        let id = menu.id;
+                        w.close_dialog(cx);
+                        let _ = menu
+                            .owner
+                            .update(cx, |table, cx| table.move_column(id, -1, w, cx));
+                    })),
+            )
+            .child(
+                Button::new("column-menu-right")
+                    .label("Move column right")
+                    .w_full()
+                    .disabled(!can_right)
+                    .on_click(cx.listener(|menu, _, w, cx| {
+                        let id = menu.id;
+                        w.close_dialog(cx);
+                        let _ = menu
+                            .owner
+                            .update(cx, |table, cx| table.move_column(id, 1, w, cx));
+                    })),
+            )
+            .child(
+                Button::new("column-menu-hide")
+                    .label("Hide column")
+                    .w_full()
+                    .on_click(cx.listener(|menu, _, w, cx| {
+                        let id = menu.id;
+                        w.close_dialog(cx);
+                        let _ = menu
+                            .owner
+                            .update(cx, |table, cx| table.hide_column(id, w, cx));
+                    })),
+            )
+            .child(
+                Button::new("column-menu-delete")
+                    .label("Delete column")
+                    .w_full()
+                    .text_color(cx.theme().danger)
+                    .on_click(cx.listener(|menu, _, w, cx| {
+                        let id = menu.id;
+                        w.close_dialog(cx);
+                        let _ = menu
+                            .owner
+                            .update(cx, |table, cx| table.open_column_removal(id, w, cx));
+                    })),
+            )
     }
 }
 
@@ -2391,6 +2505,7 @@ pub(super) mod tests {
                     value: CellValue::Text(None),
                 })
                 .collect(),
+            hidden_columns: Vec::new(),
         }
     }
     pub(in crate::groups) fn number_snapshot(width: i64) -> ColumnTable {
@@ -2567,13 +2682,56 @@ pub(super) mod tests {
         cx.update_window(window,|_,w,cx|{w.render_frame(cx);assert!(w.try_find("number-total-g-a-00000000-0000-0000-0000-0000000001f5").is_none());assert_eq!(w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),Some("Country for Ink: Empty"));}).unwrap();
     }
     #[gpui_kit::test]
+    fn column_hide_action_and_hidden_columns_notice_offer_show(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("column-menu-g-a-00000000-0000-0000-0000-0000000001f5", cx);
+            w.render_frame(cx);
+            w.click("column-menu-hide", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(table.read(cx).columns.state_error);
+            assert!(table.read(cx).columns.menu.is_none());
+            table.update(cx, |table, cx| {
+                let mut read = table.columns.accepted.clone().unwrap();
+                let index = read
+                    .columns
+                    .iter()
+                    .position(|column| column.id == Uuid::from_u128(501))
+                    .unwrap();
+                let column = read.columns.remove(index);
+                read.hidden_columns.push(column);
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("column-hidden-notice").is_some());
+            assert_eq!(
+                w.find("column-show-00000000-0000-0000-0000-0000000001f5")
+                    .label(),
+                Some("Show Notes")
+            );
+            w.click("column-show-00000000-0000-0000-0000-0000000001f5", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(table.read(cx).columns.undo_error);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
     fn column_delete_confirmation_copy_cancel_and_undo_notice(cx: &mut TestAppContext) {
         let (window, table) = visit(cx);
         cx.update_window(window, |_, w, cx| {
             w.render_frame(cx);
             w.click("column-menu-g-a-00000000-0000-0000-0000-0000000001f5", cx);
             w.render_frame(cx);
-            w.click("column-delete-g-a", cx);
+            w.click("column-menu-delete", cx);
             w.render_frame(cx);
             assert_eq!(
                 w.find("column-removal-message").label(),
@@ -2605,23 +2763,13 @@ pub(super) mod tests {
         cx: &mut TestAppContext,
     ) {
         let (window, table) = visit(cx);
-        let first = "column-menu-g-a-00000000-0000-0000-0000-0000000001f4";
-        let second = "column-menu-g-a-00000000-0000-0000-0000-0000000001f5";
         cx.update_window(window, |_, w, cx| {
             w.render_frame(cx);
-            w.click(first, cx);
+            w.click("column-menu-g-a-00000000-0000-0000-0000-0000000001f5", cx);
             w.render_frame(cx);
-            assert_eq!(w.find("column-move-left-g-a").disabled(), Some(true));
-            assert_ne!(w.find("column-move-right-g-a").disabled(), Some(true));
-            w.click(first, cx);
-            w.render_frame(cx);
-            w.click(second, cx);
-            w.render_frame(cx);
-            assert_ne!(w.find("column-move-left-g-a").disabled(), Some(true));
-            assert_eq!(w.find("column-move-right-g-a").disabled(), Some(true));
-            w.click(first, cx);
-            w.render_frame(cx);
-            w.click("column-move-right-g-a", cx);
+            assert_ne!(w.find("column-menu-left").disabled(), Some(true));
+            assert_eq!(w.find("column-menu-right").disabled(), Some(true));
+            w.click("column-menu-left", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -2629,7 +2777,18 @@ pub(super) mod tests {
             w.render_frame(cx);
             assert!(w.try_find("reload-column-order").is_some());
             assert!(table.read(cx).columns.order_error);
-            assert!(table.read(cx).columns.menu.is_none());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn column_menu_first_move_is_disabled(cx: &mut TestAppContext) {
+        let (window, _) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("column-menu-g-a-00000000-0000-0000-0000-0000000001f4", cx);
+            w.render_frame(cx);
+            assert_eq!(w.find("column-menu-left").disabled(), Some(true));
+            assert_ne!(w.find("column-menu-right").disabled(), Some(true));
         })
         .unwrap();
     }
@@ -2641,7 +2800,7 @@ pub(super) mod tests {
             w.render_frame(cx);
             w.click("column-menu-g-a-00000000-0000-0000-0000-0000000001f5", cx);
             w.render_frame(cx);
-            w.click("column-settings-g-a", cx);
+            w.click("column-menu-settings", cx);
             w.render_frame(cx);
             let editor = table
                 .read(cx)

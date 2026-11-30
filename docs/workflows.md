@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+**2026-11-30 - Foundation column hide/show.** Hide column stores board column state 1 at the accepted revision, keeps every cell and history row, and lists hidden columns in a "Hidden columns" notice with per-column Show actions restoring state 0. The header menu is now a modal Column menu dialog rather than the reference's anchored action menu because the popover content's pointer hit-testing on Windows routed clicks to the table underneath; this deviation is recorded.
+
+| Check | Observed result |
+|---|---|
+| Implementation | Owner menu → Hide column posts state=1 at the accepted board revision; the store validates the revision/active state and bumps the column/board revisions; the host returns active and hidden definitions; the notice shows "Show <name>" per hidden column. |
+| Tests | Hide UI1 (hide action, hidden notice, Show path), full UI203 passed/2 pre-existing picker-name failures, PostgreSQL25 (hide/show keeps values and rejects stale/repeated states), client42, typed host2, rustfmt and all three builds. |
+| Live | Windows/Chrome/Android hide/show was not observed in this run; the dialog menu is new and remains to be verified live. |
+
+Foundation76→77%, Columns46→47%. Double-click editing, the full type grid, remaining typed columns and imports/history/derived storage remain open.
+
 **2026-11-30 - Foundation column delete and restore.** Delete column is a recoverable soft delete. The owner menu opens a shared confirmation with the source copy ("<name> will be hidden. Existing values are retained. Restore it from Archived & deleted content."), Cancel and Delete column. Confirming posts the column state at the accepted board revision; the store validates the revision/active state, sets state=2, bumps column/board revisions and keeps every cell and history row. The board drops the column and shows "<name> was removed." with Undo/Dismiss; Undo posts state=active.
 
 | Check | Observed result |

@@ -282,7 +282,13 @@ pub(super) async fn set_column_state(
     .await?;
     let table = table.checked()?;
     let present = table.columns.iter().any(|entry| entry.id == column);
-    if present != (input.state == ColumnState::Active) {
+    let hidden = table.hidden_columns.iter().any(|entry| entry.id == column);
+    let valid = match input.state {
+        ColumnState::Active => present && !hidden,
+        ColumnState::Hidden => !present && hidden,
+        ColumnState::Deleted => !present && !hidden,
+    };
+    if !valid {
         return Err(EditError::Transport);
     }
     Ok(table)

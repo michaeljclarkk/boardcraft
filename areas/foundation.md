@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 76
+percent: 77
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -34,10 +34,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Rename and resize an existing column from its settings dialog without touching cells or history
 - [x] Move a column left or right as one owner reorder without touching cells
 - [x] Hide a deleted column while keeping its values and history, and restore it from the undo notice
+- [x] Hide an active column as a recoverable board state and show it again from the hidden-columns notice
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-11-30: Hide column is a recoverable board-level state. The owner menu offers Hide column; the client posts state=1 at the accepted board revision, the store validates the revision/active state and bumps the column/board revisions while keeping every cell and history row, and the host returns active columns plus the hidden definitions. The board lists hidden columns in a "Hidden columns" notice with per-column Show actions that restore state=0. The header menu was moved from an anchored Popover to a modal Column menu dialog because the popover content's pointer hit-testing on Windows routed clicks to the table underneath (observed with settings, move, delete and hide). This is a presentation deviation from the reference anchored action menu and is recorded. Android showed the confirmation copy earlier and the shared menu dialog works in tests; live hide/show on Windows/Chrome/Android was not observed in this run, so those live paths remain unverified. The two pre-existing picker-name tests still fail. Checks: hide UI1, full UI203/2 pre-existing picker-name failures, PostgreSQL25 (hide/show keeps values, states and revision rejection), client42, rustfmt and the locked builds. Foundation76→77%, Columns46→47%. Double-click editing, the full type grid, remaining typed columns and imports/history/derived storage remain open.
 
 2026-11-30: column delete is a recoverable soft delete. The owner menu offers Delete column, which opens a shared confirmation with the source copy ("<name> will be hidden. Existing values are retained. Restore it from Archived & deleted content."), Cancel and Delete column. Confirming posts the column state at the accepted board revision; the store locks the board, validates the revision and active state, sets state=2, bumps the column and board revisions, and leaves every cell and history row in place. The shared board then removes the column, shows "<name> was removed." with Undo/Dismiss, and Undo posts the active state at the new revision. The live Android run exposed an in-place update that left the deleted header visible; the success path now updates through the owning table and reloads, and the focused UI test covers the copy, cancel and undo notice. Actual Android on viewer 54758 showed the confirmation copy and Delete column wrote state=2 with its Week cell retained in schema mobile_test_db8ec2b629ad48ae83cc8e6f9676c3fd; the post-fix in-place removal and Undo were not re-observed before that host expired. Windows menu pointer activation remained intermittent, so Windows/Chrome delete are stored coverage only for now. Hide column, double-click editing and the full type grid remain open. Checks: delete UI1, full UI201/2 pre-existing picker-name failures, PostgreSQL25, client42, rustfmt and all three builds. Foundation75→76%, Columns45→46%.
 
