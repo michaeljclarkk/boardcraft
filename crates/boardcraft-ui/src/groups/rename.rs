@@ -37,6 +37,12 @@ fn reason(error: &EditError) -> &'static str {
             "A country needs its uppercase two-letter code and name up to 160 characters, or clear both."
         }
         EditError::WeekStart => "Choose a week starting on Monday.",
+        EditError::LocationFormat => {
+            "A location needs an address up to 4,000 characters, latitude and longitude, or clear all three."
+        }
+        EditError::LocationCoordinate => {
+            "Latitude must be between -90 and 90 and longitude between -180 and 180."
+        }
         EditError::HostFault
         | EditError::NumberFormat
         | EditError::NumberInexact

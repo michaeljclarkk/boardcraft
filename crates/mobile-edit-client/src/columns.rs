@@ -21,6 +21,7 @@ pub enum ColumnKind {
     Hour,
     Country,
     Week,
+    Location,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +128,37 @@ impl CountryValue {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct LocationValue {
+    address: String,
+    latitude: String,
+    longitude: String,
+}
+
+impl LocationValue {
+    pub fn new(address: String, latitude: String, longitude: String) -> Self {
+        Self {
+            address,
+            latitude,
+            longitude,
+        }
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    pub fn latitude(&self) -> &str {
+        &self.latitude
+    }
+
+    pub fn longitude(&self) -> &str {
+        &self.longitude
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UserDateFormat {
@@ -190,6 +222,7 @@ pub enum CellValue {
     Hour(Option<String>),
     Country(Option<CountryValue>),
     Week(Option<String>),
+    Location(Option<LocationValue>),
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -204,6 +237,7 @@ impl<'de> Deserialize<'de> for CellValue {
             Email(EmailValue),
             Phone(PhoneValue),
             Country(CountryValue),
+            Location(LocationValue),
             Null(()),
         }
         #[derive(Deserialize)]
@@ -228,6 +262,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Country, Payload::Country(value)) => Ok(Self::Country(Some(value))),
             (ColumnKind::Hour, Payload::Text(value)) => Ok(Self::Hour(Some(value))),
             (ColumnKind::Week, Payload::Text(value)) => Ok(Self::Week(Some(value))),
+            (ColumnKind::Location, Payload::Location(value)) => Ok(Self::Location(Some(value))),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
             (ColumnKind::LongText, Payload::Null(())) => Ok(Self::LongText(None)),
             (ColumnKind::Status, Payload::Null(())) => Ok(Self::Status(None)),
@@ -241,6 +276,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Phone, Payload::Null(())) => Ok(Self::Phone(None)),
             (ColumnKind::Country, Payload::Null(())) => Ok(Self::Country(None)),
             (ColumnKind::Week, Payload::Null(())) => Ok(Self::Week(None)),
+            (ColumnKind::Location, Payload::Null(())) => Ok(Self::Location(None)),
             (ColumnKind::Hour, Payload::Null(())) => Ok(Self::Hour(None)),
             _ => Err(serde::de::Error::custom("value does not match column kind")),
         }
@@ -264,6 +300,7 @@ impl CellValue {
             Self::Hour(_) => ColumnKind::Hour,
             Self::Country(_) => ColumnKind::Country,
             Self::Week(_) => ColumnKind::Week,
+            Self::Location(_) => ColumnKind::Location,
         }
     }
     pub fn content(&self) -> Option<&str> {
@@ -282,6 +319,7 @@ impl CellValue {
             Self::Phone(value) => value.as_ref().map(PhoneValue::number),
             Self::Country(value) => value.as_ref().map(CountryValue::code),
             Self::Week(value) => value.as_deref(),
+            Self::Location(value) => value.as_ref().map(LocationValue::address),
         }
     }
 
@@ -427,6 +465,7 @@ impl TypedCell {
                 }
                 CellValue::Country(Some(value)) => valid_country(value),
                 CellValue::Week(Some(value)) => valid_week(value),
+                CellValue::Location(Some(value)) => valid_location(value),
                 _ => true,
             }
     }
@@ -462,6 +501,21 @@ fn valid_country(value: &CountryValue) -> bool {
         && value.code().bytes().all(|byte| byte.is_ascii_uppercase())
         && !value.name().trim().is_empty()
         && value.name().encode_utf16().count() <= 160
+}
+
+fn valid_location(value: &LocationValue) -> bool {
+    !value.address().trim().is_empty()
+        && value.address().encode_utf16().count() <= 4_000
+        && valid_coordinate(value.latitude(), 90.0)
+        && valid_coordinate(value.longitude(), 180.0)
+}
+
+fn valid_coordinate(value: &str, maximum: f64) -> bool {
+    value.len() <= 40
+        && value == value.trim()
+        && value
+            .parse::<f64>()
+            .is_ok_and(|parsed| parsed.is_finite() && parsed >= -maximum && parsed <= maximum)
 }
 
 fn valid_link_value(value: &LinkValue) -> bool {
@@ -1336,6 +1390,65 @@ mod tests {
             assert_eq!(
                 TypedCell {
                     value: CellValue::Country(Some(value)),
+                    ..cell.clone()
+                }
+                .checked(),
+                Err(EditError::Transport)
+            );
+        }
+    }
+
+    #[test]
+    fn location_triple_preserves_exact_text_and_rejects_malformed_frames() {
+        assert_eq!(to_value(ColumnKind::Location).unwrap(), json!("location"));
+        for value in [
+            None,
+            Some(LocationValue::new(
+                "1 George Street, Brisbane".into(),
+                "-27.469771".into(),
+                "153.025124".into(),
+            )),
+            Some(LocationValue::new(
+                "  spaced  ".into(),
+                "90".into(),
+                "-180".into(),
+            )),
+        ] {
+            let cell = CellValue::Location(value.clone());
+            assert_eq!(cell.kind(), ColumnKind::Location);
+            assert_eq!(cell.content(), value.as_ref().map(LocationValue::address));
+            let wire = to_value(&cell).unwrap();
+            assert_eq!(wire["kind"], json!("location"));
+            assert_eq!(from_value::<CellValue>(wire).unwrap(), cell);
+        }
+        for wire in [
+            json!({"kind":"location"}),
+            json!({"kind":"location","value":"1 George Street"}),
+            json!({"kind":"location","value":{"address":"Place"}}),
+            json!({"kind":"location","value":{"address":"Place","latitude":"-27"}}),
+            json!({"kind":"location","value":{"address":null,"latitude":"-27","longitude":"153"}}),
+            json!({"kind":"location","value":{"address":"Place","latitude":"-27","longitude":"153","x":1}}),
+            json!({"kind":"country","value":{"address":"Place","latitude":"-27","longitude":"153"}}),
+        ] {
+            assert!(from_value::<CellValue>(wire).is_err());
+        }
+        let cell = TypedCell {
+            column_id: Uuid::from_u128(51),
+            item_id: Uuid::from_u128(52),
+            revision: 1,
+            value: CellValue::Location(None),
+        };
+        for value in [
+            LocationValue::new(String::new(), "-27".into(), "153".into()),
+            LocationValue::new("   ".into(), "-27".into(), "153".into()),
+            LocationValue::new("Place".into(), "91".into(), "153".into()),
+            LocationValue::new("Place".into(), "-27".into(), "181".into()),
+            LocationValue::new("Place".into(), " -27".into(), "153".into()),
+            LocationValue::new("Place".into(), "-27".into(), "x".repeat(41)),
+        ] {
+            assert_eq!(
+                TypedCell {
+                    value: CellValue::Location(Some(value)),
                     ..cell.clone()
                 }
                 .checked(),

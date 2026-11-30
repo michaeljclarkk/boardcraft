@@ -6005,3 +6005,142 @@ fn column_delete_hides_the_column_and_keeps_values_and_history_for_restore() {
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+fn location_keeps_exact_address_coordinates_and_atomic_history() {
+    use boardcraft_board::history;
+    use store::{CellValue, ColumnError, ColumnKind, CreateColumn, LocationValue};
+    let config = test_config();
+    let schema = format!("location_cells_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(1_681)).unwrap();
+    let sketch = ItemId::new(Uuid::from_u128(1_682)).unwrap();
+    let ink = ItemId::new(Uuid::from_u128(1_683)).unwrap();
+    let actor = Uuid::from_u128(1_685);
+    let location = Uuid::from_u128(1_699);
+    let mut seed = Board::new(board);
+    seed.add_item(sketch, "Sketch").unwrap();
+    seed.add_item(ink, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1",
+            &[&board.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,kind,value,revision) VALUES($1,$2,$3,'status','done',1)",
+        &[&board.as_uuid(), &status, &sketch.as_uuid()],
+    )
+    .unwrap();
+    let definition = CreateColumn {
+        id: location,
+        board_revision: 1,
+        column_revision: 0,
+        title: "Location".into(),
+        kind: ColumnKind::Location,
+        position: 1,
+        width: 160,
+    };
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    tx.commit().unwrap();
+    let write = |tx: &mut postgres::Transaction<'_>,
+                 item,
+                 value: Option<LocationValue>|
+     -> Result<store::TypedCell, ColumnError> {
+        let (saved, previous) =
+            store::save_cell(tx, board, location, item, 1, CellValue::Location(value))?;
+        let durable = store::current_cell(tx, board, location, item)?;
+        history::record_cell_change(
+            tx,
+            board,
+            location,
+            item,
+            saved.revision,
+            saved.was_created(),
+            &previous,
+            &durable.value,
+            actor,
+            "Review",
+        )?;
+        Ok(durable)
+    };
+    let mut tx = db.transaction().unwrap();
+    let saved = write(
+        &mut tx,
+        sketch,
+        Some(LocationValue::new(
+            "1 George Street, Brisbane".into(),
+            "-27.469771".into(),
+            "153.025124".into(),
+        )),
+    )
+    .unwrap();
+    assert_eq!(saved.revision, 2);
+    assert!(matches!(saved.value, CellValue::Location(Some(_))));
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let cleared = write(&mut tx, sketch, None).unwrap();
+    assert!(matches!(cleared.value, CellValue::Location(None)));
+    tx.commit().unwrap();
+    for (value, expected) in [
+        (
+            Some(LocationValue::new(
+                String::new(),
+                "-27".into(),
+                "153".into(),
+            )),
+            ColumnError::LocationFormat,
+        ),
+        (
+            Some(LocationValue::new(
+                "Place".into(),
+                "91".into(),
+                "153".into(),
+            )),
+            ColumnError::LocationCoordinate,
+        ),
+        (
+            Some(LocationValue::new(
+                "Place".into(),
+                " -27".into(),
+                "153".into(),
+            )),
+            ColumnError::LocationCoordinate,
+        ),
+    ] {
+        let mut tx = db.transaction().unwrap();
+        assert!(matches!(
+            write(&mut tx, ink, value),
+            Err(error) if format!("{error:?}") == format!("{expected:?}")
+        ));
+        tx.rollback().unwrap();
+    }
+    let rows: i64 = db
+        .query_one(
+            "SELECT count(*) FROM item_cells WHERE column_id=$1",
+            &[&location],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(rows, 1);
+    let history: i64 = db
+        .query_one(
+            "SELECT count(*) FROM item_activity WHERE column_id=$1",
+            &[&location],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(history, 8);
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
