@@ -491,6 +491,6 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
         let origin = web_sys::window()
             .and_then(|w| w.location().origin().ok())
             .unwrap_or_default();
-        format!("{origin}/boards/{board}")
+        format!("{origin}/web/boards/{board}")
     }
 }

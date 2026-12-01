@@ -7,9 +7,7 @@ mod session;
 mod session_record;
 mod session_store;
 
-use boardcraft_mobile_edit_client::{
-    EditClient, EditError, MainTableRead, ServerAddress, UserTimeFormat,
-};
+use boardcraft_mobile_edit_client::{EditClient, EditError, ServerAddress, UserTimeFormat};
 use boardcraft_ui::{
     UiPresentation,
     session::{NativeSessionTransport, Session},
@@ -23,7 +21,6 @@ use gpui_kit::{
 use gpui_mobile::android::{host, jni};
 use login::Login;
 use std::{net::Ipv4Addr, path::PathBuf, rc::Rc};
-use uuid::Uuid;
 
 gpui_kit::assets::icon_assets!(
     AndroidControlIcons,
@@ -105,7 +102,10 @@ impl BoardView {
                 view.connection = Some(connection);
                 view.restore(connection, window, cx);
             }
-            Ok(None) => view.open_fixture(window, cx),
+            Ok(None) => {
+                view.message = "No board connection configured";
+                view.login = Some(Login::Denied);
+            }
             Err(_) => {
                 view.message = "Invalid board connection";
                 view.login = Some(Login::Denied);
@@ -179,35 +179,6 @@ impl BoardView {
         self.workspace = None;
         self.workspace_events = None;
         self.changes = None;
-    }
-
-    fn open_fixture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../scripts/fixtures/android-kit-board.json"
-        ))
-        .expect("valid synthetic board fixture");
-        let board = Uuid::parse_str(fixture["id"].as_str().expect("fixture board ID"))
-            .expect("fixture UUID");
-        let mut items = fixture["items"].as_array().expect("fixture items").clone();
-        for item in &mut items {
-            item["revision"] = 1.into();
-        }
-        let rows = serde_json::from_value(items.into()).expect("fixture rows");
-        let read = MainTableRead::from_flat_response(rows, false).expect("fixture read");
-        self.install_workspace(EditClient::new(0), None, window, cx);
-        self.client = None;
-        self.changes = None;
-        if let Some(workspace) = &self.workspace {
-            workspace.update(cx, |workspace, cx| {
-                workspace.show_snapshot(
-                    board,
-                    fixture["title"].as_str().expect("fixture title").to_owned(),
-                    read,
-                    window,
-                    cx,
-                )
-            });
-        }
     }
 
     fn logout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -452,7 +423,7 @@ fn android_main(app: android_activity::AndroidApp) {
                 let view = cx.new(|cx| BoardView::new(window, cx));
                 cx.new(|cx| Root::new(view, window, cx))
             })
-            .expect("open board fixture window");
+            .expect("open board application window");
             cx.activate(true);
         });
 }

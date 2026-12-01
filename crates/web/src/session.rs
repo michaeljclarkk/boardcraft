@@ -141,9 +141,9 @@ async fn request<T: DeserializeOwned>(
         ),
         None => None,
     };
-    // Session issuance/revocation and the disposable viewer keep their exact
-    // same-origin HTTP shapes; every product operation is GraphQL.
-    let plain = path == "/session" || path == "/session/logout" || path == "/viewer-board";
+    // Session issuance/revocation keep their existing same-origin HTTP shapes;
+    // every product operation is GraphQL.
+    let plain = path == "/session" || path == "/session/logout";
     let translated = if plain {
         None
     } else {
@@ -818,17 +818,6 @@ pub(super) async fn sign_in(
         request::<String>("login", "POST", "/session", body(credentials)?, executor).await?;
     Uuid::parse_str(&binding).map_err(|_| EditError::Transport)?;
     Ok(binding)
-}
-#[cfg(target_family = "wasm")]
-pub(super) async fn viewer_board(
-    executor: &gpui_kit::BackgroundExecutor,
-) -> Result<Option<Uuid>, EditError> {
-    use boardcraft_mobile_edit_client::{DISPOSABLE_VIEWER, VIEWER_BOARD_PATH};
-    match request(DISPOSABLE_VIEWER, "GET", VIEWER_BOARD_PATH, None, executor).await {
-        Ok((board, _)) => Ok(Some(board)),
-        Err(EditError::Missing) => Ok(None),
-        Err(error) => Err(error),
-    }
 }
 #[cfg(target_family = "wasm")]
 pub(super) async fn logout(

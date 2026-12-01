@@ -5,6 +5,7 @@ use gpui_kit::{
     AnyWindowHandle, Bounds, TestAppContext, WindowBounds, WindowOptions, px, size,
     test::TestWindowExt,
 };
+use std::{cell::Cell, rc::Rc};
 
 struct Services;
 
@@ -53,7 +54,122 @@ impl WorkspaceTransport for Services {
         Box::pin(async { Ok(Vec::new()) })
     }
     fn board_link(&self, board: Uuid) -> String {
-        format!("http://127.0.0.1:4321/boards/{board}")
+        format!("http://127.0.0.1:4321/web/boards/{board}")
+    }
+}
+
+#[derive(Default)]
+struct AuxiliaryState {
+    notifications_calls: Cell<usize>,
+    notifications_failures: Cell<usize>,
+    mark_seen_calls: Cell<usize>,
+    mark_seen_failures: Cell<usize>,
+    include_unseen_notifications: Cell<bool>,
+    people_calls: Cell<usize>,
+    people_failures: Cell<usize>,
+    reject_notifications: Cell<bool>,
+}
+
+#[derive(Clone)]
+struct AuxiliaryServices {
+    state: Rc<AuxiliaryState>,
+}
+
+impl AuxiliaryServices {
+    fn new(state: Rc<AuxiliaryState>) -> Self {
+        Self { state }
+    }
+}
+
+impl WorkspaceTransport for AuxiliaryServices {
+    fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>> {
+        Box::pin(async {
+            Ok(vec![BoardSummary {
+                id: Uuid::from_u128(201),
+                workspace_id: Uuid::from_u128(1),
+                name: "Review".into(),
+            }])
+        })
+    }
+
+    fn notifications(&self) -> WorkspaceFuture<NotificationInbox> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            state
+                .notifications_calls
+                .set(state.notifications_calls.get() + 1);
+            if state.reject_notifications.get() {
+                return Err(EditError::SessionRejected);
+            }
+            let failures = state.notifications_failures.get();
+            if failures > 0 {
+                state.notifications_failures.set(failures - 1);
+                return Err(EditError::Transport);
+            }
+            let notifications = if state.include_unseen_notifications.get() {
+                vec![InboxNotification {
+                    id: Uuid::from_u128(901),
+                    board_id: Uuid::from_u128(201),
+                    item_id: Uuid::from_u128(61),
+                    automation_id: None,
+                    kind: "automation".into(),
+                    title: "Review ready".into(),
+                    message: "Changed".into(),
+                    board_name: "Review".into(),
+                    item_name: "Review".into(),
+                    automation_name: None,
+                    created_at: "2026-11-28T11:00:00Z".into(),
+                    read_at: None,
+                    seen_at: None,
+                }]
+            } else {
+                Vec::new()
+            };
+            Ok(NotificationInbox {
+                unread: notifications.len() as i64,
+                notifications,
+            })
+        })
+    }
+
+    fn notification_action(&self, _: NotificationAction) -> WorkspaceFuture<()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn mark_seen(&self, _: Vec<Uuid>) -> WorkspaceFuture<()> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            state.mark_seen_calls.set(state.mark_seen_calls.get() + 1);
+            let failures = state.mark_seen_failures.get();
+            if failures > 0 {
+                state.mark_seen_failures.set(failures - 1);
+                Err(EditError::Transport)
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    fn activity(&self, _: Uuid, _: Uuid) -> WorkspaceFuture<Vec<ActivityEntry>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn people(&self, _: String) -> WorkspaceFuture<Vec<DirectoryUser>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            state.people_calls.set(state.people_calls.get() + 1);
+            let failures = state.people_failures.get();
+            if failures > 0 {
+                state.people_failures.set(failures - 1);
+                Err(EditError::Transport)
+            } else {
+                Ok(Vec::new())
+            }
+        })
+    }
+
+    fn board_link(&self, board: Uuid) -> String {
+        format!("http://127.0.0.1:4321/web/boards/{board}")
     }
 }
 
@@ -89,6 +205,15 @@ fn visit_with(
     session: Session,
     destination: Option<BoardDestination>,
 ) -> (AnyWindowHandle, Entity<Visit>) {
+    visit_with_services(cx, session, destination, Rc::new(Services))
+}
+
+fn visit_with_services(
+    cx: &mut TestAppContext,
+    session: Session,
+    destination: Option<BoardDestination>,
+    services: Rc<dyn WorkspaceTransport>,
+) -> (AnyWindowHandle, Entity<Visit>) {
     let destination = destination.or_else(|| Some(BoardDestination::board(Uuid::from_u128(201))));
     cx.update(gpui_kit::init);
     let pair = cx.update(|cx| {
@@ -108,7 +233,7 @@ fn visit_with(
                     let workspace = cx.new(|cx| {
                         Workspace::new(
                             session,
-                            Rc::new(Services),
+                            services,
                             UiPresentation::Mobile,
                             destination,
                             window,
@@ -132,6 +257,160 @@ fn visit_with(
     });
     cx.run_until_parked();
     pair
+}
+
+#[gpui_kit::test]
+fn notification_transport_failure_stays_in_inbox_and_retry_repeats_the_read(
+    cx: &mut TestAppContext,
+) {
+    let state = Rc::new(AuxiliaryState {
+        notifications_failures: Cell::new(1),
+        ..Default::default()
+    });
+    let services = Rc::new(AuxiliaryServices::new(state.clone()));
+    let (window, visit) =
+        visit_with_services(cx, Session::with_snapshot_for_tests(read()), None, services);
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("notifications", cx);
+        assert!(matches!(workspace.read(cx).page, Page::Inbox));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Inbox));
+        assert_eq!(
+            workspace.read(cx).message,
+            "Could not load notifications. Try again."
+        );
+        assert!(window.try_find("notifications-retry").is_some());
+        window.click("notifications-retry", cx);
+        assert!(workspace.read(cx).pending);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Inbox));
+        assert!(!workspace.read(cx).pending);
+        assert!(workspace.read(cx).message.is_empty());
+        assert_eq!(state.notifications_calls.get(), 2);
+        assert!(window.try_find("notifications-retry").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn mark_seen_failure_is_visible_in_inbox_and_retry_reloads_notifications(cx: &mut TestAppContext) {
+    let state = Rc::new(AuxiliaryState {
+        mark_seen_failures: Cell::new(1),
+        include_unseen_notifications: Cell::new(true),
+        ..Default::default()
+    });
+    let services = Rc::new(AuxiliaryServices::new(state.clone()));
+    let (window, visit) =
+        visit_with_services(cx, Session::with_snapshot_for_tests(read()), None, services);
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("notifications", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Inbox));
+        assert_eq!(
+            workspace.read(cx).message,
+            "Could not load notifications. Try again."
+        );
+        assert_eq!(state.notifications_calls.get(), 1);
+        assert_eq!(state.mark_seen_calls.get(), 1);
+        assert!(window.try_find("notifications-retry").is_some());
+        window.click("notifications-retry", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Inbox));
+        assert!(workspace.read(cx).message.is_empty());
+        assert_eq!(state.notifications_calls.get(), 2);
+        assert_eq!(state.mark_seen_calls.get(), 2);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn people_transport_failure_stays_in_people_and_retry_repeats_the_search(cx: &mut TestAppContext) {
+    let state = Rc::new(AuxiliaryState {
+        people_failures: Cell::new(1),
+        ..Default::default()
+    });
+    let services = Rc::new(AuxiliaryServices::new(state.clone()));
+    let (window, visit) =
+        visit_with_services(cx, Session::with_snapshot_for_tests(read()), None, services);
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("people", cx);
+        assert!(matches!(workspace.read(cx).page, Page::People));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::People));
+        assert_eq!(
+            workspace.read(cx).message,
+            "Could not load people. Try again."
+        );
+        assert!(window.try_find("people-retry").is_some());
+        window.click("people-retry", cx);
+        assert!(workspace.read(cx).pending);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::People));
+        assert!(!workspace.read(cx).pending);
+        assert!(workspace.read(cx).message.is_empty());
+        assert_eq!(state.people_calls.get(), 2);
+        assert!(window.try_find("people-retry").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn auxiliary_session_rejection_emits_event_without_generic_failure_page(cx: &mut TestAppContext) {
+    let state = Rc::new(AuxiliaryState {
+        reject_notifications: Cell::new(true),
+        ..Default::default()
+    });
+    let services = Rc::new(AuxiliaryServices::new(state));
+    let (window, visit) =
+        visit_with_services(cx, Session::with_snapshot_for_tests(read()), None, services);
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("notifications", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(visit.read(cx).rejected, 1);
+        assert!(matches!(workspace.read(cx).page, Page::Inbox));
+        assert!(window.try_find("notifications-retry").is_some());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -177,6 +456,10 @@ fn browser_route_matches_tuesday_board_paths() {
         Some(with_view)
     );
     assert_eq!(BoardDestination::parse_web_path("/web/"), None);
+    assert_eq!(
+        BoardDestination::parse_web_path(&format!("/boards/{board}")),
+        None
+    );
     assert_eq!(
         BoardDestination::parse_web_path(&format!("/web/boards/{board}/views/not-a-uuid")),
         None

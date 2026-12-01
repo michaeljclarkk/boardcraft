@@ -551,10 +551,8 @@ impl Workspace {
                         .map(|row| row.id)
                         .collect::<Vec<_>>();
                     for batch in ids.chunks(100) {
-                        if let Err(EditError::SessionRejected) =
-                            services.mark_seen(batch.to_vec()).await
-                        {
-                            result = Err(EditError::SessionRejected);
+                        if let Err(error) = services.mark_seen(batch.to_vec()).await {
+                            result = Err(error);
                             break;
                         }
                     }
@@ -566,7 +564,15 @@ impl Workspace {
                     view.finish_auxiliary(cx);
                     match result {
                         Ok(inbox) => view.inbox = Some(inbox),
-                        Err(error) => view.fail(error, cx),
+                        Err(error) => {
+                            if matches!(error, EditError::SessionRejected) {
+                                cx.emit(WorkspaceEvent::SessionRejected);
+                            }
+                            // Keep the inbox mounted so the user can retry the
+                            // same read instead of being sent back to the board
+                            // by the generic destination retry.
+                            view.message = "Could not load notifications. Try again.".into();
+                        }
                     }
                     cx.notify();
                 });
@@ -636,7 +642,14 @@ impl Workspace {
                     view.finish_auxiliary(cx);
                     match result {
                         Ok(people) => view.people = people,
-                        Err(error) => view.fail(error, cx),
+                        Err(error) => {
+                            if matches!(error, EditError::SessionRejected) {
+                                cx.emit(WorkspaceEvent::SessionRejected);
+                            }
+                            // Keep the search surface and its query/draft
+                            // available while the transport is retried.
+                            view.message = "Could not load people. Try again.".into();
+                        }
                     }
                     cx.notify();
                 });
@@ -802,6 +815,12 @@ impl Render for Workspace {
                             _ = weak.update(cx, |v, cx| v.notification_action(*action, w, cx));
                         }),
                 );
+                if !self.message.is_empty() {
+                    body = body.child(
+                        self.button("notifications-retry", "Retry notifications", cx)
+                            .on_click(cx.listener(|v, _, w, cx| v.open_inbox(w, cx))),
+                    );
+                }
             }
             Page::People => {
                 body = body.child(Label::new("People")).child(
@@ -816,6 +835,12 @@ impl Render for Workspace {
                 );
                 if self.pending {
                     body = body.child(Label::new("Loading people…"));
+                }
+                if !self.message.is_empty() {
+                    body = body.child(
+                        self.button("people-retry", "Retry people", cx)
+                            .on_click(cx.listener(|v, _, w, cx| v.open_people(w, cx))),
+                    );
                 }
                 for user in &self.people {
                     body = body.child(Label::new(format!(

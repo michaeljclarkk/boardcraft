@@ -1,8 +1,6 @@
 //! Browser binding, history and transport adapter. Product screens live in boardcraft-ui.
 use crate::{binding, board_transport::BrowserSessionTransport, session};
-use boardcraft_mobile_edit_client::{
-    CellValue, Credentials, DISPOSABLE_VIEWER, EditError, UserTimeFormat,
-};
+use boardcraft_mobile_edit_client::{CellValue, Credentials, EditError, UserTimeFormat};
 use boardcraft_ui::{
     LoginForm, SignIn, SignInFailure, SignInSubmitted, UiPresentation,
     session::{ExternalUrlTarget, Session},
@@ -112,14 +110,7 @@ enum Screen {
     Unavailable,
     StorageUnavailable,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HostKind {
-    Unknown,
-    Authenticated,
-    Viewer,
-}
 pub(super) struct Shell {
-    host: HostKind,
     screen: Screen,
     destination: Option<BoardDestination>,
     binding: Option<String>,
@@ -172,7 +163,6 @@ impl Shell {
             browser.set_onpopstate(Some(history.as_ref().unchecked_ref()));
         }
         let mut shell = Self {
-            host: HostKind::Unknown,
             screen: Screen::Checking,
             destination: address(),
             binding: None,
@@ -204,33 +194,8 @@ impl Shell {
         self.logging_out = false;
         self.screen = Screen::Checking;
         self.events.truncate(1);
-        if self.host == HostKind::Viewer {
-            self.screen = Screen::SignedIn;
-            self.load(w, cx);
-            return;
-        }
         let executor = cx.background_executor().clone();
-        let discover = self.host == HostKind::Unknown;
         self.request = Some(cx.spawn_in(w, async move |view, cx| {
-            if discover {
-                let host = session::viewer_board(&executor).await;
-                let _ = view.update_in(cx, |view, w, cx| match host {
-                    Ok(board) => {
-                        view.host = if board.is_some() {
-                            view.binding = Some(DISPOSABLE_VIEWER.to_owned());
-                            HostKind::Viewer
-                        } else {
-                            HostKind::Authenticated
-                        };
-                        view.check(w, cx);
-                    }
-                    Err(_) => {
-                        view.screen = Screen::Unavailable;
-                        cx.notify();
-                    }
-                });
-                return;
-            }
             let stored = binding::read().await;
             let result = match &stored {
                 Ok(Some(binding)) => session::resolve(binding, &executor).await,

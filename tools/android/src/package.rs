@@ -10,6 +10,13 @@ use std::{
     time::Duration,
 };
 
+// Development-only identity. The private directory is ignored by the checkout.
+const SIGNING_KEY_ENV: &str = "BOARDCRAFT_ANDROID_SIGNING_KEY";
+const DEFAULT_SIGNING_KEY: &str = ".private/boardcraft-phone-debug.p12";
+// `android` is deliberately conventional and is not a production secret.
+const SIGNING_ALIAS: &str = "fixture";
+const SIGNING_PASSWORD: &str = "android";
+
 pub(crate) fn build(root: &Path, output: &Path) -> Result<()> {
     ensure!(
         output.is_absolute() && !output.exists(),
@@ -19,6 +26,8 @@ pub(crate) fn build(root: &Path, output: &Path) -> Result<()> {
     ensure!(parent.is_dir(), "APK output parent must already exist");
     let _lease = process::build_lock(root)?;
     prepare::prepare(&root.join("android"))?;
+    let configured_key = std::env::var_os(SIGNING_KEY_ENV).map(PathBuf::from);
+    let key = signing_key(root, configured_key.as_deref())?;
     let mut command = process::cargo(
         root,
         &[
@@ -74,7 +83,6 @@ pub(crate) fn build(root: &Path, output: &Path) -> Result<()> {
     let unsigned = work.path().join("unsigned.apk");
     let aligned = work.path().join("aligned.apk");
     let signed = work.path().join("signed.apk");
-    let key = work.path().join("fixture.p12");
     checked(
         Command::new(tools.join("aapt.exe"))
             .args(["package", "-M"])
@@ -94,43 +102,13 @@ pub(crate) fn build(root: &Path, output: &Path) -> Result<()> {
             .arg(&aligned),
         SHORT,
     )?;
-    // A new, disposable fixture key is created per invocation; no configured secret is read.
-    checked(
-        Command::new(process::tool("JAVA_HOME", "bin/keytool.exe", "keytool"))
-            .arg("-genkeypair")
-            .arg("-keystore")
-            .arg(&key)
-            .args([
-                "-storetype",
-                "PKCS12",
-                "-storepass",
-                "android",
-                "-keypass",
-                "android",
-                "-alias",
-                "fixture",
-                "-keyalg",
-                "RSA",
-                "-keysize",
-                "2048",
-                "-validity",
-                "30",
-                "-dname",
-                "CN=Boardcraft Debug Fixture",
-            ]),
-        SHORT,
-    )?;
     checked(
         Command::new(tools.join("apksigner.bat"))
             .args(["sign", "--ks"])
             .arg(&key)
-            .args([
-                "--ks-pass",
-                "pass:android",
-                "--ks-key-alias",
-                "fixture",
-                "--out",
-            ])
+            .args(["--ks-pass"])
+            .arg(format!("pass:{SIGNING_PASSWORD}"))
+            .args(["--ks-key-alias", SIGNING_ALIAS, "--out"])
             .arg(&signed)
             .arg(aligned),
         SHORT,
@@ -147,8 +125,100 @@ pub(crate) fn build(root: &Path, output: &Path) -> Result<()> {
     published.as_file().sync_all()?;
     published.persist_noclobber(output).map_err(|e| e.error)?;
     work.close()?;
-    println!("Built signed x86_64 debug fixture");
+    println!("Built signed x86_64 Android debug APK");
     Ok(())
+}
+
+fn signing_key_path(root: &Path, configured: Option<&Path>) -> PathBuf {
+    let path = configured
+        .map(|path| path.to_owned())
+        .unwrap_or_else(|| root.join(DEFAULT_SIGNING_KEY));
+    if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
+    }
+}
+
+fn signing_key(root: &Path, configured: Option<&Path>) -> Result<PathBuf> {
+    let path = signing_key_path(root, configured);
+    if path.exists() {
+        ensure!(
+            path.is_file(),
+            "Android signing key path is not a file: {}",
+            path.display()
+        );
+        validate_signing_key(&path)?;
+        return Ok(path);
+    }
+
+    let parent = path.parent().context("Android signing key parent")?;
+    fs::create_dir_all(parent)?;
+    let temporary = tempfile::Builder::new()
+        .prefix(".boardcraft-signing-")
+        .tempdir_in(parent)?;
+    let candidate = temporary.path().join("boardcraft.p12");
+    checked(
+        Command::new(process::tool("JAVA_HOME", "bin/keytool.exe", "keytool"))
+            .arg("-genkeypair")
+            .arg("-keystore")
+            .arg(&candidate)
+            .args([
+                "-storetype",
+                "PKCS12",
+                "-storepass",
+                SIGNING_PASSWORD,
+                "-keypass",
+                SIGNING_PASSWORD,
+                "-alias",
+                SIGNING_ALIAS,
+                "-keyalg",
+                "RSA",
+                "-keysize",
+                "2048",
+                "-validity",
+                "3650",
+                "-dname",
+                "CN=Boardcraft Android Development",
+            ]),
+        SHORT,
+    )
+    .context("create Android development signing key")?;
+    validate_signing_key(&candidate)?;
+    // Never replace a key that appeared while this invocation was preparing a
+    // new one. A failed build leaves the published key untouched. Hard-link
+    // publication is deliberately no-clobber on Unix and Windows.
+    fs::hard_link(&candidate, &path).with_context(|| {
+        format!(
+            "publish Android development signing key without replacing {}",
+            path.display()
+        )
+    })?;
+    fs::remove_file(&candidate)?;
+    Ok(path)
+}
+
+fn validate_signing_key(path: &Path) -> Result<()> {
+    checked(
+        Command::new(process::tool("JAVA_HOME", "bin/keytool.exe", "keytool"))
+            .args(["-list", "-keystore"])
+            .arg(path)
+            .args([
+                "-storetype",
+                "PKCS12",
+                "-storepass",
+                SIGNING_PASSWORD,
+                "-alias",
+                SIGNING_ALIAS,
+            ]),
+        SHORT,
+    )
+    .with_context(|| {
+        format!(
+            "validate Android development signing key {} (expected PKCS12 alias `{SIGNING_ALIAS}` and password `{SIGNING_PASSWORD}`)",
+            path.display()
+        )
+    })
 }
 
 fn class_files(path: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
@@ -206,6 +276,21 @@ fn artifacts(lines: &str) -> Result<(PathBuf, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_signing_key_is_private_and_explicit_paths_are_root_aware() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            signing_key_path(root.path(), None),
+            root.path().join(DEFAULT_SIGNING_KEY)
+        );
+        assert_eq!(
+            signing_key_path(root.path(), Some(Path::new("keys/boardcraft.p12"))),
+            root.path().join("keys/boardcraft.p12")
+        );
+        let absolute = root.path().join("external/boardcraft.p12");
+        assert_eq!(signing_key_path(root.path(), Some(&absolute)), absolute);
+    }
 
     #[test]
     fn rejects_relative_or_existing_apk_before_preparing_or_compiling() {

@@ -2,6 +2,51 @@
 
 Run commands from the checkout root. On Windows use x64 MSVC Rust, Visual Studio's **Desktop development with C++** workload, a Windows SDK and CMake. Install Cargo via [rustup](https://rustup.rs/) and add `rustfmt` and `clippy`. Preparing the workspace uses Git, tar and (on a cache miss) curl. Database journeys need PostgreSQL 17 client/server binaries. See [browser viewer](#browser-viewer) for the web toolchain.
 
+## Persistent application development loop
+
+Use one persistent database and one application listener for Windows, Chrome and Android. Do not use `viewer`, a random schema, or a freshly seeded board for this loop. Existing local Review is `9556925d-ab54-4ad5-b093-a1356a437836`; use the UUID printed by your server, not a new seed command.
+
+Build serially, closing the desktop executable before replacing it:
+
+```powershell
+cargo run --locked --manifest-path tools/Cargo.toml -- dev -- cargo build --locked -p boardcraft-mobile-edit-host -p boardcraft-desktop
+cargo run --locked --manifest-path tools/Cargo.toml -- prepare-web
+# In crates/web, with the pinned nightly active:
+trunk build
+```
+
+`crates/web/rust-toolchain.toml` selects the nightly; `Trunk.toml` locks dependencies and publishes assets under `/web/`. Build output is `crates/web/dist`. The server snapshots those assets at startup: rebuild, restart the server, then reload Chrome to test new UI.
+
+Start the persistent server in its own terminal:
+
+```powershell
+cargo run --locked -p boardcraft-mobile-edit-host -- serve --database $env:RUSTDAY_DATABASE_URL --bind 127.0.0.1:5085 --web crates/web/dist
+```
+
+If port5085 is already occupied, inspect its exact listener/process before restarting; do not kill all boardcraft/PostgreSQL/emulator processes by name. Stop only that verified server, rebuild/restart it with the same database, then refresh clients. A server restart preserves board data but resets browser session bindings. On this checkout the configured tool home places the desktop executable at `E:/RustdayDev/target/debug/boardcraft-desktop.exe`; an ordinary unconfigured Cargo build uses `target/debug/boardcraft-desktop.exe`.
+
+Ignored `.env` supplies `BOARDCRAFT_ADMIN_USERNAME=admin` and `BOARDCRAFT_ADMIN_PASSWORD=admin` for this local checkout; process environment overrides it. Do not commit database URLs or credentials. The existing local database helper can also launch the server with `cargo run --locked --manifest-path tools/Cargo.toml -- postgres exec -- cargo run --locked -p boardcraft-mobile-edit-host -- serve --bind 127.0.0.1:5085 --web crates/web/dist`. Despite the helper's historical `rustday_test` database name, this application run uses its persistent `public` schema; it does not create/drop a fixture schema. Tests use their own isolated schemas.
+
+Open Chrome at `http://127.0.0.1:5085/`. Native Windows uses `boardcraft-desktop <board-uuid>`, `boardcraft-desktop connect 127.0.0.1:5085 <board-uuid>` or `boardcraft-desktop browse 127.0.0.1:5085`. All three mount the same shared Workspace; no direct-database editor remains. Bare UUID uses `BOARDCRAFT_SERVER`, default `http://127.0.0.1:5085`; the override accepts `http://IPv4:port` or `IPv4:port`. Invalid configuration fails with usage/connect instructions, never a fallback renderer. Sign in with the configured local identity.
+
+Build the signed Android APK using the [existing Android packaging commands](../android/README.md#prepare-and-package). Select the existing boardcraft emulator explicitly; do not replace Tuesday or clear emulator data:
+
+```powershell
+adb -H 127.0.0.1 -P 5039 -s emulator-5682 install -r <signed-apk>
+adb -H 127.0.0.1 -P 5039 -s emulator-5682 reverse tcp:5085 tcp:5085
+adb -H 127.0.0.1 -P 5039 -s emulator-5682 shell am start -n dev.boardcraft.kitfixture/dev.gpui.mobile.GpuiInputActivity --es host 127.0.0.1 --ei port 5085 --es board <board-uuid>
+```
+
+Android packaging now has one persistent development signing key, `.private/boardcraft-phone-debug.p12` (ignored), alias `fixture`, conventional development password `android`. `BOARDCRAFT_ANDROID_SIGNING_KEY` can point to that same key when it is stored elsewhere; relative paths resolve from the checkout. Missing keys are created once with ten-year validity; existing invalid keys cause an error and are never silently replaced. Keep/back up this key privately: losing it breaks in-place updates. This is development signing, not a production signing-secret design.
+
+Use `install -r` for subsequent builds to preserve Android sign-in, Keystore state and drafts. Switching from the historical per-build key can require a one-time uninstall/reinstall; only do that with owner approval for the exact package/emulator. Michael approved that one-time replacement of `dev.boardcraft.kitfixture` on `Rustday_Edit_X64` for this consolidation. Tuesday and server data must stay intact. Android no-argument launches now browse the same loopback `5085` server (or build-configured `BOARDCRAFT_ANDROID_SERVER`); there is no offline fixture fallback.
+
+Keep all three clients open against the same server while exercising existing screens. Restart only that server, using the same database, then check the same board and accepted changes. Browser session bindings are in memory and require sign-in after restart; native sessions remain in PostgreSQL. Missing product surfaces stay documented gaps.
+
+## Historical focused-development commands
+
+The sections below record earlier disposable/legacy journeys, not the current full-app loop. The desktop Workbench/recovery/seed/native-smoke paths have been retired, and the current browser no longer supports the passwordless disposable-viewer binding. Use the persistent loop above and current shared Workspace tests instead.
+
 `dev -- PROGRAM [ARG...]` prepares the workspace dependency and runs one child with the configured tool paths. On Windows, `postgres exec -- PROGRAM [ARG...]` also starts or reuses the local cluster and gives that child the disposable database URL. Neither changes the calling shell. For the examples below, define these PowerShell shortcuts once, or use their full Cargo commands:
 
 ```powershell
