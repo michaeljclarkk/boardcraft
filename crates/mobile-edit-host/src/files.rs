@@ -3,8 +3,7 @@ use crate::{ApiError, ApiResult, access, read_json};
 use boardcraft_board::{BoardId, ItemId, store};
 use boardcraft_mobile_edit_client::{FileEntry, FilePage, MAXIMUM_FILE_BYTES, RemoveColumnFile};
 use postgres::Client;
-use std::io::Read;
-use tiny_http::{Method, Request};
+use tiny_http::Method;
 use uuid::Uuid;
 
 pub(super) fn is_content_request(method: &Method, path: &str) -> bool {
@@ -18,7 +17,7 @@ pub(super) fn is_content_request(method: &Method, path: &str) -> bool {
 
 pub(super) fn route(
     db: &mut Client,
-    req: &mut Request,
+    req: &mut dyn crate::wire::WireRequest,
     path: &str,
     actor: Result<access::Actor, u16>,
 ) -> ApiResult<ApiError> {
@@ -91,11 +90,9 @@ pub(super) fn route(
             {
                 return Err(422.into());
             }
-            let mut bytes = Vec::new();
-            req.as_reader()
-                .take(MAXIMUM_FILE_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|_| 400u16)?;
+            let bytes = req
+                .read_limited(MAXIMUM_FILE_BYTES)
+                .map_err(|status| if status == 413 { 422 } else { status })?;
             if bytes.is_empty() || bytes.len() as u64 > MAXIMUM_FILE_BYTES {
                 return Err(422.into());
             }

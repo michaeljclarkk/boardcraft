@@ -12,7 +12,10 @@ mod notifications;
 mod realtime;
 mod web_assets;
 mod web_session;
-use std::{io::Read, sync::Arc, thread};
+mod wire;
+use std::{sync::Arc, thread};
+
+use wire::WireRequest;
 
 use boardcraft_account::Token;
 use boardcraft_board::{
@@ -22,7 +25,7 @@ use boardcraft_board::{
 };
 use boardcraft_mobile_edit_client::{BOARD_ACCESS_HEADER, Credentials, NameEdit, SavedItem};
 use postgres::{Client, Config, NoTls};
-use tiny_http::{Header, Method, Request, Response, Server};
+use tiny_http::{Header, Method, Response, Server};
 use uuid::Uuid;
 struct ReadMetadata {
     can_edit: bool,
@@ -61,6 +64,38 @@ enum ApiError {
 impl From<u16> for ApiError {
     fn from(status: u16) -> Self {
         Self::Status(status)
+    }
+}
+
+impl ApiError {
+    /// The HTTP status and optional typed validation code for this rejection.
+    /// HTTP and GraphQL report the same pair; only the envelope differs.
+    pub(crate) fn wire(self) -> (u16, Option<&'static str>) {
+        match self {
+            Self::Status(status) => (status, None),
+            Self::ConnectionTextConfirmation => (422, Some("preserve_connection_text")),
+            Self::NumberFormat => (422, Some("number_format")),
+            Self::NumberInexact => (422, Some("number_inexact")),
+            Self::DateClock => (422, Some("date_clock")),
+            Self::DateRange => (422, Some("date_range")),
+            Self::EmailFormat => (422, Some("email_format")),
+            Self::PhoneFormat => (422, Some("phone_format")),
+            Self::PhoneCountry => (422, Some("phone_country")),
+            Self::HourFormat => (422, Some("hour_format")),
+            Self::CountryFormat => (422, Some("country_format")),
+            Self::WeekStart => (422, Some("week_start")),
+            Self::LocationFormat => (422, Some("location_format")),
+            Self::LocationCoordinate => (422, Some("location_coordinate")),
+            Self::TimelineRange => (422, Some("timeline_range")),
+            Self::WorldClockZone => (422, Some("world_clock_zone")),
+            Self::DocFormat => (422, Some("doc_format")),
+            Self::VoteVoters => (422, Some("vote_voters")),
+            Self::PeopleVoters => (422, Some("people_voters")),
+            Self::DropdownOptions => (422, Some("dropdown_options")),
+            Self::TagsFormat => (422, Some("tags_format")),
+            Self::TextLimit => (422, Some("text_limit")),
+            Self::LinkFormat => (422, Some("link_format")),
+        }
     }
 }
 
@@ -185,101 +220,13 @@ impl Host {
                         || (h.field.equiv("Sec-Fetch-Mode") && path == "/session")
                 }) {
                     Err(ApiError::Status(403))
+                } else if navigation && path.split('?').next() == Some("/navigation/events") {
+                    let actor = access::bearer(&req).map(access::Actor::Session);
+                    realtime::route(&mut db, req, &path, actor, &hub);
+                    continue;
                 } else {
-                    match path.as_str() {
-                        "/graphql" => {
-                            let actor = access::bearer(&req).map(access::Actor::Session);
-                            graphql::route(&config, &mut req, board, mode, actor)
-                                .map_err(ApiError::from)
-                        }
-                        "/session" => session(&config, &mut db, &mut req)
-                            .map(|body| (body, None))
-                            .map_err(ApiError::from),
-                        "/session/logout" => logout(&config, &req)
-                            .map(|body| (body, None))
-                            .map_err(ApiError::from),
-                        "/navigation/boards" if navigation => navigation_boards(
-                            &mut db,
-                            &req,
-                            access::bearer(&req).map(access::Actor::Session),
-                        )
-                        .map(|body| (body, None))
-                        .map_err(ApiError::from),
-                        _ if navigation && path.split('?').next() == Some("/navigation/users") => {
-                            directory::route(
-                                &mut db,
-                                &req,
-                                &path,
-                                access::bearer(&req).map(access::Actor::Session),
-                            )
-                            .expect("directory route")
-                            .map_err(ApiError::from)
-                        }
-                        _ if navigation && path.starts_with("/navigation/activity/") => {
-                            activity::read(&mut db, &req, &path).map_err(ApiError::from)
-                        }
-                        _ if navigation && path.starts_with("/navigation/columns/") => {
-                            let actor = access::bearer(&req).map(access::Actor::Session);
-                            column_cells::route(&mut db, &mut req, &path, actor)
-                        }
-                        _ if navigation && path.starts_with("/navigation/connections/") => {
-                            let actor = access::bearer(&req).map(access::Actor::Session);
-                            connections::route(&mut db, &mut req, &path, actor)
-                        }
-                        _ if navigation && path.starts_with("/navigation/files/") => {
-                            let actor = access::bearer(&req).map(access::Actor::Session);
-                            files::route(&mut db, &mut req, &path, actor)
-                        }
-                        _ if navigation && path.starts_with("/navigation/tags/") => {
-                            let actor = access::bearer(&req).map(access::Actor::Session);
-                            column_cells::tags(&mut db, &req, &path, actor)
-                        }
-                        _ if navigation && path.starts_with("/navigation/status/") => {
-                            let actor = access::bearer(&req).map(access::Actor::Session);
-                            columns::route(&mut db, &mut req, &path, actor).map_err(ApiError::from)
-                        }
-                        _ if navigation
-                            && path.starts_with("/navigation/boards/")
-                            && path.contains("/automation/") =>
-                        {
-                            let actor = access::bearer(&req).map(access::Actor::Session);
-                            automation_routes::route(&mut db, &mut req, &path, actor)
-                                .map_err(ApiError::from)
-                        }
-                        _ if navigation && path.starts_with("/navigation/events/items/") => {
-                            let actor = access::bearer(&req).map(access::Actor::Session);
-                            realtime::read_item(&mut db, req, &path, actor);
-                            continue;
-                        }
-                        _ if navigation && path.split('?').next() == Some("/navigation/events") => {
-                            let actor = access::bearer(&req).map(access::Actor::Session);
-                            realtime::route(&mut db, req, &path, actor, &hub);
-                            continue;
-                        }
-                        _ if navigation
-                            && path.split('?').next().is_some_and(|path| {
-                                path.starts_with("/navigation/notifications")
-                            }) =>
-                        {
-                            let actor = access::bearer(&req).map(access::Actor::Session);
-                            notifications::route(&mut db, &mut req, &path, actor)
-                                .map_err(ApiError::from)
-                        }
-                        _ => {
-                            let token = access::bearer(&req);
-                            handle(
-                                &mut db,
-                                board,
-                                mode,
-                                &mut req,
-                                &path,
-                                token.map(access::Actor::Session),
-                                ReadShape::Flat,
-                                &hub,
-                            )
-                            .map_err(ApiError::from)
-                        }
-                    }
+                    dispatch(&config, &mut db, board, mode, &mut req, &hub, None)
+                        .map_err(ApiError::from)
                 };
                 let mut response = match result {
                     Ok((body, hint)) => {
@@ -339,37 +286,17 @@ impl Host {
                     Err(ApiError::Status(status)) => {
                         Response::from_data(Vec::new()).with_status_code(status)
                     }
-                    Err(error) => Response::from_data(match error {
-                        ApiError::ConnectionTextConfirmation => {
-                            br#"{"code":"preserve_connection_text"}"#.to_vec()
-                        }
-                        ApiError::NumberFormat => br#"{"code":"number_format"}"#.to_vec(),
-                        ApiError::NumberInexact => br#"{"code":"number_inexact"}"#.to_vec(),
-                        ApiError::DateClock => br#"{"code":"date_clock"}"#.to_vec(),
-                        ApiError::DateRange => br#"{"code":"date_range"}"#.to_vec(),
-                        ApiError::EmailFormat => br#"{"code":"email_format"}"#.to_vec(),
-                        ApiError::PhoneFormat => br#"{"code":"phone_format"}"#.to_vec(),
-                        ApiError::PhoneCountry => br#"{"code":"phone_country"}"#.to_vec(),
-                        ApiError::HourFormat => br#"{"code":"hour_format"}"#.to_vec(),
-                        ApiError::CountryFormat => br#"{"code":"country_format"}"#.to_vec(),
-                        ApiError::WeekStart => br#"{"code":"week_start"}"#.to_vec(),
-                        ApiError::LocationFormat => br#"{"code":"location_format"}"#.to_vec(),
-                        ApiError::LocationCoordinate => {
-                            br#"{"code":"location_coordinate"}"#.to_vec()
-                        }
-                        ApiError::TimelineRange => br#"{"code":"timeline_range"}"#.to_vec(),
-                        ApiError::WorldClockZone => br#"{"code":"world_clock_zone"}"#.to_vec(),
-                        ApiError::DocFormat => br#"{"code":"doc_format"}"#.to_vec(),
-                        ApiError::VoteVoters => br#"{"code":"vote_voters"}"#.to_vec(),
-                        ApiError::PeopleVoters => br#"{"code":"people_voters"}"#.to_vec(),
-                        ApiError::DropdownOptions => br#"{"code":"dropdown_options"}"#.to_vec(),
-                        ApiError::TagsFormat => br#"{"code":"tags_format"}"#.to_vec(),
-                        ApiError::TextLimit => br#"{"code":"text_limit"}"#.to_vec(),
-                        ApiError::LinkFormat => br#"{"code":"link_format"}"#.to_vec(),
-                        ApiError::Status(_) => unreachable!(),
-                    })
-                    .with_status_code(422)
-                    .with_header(Header::from_bytes("Content-Type", "application/json").unwrap()),
+                    Err(error) => {
+                        let (status, code) = error.wire();
+                        let body = code
+                            .map(|code| format!(r#"{{"code":"{code}"}}"#).into_bytes())
+                            .unwrap_or_default();
+                        Response::from_data(body)
+                            .with_status_code(status)
+                            .with_header(
+                                Header::from_bytes("Content-Type", "application/json").unwrap(),
+                            )
+                    }
                 }
                 .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap());
                 if let Some(header) = cookie {
@@ -404,7 +331,7 @@ fn wire(row: StoredItem) -> SavedItem {
     }
 }
 
-fn session(config: &Config, db: &mut Client, req: &mut Request) -> Result<Vec<u8>, u16> {
+fn session(config: &Config, db: &mut Client, req: &mut dyn WireRequest) -> Result<Vec<u8>, u16> {
     match req.method() {
         Method::Post => {
             if web_session::one(req, "Authorization")?.is_some() {
@@ -418,7 +345,7 @@ fn session(config: &Config, db: &mut Client, req: &mut Request) -> Result<Vec<u8
     }
 }
 
-fn login(config: &Config, req: &mut Request) -> Result<Token, u16> {
+fn login(config: &Config, req: &mut dyn WireRequest) -> Result<Token, u16> {
     if web_session::one(req, "Content-Type")?.and_then(|v| v.split(';').next())
         != Some("application/json")
     {
@@ -435,7 +362,7 @@ fn resolve_session(db: &mut Client, token: &Token) -> Result<Vec<u8>, u16> {
     Ok(b"null".to_vec())
 }
 
-fn logout(config: &Config, req: &Request) -> Result<Vec<u8>, u16> {
+fn logout(config: &Config, req: &dyn WireRequest) -> Result<Vec<u8>, u16> {
     if req.method() != &Method::Post {
         return Err(405);
     }
@@ -445,7 +372,7 @@ fn logout(config: &Config, req: &Request) -> Result<Vec<u8>, u16> {
 
 fn navigation_boards(
     db: &mut Client,
-    req: &Request,
+    req: &dyn WireRequest,
     actor: Result<access::Actor, u16>,
 ) -> Result<Vec<u8>, u16> {
     if req.method() != &Method::Get {
@@ -490,11 +417,136 @@ fn grouped_body(
     ))
 }
 
+/// The HTTP entry point. Product reads and writes are GraphQL operations; the
+/// only remaining paths are the GraphQL endpoint itself, session issuance and
+/// binary File upload/download.
+fn dispatch(
+    config: &Config,
+    db: &mut Client,
+    scoped_board: BoardId,
+    mode: Mode,
+    req: &mut dyn WireRequest,
+    hub: &realtime::Hub,
+    session_actor: Option<access::Actor>,
+) -> ApiResult<ApiError> {
+    let path = req
+        .url()
+        .strip_prefix(web_session::PREFIX)
+        .unwrap_or(req.url())
+        .to_owned();
+    match path.as_str() {
+        "/graphql" => {
+            let actor = match &session_actor {
+                Some(actor) => Ok(actor.clone()),
+                None => access::bearer(req).map(access::Actor::Session),
+            };
+            graphql::route(config, req, scoped_board, mode, actor, hub)
+        }
+        "/session" => session(config, db, req)
+            .map(|body| (body, None))
+            .map_err(ApiError::from),
+        "/session/logout" => logout(config, req)
+            .map(|body| (body, None))
+            .map_err(ApiError::from),
+        _ if mode != Mode::Scoped
+            && (files::is_content_request(req.method(), &path)
+                || (path.starts_with("/navigation/files/") && req.method() == &Method::Post)) =>
+        {
+            let actor = match &session_actor {
+                Some(actor) => Ok(actor.clone()),
+                None => access::bearer(req).map(access::Actor::Session),
+            };
+            files::route(db, req, &path, actor)
+        }
+        _ => Err(ApiError::Status(404)),
+    }
+}
+
+/// The path-addressed operation dispatcher. GraphQL resolvers name an operation
+/// and this maps it onto the same route the port already implements. It is not
+/// reachable over HTTP.
+fn operation(
+    _config: &Config,
+    db: &mut Client,
+    scoped_board: BoardId,
+    mode: Mode,
+    req: &mut dyn WireRequest,
+    hub: &realtime::Hub,
+    session_actor: Option<access::Actor>,
+) -> ApiResult<ApiError> {
+    let path = req.url().to_owned();
+    let navigation = mode != Mode::Scoped;
+    let resolved_actor = match &session_actor {
+        Some(actor) => actor.clone(),
+        None => access::bearer(req)
+            .map(access::Actor::Session)
+            .map_err(ApiError::Status)?,
+    };
+    let actor = || Ok(resolved_actor.clone());
+    let result = match path.as_str() {
+        "/navigation/boards" if navigation => navigation_boards(db, req, actor())
+            .map(|body| (body, None))
+            .map_err(ApiError::from),
+        _ if navigation && path.split('?').next() == Some("/navigation/users") => {
+            directory::route(db, req, &path, actor())
+                .expect("directory route")
+                .map_err(ApiError::from)
+        }
+        _ if navigation && path.starts_with("/navigation/activity/") => {
+            activity::read_as(db, req, &path, actor()).map_err(ApiError::from)
+        }
+        _ if navigation && path.starts_with("/navigation/events/items/") => {
+            let (path_only, query) = path.split_once('?').unwrap_or((&path, ""));
+            realtime::item_body(db, req.method(), path_only, query, actor())
+                .map(|body| (body, None))
+                .map_err(ApiError::from)
+        }
+        _ if navigation && path.starts_with("/navigation/columns/") => {
+            column_cells::route(db, req, &path, actor())
+        }
+        _ if navigation && path.starts_with("/navigation/connections/") => {
+            connections::route(db, req, &path, actor())
+        }
+        _ if navigation && path.starts_with("/navigation/files/") => {
+            files::route(db, req, &path, actor())
+        }
+        _ if navigation && path.starts_with("/navigation/tags/") => {
+            column_cells::tags(db, req, &path, actor())
+        }
+        _ if navigation && path.starts_with("/navigation/status/") => {
+            columns::route(db, req, &path, actor()).map_err(ApiError::from)
+        }
+        _ if navigation
+            && path.starts_with("/navigation/boards/")
+            && path.contains("/automation/") =>
+        {
+            automation_routes::route(db, req, &path, actor()).map_err(ApiError::from)
+        }
+        _ if navigation
+            && path
+                .split('?')
+                .next()
+                .is_some_and(|path| path.starts_with("/navigation/notifications")) =>
+        {
+            notifications::route(db, req, &path, actor()).map_err(ApiError::from)
+        }
+        _ => {
+            let shape = if mode == Mode::Web {
+                ReadShape::Grouped
+            } else {
+                ReadShape::Flat
+            };
+            handle(db, scoped_board, mode, req, &path, actor(), shape, hub).map_err(ApiError::from)
+        }
+    };
+    result
+}
+
 fn handle(
     db: &mut Client,
     scoped_board: BoardId,
     mode: Mode,
-    req: &mut Request,
+    req: &mut dyn WireRequest,
     path: &str,
     actor: Result<access::Actor, u16>,
     shape: ReadShape,
@@ -1394,7 +1446,7 @@ struct ReorderDraft {
     item_revision: i64,
 }
 
-fn read_edit(req: &mut Request) -> Result<NameEdit, u16> {
+fn read_edit(req: &mut dyn WireRequest) -> Result<NameEdit, u16> {
     serde_json::from_slice(&read_body(req, 64 * 1024)?).map_err(|_| 400)
 }
 
@@ -1417,12 +1469,14 @@ struct MoveDraft {
     expected_revision: i64,
 }
 
-pub(crate) fn read_json<T: serde::de::DeserializeOwned>(req: &mut Request) -> Result<T, u16> {
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(
+    req: &mut dyn WireRequest,
+) -> Result<T, u16> {
     read_json_limit(req, 64 * 1024)
 }
 
 fn read_json_limit<T: serde::de::DeserializeOwned>(
-    req: &mut Request,
+    req: &mut dyn WireRequest,
     limit: u64,
 ) -> Result<T, u16> {
     if web_session::one(req, "Content-Type")?.and_then(|v| v.split(';').next())
@@ -1430,17 +1484,10 @@ fn read_json_limit<T: serde::de::DeserializeOwned>(
     {
         return Err(415);
     }
-    serde_json::from_slice(&read_body(req, limit)?).map_err(|_| 400)
+    let body = read_body(req, limit)?;
+    serde_json::from_slice(&body).map_err(|_| 400)
 }
 
-fn read_body(req: &mut Request, limit: u64) -> Result<Vec<u8>, u16> {
-    let mut body = Vec::new();
-    req.as_reader()
-        .take(limit + 1)
-        .read_to_end(&mut body)
-        .map_err(|_| 400u16)?;
-    if body.len() as u64 > limit {
-        return Err(413);
-    }
-    Ok(body)
+fn read_body(req: &mut dyn WireRequest, limit: u64) -> Result<Vec<u8>, u16> {
+    req.read_limited(limit)
 }

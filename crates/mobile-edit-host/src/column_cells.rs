@@ -9,12 +9,12 @@ use boardcraft_mobile_edit_client::{
     UserTimeFormat, VoteValue,
 };
 use postgres::Client;
-use tiny_http::{Method, Request};
+use tiny_http::Method;
 use uuid::Uuid;
 
 pub(super) fn tags(
     db: &mut Client,
-    req: &Request,
+    req: &dyn crate::wire::WireRequest,
     path: &str,
     actor: Result<access::Actor, u16>,
 ) -> ApiResult<ApiError> {
@@ -40,7 +40,7 @@ pub(super) fn tags(
 
 pub(super) fn route(
     db: &mut Client,
-    req: &mut Request,
+    req: &mut dyn crate::wire::WireRequest,
     path: &str,
     actor: Result<access::Actor, u16>,
 ) -> ApiResult<ApiError> {

@@ -1,0 +1,1156 @@
+//! The GraphQL operation contract shared by the native and browser transports.
+//!
+//! Every product read or write the shared UI performs is one GraphQL operation.
+//! The transports name that operation, its variables and the JSON payload field;
+//! the host owns the operation's authorization and store rules.
+//!
+//! The operation table below is a temporary transport adapter: call sites still
+//! identify their work by the path they used before the migration. Retiring the
+//! path keys and building documents at each call site is a later cleanup; until
+//! then there is one table, not two implementations.
+
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
+
+use crate::EditError;
+
+#[derive(Clone, Debug)]
+pub struct Call {
+    /// GraphQL field the transport must read from `data`.
+    pub field: &'static str,
+    pub document: String,
+    pub variables: Value,
+}
+
+/// Response metadata the HTTP headers used to carry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Meta {
+    pub editable: bool,
+    pub manageable: bool,
+    pub board_revision: Option<i64>,
+    pub view_revision: Option<i64>,
+}
+
+impl Meta {
+    pub fn board_revision(&self) -> Result<i64, EditError> {
+        self.board_revision.ok_or(EditError::Transport)
+    }
+
+    pub fn view_revision(&self) -> Result<i64, EditError> {
+        self.view_revision.ok_or(EditError::Transport)
+    }
+}
+
+/// Build the GraphQL document and variables for one operation.
+pub fn translate(method: &str, path: &str, body: Option<&Value>) -> Result<Call, EditError> {
+    build(method, path, body, None)
+}
+
+/// Build an operation from a raw request body. Validation of the body belongs
+/// to the host, so a malformed draft reaches the resolver as the operation's
+/// `input` instead of being rejected by the transport.
+pub fn translate_text(method: &str, path: &str, body: Option<&str>) -> Result<Call, EditError> {
+    let parsed = body.and_then(|body| serde_json::from_str::<Value>(body).ok());
+    build(method, path, parsed.as_ref(), body)
+}
+
+fn build(
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    raw: Option<&str>,
+) -> Result<Call, EditError> {
+    let input_text: Option<String> = match raw {
+        Some(raw) => Some(raw.to_owned()),
+        None => body.map(Value::to_string),
+    };
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let parts: Vec<&str> = path
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    let query = Query::parse(query)?;
+    let segments = parts.as_slice();
+    let method = method.to_ascii_uppercase();
+    match (method.as_str(), segments) {
+        ("GET", ["navigation", "boards"]) => call("navigation", "query", &[], &[], None),
+        ("GET", ["navigation", "boards", board]) => snapshot_call(board),
+        ("GET", ["boards", board]) => snapshot_call(board),
+        ("GET", ["navigation", "boards", board, "main-table"]) => snapshot_call(board),
+        ("GET", ["navigation", "boards", board, "main-table", kind]) if *kind == "archive" => {
+            lifecycle(board, "ARCHIVED", &[], None)
+        }
+        ("GET", ["navigation", "boards", board, "main-table", kind]) if *kind == "trash" => {
+            lifecycle(board, "DELETED", &[], None)
+        }
+        ("GET", ["navigation", "boards", board, kind]) if *kind == "archive" => {
+            lifecycle(board, "ARCHIVED", &[], None)
+        }
+        ("GET", ["navigation", "boards", board, kind]) if *kind == "trash" => {
+            lifecycle(board, "DELETED", &[], None)
+        }
+        (
+            "GET",
+            [
+                "navigation",
+                "boards",
+                board,
+                "archive",
+                "groups",
+                revision,
+                offset,
+            ],
+        ) => lifecycle(
+            board,
+            "ARCHIVED",
+            &[("groupRevision", "Int!"), ("groupOffset", "Int!")],
+            Some(json!({"groupRevision": int(revision)?, "groupOffset": int(offset)?})),
+        ),
+        (
+            "GET",
+            [
+                "navigation",
+                "boards",
+                board,
+                "main-table",
+                "archive",
+                "groups",
+                revision,
+                offset,
+            ],
+        ) => lifecycle(
+            board,
+            "ARCHIVED",
+            &[("groupRevision", "Int!"), ("groupOffset", "Int!")],
+            Some(json!({"groupRevision": int(revision)?, "groupOffset": int(offset)?})),
+        ),
+        ("GET", ["navigation", "boards", board, "views"]) => {
+            board_call(board, "savedViews", "query", "boardId")
+        }
+        ("GET", ["navigation", "boards", board, "items", item, "name"]) => {
+            item_read(board, item, "mainTableItem")
+        }
+        ("GET", ["navigation", "boards", board, "automation", "catalog"]) => {
+            board_call(board, "automationCatalog", "query", "boardId")
+        }
+        ("GET", ["navigation", "boards", board, "automation", "rules"]) => {
+            let archived = query.bool("archived", false);
+            let offset = query.int("offset", 0)?;
+            call(
+                "automationRules",
+                "query",
+                &[
+                    ("boardId", "UUID!"),
+                    ("archived", "Boolean!"),
+                    ("offset", "Int!"),
+                ],
+                &[],
+                Some(json!({
+                    "boardId": board,
+                    "archived": archived,
+                    "offset": offset,
+                })),
+            )
+        }
+        ("GET", ["navigation", "columns", board]) => {
+            board_call(board, "columns", "query", "boardId")
+        }
+        ("GET", ["navigation", "status", board]) => {
+            board_call(board, "statusTable", "query", "boardId")
+        }
+        ("GET", ["navigation", "status", board, column, "labels"]) => call(
+            "statusLabels",
+            "query",
+            &[("boardId", "UUID!"), ("columnId", "UUID!")],
+            &[],
+            Some(json!({"boardId": board, "columnId": column})),
+        ),
+        ("GET", ["navigation", "tags", board]) => call(
+            "boardTagSuggestions",
+            "query",
+            &[("boardId", "UUID!"), ("search", "String")],
+            &[],
+            Some(json!({"boardId": board, "search": query.get("q")})),
+        ),
+        ("GET", ["navigation", "users"]) => call(
+            "users",
+            "query",
+            &[("search", "String")],
+            &[],
+            Some(json!({"search": query.get("q")})),
+        ),
+        ("GET", ["navigation", "files", board, column, item]) => call(
+            "boardFileColumn",
+            "query",
+            &[
+                ("boardId", "UUID!"),
+                ("columnId", "UUID!"),
+                ("itemId", "UUID!"),
+                ("offset", "Int!"),
+            ],
+            &[],
+            Some(json!({
+                "boardId": board,
+                "columnId": column,
+                "itemId": item,
+                "offset": query.int("offset", 0)?,
+            })),
+        ),
+        ("GET", ["navigation", "events", "items", board, item]) => {
+            item_read(board, item, "mainTableItem")
+        }
+        ("GET", ["navigation", "activity", board, item]) => item_read(board, item, "itemActivity"),
+        ("GET", ["navigation", "notifications"]) => call(
+            "notificationInbox",
+            "query",
+            &[("unreadOnly", "Boolean!")],
+            &[],
+            Some(json!({"unreadOnly": query.bool("unread", false)})),
+        ),
+        ("GET", ["navigation", "connections", board, "preview", item]) => {
+            item_read(board, item, "connectionPreview")
+        }
+        ("GET", ["navigation", "connections", board, "boards"]) => call(
+            "connectionBoards",
+            "query",
+            &[
+                ("boardId", "UUID!"),
+                ("search", "String"),
+                ("offset", "Int!"),
+            ],
+            &[],
+            Some(json!({
+                "boardId": board,
+                "search": query.get("search"),
+                "offset": query.int("offset", 0)?,
+            })),
+        ),
+        ("GET", ["navigation", "connections", board, column, "items"]) => call(
+            "connectionItems",
+            "query",
+            &[
+                ("boardId", "UUID!"),
+                ("columnId", "UUID!"),
+                ("targetBoardId", "UUID!"),
+                ("search", "String"),
+                ("offset", "Int!"),
+            ],
+            &[],
+            Some(json!({
+                "boardId": board,
+                "columnId": column,
+                "targetBoardId": query.required("target_board")?,
+                "search": query.get("search"),
+                "offset": query.int("offset", 0)?,
+            })),
+        ),
+        ("GET", ["navigation", "connections", board, column, item]) => call(
+            "connectionCell",
+            "query",
+            &[
+                ("boardId", "UUID!"),
+                ("columnId", "UUID!"),
+                ("itemId", "UUID!"),
+            ],
+            &[],
+            Some(json!({"boardId": board, "columnId": column, "itemId": item})),
+        ),
+
+        ("POST", ["navigation", "boards", board, "main-table", "items"]) => {
+            item_write(board, None, "saveItem", &input_text)
+        }
+        ("POST", ["navigation", "boards", board, "items"]) => {
+            item_write(board, None, "saveItem", &input_text)
+        }
+        (
+            "POST",
+            [
+                "navigation",
+                "boards",
+                board,
+                "main-table",
+                "items",
+                item,
+                action,
+            ],
+        )
+        | ("POST", ["navigation", "boards", board, "items", item, action])
+            if matches!(*action, "archive" | "restore" | "restore-deleted") =>
+        {
+            call(
+                "changeItemState",
+                "mutation",
+                &[
+                    ("boardId", "UUID!"),
+                    ("itemId", "UUID!"),
+                    ("state", "String!"),
+                    ("input", "String!"),
+                ],
+                &[],
+                Some(json!({
+                    "boardId": board,
+                    "itemId": item,
+                    "state": action.to_ascii_uppercase().replace('-', "_"),
+                    "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
+                })),
+            )
+        }
+        (
+            "PUT",
+            [
+                "navigation",
+                "boards",
+                board,
+                "main-table",
+                "items",
+                item,
+                "name",
+            ],
+        )
+        | ("PUT", ["navigation", "boards", board, "items", item, "name"])
+        | ("PUT", ["boards", board, "items", item, "name"]) => {
+            item_write(board, Some(item), "saveItem", &input_text)
+        }
+        (
+            "PUT",
+            [
+                "navigation",
+                "boards",
+                board,
+                "main-table",
+                "items",
+                item,
+                "group",
+            ],
+        )
+        | ("PUT", ["navigation", "boards", board, "items", item, "group"]) => {
+            item_write(board, Some(item), "moveItem", &input_text)
+        }
+        (
+            "POST",
+            [
+                "navigation",
+                "boards",
+                board,
+                "main-table",
+                "items",
+                item,
+                "reorder",
+            ],
+        )
+        | ("POST", ["navigation", "boards", board, "items", item, "reorder"]) => {
+            item_write(board, Some(item), "reorderItem", &input_text)
+        }
+        ("POST", ["navigation", "boards", board, "main-table", "items", action])
+        | ("POST", ["navigation", "boards", board, "items", action])
+            if matches!(
+                *action,
+                "move-selection" | "archive-selection" | "delete-selection"
+            ) =>
+        {
+            let action = match *action {
+                "move-selection" => "MOVE",
+                "delete-selection" => "DELETE",
+                _ => "ARCHIVE",
+            };
+            call(
+                "changeItems",
+                "mutation",
+                &[
+                    ("boardId", "UUID!"),
+                    ("action", "String!"),
+                    ("input", "String!"),
+                ],
+                &[],
+                Some(json!({
+                    "boardId": board,
+                    "action": action,
+                    "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
+                })),
+            )
+        }
+        ("POST", ["navigation", "boards", board, "main-table-fold"]) => call(
+            "setMainTableFold",
+            "mutation",
+            &[("boardId", "UUID!"), ("input", "String!")],
+            &[],
+            Some(
+                json!({"boardId": board, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
+            ),
+        ),
+        ("POST", ["navigation", "boards", board, "main-table", "groups"])
+        | ("POST", ["navigation", "boards", board, "groups"]) => {
+            group_write(board, None, "saveGroup", &input_text)
+        }
+        ("PUT", ["navigation", "boards", board, "main-table", "groups", group])
+        | ("PUT", ["navigation", "boards", board, "groups", group]) => {
+            group_write(board, Some(group), "saveGroup", &input_text)
+        }
+        (
+            "POST",
+            [
+                "navigation",
+                "boards",
+                board,
+                "main-table",
+                "groups",
+                group,
+                state,
+            ],
+        )
+        | ("POST", ["navigation", "boards", board, "groups", group, state])
+            if matches!(*state, "archive" | "restore") =>
+        {
+            call(
+                "changeGroupState",
+                "mutation",
+                &[
+                    ("boardId", "UUID!"),
+                    ("groupId", "String!"),
+                    ("state", "String!"),
+                    ("input", "String!"),
+                ],
+                &[],
+                Some(json!({
+                    "boardId": board,
+                    "groupId": decode_segment(group)?,
+                    "state": if *state == "archive" { "ARCHIVED" } else { "ACTIVE" },
+                    "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
+                })),
+            )
+        }
+        ("POST", ["navigation", "boards", board, "main-table", "group-order"])
+        | ("POST", ["navigation", "boards", board, "group-order"]) => call(
+            "reorderGroups",
+            "mutation",
+            &[("boardId", "UUID!"), ("input", "String!")],
+            &[],
+            Some(
+                json!({"boardId": board, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
+            ),
+        ),
+        ("POST", ["navigation", "boards", board, "views"]) => call(
+            "saveView",
+            "mutation",
+            &[("boardId", "UUID!"), ("input", "String!")],
+            &[],
+            Some(
+                json!({"boardId": board, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
+            ),
+        ),
+        ("POST", ["navigation", "columns", board]) => call(
+            "saveColumn",
+            "mutation",
+            &[("boardId", "UUID!"), ("input", "String!")],
+            &[],
+            Some(
+                json!({"boardId": board, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
+            ),
+        ),
+        ("PUT", ["navigation", "columns", board, column, "options"]) => call(
+            "saveColumnOptions",
+            "mutation",
+            &[
+                ("boardId", "UUID!"),
+                ("columnId", "UUID!"),
+                ("input", "String!"),
+            ],
+            &[],
+            Some(
+                json!({"boardId": board, "columnId": column, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
+            ),
+        ),
+        ("POST", ["navigation", "columns", board, column, item, "run"]) => call(
+            "pressColumnButton",
+            "mutation",
+            &[
+                ("boardId", "UUID!"),
+                ("columnId", "UUID!"),
+                ("itemId", "UUID!"),
+            ],
+            &[],
+            Some(json!({"boardId": board, "columnId": column, "itemId": item})),
+        ),
+        ("POST", ["navigation", "columns", board, "order"]) => call(
+            "reorderBoardResources",
+            "mutation",
+            &[("boardId", "UUID!"), ("input", "String!")],
+            &[],
+            Some(
+                json!({"boardId": board, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
+            ),
+        ),
+        ("POST", ["navigation", "columns", board, column, "state"]) => call(
+            "changeColumnState",
+            "mutation",
+            &[
+                ("boardId", "UUID!"),
+                ("columnId", "UUID!"),
+                ("input", "String!"),
+            ],
+            &[],
+            Some(
+                json!({"boardId": board, "columnId": column, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
+            ),
+        ),
+        ("PUT", ["navigation", "columns", board, column, item]) => call(
+            "saveCell",
+            "mutation",
+            &[
+                ("boardId", "UUID!"),
+                ("columnId", "UUID!"),
+                ("itemId", "UUID!"),
+                ("input", "String!"),
+            ],
+            &[],
+            Some(json!({
+                "boardId": board,
+                "columnId": column,
+                "itemId": item,
+                "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
+            })),
+        ),
+        ("PUT", ["navigation", "status", board, column, item]) => call(
+            "saveStatusCell",
+            "mutation",
+            &[
+                ("boardId", "UUID!"),
+                ("columnId", "UUID!"),
+                ("itemId", "UUID!"),
+                ("input", "String!"),
+            ],
+            &[],
+            Some(json!({
+                "boardId": board,
+                "columnId": column,
+                "itemId": item,
+                "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
+            })),
+        ),
+        ("PUT", ["navigation", "status", board, column, "labels", key]) => call(
+            "saveStatusLabel",
+            "mutation",
+            &[
+                ("boardId", "UUID!"),
+                ("columnId", "UUID!"),
+                ("key", "String!"),
+                ("input", "String!"),
+            ],
+            &[],
+            Some(json!({
+                "boardId": board,
+                "columnId": column,
+                "key": *key,
+                "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
+            })),
+        ),
+        ("PUT", ["navigation", "connections", board, column, item]) => call(
+            "saveBoardConnections",
+            "mutation",
+            &[
+                ("boardId", "UUID!"),
+                ("columnId", "UUID!"),
+                ("itemId", "UUID!"),
+                ("input", "String!"),
+            ],
+            &[],
+            Some(json!({
+                "boardId": board,
+                "columnId": column,
+                "itemId": item,
+                "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
+            })),
+        ),
+        ("DELETE", ["navigation", "files", board, column, item, file]) => call(
+            "removeBoardColumnFile",
+            "mutation",
+            &[
+                ("boardId", "UUID!"),
+                ("columnId", "UUID!"),
+                ("itemId", "UUID!"),
+                ("fileId", "UUID!"),
+                ("input", "String!"),
+            ],
+            &[],
+            Some(json!({
+                "boardId": board,
+                "columnId": column,
+                "itemId": item,
+                "fileId": file,
+                "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
+            })),
+        ),
+        ("POST", ["navigation", "boards", board, "automation", "history"]) => call(
+            "automationHistory",
+            "query",
+            &[
+                ("boardId", "UUID!"),
+                ("ruleId", "String"),
+                ("offset", "Int!"),
+            ],
+            &[],
+            Some(json!({
+                "boardId": board,
+                "ruleId": body.and_then(|body| body.get("rule_id").cloned()).unwrap_or(Value::Null),
+                "offset": body.and_then(|body| body.get("offset")).and_then(Value::as_i64).unwrap_or(0),
+            })),
+        ),
+        ("POST", ["navigation", "boards", board, "automation", "rules"]) => call(
+            "saveAutomationRule",
+            "mutation",
+            &[("boardId", "UUID!"), ("input", "String!")],
+            &[],
+            Some(
+                json!({"boardId": board, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
+            ),
+        ),
+        (
+            "POST",
+            [
+                "navigation",
+                "boards",
+                board,
+                "automation",
+                "rules",
+                id,
+                action,
+            ],
+        ) if matches!(*action, "enabled" | "archived") => call(
+            if *action == "enabled" {
+                "setAutomationRuleEnabled"
+            } else {
+                "archiveAutomationRule"
+            },
+            "mutation",
+            &[
+                ("boardId", "UUID!"),
+                ("id", "String!"),
+                ("input", "String!"),
+            ],
+            &[],
+            Some(
+                json!({"boardId": board, "id": *id, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
+            ),
+        ),
+        ("POST", ["navigation", "notifications", id, "read"]) => call(
+            "markNotificationRead",
+            "mutation",
+            &[("id", "UUID!"), ("input", "String!")],
+            &[],
+            Some(
+                json!({"id": id, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
+            ),
+        ),
+        ("POST", ["navigation", "notifications", "seen"]) => {
+            let ids = body
+                .and_then(|body| body.get("ids"))
+                .cloned()
+                .unwrap_or_else(|| Value::Array(Vec::new()));
+            call(
+                "markNotificationsSeen",
+                "mutation",
+                &[("ids", "[UUID!]!")],
+                &[],
+                Some(json!({"ids": ids})),
+            )
+        }
+        ("POST", ["navigation", "notifications", "read-all"]) => {
+            call("markAllNotificationsRead", "mutation", &[], &[], None)
+        }
+        ("DELETE", ["navigation", "notifications", id]) => call(
+            "deleteNotification",
+            "mutation",
+            &[("id", "UUID!")],
+            &[],
+            Some(json!({"id": id})),
+        ),
+        _ => Err(EditError::Transport),
+    }
+}
+
+fn call(
+    field: &'static str,
+    kind: &str,
+    params: &[(&str, &str)],
+    _unused: &[(&str, &str)],
+    variables: Option<Value>,
+) -> Result<Call, EditError> {
+    let mut document = String::new();
+    if !params.is_empty() {
+        document.push_str(kind);
+        document.push('(');
+        for (index, (name, ty)) in params.iter().enumerate() {
+            if index > 0 {
+                document.push(',');
+            }
+            document.push('$');
+            document.push_str(name);
+            document.push_str(": ");
+            document.push_str(ty);
+        }
+        document.push(')');
+    } else {
+        document.push_str(kind);
+    }
+    document.push_str("{");
+    document.push_str(field);
+    if !params.is_empty() {
+        document.push('(');
+        for (index, (name, _)) in params.iter().enumerate() {
+            if index > 0 {
+                document.push(',');
+            }
+            document.push_str(name);
+            document.push_str(":$");
+            document.push_str(name);
+        }
+        document.push(')');
+    }
+    if let Some(selection) = selection_for(field) {
+        document.push_str(selection);
+    }
+    document.push('}');
+    Ok(Call {
+        field,
+        document,
+        variables: variables.unwrap_or_else(|| Value::Object(Map::new())),
+    })
+}
+
+fn selection_for(field: &str) -> Option<&'static str> {
+    const ITEM: &str = "{id title revision groupId}";
+    const SNAPSHOT: &str = "{board{id workspaceId name position revision state} groups{id boardId revision state collapsed name position color} items{id boardId name groupId revision}}";
+    const NAVIGATION: &str = "{me{id name role canAssign canMention canEditBoard profileLabel avatarDataUrl} people{id name role canAssign canMention canEditBoard profileLabel avatarDataUrl} workspaces{id name position revision state isClosed folders memberIds createdBy} boards{id workspaceId name position revision state} recentWorkspaceIds favoriteBoardIds}";
+    const VIEW: &str =
+        "{id name filter shared owner filters{statusValues includeEmptyStatus groupIds}}";
+    const COLUMNS: &str = "{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color}} cells{columnId itemId revision value{kind value}}}";
+    const STATUS_CHOICE: &str = "{key label color}";
+    const STATUS_CELL: &str = "{itemId revision value}";
+    const STATUS_TABLE: &str =
+        "{columnId title choices{key label color} cells{itemId revision value}}";
+    const STATUS_LABELS: &str = "{actorId columnId choices{key label color} canEdit}";
+    const CONNECTION_CELL: &str = "{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}";
+    const CONNECTION_PREVIEW: &str = "{boardId itemId boardName itemName groupId groupName groupColor columns{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color}} cells{columnId itemId revision value{kind value}}} statusLabels{actorId columnId choices{key label color} canEdit} people{id username email role active teams}}";
+    const FILE_PAGE: &str = "{boardId columnId itemId itemRevision columnRevision totalCount files{id name size contentType ownerId createdAt postId canRemove} hasMore offset}";
+    const AUTOMATION_CATALOG: &str = "{boardName columns{id name kind choices{value name}} triggers actions maximumConditions maximumActions maximumRules people{id name canAssign canMention team} items{id name}}";
+    const AUTOMATION_RULE: &str = "{id name trigger conditions actions enabled revision disposition dependencyIssue productColumnId assigneeIds sourceRecipes evidence decision canonicalRuleId definition{trigger{kind columnId value previousValue} conditions{columnId operator value} actions{kind columnId value personIds days recipient title message dateBasis} conditionsMode actionGroups{conditions{columnId operator value} actions{kind columnId value personIds days recipient title message dateBasis} mode}} position archived createdBy createdAt}";
+    const AUTOMATION_HISTORY: &str = "{runs{id idempotencyKey ruleId ruleName ruleRevision itemId itemRevision actorId outcome triggerSnapshot actionSnapshot createdAt} hasMore}";
+    const NOTIFICATION: &str = "{id boardId itemId automationId kind title message boardName itemName automationName createdAt readAt seenAt}";
+    const INBOX: &str = "{unread notifications{id boardId itemId automationId kind title message boardName itemName automationName createdAt readAt seenAt}}";
+    const ACTIVITY: &str =
+        "{id boardId itemId actorId actorName occurredAt field before after revision}";
+    const ARCHIVE: &str = "{boardRevision canManage total hasMore items{id title groupName revision state effectiveState restorable groupActive} groups{id name revision} nextGroupOffset}";
+    const GROUP_RECEIPT: &str = "{boardId groupId boardRevision}";
+    const FOLD_RECEIPT: &str = "{boardId viewRevision}";
+    const ORDER_RECEIPT: &str = "{boardId boardRevision}";
+    const LIFECYCLE_RECEIPT: &str = "{operationId itemId boardId}";
+    const SELECTION_RECEIPT: &str = "{boardId operationId affectedIds}";
+    const REORDER_RECEIPT: &str = "{operationId itemId boardId}";
+    match field {
+        "navigation" => Some(NAVIGATION),
+        "board" => Some(SNAPSHOT),
+        "mainTableItem" | "saveItem" | "moveItem" => Some(ITEM),
+        "savedViews" | "saveView" => Some(VIEW),
+        "columns"
+        | "saveColumn"
+        | "saveColumnOptions"
+        | "changeColumnState"
+        | "reorderBoardResources"
+        | "pressColumnButton" => Some(COLUMNS),
+        "statusTable" => Some(STATUS_TABLE),
+        "statusLabels" => Some(STATUS_LABELS),
+        "saveStatusCell" => Some(STATUS_CELL),
+        "saveCell" => Some("{columnId itemId revision value{kind value}}"),
+        "saveStatusLabel" => Some(STATUS_CHOICE),
+        "users" => Some("{id username email role active teams}"),
+        "boardFileColumn" => Some(FILE_PAGE),
+        "automationCatalog" => Some(AUTOMATION_CATALOG),
+        "automationRules"
+        | "saveAutomationRule"
+        | "setAutomationRuleEnabled"
+        | "archiveAutomationRule" => Some(AUTOMATION_RULE),
+        "automationHistory" => Some(AUTOMATION_HISTORY),
+        "notificationInbox" => Some(INBOX),
+        "markNotificationRead" => Some(NOTIFICATION),
+        "itemActivity" => Some(ACTIVITY),
+        "connectionPreview" => Some(CONNECTION_PREVIEW),
+        "connectionBoards" => Some("{items{id name workspaceName} hasMore}"),
+        "connectionItems" => {
+            Some("{items{id boardId name boardName groupId groupName groupColor} hasMore offset}")
+        }
+        "connectionCell" | "saveBoardConnections" => Some(CONNECTION_CELL),
+        "boardLifecycleItems" => Some(ARCHIVE),
+        "changeItemState" => Some(LIFECYCLE_RECEIPT),
+        "changeItems" => Some(SELECTION_RECEIPT),
+        "saveGroup" | "changeGroupState" => Some(GROUP_RECEIPT),
+        "reorderGroups" => Some(ORDER_RECEIPT),
+        "setMainTableFold" => Some(FOLD_RECEIPT),
+        "reorderItem" => Some(REORDER_RECEIPT),
+        _ => None,
+    }
+}
+
+fn snapshot_call(board: &str) -> Result<Call, EditError> {
+    call(
+        "board",
+        "query",
+        &[("boardId", "UUID!")],
+        &[],
+        Some(json!({ "boardId": board })),
+    )
+}
+
+fn board_call(board: &str, field: &'static str, kind: &str, arg: &str) -> Result<Call, EditError> {
+    let ty = if field == "boardTagSuggestions" {
+        "String"
+    } else {
+        "UUID!"
+    };
+    call(field, kind, &[(arg, ty)], &[], Some(json!({ arg: board })))
+}
+
+fn item_read(board: &str, item: &str, field: &'static str) -> Result<Call, EditError> {
+    call(
+        field,
+        "query",
+        &[("boardId", "UUID!"), ("itemId", "UUID!")],
+        &[],
+        Some(json!({"boardId": board, "itemId": item})),
+    )
+}
+
+fn item_write(
+    board: &str,
+    item: Option<&str>,
+    field: &'static str,
+    input_text: &Option<String>,
+) -> Result<Call, EditError> {
+    match item {
+        Some(item) => call(
+            field,
+            "mutation",
+            &[
+                ("boardId", "UUID!"),
+                ("itemId", "UUID!"),
+                ("input", "String!"),
+            ],
+            &[],
+            Some(
+                json!({"boardId": board, "itemId": item, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
+            ),
+        ),
+        None => call(
+            field,
+            "mutation",
+            &[("boardId", "UUID!"), ("input", "String!")],
+            &[],
+            Some(
+                json!({"boardId": board, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
+            ),
+        ),
+    }
+}
+
+fn group_write(
+    board: &str,
+    group: Option<&str>,
+    field: &'static str,
+    input_text: &Option<String>,
+) -> Result<Call, EditError> {
+    match group {
+        Some(group) => call(
+            field,
+            "mutation",
+            &[
+                ("boardId", "UUID!"),
+                ("groupId", "String!"),
+                ("input", "String!"),
+            ],
+            &[],
+            Some(json!({
+                "boardId": board,
+                "groupId": decode_segment(group)?,
+                "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
+            })),
+        ),
+        None => call(
+            field,
+            "mutation",
+            &[("boardId", "UUID!"), ("input", "String!")],
+            &[],
+            Some(
+                json!({"boardId": board, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
+            ),
+        ),
+    }
+}
+
+fn lifecycle(
+    board: &str,
+    state: &str,
+    extra_params: &[(&str, &str)],
+    extra: Option<Value>,
+) -> Result<Call, EditError> {
+    let mut params = vec![("boardId", "UUID!"), ("state", "String!")];
+    params.extend_from_slice(extra_params);
+    let mut variables = json!({"boardId": board, "state": state});
+    if let Some(Value::Object(extra)) = extra {
+        if let Value::Object(map) = &mut variables {
+            map.extend(extra);
+        }
+    }
+    call(
+        "boardLifecycleItems",
+        "query",
+        &params,
+        &[],
+        Some(variables),
+    )
+}
+
+fn int(value: &str) -> Result<i64, EditError> {
+    value.parse().map_err(|_| EditError::Transport)
+}
+
+fn decode_segment(value: &str) -> Result<String, EditError> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = bytes
+                .get(index + 1..index + 3)
+                .and_then(|pair| std::str::from_utf8(pair).ok())
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                .ok_or(EditError::Transport)?;
+            out.push(hex);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| EditError::Transport)
+}
+
+/// Decode one GraphQL response into the caller's DTO and its metadata.
+pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, Meta), EditError> {
+    if let Some(errors) = response.get("errors").and_then(Value::as_array)
+        && let Some(error) = errors.first()
+    {
+        return Err(error_for(error));
+    }
+    let payload = response
+        .get("data")
+        .and_then(|data| data.get(call.field))
+        .ok_or(EditError::Transport)?;
+    let value = match payload {
+        Value::String(text) => serde_json::from_str(text).unwrap_or_else(|_| payload.clone()),
+        _ => payload.clone(),
+    };
+    let value = snapshot_keys_to_client_dto(graphql_keys_to_snake(value));
+    let mut candidates = vec![value.clone()];
+    if let Value::Object(object) = &value {
+        for key in ["items", "groups"] {
+            if let Some(value) = object.get(key) {
+                candidates.push(value.clone());
+            }
+        }
+        if let Some(Value::Array(boards)) = object.get("boards") {
+            // Tuesday's BoardRecord carries more than the client's catalog
+            // summary; project the shared fields the navigation list needs.
+            candidates.push(Value::Array(
+                boards
+                    .iter()
+                    .map(|board| {
+                        json!({
+                            "id": board.get("id").cloned().unwrap_or(Value::Null),
+                            "workspace_id": board.get("workspace_id").cloned().unwrap_or(Value::Null),
+                            "name": board.get("name").cloned().unwrap_or(Value::Null),
+                        })
+                    })
+                    .collect(),
+            ));
+        }
+    }
+    let value = candidates
+        .into_iter()
+        .find_map(|candidate| serde_json::from_value(candidate).ok())
+        .ok_or(EditError::Transport)?;
+    let mut meta = Meta::default();
+    if let Some(boardcraft) = response
+        .get("extensions")
+        .and_then(|extensions| extensions.get("boardcraft"))
+    {
+        meta.editable = boardcraft
+            .get("editable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        meta.manageable = boardcraft
+            .get("manageable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        meta.board_revision = boardcraft.get("boardRevision").and_then(Value::as_i64);
+        meta.view_revision = boardcraft.get("viewRevision").and_then(Value::as_i64);
+    }
+    Ok((value, meta))
+}
+
+fn graphql_keys_to_snake(value: Value) -> Value {
+    match value {
+        Value::Array(values) => {
+            Value::Array(values.into_iter().map(graphql_keys_to_snake).collect())
+        }
+        Value::String(value) if value.starts_with("__boardcraft_json__") => {
+            let encoded = &value["__boardcraft_json__".len()..];
+            serde_json::from_str(encoded)
+                .map(graphql_keys_to_snake)
+                .unwrap_or(Value::String(value))
+        }
+        Value::Object(values) => Value::Object(
+            values
+                .into_iter()
+                .map(|(key, value)| (camel_to_snake(&key), graphql_keys_to_snake(value)))
+                .collect(),
+        ),
+        value => value,
+    }
+}
+
+fn snapshot_keys_to_client_dto(value: Value) -> Value {
+    match value {
+        Value::Array(values) => Value::Array(
+            values
+                .into_iter()
+                .map(snapshot_keys_to_client_dto)
+                .collect(),
+        ),
+        Value::Object(mut object) => {
+            if let (Some(Value::Array(groups)), Some(Value::Array(items))) =
+                (object.get("groups").cloned(), object.get("items").cloned())
+            {
+                let groups = groups
+                    .into_iter()
+                    .map(|mut group| {
+                        if let Value::Object(ref mut group) = group {
+                            let group_id = group.get("id").cloned();
+                            let group_items = items
+                                .iter()
+                                .filter(|item| {
+                                    group_id
+                                        .as_ref()
+                                        .is_some_and(|id| item.get("group_id") == Some(id))
+                                })
+                                .cloned()
+                                .collect();
+                            group.insert("items".into(), Value::Array(group_items));
+                        }
+                        group
+                    })
+                    .collect();
+                object.insert("groups".into(), Value::Array(groups));
+            }
+            if let Some(Value::String(name)) = object.get("name").cloned()
+                && !object.contains_key("title")
+                && object.contains_key("revision")
+                && (object.contains_key("board_id")
+                    || object.contains_key("group_id")
+                    || object.contains_key("collapsed"))
+            {
+                object.insert("title".into(), Value::String(name));
+            }
+            if object.contains_key("items")
+                && object.contains_key("collapsed")
+                && let Some(Value::String(color)) = object.remove("color")
+            {
+                object.insert("colour".into(), Value::String(color));
+            }
+            Value::Object(
+                object
+                    .into_iter()
+                    .map(|(key, value)| (key, snapshot_keys_to_client_dto(value)))
+                    .collect(),
+            )
+        }
+        value => value,
+    }
+}
+
+fn camel_to_snake(key: &str) -> String {
+    let mut result = String::with_capacity(key.len());
+    for character in key.chars() {
+        if character.is_ascii_uppercase() {
+            result.push('_');
+            result.push(character.to_ascii_lowercase());
+        } else {
+            result.push(character);
+        }
+    }
+    result
+}
+
+fn error_for(error: &Value) -> EditError {
+    let extensions = error.get("extensions");
+    if let Some(code) = extensions
+        .and_then(|extensions| extensions.get("code"))
+        .and_then(Value::as_str)
+    {
+        return EditError::from_code(code);
+    }
+    match extensions
+        .and_then(|extensions| extensions.get("http"))
+        .and_then(Value::as_i64)
+    {
+        Some(401) => EditError::SessionRejected,
+        Some(403) => EditError::PermissionDenied,
+        Some(404) => EditError::Missing,
+        Some(409) => EditError::Conflict,
+        Some(413) | Some(422) => EditError::InvalidDraft,
+        Some(503) => EditError::AccessUnavailable,
+        Some(_) => EditError::HostFault,
+        None => EditError::Transport,
+    }
+}
+
+struct Query(Vec<(String, String)>);
+
+impl Query {
+    fn parse(raw: &str) -> Result<Self, EditError> {
+        let mut pairs = Vec::new();
+        if raw.is_empty() {
+            return Ok(Self(pairs));
+        }
+        for pair in raw.split('&') {
+            let (key, value) = pair.split_once('=').ok_or(EditError::Transport)?;
+            pairs.push((decode_segment(key)?, decode_segment(value)?));
+        }
+        Ok(Self(pairs))
+    }
+
+    fn get(&self, key: &str) -> Option<String> {
+        self.0
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.clone())
+    }
+
+    fn required(&self, key: &str) -> Result<String, EditError> {
+        self.get(key).ok_or(EditError::Transport)
+    }
+
+    fn bool(&self, key: &str, default: bool) -> bool {
+        match self.get(key).as_deref() {
+            Some("1" | "true") => true,
+            Some("0" | "false") | None => default,
+            Some(_) => default,
+        }
+    }
+
+    fn int(&self, key: &str, default: i64) -> Result<i64, EditError> {
+        match self.get(key) {
+            Some(value) => value.parse().map_err(|_| EditError::Transport),
+            None => Ok(default),
+        }
+    }
+}

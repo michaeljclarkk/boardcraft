@@ -180,14 +180,11 @@ impl EditClient {
         trash: bool,
     ) -> Result<ArchiveRead, EditError> {
         let kind = if trash { "trash" } else { "archive" };
-        let mut url = format!(
-            "{}/navigation/boards/{board}/main-table/{kind}",
-            self.origin()
-        );
+        let mut path = format!("/navigation/boards/{board}/main-table/{kind}");
         if let Some((revision, offset)) = cursor {
-            url += &format!("/groups/{revision}/{offset}");
+            path += &format!("/groups/{revision}/{offset}");
         }
-        let read: ArchiveRead = decode(self.authorize(self.http.get(url)).call())?;
+        let (read, _): (ArchiveRead, _) = self.gql_as("GET", &path, None)?;
         read.checked(trash, cursor)
     }
 

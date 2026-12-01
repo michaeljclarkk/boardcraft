@@ -225,12 +225,10 @@ impl crate::EditClient {
         item: Uuid,
         offset: u32,
     ) -> Result<FilePage, EditError> {
-        let page: FilePage = crate::decode(
-            self.authorize(self.http.get(format!(
-                "{}/navigation/files/{board}/{column}/{item}?offset={offset}",
-                self.origin()
-            )))
-            .call(),
+        let (page, _): (FilePage, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/files/{board}/{column}/{item}?offset={offset}"),
+            None,
         )?;
         page.checked(board, column, item, offset)
     }
@@ -265,13 +263,10 @@ impl crate::EditClient {
         file: Uuid,
         input: &RemoveColumnFile,
     ) -> Result<(), EditError> {
-        let accepted: bool = crate::decode(
-            self.authorize(self.http.delete(format!(
-                "{}/navigation/files/{board}/{column}/{item}/{file}",
-                self.origin()
-            )))
-            .force_send_body()
-            .send_json(input),
+        let (accepted, _): (bool, _) = self.gql_as(
+            "DELETE",
+            &format!("/navigation/files/{board}/{column}/{item}/{file}"),
+            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
         )?;
         if accepted {
             Ok(())

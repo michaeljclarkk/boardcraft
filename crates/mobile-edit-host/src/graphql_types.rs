@@ -1,0 +1,860 @@
+//! Typed GraphQL output objects for the mobile-edit host.
+
+use juniper::{
+    GraphQLEnum, GraphQLObject, GraphQLScalar, ParseScalarResult, ParseScalarValue, ScalarToken,
+    ScalarValue,
+};
+use serde::Deserialize;
+use serde_json::Value;
+use uuid::Uuid;
+
+/// A JSON scalar is used only for the polymorphic `CellValue.value` member.
+/// The enclosing cell and its discriminator remain ordinary GraphQL objects.
+#[derive(Clone, Debug, Deserialize, GraphQLScalar)]
+#[graphql(name = "JSON", with = json_scalar)]
+pub(crate) struct JsonValue(Value);
+
+impl JsonValue {
+    fn to_output_impl<S: ScalarValue>(&self) -> S {
+        match &self.0 {
+            Value::Null => S::from_displayable("__boardcraft_json__null"),
+            Value::Bool(value) => S::from(*value),
+            Value::Number(value) => S::from(value.as_i64().unwrap_or_default() as i32),
+            Value::String(value) => S::from(value.clone()),
+            Value::Array(_) | Value::Object(_) => {
+                let encoded = format!(
+                    "__boardcraft_json__{}",
+                    serde_json::to_string(&self.0).unwrap_or_else(|_| "null".into())
+                );
+                S::from_displayable(&encoded)
+            }
+        }
+    }
+}
+
+mod json_scalar {
+    use super::*;
+
+    pub(super) fn to_output<S: ScalarValue>(value: &JsonValue) -> S {
+        value.to_output_impl()
+    }
+
+    pub(super) fn from_input(value: &str) -> Result<JsonValue, Box<str>> {
+        serde_json::from_str(value)
+            .map(JsonValue)
+            .map_err(|_| "invalid JSON".into())
+    }
+
+    pub(super) fn parse_token<S: ScalarValue>(value: ScalarToken<'_>) -> ParseScalarResult<S> {
+        <String as ParseScalarValue<S>>::from_str(value)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "ColumnKind")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlColumnKind {
+    #[graphql(name = "files")]
+    Files,
+    #[graphql(name = "text")]
+    Text,
+    #[graphql(name = "long_text")]
+    LongText,
+    #[graphql(name = "status")]
+    Status,
+    #[graphql(name = "number")]
+    Number,
+    #[graphql(name = "rating")]
+    Rating,
+    #[graphql(name = "color_picker")]
+    ColorPicker,
+    #[graphql(name = "checkbox")]
+    Checkbox,
+    #[graphql(name = "date")]
+    Date,
+    #[graphql(name = "link")]
+    Link,
+    #[graphql(name = "email")]
+    Email,
+    #[graphql(name = "phone")]
+    Phone,
+    #[graphql(name = "hour")]
+    Hour,
+    #[graphql(name = "country")]
+    Country,
+    #[graphql(name = "week")]
+    Week,
+    #[graphql(name = "location")]
+    Location,
+    #[graphql(name = "timeline")]
+    Timeline,
+    #[graphql(name = "world_clock")]
+    WorldClock,
+    #[graphql(name = "doc")]
+    Doc,
+    #[graphql(name = "vote")]
+    Vote,
+    #[graphql(name = "item_id")]
+    ItemId,
+    #[graphql(name = "creation_log")]
+    CreationLog,
+    #[graphql(name = "last_updated")]
+    LastUpdated,
+    #[graphql(name = "auto_number")]
+    AutoNumber,
+    #[graphql(name = "button")]
+    Button,
+    #[graphql(name = "people")]
+    People,
+    #[graphql(name = "dropdown")]
+    Dropdown,
+    #[graphql(name = "tags")]
+    Tags,
+    #[graphql(name = "connect_boards")]
+    ConnectBoards,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "SavedItem")]
+pub(crate) struct GqlSavedItem {
+    pub id: Uuid,
+    pub title: String,
+    pub revision: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+}
+
+#[derive(Clone, Debug, GraphQLEnum)]
+#[graphql(name = "ResourceState")]
+pub(crate) enum GqlResourceState {
+    #[graphql(name = "ACTIVE")]
+    Active,
+    #[graphql(name = "ARCHIVED")]
+    Archived,
+    #[graphql(name = "DELETED")]
+    Deleted,
+    #[graphql(name = "STAGING")]
+    Staging,
+}
+
+#[derive(Clone, Debug, GraphQLObject)]
+#[graphql(name = "BoardRecord")]
+pub(crate) struct GqlBoardRecord {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub name: String,
+    pub position: i32,
+    pub revision: i32,
+    pub state: GqlResourceState,
+}
+
+#[derive(Clone, Debug, GraphQLObject)]
+#[graphql(name = "BoardGroup")]
+pub(crate) struct GqlBoardGroup {
+    pub id: String,
+    pub board_id: Uuid,
+    pub revision: i32,
+    pub state: GqlResourceState,
+    pub collapsed: bool,
+    pub name: String,
+    pub position: i32,
+    pub color: String,
+}
+
+#[derive(Clone, Debug, GraphQLObject)]
+#[graphql(name = "WorkItem")]
+pub(crate) struct GqlWorkItem {
+    pub id: Uuid,
+    pub board_id: Uuid,
+    pub name: String,
+    pub group_id: String,
+    pub revision: i32,
+}
+
+#[derive(Clone, Debug, GraphQLObject)]
+#[graphql(name = "BoardSnapshot")]
+pub(crate) struct GqlBoardSnapshot {
+    pub board: GqlBoardRecord,
+    pub groups: Vec<GqlBoardGroup>,
+    pub items: Vec<GqlWorkItem>,
+}
+
+#[derive(Clone, Debug, GraphQLObject)]
+#[graphql(name = "DevelopmentPerson")]
+pub(crate) struct GqlDevelopmentPerson {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub can_assign: bool,
+    pub can_mention: bool,
+    pub can_edit_board: bool,
+    pub profile_label: Option<String>,
+    pub avatar_data_url: Option<String>,
+}
+
+#[derive(Clone, Debug, GraphQLObject)]
+#[graphql(name = "WorkspaceRecord")]
+pub(crate) struct GqlWorkspaceRecord {
+    pub id: Uuid,
+    pub name: String,
+    pub position: i32,
+    pub revision: i32,
+    pub state: GqlResourceState,
+    pub is_closed: bool,
+    pub folders: Vec<String>,
+    pub member_ids: Vec<String>,
+    pub created_by: String,
+}
+
+#[derive(Clone, Debug, GraphQLObject)]
+#[graphql(name = "BoardNavigation")]
+pub(crate) struct GqlBoardNavigation {
+    pub me: Option<GqlDevelopmentPerson>,
+    pub people: Vec<GqlDevelopmentPerson>,
+    pub workspaces: Vec<GqlWorkspaceRecord>,
+    pub boards: Vec<GqlBoardRecord>,
+    pub recent_workspace_ids: Vec<Uuid>,
+    pub favorite_board_ids: Vec<Uuid>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ViewFilters")]
+pub(crate) struct GqlViewFilters {
+    pub status_values: Vec<String>,
+    pub include_empty_status: bool,
+    pub group_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "SavedView")]
+pub(crate) struct GqlSavedView {
+    pub id: Uuid,
+    pub name: String,
+    pub filter: String,
+    pub shared: bool,
+    pub owner: Uuid,
+    pub filters: GqlViewFilters,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "DropdownOption")]
+pub(crate) struct GqlDropdownOption {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub position: i32,
+    pub archived: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "UserDateFormat")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlUserDateFormat {
+    #[graphql(name = "day_first")]
+    DayFirst,
+    #[graphql(name = "month_first")]
+    MonthFirst,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "UserTimeFormat")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlUserTimeFormat {
+    #[graphql(name = "twelve_hour")]
+    TwelveHour,
+    #[graphql(name = "twenty_four_hour")]
+    TwentyFourHour,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "UserPresentation")]
+pub(crate) struct GqlUserPresentation {
+    pub revision: i32,
+    pub date_format: GqlUserDateFormat,
+    pub time_format: GqlUserTimeFormat,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ButtonColumnSettings")]
+pub(crate) struct GqlButtonColumnSettings {
+    pub text: String,
+    pub color: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "CellValue")]
+pub(crate) struct GqlCellValue {
+    pub kind: GqlColumnKind,
+    pub value: Option<JsonValue>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "BoardColumn")]
+pub(crate) struct GqlBoardColumn {
+    pub id: Uuid,
+    pub title: String,
+    pub kind: GqlColumnKind,
+    pub position: i32,
+    pub width: i32,
+    pub revision: i32,
+    #[serde(default)]
+    pub labels: Vec<GqlDropdownOption>,
+    #[serde(default)]
+    pub connection_config: Option<GqlConnectionConfig>,
+    #[serde(default)]
+    pub connected_boards: Vec<GqlConnectionBoardChoice>,
+    #[serde(default)]
+    pub button: Option<GqlButtonColumnSettings>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "TypedCell")]
+pub(crate) struct GqlTypedCell {
+    pub column_id: Uuid,
+    pub item_id: Uuid,
+    pub revision: i32,
+    pub value: GqlCellValue,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ColumnTable")]
+pub(crate) struct GqlColumnTable {
+    pub actor_id: Uuid,
+    pub user_presentation: GqlUserPresentation,
+    pub board_revision: i32,
+    pub can_manage: bool,
+    pub columns: Vec<GqlBoardColumn>,
+    pub hidden_columns: Vec<GqlBoardColumn>,
+    pub cells: Vec<GqlTypedCell>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "StatusChoice")]
+pub(crate) struct GqlStatusChoice {
+    pub key: String,
+    pub label: String,
+    pub color: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "StatusCell")]
+pub(crate) struct GqlStatusCell {
+    pub item_id: Uuid,
+    pub revision: i32,
+    pub value: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "StatusTable")]
+pub(crate) struct GqlStatusTable {
+    pub column_id: Uuid,
+    pub title: String,
+    pub choices: Vec<GqlStatusChoice>,
+    pub cells: Vec<GqlStatusCell>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "StatusLabels")]
+pub(crate) struct GqlStatusLabels {
+    pub actor_id: Uuid,
+    pub column_id: Uuid,
+    pub choices: Vec<GqlStatusChoice>,
+    pub can_edit: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ConnectionConfig")]
+pub(crate) struct GqlConnectionConfig {
+    pub board_ids: Vec<Uuid>,
+    pub allow_multiple: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ConnectionBoardChoice")]
+pub(crate) struct GqlConnectionBoardChoice {
+    pub id: Uuid,
+    pub name: String,
+    pub workspace_name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ConnectionBoardPage")]
+pub(crate) struct GqlConnectionBoardPage {
+    pub items: Vec<GqlConnectionBoardChoice>,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ConnectionItemChoice")]
+pub(crate) struct GqlConnectionItemChoice {
+    pub id: Uuid,
+    pub board_id: Uuid,
+    pub name: String,
+    pub board_name: String,
+    pub group_id: String,
+    pub group_name: String,
+    pub group_color: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ConnectionItemPage")]
+pub(crate) struct GqlConnectionItemPage {
+    pub items: Vec<GqlConnectionItemChoice>,
+    pub has_more: bool,
+    pub offset: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ConnectionLink")]
+pub(crate) struct GqlConnectionLink {
+    pub item_id: Uuid,
+    pub board_id: Uuid,
+    pub item_name: String,
+    pub available: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ConnectionCell")]
+pub(crate) struct GqlConnectionCell {
+    pub item_revision: i32,
+    pub column_revision: i32,
+    pub links: Vec<GqlConnectionLink>,
+    pub total_count: i32,
+    pub has_more: bool,
+    pub original_text: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ConnectionPreview")]
+pub(crate) struct GqlConnectionPreview {
+    pub board_id: Uuid,
+    pub item_id: Uuid,
+    pub board_name: String,
+    pub item_name: String,
+    pub group_id: String,
+    pub group_name: String,
+    pub group_color: String,
+    pub columns: GqlColumnTable,
+    pub status_labels: Vec<GqlStatusLabels>,
+    pub people: Vec<GqlDirectoryUser>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "FileEntry")]
+pub(crate) struct GqlFileEntry {
+    pub id: Uuid,
+    pub name: String,
+    pub size: i32,
+    pub content_type: String,
+    pub owner_id: Uuid,
+    pub created_at: String,
+    pub post_id: Option<Uuid>,
+    pub can_remove: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "FilePage")]
+pub(crate) struct GqlFilePage {
+    pub board_id: Uuid,
+    pub column_id: Uuid,
+    pub item_id: Uuid,
+    pub item_revision: i32,
+    pub column_revision: i32,
+    pub total_count: i32,
+    pub files: Vec<GqlFileEntry>,
+    pub has_more: bool,
+    pub offset: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "AutomationTriggerKind")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlAutomationTriggerKind {
+    #[graphql(name = "item_created")]
+    ItemCreated,
+    #[graphql(name = "button_clicked")]
+    ButtonClicked,
+    #[graphql(name = "column_changed")]
+    ColumnChanged,
+    #[graphql(name = "person_assigned")]
+    PersonAssigned,
+    #[graphql(name = "person_mentioned")]
+    PersonMentioned,
+    #[graphql(name = "update_posted")]
+    UpdatePosted,
+    #[graphql(name = "reply_posted")]
+    ReplyPosted,
+    #[graphql(name = "reaction_added")]
+    ReactionAdded,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "AutomationConditionOperator")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlAutomationConditionOperator {
+    #[graphql(name = "is")]
+    Is,
+    #[graphql(name = "is_not")]
+    IsNot,
+    #[graphql(name = "is_empty")]
+    IsEmpty,
+    #[graphql(name = "is_not_empty")]
+    IsNotEmpty,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "AutomationActionKind")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlAutomationActionKind {
+    #[graphql(name = "assign_people")]
+    AssignPeople,
+    #[graphql(name = "assign_creator")]
+    AssignCreator,
+    #[graphql(name = "set_date")]
+    SetDate,
+    #[graphql(name = "push_date")]
+    PushDate,
+    #[graphql(name = "move_to_group")]
+    MoveToGroup,
+    #[graphql(name = "change_status")]
+    ChangeStatus,
+    #[graphql(name = "notify")]
+    Notify,
+    #[graphql(name = "replace_people")]
+    ReplacePeople,
+    #[graphql(name = "clear_people")]
+    ClearPeople,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "AutomationRecipient")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlAutomationRecipient {
+    #[graphql(name = "people")]
+    People,
+    #[graphql(name = "assigned")]
+    Assigned,
+    #[graphql(name = "creator")]
+    Creator,
+    #[graphql(name = "trigger_people")]
+    TriggerPeople,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "AutomationDateBasis")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlAutomationDateBasis {
+    #[graphql(name = "today")]
+    Today,
+    #[graphql(name = "item_creation")]
+    ItemCreation,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "AutomationConditionMode")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlAutomationConditionMode {
+    #[graphql(name = "all")]
+    All,
+    #[graphql(name = "any")]
+    Any,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "AutomationTrigger")]
+pub(crate) struct GqlAutomationTrigger {
+    pub kind: GqlAutomationTriggerKind,
+    pub column_id: Option<String>,
+    pub value: Option<String>,
+    pub previous_value: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "AutomationCondition")]
+pub(crate) struct GqlAutomationCondition {
+    pub column_id: String,
+    pub operator: GqlAutomationConditionOperator,
+    pub value: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "AutomationAction")]
+pub(crate) struct GqlAutomationAction {
+    pub kind: GqlAutomationActionKind,
+    pub column_id: Option<String>,
+    pub value: Option<String>,
+    pub person_ids: Vec<String>,
+    pub days: i32,
+    pub recipient: Option<GqlAutomationRecipient>,
+    pub title: Option<String>,
+    pub message: Option<String>,
+    pub date_basis: Option<GqlAutomationDateBasis>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "AutomationActionGroup")]
+pub(crate) struct GqlAutomationActionGroup {
+    pub conditions: Vec<GqlAutomationCondition>,
+    pub actions: Vec<GqlAutomationAction>,
+    pub mode: GqlAutomationConditionMode,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "AutomationDefinition")]
+pub(crate) struct GqlAutomationDefinition {
+    pub trigger: GqlAutomationTrigger,
+    pub conditions: Vec<GqlAutomationCondition>,
+    pub actions: Vec<GqlAutomationAction>,
+    pub conditions_mode: GqlAutomationConditionMode,
+    pub action_groups: Vec<GqlAutomationActionGroup>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "AutomationChoice")]
+pub(crate) struct GqlAutomationChoice {
+    pub value: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "AutomationColumn")]
+pub(crate) struct GqlAutomationColumn {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub choices: Vec<GqlAutomationChoice>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "AutomationPerson")]
+pub(crate) struct GqlAutomationPerson {
+    pub id: String,
+    pub name: String,
+    pub can_assign: bool,
+    pub can_mention: bool,
+    pub team: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "AutomationItem")]
+pub(crate) struct GqlAutomationItem {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "AutomationCatalog")]
+pub(crate) struct GqlAutomationCatalog {
+    pub board_name: String,
+    pub columns: Vec<GqlAutomationColumn>,
+    pub triggers: Vec<GqlAutomationTriggerKind>,
+    pub actions: Vec<GqlAutomationActionKind>,
+    pub maximum_conditions: i32,
+    pub maximum_actions: i32,
+    pub maximum_rules: i32,
+    pub people: Vec<GqlAutomationPerson>,
+    pub items: Vec<GqlAutomationItem>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "RuleDisposition")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlRuleDisposition {
+    #[graphql(name = "ready")]
+    Ready,
+    #[graphql(name = "review_required")]
+    ReviewRequired,
+    #[graphql(name = "obsolete")]
+    Obsolete,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "AutomationRule")]
+pub(crate) struct GqlAutomationRule {
+    pub id: String,
+    pub name: String,
+    pub trigger: String,
+    pub conditions: Vec<String>,
+    pub actions: Vec<String>,
+    pub enabled: bool,
+    pub revision: i32,
+    pub disposition: GqlRuleDisposition,
+    pub dependency_issue: Option<String>,
+    pub product_column_id: Option<String>,
+    pub assignee_ids: Vec<String>,
+    pub source_recipes: Vec<String>,
+    pub evidence: Vec<String>,
+    pub decision: String,
+    pub canonical_rule_id: Option<String>,
+    pub definition: Option<GqlAutomationDefinition>,
+    pub position: i32,
+    pub archived: bool,
+    pub created_by: String,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "AutomationOutcome")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlAutomationOutcome {
+    #[graphql(name = "succeeded")]
+    Succeeded,
+    #[graphql(name = "skipped_disabled")]
+    SkippedDisabled,
+    #[graphql(name = "condition_not_met")]
+    ConditionNotMet,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "AutomationRun")]
+pub(crate) struct GqlAutomationRun {
+    pub id: String,
+    pub idempotency_key: String,
+    pub rule_id: String,
+    pub rule_name: String,
+    pub rule_revision: i32,
+    pub item_id: String,
+    pub item_revision: i32,
+    pub actor_id: String,
+    pub outcome: GqlAutomationOutcome,
+    pub trigger_snapshot: String,
+    pub action_snapshot: String,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "AutomationHistory")]
+pub(crate) struct GqlAutomationHistory {
+    pub runs: Vec<GqlAutomationRun>,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "InboxNotification")]
+pub(crate) struct GqlInboxNotification {
+    pub id: Uuid,
+    pub board_id: Uuid,
+    pub item_id: Uuid,
+    pub automation_id: Option<Uuid>,
+    pub kind: String,
+    pub title: String,
+    pub message: String,
+    pub board_name: String,
+    pub item_name: String,
+    pub automation_name: Option<String>,
+    pub created_at: String,
+    pub read_at: Option<String>,
+    pub seen_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "NotificationInbox")]
+pub(crate) struct GqlNotificationInbox {
+    pub unread: i32,
+    pub notifications: Vec<GqlInboxNotification>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ArchivedItem")]
+pub(crate) struct GqlArchivedItem {
+    pub id: Uuid,
+    pub title: String,
+    pub group_name: String,
+    pub revision: i32,
+    pub state: i32,
+    pub effective_state: i32,
+    pub restorable: bool,
+    pub group_active: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ArchivedGroup")]
+pub(crate) struct GqlArchivedGroup {
+    pub id: String,
+    pub name: String,
+    pub revision: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ArchiveRead")]
+pub(crate) struct GqlArchiveRead {
+    pub board_revision: i32,
+    pub can_manage: bool,
+    pub total: i32,
+    pub has_more: bool,
+    pub items: Vec<GqlArchivedItem>,
+    pub groups: Vec<GqlArchivedGroup>,
+    pub next_group_offset: Option<i32>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ActivityEntry")]
+pub(crate) struct GqlActivityEntry {
+    pub id: Uuid,
+    pub board_id: Uuid,
+    pub item_id: Uuid,
+    pub actor_id: Uuid,
+    pub actor_name: String,
+    pub occurred_at: String,
+    pub field: String,
+    pub before: String,
+    pub after: String,
+    pub revision: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "DirectoryUser")]
+pub(crate) struct GqlDirectoryUser {
+    pub id: Uuid,
+    pub username: String,
+    pub email: String,
+    pub role: String,
+    pub active: bool,
+    pub teams: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "GroupReceipt")]
+pub(crate) struct GqlGroupReceipt {
+    pub board_id: Uuid,
+    pub group_id: String,
+    pub board_revision: Option<i32>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "FoldReceipt")]
+pub(crate) struct GqlFoldReceipt {
+    pub board_id: Uuid,
+    pub view_revision: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "GroupOrderReceipt")]
+pub(crate) struct GqlGroupOrderReceipt {
+    pub board_id: Uuid,
+    pub board_revision: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "LifecycleReceipt")]
+pub(crate) struct GqlLifecycleReceipt {
+    pub operation_id: Uuid,
+    pub item_id: Uuid,
+    pub board_id: Uuid,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "SelectionReceipt")]
+pub(crate) struct GqlSelectionReceipt {
+    pub board_id: Uuid,
+    pub operation_id: Uuid,
+    pub affected_ids: Vec<Uuid>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ReorderReceipt")]
+pub(crate) struct GqlReorderReceipt {
+    pub operation_id: Uuid,
+    pub item_id: Uuid,
+    pub board_id: Uuid,
+}

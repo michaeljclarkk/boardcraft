@@ -25,8 +25,8 @@ impl super::EditClient {
         board: Uuid,
         item: Uuid,
     ) -> Result<Vec<ActivityEntry>, super::EditError> {
-        let url = format!("{}/navigation/activity/{board}/{item}", self.origin());
-        let entries: Vec<ActivityEntry> = super::decode(self.authorize(self.http.get(url)).call())?;
+        let (entries, _): (Vec<ActivityEntry>, _) =
+            self.gql_as("GET", &format!("/navigation/activity/{board}/{item}"), None)?;
         if entries
             .iter()
             .any(|entry| entry.id.is_nil() || entry.board_id != board || entry.item_id != item)

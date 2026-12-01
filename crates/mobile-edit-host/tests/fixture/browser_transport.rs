@@ -29,6 +29,212 @@ pub(super) fn send(
     fields: &[(&str, &str)],
     body: &str,
 ) -> Reply {
+    // Product reads and writes are GraphQL operations. Fixtures keep naming the
+    // operation by the port's pre-migration path; the shared transport table
+    // turns that into the same document every client sends.
+    let (prefix, route) = match path.strip_prefix("/web/api") {
+        Some(route) => ("/web/api", route),
+        None => ("", path),
+    };
+    let Ok(call) = boardcraft_mobile_edit_client::gql::translate_text(
+        method,
+        route,
+        if body.is_empty() { None } else { Some(body) },
+    ) else {
+        return raw_send(port, method, path, host, fields, body);
+    };
+    let envelope = serde_json::json!({
+        "query": call.document,
+        "variables": call.variables,
+    })
+    .to_string();
+    // A translated operation always travels as POST. Browser requests need the
+    // same origin the session was issued against, even when the pre-migration
+    // GET did not have to send one.
+    let mut translated = fields
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect::<Vec<_>>();
+    if prefix == "/web/api"
+        && method.eq_ignore_ascii_case("GET")
+        && !translated
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("Origin"))
+    {
+        translated.push(("Origin".to_string(), format!("http://{host}")));
+    }
+    let translated: Vec<(&str, &str)> = translated
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let reply = raw_send(
+        port,
+        "POST",
+        &format!("{prefix}/graphql"),
+        host,
+        &translated,
+        &envelope,
+    );
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&reply.body) else {
+        return reply;
+    };
+    if let Some(errors) = parsed.get("errors").and_then(serde_json::Value::as_array)
+        && let Some(error) = errors.first()
+    {
+        let extensions = error.get("extensions");
+        let status = extensions
+            .and_then(|extensions| extensions.get("http"))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(500) as u16;
+        let body = extensions
+            .and_then(|extensions| extensions.get("code"))
+            .and_then(serde_json::Value::as_str)
+            .map(|code| format!(r#"{{"code":"{code}"}}"#))
+            .unwrap_or_default();
+        return Reply {
+            status,
+            access: None,
+            cookie: reply.cookie,
+            body,
+        };
+    }
+    let payload = parsed
+        .get("data")
+        .and_then(|data| data.get(call.field))
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let payload = if call.field == "navigation" {
+        payload
+            .get("boards")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null)
+    } else if call.field == "board" {
+        if route
+            .trim_matches('/')
+            .split('/')
+            .next()
+            .is_some_and(|part| part == "navigation")
+        {
+            grouped_board_payload(&payload)
+        } else {
+            payload.get("items").cloned().unwrap_or(payload)
+        }
+    } else {
+        payload
+    };
+    let payload = match payload {
+        serde_json::Value::String(text) => {
+            serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text))
+        }
+        payload => payload,
+    };
+    let payload = snake_case_keys(payload);
+    let payload = serde_json::to_string(&payload).unwrap_or_else(|_| "null".into());
+    let access = parsed
+        .get("extensions")
+        .and_then(|extensions| extensions.get("boardcraft"))
+        .and_then(|boardcraft| boardcraft.get("editable"))
+        .and_then(serde_json::Value::as_bool)
+        .map(|editable| {
+            if editable {
+                "edit".to_owned()
+            } else {
+                "read".to_owned()
+            }
+        });
+    Reply {
+        status: 200,
+        access,
+        cookie: reply.cookie,
+        body: payload,
+    }
+}
+
+fn grouped_board_payload(snapshot: &serde_json::Value) -> serde_json::Value {
+    let Some(groups) = snapshot.get("groups").and_then(serde_json::Value::as_array) else {
+        return serde_json::Value::Null;
+    };
+    let items = snapshot
+        .get("items")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    serde_json::Value::Array(
+        groups
+            .iter()
+            .map(|group| {
+                let group_id = group.get("id");
+                let group_items = items
+                    .iter()
+                    .filter(|item| item.get("groupId") == group_id)
+                    .map(|item| {
+                        serde_json::json!({
+                            "id": item["id"],
+                            "title": item["name"],
+                            "revision": item["revision"],
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                serde_json::json!({
+                    "id": group["id"],
+                    "name": group["name"],
+                    "colour": group["color"],
+                    "revision": group["revision"],
+                    "collapsed": group["collapsed"],
+                    "items": group_items,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn snake_case_keys(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Array(values) => {
+            serde_json::Value::Array(values.into_iter().map(snake_case_keys).collect())
+        }
+        serde_json::Value::String(value) if value.starts_with("__boardcraft_json__") => {
+            let encoded = &value["__boardcraft_json__".len()..];
+            serde_json::from_str(encoded)
+                .map(snake_case_keys)
+                .unwrap_or(serde_json::Value::String(value))
+        }
+        serde_json::Value::Object(values) => {
+            let mut values: serde_json::Map<String, serde_json::Value> = values
+                .into_iter()
+                .map(|(key, value)| (camel_to_snake(&key), snake_case_keys(value)))
+                .collect();
+            // Reads do not carry a group on SavedItem; the create receipt does.
+            if values.get("group_id") == Some(&serde_json::Value::Null) {
+                values.remove("group_id");
+            }
+            serde_json::Value::Object(values)
+        }
+        value => value,
+    }
+}
+
+fn camel_to_snake(key: &str) -> String {
+    let mut result = String::with_capacity(key.len());
+    for character in key.chars() {
+        if character.is_ascii_uppercase() {
+            result.push('_');
+            result.push(character.to_ascii_lowercase());
+        } else {
+            result.push(character);
+        }
+    }
+    result
+}
+
+fn raw_send(
+    port: u16,
+    method: &str,
+    path: &str,
+    host: &str,
+    fields: &[(&str, &str)],
+    body: &str,
+) -> Reply {
     let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(6))).unwrap();
     write!(s,"{method} {path} HTTP/1.0\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",body.len()).unwrap();

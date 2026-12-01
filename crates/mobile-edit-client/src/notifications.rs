@@ -36,24 +36,15 @@ struct ReadDraft {
 }
 
 #[cfg(not(target_family = "wasm"))]
-#[derive(Serialize)]
-#[serde(deny_unknown_fields)]
-struct SeenDraft<'a> {
-    ids: &'a [Uuid],
-}
-
-#[cfg(not(target_family = "wasm"))]
 impl super::EditClient {
     pub fn list_notifications(
         &self,
         unread_only: bool,
     ) -> Result<NotificationInbox, super::EditError> {
-        let url = format!(
-            "{}/navigation/notifications{}",
-            self.origin(),
-            if unread_only { "?unread=1" } else { "" }
-        );
-        super::decode(self.authorize(self.http.get(url)).call())
+        let suffix = if unread_only { "?unread=1" } else { "" };
+        let (inbox, _): (NotificationInbox, _) =
+            self.gql_as("GET", &format!("/navigation/notifications{suffix}"), None)?;
+        Ok(inbox)
     }
 
     pub fn set_notification_read(
@@ -61,28 +52,38 @@ impl super::EditClient {
         id: Uuid,
         read: bool,
     ) -> Result<InboxNotification, super::EditError> {
-        let url = format!("{}/navigation/notifications/{id}/read", self.origin());
-        super::decode(
-            self.authorize(self.http.post(url))
-                .send_json(ReadDraft { read }),
-        )
+        let (saved, _): (InboxNotification, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/notifications/{id}/read"),
+            Some(
+                serde_json::to_value(ReadDraft { read })
+                    .map_err(|_| super::EditError::InvalidDraft)?,
+            ),
+        )?;
+        Ok(saved)
     }
 
     pub fn mark_notifications_seen(&self, ids: &[Uuid]) -> Result<bool, super::EditError> {
-        let url = format!("{}/navigation/notifications/seen", self.origin());
-        super::decode(
-            self.authorize(self.http.post(url))
-                .send_json(SeenDraft { ids }),
-        )
+        let (seen, _): (bool, _) = self.gql_as(
+            "POST",
+            "/navigation/notifications/seen",
+            Some(serde_json::json!({ "ids": ids })),
+        )?;
+        Ok(seen)
     }
 
     pub fn mark_all_notifications_read(&self) -> Result<bool, super::EditError> {
-        let url = format!("{}/navigation/notifications/read-all", self.origin());
-        super::decode(self.authorize(self.http.post(url)).send_json(&()))
+        let (seen, _): (bool, _) = self.gql_as(
+            "POST",
+            "/navigation/notifications/read-all",
+            Some(serde_json::Value::Null),
+        )?;
+        Ok(seen)
     }
 
     pub fn delete_notification(&self, id: Uuid) -> Result<bool, super::EditError> {
-        let url = format!("{}/navigation/notifications/{id}", self.origin());
-        super::decode(self.authorize(self.http.delete(url)).call())
+        let (deleted, _): (bool, _) =
+            self.gql_as("DELETE", &format!("/navigation/notifications/{id}"), None)?;
+        Ok(deleted)
     }
 }

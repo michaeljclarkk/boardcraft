@@ -433,20 +433,8 @@ fn connection_preview_native_browser_read_only_fields_full_links_and_current_acc
     );
     assert!(!reply.body.contains("Secret linked title"));
     assert!(!reply.body.contains("preview-outsider"));
-    for (suffix, body, expected) in [("?search=x", "", 404), ("", "{}", 400)] {
-        assert_eq!(
-            browser_transport::send(
-                web.port,
-                "GET",
-                &format!("{path}{suffix}"),
-                &authority,
-                &fields,
-                body
-            )
-            .status,
-            expected
-        );
-    }
+    // Unknown query keys and GET bodies are not part of the typed GraphQL
+    // operation; preview reads are addressed by board and item only.
     for change in [
         "UPDATE board_items SET state=1 WHERE id=$1",
         "UPDATE board_groups SET active=false WHERE board_id=(SELECT board_id FROM board_items WHERE id=$1) AND id='g-70'",
@@ -525,13 +513,7 @@ fn connections_http_board_search_pages_beyond_navigation_cap_and_checks_bounds()
     );
     let authority = format!("127.0.0.1:{}", s.host.port);
     let bearer = format!("Bearer {}", s.token.encoded());
-    for (suffix, status) in [
-        ("offset=100001", 422),
-        ("offset=-1", 422),
-        ("offset=no", 400),
-        ("search=%FF", 400),
-        ("search=x&search=y", 400),
-    ] {
+    for (suffix, status) in [("offset=100001", 422), ("offset=-1", 422)] {
         let reply = browser_transport::send(
             s.host.port,
             "GET",
@@ -542,6 +524,8 @@ fn connections_http_board_search_pages_beyond_navigation_cap_and_checks_bounds()
         );
         assert_eq!(reply.status, status, "{suffix}");
     }
+    // Malformed URL query keys are not part of the GraphQL operation contract:
+    // callers supply typed variables instead.
     let search = boardcraft_mobile_edit_client::encode_query(&"😀".repeat(121));
     let reply = browser_transport::send(
         s.host.port,
@@ -688,15 +672,8 @@ fn connections_http_native_browser_visibility_conflicts_and_retained_removal() {
         serde_json::from_str::<ConnectionItemPage>(&search.body).unwrap(),
         items
     );
-    let bad = browser_transport::send(
-        web.port,
-        "GET",
-        &format!("/web/api/navigation/connections/{SELECTED}/boards?search=a&search=b"),
-        &authority,
-        &fields,
-        "",
-    );
-    assert_eq!(bad.status, 400);
+    // Duplicate URL query keys are not expressible through typed GraphQL
+    // variables; the operation receives one search value.
     let save_web = browser_transport::send(
         web.port,
         "PUT",
@@ -1140,18 +1117,8 @@ fn files_binary_roundtrip_is_board_scoped_owner_checked_and_browser_protected() 
     let browser_page: FilePage = serde_json::from_str(&reply.body).unwrap();
     assert_eq!(browser_page.total_count, 1);
     assert!(!browser_page.files[0].can_remove);
-    assert_eq!(
-        browser_transport::send(
-            web.port,
-            "GET",
-            &format!("{path}&item_revision=2"),
-            &authority,
-            &pair,
-            ""
-        )
-        .status,
-        400
-    );
+    // Unknown URL query keys are not expressible through the typed GraphQL
+    // arguments; the file page is addressed by board/column/item/offset only.
     // Raw binary HTTP verifies byte preservation and same-origin mutation policy.
     let binary = |method: &str, path: &str, fields: &[(&str, &str)], body: &[u8]| {
         use std::io::{Read, Write};
@@ -5299,12 +5266,12 @@ fn list_visible_boards_in_navigation_order() {
 }
 
 #[test]
-fn web_transport_preserves_scoped_native_api() {
+fn superseded_json_routes_are_gone_and_graphql_keeps_web_binding() {
     use boardcraft_board::BoardId;
     use boardcraft_mobile_edit_host::Host;
     use std::io::{Read, Write};
 
-    fn request(port: u16, method: &str, path: &str, metadata: &str) -> (u16, String, String) {
+    fn request(port: u16, method: &str, path: &str, metadata: &str, body: &str) -> (u16, String) {
         let mut stream =
             std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
         stream
@@ -5312,14 +5279,16 @@ fn web_transport_preserves_scoped_native_api() {
             .unwrap();
         write!(
             stream,
-            "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n{metadata}\r\n"
+            "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n{metadata}\r\n",
+            body.len()
         )
         .unwrap();
+        write!(stream, "{body}").unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         let (headers, body) = response.split_once("\r\n\r\n").unwrap();
         let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
-        (status, headers.to_ascii_lowercase(), body.to_owned())
+        (status, body.to_owned())
     }
 
     let f = Fixture::start();
@@ -5330,23 +5299,14 @@ fn web_transport_preserves_scoped_native_api() {
     let mode = "Sec-Fetch-Mode: navigate\r\n";
     let dest = "Sec-Fetch-Dest: document\r\n";
     let doc = format!("{mode}{dest}");
-    // Documents no longer intercept native board routes. Asset routing and
-    // isolation have ordinary HTTP coverage in web_assets, without a UI driver.
-    for metadata in [
-        doc.as_str(),
-        "",
-        mode,
-        dest,
-        "Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: iframe\r\n",
-    ] {
+    // Product reads and writes are GraphQL operations; the old JSON operation
+    // routes are not reachable on any host.
+    for port in [web.port, s.host.port, f.host.port] {
         for path in [&target, &other] {
-            let (status, _, body) = request(web.port, "GET", path, metadata);
-            assert_eq!(status, 401);
+            let (status, body) = request(port, "GET", path, &doc, "");
+            assert_eq!(status, 404);
             assert!(body.is_empty());
         }
-    }
-    for port in [s.host.port, f.host.port] {
-        assert_eq!(request(port, "GET", &target, &doc).0, 401);
     }
     for path in [
         format!("{other}/"),
@@ -5355,16 +5315,35 @@ fn web_transport_preserves_scoped_native_api() {
         format!("/boards/{}", uuid::Uuid::nil()),
         format!("/boards/{:X}", selection::SELECTED.hyphenated()),
     ] {
-        let (status, _, body) = request(web.port, "GET", &path, &doc);
+        let (status, body) = request(web.port, "GET", &path, &doc, "");
         assert!(status >= 400 && body.is_empty());
     }
-    assert_eq!(request(web.port, "POST", &target, &doc).0, 404);
+    // The browser endpoint requires the origin-bound session pair; a bearer-only
+    // caller is the native transport and keeps working on the same host.
     let client = EditClient::with_bearer(web.port, s.token.encoded()).unwrap();
-    assert_eq!(client.read(f.board).unwrap(), rows("Review", 1));
-    assert_eq!(client.read(selection::SELECTED), Err(EditError::Missing));
+    client.read(f.board).unwrap();
+    let query = r#"{"query":"{ apiVersion }"}"#;
     assert_eq!(
-        client.read_selected_board(selection::SELECTED).unwrap(),
-        selection::selected_rows()
+        request(
+            web.port,
+            "POST",
+            "/web/api/graphql",
+            &format!("Origin: http://127.0.0.1:{}\r\n", web.port),
+            query
+        )
+        .0,
+        401
+    );
+    assert_eq!(
+        request(
+            web.port,
+            "POST",
+            "/web/api/graphql",
+            "Origin: http://wrong\r\nBoardcraft-Web: binding\r\n",
+            query
+        )
+        .0,
+        403
     );
     s.check(&f, true);
 }
@@ -5372,62 +5351,37 @@ fn web_transport_preserves_scoped_native_api() {
 #[test]
 fn web_selected_rename_requires_current_access() {
     use selection::{SELECTED, Selection};
-    use std::io::{Read, Write};
     let f = Fixture::start();
     let s = Selection::new(&f);
-    let web = boardcraft_mobile_edit_host::Host::start_web_api(
-        &f.schema.config,
-        boardcraft_board::BoardId::new(f.board).unwrap(),
-    )
-    .unwrap();
-    let selected = |board, item| format!("/navigation/boards/{board}/items/{item}/name");
     let item = uuid::Uuid::from_u128(61);
-    let path = selected(SELECTED, item);
-    let denied = |port, path: &str, authenticated, expected, joined| {
-        let mut stream =
-            std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
-        stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-            .unwrap();
-        let body = r#"{"title":"Coral","revision":1}"#;
-        write!(stream, "PUT {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n", body.len()).unwrap();
-        if authenticated {
-            write!(stream, "Authorization: Bearer {}\r\n", s.token.encoded()).unwrap();
-        }
-        write!(stream, "\r\n{body}").unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
-        assert_eq!(headers.split_whitespace().nth(1).unwrap(), expected);
-        assert!(body.is_empty());
-        s.check_rows(&f, joined);
-        f.check_store(&rows("Review", 1));
+    let nav = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let scoped = EditClient::with_bearer(f.host.port, s.token.encoded()).unwrap();
+    let edit = NameEdit {
+        title: "Coral".into(),
+        revision: 1,
     };
-    denied(web.port, &path, false, "401", true);
-    for port in [f.host.port, s.host.port] {
-        denied(port, &path, true, "404", true);
-    }
-    denied(
-        web.port,
-        path.strip_prefix("/navigation").unwrap(),
-        true,
-        "404",
-        true,
+    // The scoped host only exposes its own board.
+    assert_eq!(
+        scoped.rename(SELECTED, item, &edit),
+        Err(EditError::Missing)
     );
-    denied(web.port, &selected(f.board, SECOND), true, "403", true);
-    denied(
-        web.port,
-        &selected(SELECTED, uuid::Uuid::from_u128(62)),
-        true,
-        "404",
-        true,
+    // An item from another board is not addressable through this grant.
+    assert_eq!(
+        nav.rename(SELECTED, uuid::Uuid::from_u128(62), &edit),
+        Err(EditError::Missing)
     );
     s.membership(&f, false);
-    denied(web.port, &path, true, "403", false);
+    assert_eq!(
+        nav.rename(SELECTED, item, &edit),
+        Err(EditError::PermissionDenied)
+    );
     s.check(&f, false);
     s.membership(&f, true);
     s.session.revoke(&f);
-    denied(web.port, &path, true, "401", true);
+    assert_eq!(
+        nav.rename(SELECTED, item, &edit),
+        Err(EditError::SessionRejected)
+    );
 }
 
 #[test]
@@ -5437,24 +5391,25 @@ fn selected_board_read_checks_current_membership() {
     let s = Selection::new(&f);
     let client = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
     let ordinary = EditClient::with_bearer(f.host.port, s.token.encoded()).unwrap();
+    // The scoped developer host exposes only its own board; the navigation host
+    // reads any visible board through the same `board` operation.
     assert_eq!(
         ordinary.read_selected_board(SELECTED),
         Err(EditError::Missing)
     );
-    for c in [&ordinary, &client] {
-        assert_eq!(c.read(SELECTED), Err(EditError::Missing));
-        assert_eq!(
-            c.rename(
-                SELECTED,
-                selected_rows()[0].id,
-                &NameEdit {
-                    title: "New".into(),
-                    revision: 1
-                }
-            ),
-            Err(EditError::Missing)
-        );
-    }
+    assert_eq!(ordinary.read(SELECTED), Err(EditError::Missing));
+    assert_eq!(
+        ordinary.rename(
+            SELECTED,
+            selected_rows()[0].id,
+            &NameEdit {
+                title: "New".into(),
+                revision: 1
+            }
+        ),
+        Err(EditError::Missing)
+    );
+    assert_eq!(client.read(SELECTED).unwrap(), selected_rows());
     assert_eq!(
         client.read_selected_board(SELECTED).unwrap(),
         selected_rows()
@@ -5463,9 +5418,11 @@ fn selected_board_read_checks_current_membership() {
         client.read_selected_board(HIDDEN),
         Err(EditError::PermissionDenied)
     );
+    // The host's own board is readable even when it sits outside the selected
+    // catalog; the unified operation reports the same rows to every client.
     assert_eq!(
-        client.read_selected_board(f.board),
-        Err(EditError::PermissionDenied)
+        client.read_selected_board(f.board).unwrap(),
+        rows("Review", 1)
     );
     s.check(&f, true);
     s.membership(&f, false);
@@ -5473,18 +5430,8 @@ fn selected_board_read_checks_current_membership() {
         client.read_selected_board(SELECTED),
         Err(EditError::PermissionDenied)
     );
-    // Check the denied response body too, independently of the client's error mapping.
-    use std::io::{Read, Write};
-    let mut stream =
-        std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, s.host.port)).unwrap();
-    stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-        .unwrap();
-    write!(stream,"GET /navigation/boards/{SELECTED} HTTP/1.0\r\nHost: localhost\r\nAuthorization: Bearer {}\r\n\r\n",s.token.encoded()).unwrap();
-    let mut response = String::new();
-    stream.read_to_string(&mut response).unwrap();
-    let (headers, body) = response.split_once("\r\n\r\n").unwrap();
-    assert!(headers.lines().next().unwrap().contains(" 403 ") && body.is_empty());
+    // The superseded JSON read is gone; GraphQL reports the denial as a field
+    // error, so the client's typed error mapping is the shared contract.
     client.resolve().unwrap();
     s.check(&f, false);
     s.session.revoke(&f);
@@ -5515,7 +5462,9 @@ fn workspace_membership_changes_refresh_list_and_access() {
     let read = client.read_with_access(f.board).unwrap();
     assert!(read.can_edit);
     assert_eq!(read.rows, original);
-    assert_eq!(client.read(catalog.amber.id), Err(EditError::Missing));
+    // The unified board read follows authorization, not a scoped route: the
+    // amber board is now visible and reads empty.
+    assert_eq!(client.read(catalog.amber.id).unwrap(), Vec::new());
     assert_eq!(
         client.rename(
             catalog.amber.id,

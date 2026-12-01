@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[cfg(not(target_family = "wasm"))]
-use crate::{EditClient, EditError, decode};
+use crate::{EditClient, EditError};
 
 /// The board's Status column, ordered palette and active item cells.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,11 +66,11 @@ pub struct StatusEdit {
 #[cfg(not(target_family = "wasm"))]
 impl EditClient {
     pub fn read_status_labels(&self, board: Uuid, column: Uuid) -> Result<StatusLabels, EditError> {
-        let url = format!(
-            "{}/navigation/status/{board}/{column}/labels",
-            self.origin()
-        );
-        let labels: StatusLabels = decode(self.authorize(self.http.get(url)).call())?;
+        let (labels, _): (StatusLabels, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/status/{board}/{column}/labels"),
+            None,
+        )?;
         if labels.column_id != column {
             return Err(EditError::Transport);
         }
@@ -89,11 +89,11 @@ impl EditClient {
         if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return Err(EditError::InvalidDraft);
         }
-        let url = format!(
-            "{}/navigation/status/{board}/{column}/labels/{key}",
-            self.origin()
-        );
-        let saved: StatusChoice = decode(self.authorize(self.http.put(url)).send_json(edit))?;
+        let (saved, _): (StatusChoice, _) = self.gql_as(
+            "PUT",
+            &format!("/navigation/status/{board}/{column}/labels/{key}"),
+            Some(serde_json::to_value(edit).map_err(|_| EditError::InvalidDraft)?),
+        )?;
         if saved.key != key
             || edit.label.as_ref().is_some_and(|s| s != &saved.label)
             || edit.color.as_ref().is_some_and(|s| s != &saved.color)
@@ -104,8 +104,8 @@ impl EditClient {
     }
 
     pub fn read_status(&self, board: Uuid) -> Result<StatusTable, EditError> {
-        let url = format!("{}/navigation/status/{board}", self.origin());
-        let table: StatusTable = decode(self.authorize(self.http.get(url)).call())?;
+        let (table, _): (StatusTable, _) =
+            self.gql_as("GET", &format!("/navigation/status/{board}"), None)?;
         if table.cells.iter().any(|cell| cell.revision < 1) {
             return Err(EditError::Transport);
         }
@@ -122,12 +122,12 @@ impl EditClient {
         revision: i64,
         value: Option<String>,
     ) -> Result<StatusCell, EditError> {
-        let url = format!(
-            "{}/navigation/status/{board}/{column}/{item}",
-            self.origin()
-        );
         let edit = StatusEdit { revision, value };
-        let saved: StatusCell = decode(self.authorize(self.http.put(url)).send_json(&edit))?;
+        let (saved, _): (StatusCell, _) = self.gql_as(
+            "PUT",
+            &format!("/navigation/status/{board}/{column}/{item}"),
+            Some(serde_json::to_value(&edit).map_err(|_| EditError::InvalidDraft)?),
+        )?;
         if saved.item_id != item || saved.revision < 1 || saved.revision < revision {
             return Err(EditError::Transport);
         }

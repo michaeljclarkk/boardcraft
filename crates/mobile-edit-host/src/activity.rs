@@ -2,20 +2,11 @@ use crate::{ApiResult, access, realtime};
 use boardcraft_board::{BoardId, ItemId, history};
 use boardcraft_mobile_edit_client::ActivityEntry;
 use postgres::Client;
-use tiny_http::{Method, Request};
-
-pub(super) fn read(db: &mut Client, req: &Request, path: &str) -> ApiResult {
-    read_as(
-        db,
-        req,
-        path,
-        access::bearer(req).map(access::Actor::Session),
-    )
-}
+use tiny_http::Method;
 
 pub(super) fn read_as(
     db: &mut Client,
-    req: &Request,
+    req: &dyn crate::wire::WireRequest,
     path: &str,
     actor: Result<access::Actor, u16>,
 ) -> ApiResult {

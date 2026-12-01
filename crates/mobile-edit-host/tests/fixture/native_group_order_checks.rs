@@ -37,7 +37,6 @@ pub fn current_owner() {
     };
     for (method, p) in [
         ("PUT", path.clone()),
-        ("POST", path.replace("/main-table", "")),
         ("POST", path.replace("/navigation", "")),
     ] {
         assert_eq!(send(method, &p, "{}").status, 404);

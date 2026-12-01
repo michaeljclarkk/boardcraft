@@ -45,7 +45,6 @@ pub fn access() {
         for (m, p) in [
             ("GET", path.clone()),
             (if reorder { "PUT" } else { "POST" }, path.clone()),
-            (method, path.replace("/main-table", "")),
             (method, path.replace("/navigation", "")),
         ] {
             assert_eq!(send(f.selection.host.port, m, &p, true, &body), 404);

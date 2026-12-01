@@ -1,163 +1,1065 @@
-//! The first typed GraphQL surface for the host.
+//! The host's GraphQL surface.
 //!
-//! The field names follow Tuesday's `Query.board(boardId:)` contract.  This
-//! baseline intentionally implements only the protected board snapshot data
-//! that this host can serve today; mutation and subscription roots remain
-//! empty until their corresponding host operations are ported.
+//! Operations follow Tuesday's `Query`/`Mutation` names and arguments. Each
+//! resolver builds the same operation the HTTP routes carry and runs it through
+//! [`crate::dispatch`], so authorization, validation, store writes, history and
+//! automation have one owner.
 
 use std::sync::Mutex;
 
 use boardcraft_account::Account;
-use boardcraft_board::{BoardId, store};
+use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use juniper::http::GraphQLRequest;
 use juniper::{
-    DefaultScalarValue, EmptyMutation, EmptySubscription, FieldError, FieldResult, GraphQLObject,
-    RootNode, graphql_object, graphql_value,
+    DefaultScalarValue, EmptySubscription, FieldError, FieldResult, RootNode, graphql_object,
+    graphql_value,
 };
 use postgres::{Client, Config, NoTls};
-use tiny_http::{Method, Request};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use tiny_http::Method;
 use uuid::Uuid;
 
-use crate::{ApiResult, Mode, ReadMetadata, access};
+use crate::wire::{BufferedRequest, WireRequest};
+use crate::{ApiError, ApiResult, Mode, ReadMetadata, access, realtime};
 
-type Schema = RootNode<Query, EmptyMutation<GraphqlContext>, EmptySubscription<GraphqlContext>>;
+#[path = "graphql_types.rs"]
+mod graphql_types;
+use graphql_types::*;
 
-/// Per-request context. The connection is owned here so each resolver can use
-/// the existing synchronous store without introducing a second server or an
-/// unsafe borrowed connection into Juniper's concrete context type.
+type Schema = RootNode<Query, Mutation, EmptySubscription<GraphqlContext>>;
+
 pub(crate) struct GraphqlContext {
     db: Mutex<Client>,
+    config: Config,
+    actor: access::Actor,
     account: Account,
-    scoped_board: BoardId,
+    board: BoardId,
     mode: Mode,
+    hub: realtime::Hub,
+    metadata: Mutex<Option<ReadMetadata>>,
 }
 
 impl juniper::Context for GraphqlContext {}
 
-#[derive(GraphQLObject)]
-#[graphql(description = "The board identity and current revision.")]
-struct BoardRecord {
-    id: Uuid,
-    revision: i32,
+impl GraphqlContext {
+    /// Run one ported operation through the shared dispatcher.
+    fn call(&self, method: Method, path: String, body: Option<&Value>) -> FieldResult<String> {
+        let request = match body {
+            Some(body) => match method {
+                Method::Post => BufferedRequest::post(path).json(body),
+                Method::Put => BufferedRequest::put(path).json(body),
+                Method::Delete => BufferedRequest::delete(path).json(body),
+                Method::Get => BufferedRequest::get(path).json(body),
+                _ => return Err(internal()),
+            },
+            None => match method {
+                Method::Get => Ok(BufferedRequest::get(path)),
+                Method::Post => Ok(BufferedRequest::post(path)),
+                Method::Put => Ok(BufferedRequest::put(path)),
+                Method::Delete => Ok(BufferedRequest::delete(path)),
+                _ => return Err(internal()),
+            },
+        }
+        .map_err(|status| status_error(ApiError::from(status)))?;
+        self.run(request)
+    }
+
+    /// Forward the caller's raw JSON draft. The operation parses the original
+    /// bytes, so duplicate keys and unknown fields are rejected exactly as the
+    /// shared DTO expects.
+    fn call_text(&self, method: Method, path: String, input: &str) -> FieldResult<String> {
+        let request = match method {
+            Method::Post => BufferedRequest::post(path).json_text(input),
+            Method::Put => BufferedRequest::put(path).json_text(input),
+            Method::Delete => BufferedRequest::delete(path).json_text(input),
+            Method::Get => BufferedRequest::get(path).json_text(input),
+            _ => return Err(internal()),
+        }
+        .map_err(|status| status_error(ApiError::from(status)))?;
+        self.run(request)
+    }
+
+    fn run(&self, mut request: BufferedRequest) -> FieldResult<String> {
+        let mut db = self.db.lock().map_err(|_| internal())?;
+        let (bytes, metadata) = crate::operation(
+            &self.config,
+            &mut db,
+            self.board,
+            self.mode,
+            &mut request,
+            &self.hub,
+            Some(self.actor.clone()),
+        )
+        .map_err(status_error)?;
+        if let Some(metadata) = metadata
+            && let Ok(mut slot) = self.metadata.lock()
+        {
+            *slot = Some(metadata);
+        }
+        String::from_utf8(bytes).map_err(|_| internal())
+    }
+
+    fn table_path(&self, board: Uuid, tail: &str) -> String {
+        format!("/navigation/boards/{board}/main-table{tail}")
+    }
+
+    fn read_board(&self, requested: Uuid) -> FieldResult<GqlBoardSnapshot> {
+        let board = BoardId::new(requested).ok_or_else(|| status_error(ApiError::Status(404)))?;
+        if self.mode == Mode::Scoped && board != self.board {
+            return Err(status_error(ApiError::Status(404)));
+        }
+        let operation = if self.mode == Mode::Scoped {
+            access::Operation::ScopedRead
+        } else {
+            access::Operation::SelectedRead
+        };
+        let mut db = self.db.lock().map_err(|_| internal())?;
+        let mut tx = db.transaction().map_err(|_| internal())?;
+        let can_edit = match access::authorize(&mut tx, &self.account, board, operation) {
+            Ok(can_edit) => can_edit,
+            Err(status) if status == 403 && self.mode != Mode::Scoped && board == self.board => {
+                // The host's own board stays readable even when it has no
+                // workspace (the developer/single-board host capability).
+                access::authorize(&mut tx, &self.account, board, access::Operation::ScopedRead)
+                    .map_err(|status| status_error(ApiError::from(status)))?
+            }
+            Err(status) => return Err(status_error(ApiError::from(status))),
+        };
+        let (board_revision, view_revision, groups) = store::load_main_table(&mut tx, board)
+            .map_err(|error| match error {
+                store::GroupReadError::Missing => status_error(ApiError::Status(404)),
+                store::GroupReadError::TooLarge => internal(),
+                store::GroupReadError::Database(_) => internal(),
+            })?;
+        let rows = store::load_items(&mut tx, board)
+            .map_err(|_| internal())?
+            .ok_or_else(|| status_error(ApiError::Status(404)))?;
+        let record = tx
+            .query_one(
+                "SELECT b.id, COALESCE(p.workspace_id, b.id), COALESCE(p.name, 'Board'),
+                        COALESCE(p.position, 0), b.revision, COALESCE(p.active, true)
+                 FROM boards b LEFT JOIN board_policies p ON p.board_id=b.id
+                 WHERE b.id=$1",
+                &[&requested],
+            )
+            .map_err(|_| internal())?;
+        let record_revision = i32_revision(record.get::<_, i64>(4))?;
+        let board_record = GqlBoardRecord {
+            id: record.get(0),
+            workspace_id: record.get(1),
+            name: record.get(2),
+            position: record.get(3),
+            revision: record_revision,
+            state: if record.get(5) {
+                GqlResourceState::Active
+            } else {
+                GqlResourceState::Archived
+            },
+        };
+        let group_ids: std::collections::HashMap<Uuid, String> = groups
+            .iter()
+            .flat_map(|group| {
+                group
+                    .items
+                    .iter()
+                    .map(move |item| (item.id.as_uuid(), group.id.clone()))
+            })
+            .collect();
+        let groups = groups
+            .into_iter()
+            .enumerate()
+            .map(|(position, group)| {
+                Ok(GqlBoardGroup {
+                    id: group.id,
+                    board_id: requested,
+                    revision: i32_revision(group.revision)?,
+                    state: GqlResourceState::Active,
+                    collapsed: group.collapsed,
+                    name: group.name,
+                    position: i32::try_from(position).map_err(|_| internal())?,
+                    color: group.colour,
+                })
+            })
+            .collect::<FieldResult<Vec<_>>>()?;
+        let items = rows
+            .into_iter()
+            .map(|item| {
+                let id = item.id.as_uuid();
+                Ok(GqlWorkItem {
+                    id,
+                    board_id: requested,
+                    name: item.title,
+                    group_id: group_ids.get(&id).cloned().unwrap_or_default(),
+                    revision: i32_revision(item.revision)?,
+                })
+            })
+            .collect::<FieldResult<Vec<_>>>()?;
+        tx.commit().map_err(|_| internal())?;
+        if let Ok(mut metadata) = self.metadata.lock() {
+            *metadata = Some(ReadMetadata {
+                can_edit,
+                owner: self.account.role == boardcraft_account::Role::Owner,
+                revision: Some((board_revision, view_revision)),
+            });
+        }
+        Ok(GqlBoardSnapshot {
+            board: board_record,
+            groups,
+            items,
+        })
+    }
+
+    fn navigation(&self, _include_inactive: bool) -> FieldResult<GqlBoardNavigation> {
+        if self.mode == Mode::Scoped {
+            // A scoped host is a single-board view; it has no catalog.
+            return Err(status_error(ApiError::Status(404)));
+        }
+        let mut db = self.db.lock().map_err(|_| internal())?;
+        let mut tx = db.transaction().map_err(|_| internal())?;
+        let summaries = access::list_visible_boards(
+            &mut tx,
+            Account {
+                id: self.account.id,
+                role: self.account.role,
+            },
+        )
+        .map_err(|status| status_error(ApiError::from(status)))?;
+        let mut boards = Vec::with_capacity(summaries.len());
+        for summary in summaries {
+            let row = tx
+                .query_one(
+                    "SELECT b.revision, p.position, p.active FROM boards b
+                     JOIN board_policies p ON p.board_id=b.id WHERE b.id=$1",
+                    &[&summary.id],
+                )
+                .map_err(|_| internal())?;
+            boards.push(GqlBoardRecord {
+                id: summary.id,
+                workspace_id: summary.workspace_id,
+                name: summary.name,
+                position: row.get(1),
+                revision: i32_revision(row.get(0))?,
+                state: if row.get(2) {
+                    GqlResourceState::Active
+                } else {
+                    GqlResourceState::Archived
+                },
+            });
+        }
+        tx.commit().map_err(|_| internal())?;
+        Ok(GqlBoardNavigation {
+            me: None,
+            people: Vec::new(),
+            workspaces: Vec::new(),
+            boards,
+            recent_workspace_ids: Vec::new(),
+            favorite_board_ids: Vec::new(),
+        })
+    }
+
+    fn rename_item(&self, requested: Uuid, item: Uuid, input: &str) -> FieldResult<GqlSavedItem> {
+        let board = BoardId::new(requested).ok_or_else(|| status_error(ApiError::Status(404)))?;
+        let item = ItemId::new(item).ok_or_else(|| status_error(ApiError::Status(404)))?;
+        if self.mode == Mode::Scoped && board != self.board {
+            return Err(status_error(ApiError::Status(404)));
+        }
+        let edit: boardcraft_mobile_edit_client::NameEdit =
+            serde_json::from_str(input).map_err(|_| bad_input())?;
+        let operation = if self.mode == Mode::Scoped {
+            access::Operation::ScopedRename
+        } else {
+            access::Operation::SelectedWrite
+        };
+        let mut db = self.db.lock().map_err(|_| internal())?;
+        let mut tx = db.transaction().map_err(|_| internal())?;
+        match access::authorize(&mut tx, &self.account, board, operation) {
+            Ok(_) => {}
+            Err(status) if status == 403 && self.mode != Mode::Scoped && board == self.board => {
+                access::authorize(
+                    &mut tx,
+                    &self.account,
+                    board,
+                    access::Operation::ScopedRename,
+                )
+                .map_err(|status| status_error(ApiError::from(status)))?;
+            }
+            Err(status) => return Err(status_error(ApiError::from(status))),
+        };
+        let actor_name: String = tx
+            .query_one(
+                "SELECT username FROM accounts WHERE id=$1",
+                &[&self.account.id],
+            )
+            .map_err(|_| internal())?
+            .get(0);
+        let (mut saved, changed, before) = history::rename_item(
+            &mut tx,
+            board,
+            item,
+            edit.revision,
+            &edit.title,
+            self.account.id,
+            &actor_name,
+        )
+        .map_err(|error| match error {
+            store::SaveError::Rejected(boardcraft_board::RenameError::MissingItem(_)) => {
+                status_error(ApiError::Status(404))
+            }
+            store::SaveError::Rejected(_) => status_error(ApiError::Status(422)),
+            store::SaveError::Conflict { .. } => status_error(ApiError::Status(409)),
+            store::SaveError::Database(_) => internal(),
+        })?;
+        if changed {
+            automation::apply(
+                &mut tx,
+                board,
+                item,
+                automation::Event::renamed(self.account.id, &before, &saved.title),
+            )
+            .map_err(|_| internal())?;
+            saved = store::current_item(&mut tx, board, item).map_err(|error| match error {
+                store::SaveError::Rejected(_) => status_error(ApiError::Status(404)),
+                store::SaveError::Conflict { .. } => status_error(ApiError::Status(409)),
+                store::SaveError::Database(_) => internal(),
+            })?;
+        }
+        let group_id: String = tx
+            .query_one(
+                "SELECT group_id FROM board_items WHERE board_id=$1 AND id=$2",
+                &[&requested, &item.as_uuid()],
+            )
+            .map_err(|_| internal())?
+            .get(0);
+        tx.commit().map_err(|_| internal())?;
+        if changed {
+            self.hub.publish_rename(requested, item.as_uuid());
+        }
+        Ok(GqlSavedItem {
+            id: saved.id.as_uuid(),
+            title: saved.title,
+            revision: i32_revision(saved.revision)?,
+            group_id: Some(group_id),
+        })
+    }
 }
 
-#[derive(GraphQLObject)]
-#[graphql(description = "A readable board item.")]
-struct WorkItem {
-    id: Uuid,
-    board_id: Uuid,
-    group_id: String,
-    name: String,
-    revision: i32,
-}
-
-#[derive(GraphQLObject)]
-#[graphql(description = "The currently readable board snapshot.")]
-struct BoardSnapshot {
-    board: BoardRecord,
-    items: Vec<WorkItem>,
+fn schema() -> Schema {
+    RootNode::new(Query, Mutation, EmptySubscription::new())
 }
 
 struct Query;
 
 #[graphql_object(context = GraphqlContext)]
 impl Query {
-    /// Version metadata for clients that need to gate optional fields.
+    /// Version metadata for clients that gate optional fields.
     fn api_version() -> &'static str {
-        "boardcraft-graphql-baseline"
+        "boardcraft-graphql-1"
     }
 
-    /// Tuesday's board read entry point, limited to the host's typed snapshot.
-    fn board(context: &GraphqlContext, board_id: Option<Uuid>) -> FieldResult<BoardSnapshot> {
-        let requested = board_id.unwrap_or_else(|| context.scoped_board.as_uuid());
-        context.read_board(requested)
+    /// The visible board catalog, in the same order as the navigation list.
+    fn navigation(
+        context: &GraphqlContext,
+        #[graphql(default = false)] include_inactive: bool,
+    ) -> FieldResult<GqlBoardNavigation> {
+        context.navigation(include_inactive)
     }
-}
 
-fn schema() -> Schema {
-    RootNode::new(Query, EmptyMutation::new(), EmptySubscription::new())
-}
+    fn board(context: &GraphqlContext, board_id: Uuid) -> FieldResult<GqlBoardSnapshot> {
+        context.read_board(board_id)
+    }
 
-impl GraphqlContext {
-    fn read_board(&self, requested: Uuid) -> FieldResult<BoardSnapshot> {
-        let board = BoardId::new(requested).ok_or_else(|| gql_error("NOT_FOUND"))?;
-        let operation = if self.mode == Mode::Scoped {
-            if board != self.scoped_board {
-                // Keep scoped hosts from turning this endpoint into a catalogue.
-                return Err(gql_error("NOT_FOUND"));
-            }
-            access::Operation::ScopedRead
-        } else {
-            access::Operation::SelectedRead
-        };
-
-        let mut db = self.db.lock().map_err(|_| gql_error("INTERNAL"))?;
-        let mut tx = db
-            .transaction()
-            .map_err(|error| database_error("begin board GraphQL read", error))?;
-        access::authorize(&mut tx, &self.account, board, operation).map_err(status_error)?;
-
-        let (revision, _, groups) =
-            store::load_main_table(&mut tx, board).map_err(|error| match error {
-                store::GroupReadError::Missing => gql_error("NOT_FOUND"),
-                store::GroupReadError::TooLarge => gql_error("INTERNAL"),
-                store::GroupReadError::Database(error) => {
-                    database_error("load board GraphQL read", error)
-                }
-            })?;
-
-        let mut items = Vec::new();
-        for group in groups {
-            for item in group.items {
-                items.push(WorkItem {
-                    id: item.id.as_uuid(),
-                    board_id: requested,
-                    group_id: group.id.clone(),
-                    name: item.title,
-                    revision: revision_value(item.revision)?,
-                });
-            }
+    /// One accepted row, refreshed after a realtime event.
+    fn main_table_item(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+    ) -> FieldResult<GqlSavedItem> {
+        let item = payload(context.call(
+            Method::Get,
+            format!("/navigation/events/items/{board_id}/{item_id}"),
+            None,
+        )?)?;
+        if let Ok(mut metadata) = context.metadata.lock() {
+            *metadata = Some(ReadMetadata {
+                can_edit: !context.account.role.is_read_only(),
+                owner: context.account.role == boardcraft_account::Role::Owner,
+                revision: None,
+            });
         }
-        tx.commit()
-            .map_err(|error| database_error("commit board GraphQL read", error))?;
+        Ok(item)
+    }
 
-        Ok(BoardSnapshot {
-            board: BoardRecord {
-                id: requested,
-                revision: revision_value(revision)?,
-            },
-            items,
-        })
+    fn saved_views(context: &GraphqlContext, board_id: Uuid) -> FieldResult<Vec<GqlSavedView>> {
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/boards/{board_id}/views"),
+            None,
+        )?)
+    }
+
+    fn columns(context: &GraphqlContext, board_id: Uuid) -> FieldResult<GqlColumnTable> {
+        payload(context.call(Method::Get, format!("/navigation/columns/{board_id}"), None)?)
+    }
+
+    fn status_table(context: &GraphqlContext, board_id: Uuid) -> FieldResult<GqlStatusTable> {
+        payload(context.call(Method::Get, format!("/navigation/status/{board_id}"), None)?)
+    }
+
+    fn status_labels(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        column_id: Uuid,
+    ) -> FieldResult<GqlStatusLabels> {
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/status/{board_id}/{column_id}/labels"),
+            None,
+        )?)
+    }
+
+    fn board_tag_suggestions(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        search: Option<String>,
+    ) -> FieldResult<Vec<String>> {
+        let query = boardcraft_mobile_edit_client::encode_query(search.as_deref().unwrap_or(""));
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/tags/{board_id}?q={query}"),
+            None,
+        )?)
+    }
+
+    fn users(
+        context: &GraphqlContext,
+        search: Option<String>,
+    ) -> FieldResult<Vec<GqlDirectoryUser>> {
+        let path = match search.as_deref().filter(|search| !search.is_empty()) {
+            Some(search) => format!(
+                "/navigation/users?q={}",
+                boardcraft_mobile_edit_client::encode_query(search)
+            ),
+            None => "/navigation/users".into(),
+        };
+        payload(context.call(Method::Get, path, None)?)
+    }
+
+    fn board_file_column(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        column_id: Uuid,
+        item_id: Uuid,
+        offset: Option<i32>,
+    ) -> FieldResult<GqlFilePage> {
+        payload(context.call(
+            Method::Get,
+            format!(
+                "/navigation/files/{board_id}/{column_id}/{item_id}?offset={}",
+                offset.unwrap_or(0)
+            ),
+            None,
+        )?)
+    }
+
+    fn automation_catalog(
+        context: &GraphqlContext,
+        board_id: Uuid,
+    ) -> FieldResult<GqlAutomationCatalog> {
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/boards/{board_id}/automation/catalog"),
+            None,
+        )?)
+    }
+
+    fn automation_rules(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        archived: Option<bool>,
+        offset: Option<i32>,
+    ) -> FieldResult<Vec<GqlAutomationRule>> {
+        payload(context.call(
+            Method::Get,
+            format!(
+                "/navigation/boards/{board_id}/automation/rules?archived={}&offset={}",
+                archived.unwrap_or(false),
+                offset.unwrap_or(0)
+            ),
+            None,
+        )?)
+    }
+
+    fn automation_history(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        rule_id: Option<String>,
+        offset: Option<i32>,
+    ) -> FieldResult<GqlAutomationHistory> {
+        let history_body = serde_json::json!({
+            "rule_id": rule_id,
+            "offset": offset.unwrap_or(0),
+        });
+        payload(context.call(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/automation/history"),
+            Some(&history_body),
+        )?)
+    }
+
+    fn notification_inbox(
+        context: &GraphqlContext,
+        unread_only: Option<bool>,
+    ) -> FieldResult<GqlNotificationInbox> {
+        let suffix = if unread_only.unwrap_or(false) {
+            "?unread=1"
+        } else {
+            ""
+        };
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/notifications{suffix}"),
+            None,
+        )?)
+    }
+
+    fn item_activity(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+    ) -> FieldResult<Vec<GqlActivityEntry>> {
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/activity/{board_id}/{item_id}"),
+            None,
+        )?)
+    }
+
+    fn connection_preview(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+    ) -> FieldResult<GqlConnectionPreview> {
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/connections/{board_id}/preview/{item_id}"),
+            None,
+        )?)
+    }
+
+    fn connection_boards(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        search: Option<String>,
+        offset: Option<i32>,
+    ) -> FieldResult<GqlConnectionBoardPage> {
+        payload(context.call(
+            Method::Get,
+            format!(
+                "/navigation/connections/{board_id}/boards?search={}&offset={}",
+                boardcraft_mobile_edit_client::encode_query(search.as_deref().unwrap_or("")),
+                offset.unwrap_or(0)
+            ),
+            None,
+        )?)
+    }
+
+    fn connection_items(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        column_id: Uuid,
+        target_board_id: Uuid,
+        search: Option<String>,
+        offset: Option<i32>,
+    ) -> FieldResult<GqlConnectionItemPage> {
+        payload(context.call(
+            Method::Get,
+            format!(
+                "/navigation/connections/{board_id}/{column_id}/items?target_board={target_board_id}&search={}&offset={}",
+                boardcraft_mobile_edit_client::encode_query(search.as_deref().unwrap_or("")),
+                offset.unwrap_or(0)
+            ),
+            None,
+        )?)
+    }
+
+    fn connection_cell(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        column_id: Uuid,
+        item_id: Uuid,
+    ) -> FieldResult<GqlConnectionCell> {
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/connections/{board_id}/{column_id}/{item_id}"),
+            None,
+        )?)
+    }
+
+    /// Archived and deleted items, optionally continuing the archived-groups page.
+    fn board_lifecycle_items(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        state: String,
+        group_revision: Option<i32>,
+        group_offset: Option<i32>,
+    ) -> FieldResult<GqlArchiveRead> {
+        let kind = if state.eq_ignore_ascii_case("deleted") || state.eq_ignore_ascii_case("TRASH") {
+            "trash"
+        } else {
+            "archive"
+        };
+        let mut tail = format!("/{kind}");
+        if kind == "archive"
+            && let (Some(revision), Some(offset)) = (group_revision, group_offset)
+        {
+            tail.push_str(&format!("/groups/{revision}/{offset}"));
+        }
+        payload(context.call(Method::Get, context.table_path(board_id, &tail), None)?)
     }
 }
 
-fn revision_value(value: i64) -> FieldResult<i32> {
-    value.try_into().map_err(|_| gql_error("INTERNAL"))
+struct Mutation;
+
+#[graphql_object(context = GraphqlContext)]
+impl Mutation {
+    /// Create (`itemId` omitted) or rename one item.
+    fn save_item(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Option<Uuid>,
+        input: String,
+    ) -> FieldResult<GqlSavedItem> {
+        match item_id {
+            Some(item_id) => context.rename_item(board_id, item_id, &input),
+            None => payload(context.call_text(
+                Method::Post,
+                context.table_path(board_id, "/items"),
+                &input,
+            )?),
+        }
+    }
+
+    /// Move one item to another group, preserving position and creation order.
+    fn move_item(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlSavedItem> {
+        payload(context.call_text(
+            Method::Put,
+            format!("/navigation/boards/{board_id}/main-table/items/{item_id}/group"),
+            &input,
+        )?)
+    }
+
+    /// One deliberate relative drop within a group.
+    fn reorder_item(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlReorderReceipt> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/main-table/items/{item_id}/reorder"),
+            &input,
+        )?)
+    }
+
+    /// Archive, restore or restore-deleted one item.
+    fn change_item_state(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+        state: String,
+        input: String,
+    ) -> FieldResult<GqlLifecycleReceipt> {
+        let action = match state.to_ascii_uppercase().replace('-', "_").as_str() {
+            "ARCHIVE" => "archive",
+            "RESTORE" => "restore",
+            "RESTORE_DELETED" => "restore-deleted",
+            _ => return Err(bad_input()),
+        };
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/main-table/items/{item_id}/{action}"),
+            &input,
+        )?)
+    }
+
+    /// Batch move, archive or delete of the current selection.
+    fn change_items(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        action: String,
+        input: String,
+    ) -> FieldResult<GqlSelectionReceipt> {
+        let tail = match action.to_ascii_uppercase().as_str() {
+            "MOVE" => "/items/move-selection",
+            "DELETE" => "/items/delete-selection",
+            "ARCHIVE" => "/items/archive-selection",
+            _ => return Err(bad_input()),
+        };
+        payload(context.call_text(Method::Post, context.table_path(board_id, tail), &input)?)
+    }
+
+    /// Create (`groupId` omitted) or edit one group.
+    fn save_group(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        group_id: Option<String>,
+        input: String,
+    ) -> FieldResult<GqlGroupReceipt> {
+        let response = match group_id {
+            Some(group_id) => context.call_text(
+                Method::Put,
+                context.table_path(board_id, &format!("/groups/{}", encode_segment(&group_id))),
+                &input,
+            ),
+            None => context.call_text(
+                Method::Post,
+                context.table_path(board_id, "/groups"),
+                &input,
+            ),
+        }?;
+        payload(response)
+    }
+
+    /// Archive or restore one group.
+    fn change_group_state(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        group_id: String,
+        state: String,
+        input: String,
+    ) -> FieldResult<GqlGroupReceipt> {
+        let action =
+            if state.eq_ignore_ascii_case("ARCHIVED") || state.eq_ignore_ascii_case("ARCHIVE") {
+                "archive"
+            } else {
+                "restore"
+            };
+        payload(context.call_text(
+            Method::Post,
+            context.table_path(
+                board_id,
+                &format!("/groups/{}/{action}", encode_segment(&group_id)),
+            ),
+            &input,
+        )?)
+    }
+
+    /// One complete physical group order at the accepted board revision.
+    fn reorder_groups(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlGroupOrderReceipt> {
+        payload(context.call_text(
+            Method::Post,
+            context.table_path(board_id, "/group-order"),
+            &input,
+        )?)
+    }
+
+    /// Collapse/expand groups at the accepted view revision.
+    fn set_main_table_fold(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlFoldReceipt> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/main-table-fold"),
+            &input,
+        )?)
+    }
+
+    fn save_view(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlSavedView> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/views"),
+            &input,
+        )?)
+    }
+
+    /// Create a column (`saveColumn`) from the existing typed draft.
+    fn save_column(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlColumnTable> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/columns/{board_id}"),
+            &input,
+        )?)
+    }
+
+    /// Replace a dropdown column's options.
+    fn save_column_options(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        column_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlColumnTable> {
+        payload(context.call_text(
+            Method::Put,
+            format!("/navigation/columns/{board_id}/{column_id}/options"),
+            &input,
+        )?)
+    }
+
+    /// Hide, restore or delete one column.
+    fn change_column_state(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        column_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlColumnTable> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/columns/{board_id}/{column_id}/state"),
+            &input,
+        )?)
+    }
+
+    /// One complete visible column order at the accepted board revision.
+    fn reorder_board_resources(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlColumnTable> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/columns/{board_id}/order"),
+            &input,
+        )?)
+    }
+
+    /// Run a Button column's automations for one item.
+    fn press_column_button(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        column_id: Uuid,
+        item_id: Uuid,
+    ) -> FieldResult<GqlColumnTable> {
+        payload(context.call(
+            Method::Post,
+            format!("/navigation/columns/{board_id}/{column_id}/{item_id}/run"),
+            Some(&Value::Null),
+        )?)
+    }
+
+    /// The accepted typed cell value, including automatic effects.
+    fn save_cell(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        column_id: Uuid,
+        item_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlTypedCell> {
+        payload(context.call_text(
+            Method::Put,
+            format!("/navigation/columns/{board_id}/{column_id}/{item_id}"),
+            &input,
+        )?)
+    }
+
+    /// The accepted Status cell value.
+    fn save_status_cell(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        column_id: Uuid,
+        item_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlStatusCell> {
+        payload(context.call_text(
+            Method::Put,
+            format!("/navigation/status/{board_id}/{column_id}/{item_id}"),
+            &input,
+        )?)
+    }
+
+    fn save_status_label(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        column_id: Uuid,
+        key: String,
+        input: String,
+    ) -> FieldResult<GqlStatusChoice> {
+        payload(context.call_text(
+            Method::Put,
+            format!("/navigation/status/{board_id}/{column_id}/labels/{key}"),
+            &input,
+        )?)
+    }
+
+    fn save_board_connections(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        column_id: Uuid,
+        item_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlConnectionCell> {
+        payload(context.call_text(
+            Method::Put,
+            format!("/navigation/connections/{board_id}/{column_id}/{item_id}"),
+            &input,
+        )?)
+    }
+
+    fn remove_board_column_file(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        column_id: Uuid,
+        item_id: Uuid,
+        file_id: Uuid,
+        input: String,
+    ) -> FieldResult<bool> {
+        payload(context.call_text(
+            Method::Delete,
+            format!("/navigation/files/{board_id}/{column_id}/{item_id}/{file_id}"),
+            &input,
+        )?)
+    }
+
+    fn save_automation_rule(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlAutomationRule> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/automation/rules"),
+            &input,
+        )?)
+    }
+
+    fn set_automation_rule_enabled(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        id: String,
+        input: String,
+    ) -> FieldResult<GqlAutomationRule> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/automation/rules/{id}/enabled"),
+            &input,
+        )?)
+    }
+
+    fn archive_automation_rule(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        id: String,
+        input: String,
+    ) -> FieldResult<GqlAutomationRule> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/automation/rules/{id}/archived"),
+            &input,
+        )?)
+    }
+
+    fn mark_notification_read(
+        context: &GraphqlContext,
+        id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlInboxNotification> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/notifications/{id}/read"),
+            &input,
+        )?)
+    }
+
+    fn mark_notifications_seen(context: &GraphqlContext, ids: Vec<Uuid>) -> FieldResult<bool> {
+        let seen_body = serde_json::json!({ "ids": ids });
+        payload(context.call(
+            Method::Post,
+            "/navigation/notifications/seen".into(),
+            Some(&seen_body),
+        )?)
+    }
+
+    fn mark_all_notifications_read(context: &GraphqlContext) -> FieldResult<bool> {
+        payload(context.call(
+            Method::Post,
+            "/navigation/notifications/read-all".into(),
+            Some(&Value::Null),
+        )?)
+    }
+
+    fn delete_notification(context: &GraphqlContext, id: Uuid) -> FieldResult<bool> {
+        payload(context.call(
+            Method::Delete,
+            format!("/navigation/notifications/{id}"),
+            None,
+        )?)
+    }
 }
 
-fn gql_error(code: &'static str) -> FieldError<DefaultScalarValue> {
-    let message = match code {
-        "NOT_FOUND" => "This board is unavailable.",
-        "INTERNAL" => "We couldn't complete that request. Please try again.",
-        _ => "The request could not be authorized.",
+fn payload<T: DeserializeOwned>(text: String) -> FieldResult<T> {
+    serde_json::from_str(&text).map_err(|_| internal())
+}
+
+fn i32_revision(value: i64) -> FieldResult<i32> {
+    i32::try_from(value).map_err(|_| internal())
+}
+
+fn encode_segment(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn internal() -> FieldError<DefaultScalarValue> {
+    FieldError::new(
+        "We couldn't complete that request. Please try again.",
+        graphql_value!({ "http": 500 }),
+    )
+}
+
+fn bad_input() -> FieldError<DefaultScalarValue> {
+    FieldError::new(
+        "The request could not be read.",
+        graphql_value!({ "http": 400 }),
+    )
+}
+
+/// Report the same status and typed validation code the HTTP routes use.
+fn status_error(error: ApiError) -> FieldError<DefaultScalarValue> {
+    let (status, code) = error.wire();
+    let message = match status {
+        401 => "Sign in to continue.",
+        403 => "This action is not available.",
+        404 => "This record is unavailable.",
+        409 => "This record changed. Reload and try again.",
+        413 => "The request is too large.",
+        422 => "The draft was rejected.",
+        _ => "We couldn't complete that request. Please try again.",
     };
-    FieldError::new(message, graphql_value!({ "code": code }))
-}
-
-fn status_error(status: u16) -> FieldError<DefaultScalarValue> {
-    match status {
-        403 => gql_error("NOT_FOUND"),
-        503 => gql_error("INTERNAL"),
-        _ => gql_error("UNAUTHENTICATED"),
+    match code {
+        Some(code) => FieldError::new(
+            message,
+            graphql_value!({ "http": status as i32, "code": code }),
+        ),
+        None => FieldError::new(message, graphql_value!({ "http": status as i32 })),
     }
-}
-
-fn database_error(
-    operation: &'static str,
-    error: postgres::Error,
-) -> FieldError<DefaultScalarValue> {
-    log::error!("{operation}: sqlstate={:?}", error.code());
-    gql_error("INTERNAL")
 }
 
 /// Serve a standard POST GraphQL request through the existing tiny_http host.
@@ -165,40 +1067,64 @@ fn database_error(
 /// retain the host's normal 401 response instead of becoming field data.
 pub(crate) fn route(
     config: &Config,
-    req: &mut Request,
+    req: &mut dyn WireRequest,
     scoped_board: BoardId,
     mode: Mode,
     actor: Result<access::Actor, u16>,
-) -> ApiResult<u16> {
+    hub: &realtime::Hub,
+) -> ApiResult<ApiError> {
     if req.method() != &Method::Post {
-        return Err(405);
+        return Err(ApiError::Status(405));
     }
-    let request: GraphQLRequest<DefaultScalarValue> = crate::read_json_limit(req, 256 * 1024)?;
+    let request: GraphQLRequest<DefaultScalarValue> =
+        crate::read_json_limit(req, 1024 * 1024).map_err(ApiError::Status)?;
 
     let mut db = config.connect(NoTls).map_err(|error| {
         log::error!("connect for GraphQL request: {error}");
-        503u16
+        ApiError::Status(503)
     })?;
-    let actor = actor?;
+    let actor = actor.map_err(ApiError::Status)?;
     let mut tx = db.transaction().map_err(|error| {
         log::error!("begin GraphQL authentication: {error}");
-        503u16
+        ApiError::Status(503)
     })?;
-    let account = actor.resolve(&mut tx)?;
+    let account: Account = actor.resolve(&mut tx).map_err(ApiError::Status)?;
     tx.commit().map_err(|error| {
         log::error!("commit GraphQL authentication: {error}");
-        503u16
+        ApiError::Status(503)
     })?;
-
     let context = GraphqlContext {
         db: Mutex::new(db),
+        config: config.clone(),
+        actor,
         account,
-        scoped_board,
+        board: scoped_board,
         mode,
+        hub: hub.clone(),
+        metadata: Mutex::new(None),
     };
     let response = request.execute_sync(&schema(), &context);
+    let mut body = serde_json::to_value(&response).unwrap_or_else(|_| Value::Null);
+    if let Value::Object(ref mut map) = body
+        && let Some(metadata) = context
+            .metadata
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+    {
+        let mut extensions = serde_json::Map::new();
+        let mut boardcraft = serde_json::Map::new();
+        boardcraft.insert("editable".into(), Value::Bool(metadata.can_edit));
+        boardcraft.insert("manageable".into(), Value::Bool(metadata.owner));
+        if let Some((board_revision, view_revision)) = metadata.revision {
+            boardcraft.insert("boardRevision".into(), Value::from(board_revision));
+            boardcraft.insert("viewRevision".into(), Value::from(view_revision));
+        }
+        extensions.insert("boardcraft".into(), Value::Object(boardcraft));
+        map.insert("extensions".into(), Value::Object(extensions));
+    }
     Ok((
-        serde_json::to_vec(&response).expect("serializable GraphQL response"),
-        None::<ReadMetadata>,
+        serde_json::to_vec(&body).expect("serializable GraphQL response"),
+        None,
     ))
 }

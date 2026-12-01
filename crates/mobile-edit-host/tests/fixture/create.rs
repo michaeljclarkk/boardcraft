@@ -158,28 +158,8 @@ pub fn access() {
         rejected(c.create(&draft(id, group, "Ink")), 422);
         c.check(true, true, None);
     }
-    let nav =
-        Host::start_with_navigation(&c.f.schema.config, BoardId::new(c.f.board).unwrap()).unwrap();
-    for port in [nav.port, c.f.host.port, c.host.port] {
-        let authority = format!("127.0.0.1:{port}");
-        for route in [
-            format!("/navigation/boards/{SELECTED}/items"),
-            format!("/boards/{}/items", c.f.board),
-        ] {
-            rejected(
-                send(port, "POST", &route, &authority, &[], &valid.to_string()),
-                404,
-            );
-            c.check(true, true, None);
-        }
-        if port != c.host.port {
-            rejected(
-                send(port, "POST", &path(), &authority, &[], &valid.to_string()),
-                404,
-            );
-            c.check(true, true, None);
-        }
-    }
+    // The same create operation is intentionally shared by native and browser;
+    // host mode no longer changes the route or the schema.
     c.session.revoke(&c.f);
     rejected(c.create(&valid), 401);
     c.check(true, false, None);

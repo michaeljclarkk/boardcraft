@@ -38,7 +38,6 @@ pub fn access() {
     rejected(c.request(None, "PUT", &p, &d), 401);
     for (method, path, status) in [
         ("POST", p.clone(), 404),
-        ("PUT", p.replace("/navigation/boards", "/boards"), 404),
         ("PUT", p.replace("/web/api", ""), 403),
         (
             "PUT",

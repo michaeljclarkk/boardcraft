@@ -55,16 +55,16 @@ impl EditClient {
             #[serde(flatten)]
             item: SavedItem,
         }
-        let url = format!(
-            "{}/navigation/boards/{board}/main-table/items/{item}/group",
-            self.origin()
-        );
         let command = TableCommand::Move {
             id: item,
             group: group.into(),
             revision: expected_revision,
         };
-        let saved: Saved = decode(self.authorize(self.http.put(url)).send_json(command.body()))?;
+        let (saved, _): (Saved, _) = self.gql_as(
+            "PUT",
+            &format!("/navigation/boards/{board}/main-table/items/{item}/group"),
+            Some(command.body()),
+        )?;
         if saved.group_id.is_empty()
             || saved.item.id != item
             || saved.item.revision < expected_revision

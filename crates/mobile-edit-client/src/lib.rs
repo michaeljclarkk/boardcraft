@@ -15,6 +15,7 @@ mod automation;
 mod columns;
 mod directory;
 mod files;
+pub mod gql;
 pub use files::{
     FILE_PAGE_SIZE, FileEntry, FilePage, MAXIMUM_FILE_BYTES, RemoveColumnFile, UploadColumnFile,
 };
@@ -140,6 +141,35 @@ pub enum EditError {
 }
 
 impl EditError {
+    /// Decode one typed validation code, shared by HTTP bodies and GraphQL
+    /// error extensions.
+    pub fn from_code(code: &str) -> Self {
+        match code {
+            "number_format" => Self::NumberFormat,
+            "number_inexact" => Self::NumberInexact,
+            "date_clock" => Self::DateClock,
+            "date_range" => Self::DateRange,
+            "email_format" => Self::EmailFormat,
+            "phone_format" => Self::PhoneFormat,
+            "phone_country" => Self::PhoneCountry,
+            "hour_format" => Self::HourFormat,
+            "country_format" => Self::CountryFormat,
+            "week_start" => Self::WeekStart,
+            "location_format" => Self::LocationFormat,
+            "location_coordinate" => Self::LocationCoordinate,
+            "timeline_range" => Self::TimelineRange,
+            "world_clock_zone" => Self::WorldClockZone,
+            "doc_format" => Self::DocFormat,
+            "vote_voters" => Self::VoteVoters,
+            "people_voters" => Self::PeopleVoters,
+            "tags_format" => Self::TagsFormat,
+            "preserve_connection_text" => Self::ConnectionTextConfirmation,
+            "text_limit" => Self::TextLimit,
+            "link_format" => Self::LinkFormat,
+            _ => Self::InvalidDraft,
+        }
+    }
+
     /// Decode only the bounded typed validation frame carried by a 422 response.
     pub fn from_validation_body(body: &str) -> Self {
         #[derive(Deserialize)]
@@ -151,28 +181,8 @@ impl EditError {
             return Self::InvalidDraft;
         }
         match serde_json::from_str::<Frame<'_>>(body).map(|frame| frame.code) {
-            Ok("number_format") => Self::NumberFormat,
-            Ok("number_inexact") => Self::NumberInexact,
-            Ok("date_clock") => Self::DateClock,
-            Ok("date_range") => Self::DateRange,
-            Ok("email_format") => Self::EmailFormat,
-            Ok("phone_format") => Self::PhoneFormat,
-            Ok("phone_country") => Self::PhoneCountry,
-            Ok("hour_format") => Self::HourFormat,
-            Ok("country_format") => Self::CountryFormat,
-            Ok("week_start") => Self::WeekStart,
-            Ok("location_format") => Self::LocationFormat,
-            Ok("location_coordinate") => Self::LocationCoordinate,
-            Ok("timeline_range") => Self::TimelineRange,
-            Ok("world_clock_zone") => Self::WorldClockZone,
-            Ok("doc_format") => Self::DocFormat,
-            Ok("vote_voters") => Self::VoteVoters,
-            Ok("people_voters") => Self::PeopleVoters,
-            Ok("tags_format") => Self::TagsFormat,
-            Ok("preserve_connection_text") => Self::ConnectionTextConfirmation,
-            Ok("text_limit") => Self::TextLimit,
-            Ok("link_format") => Self::LinkFormat,
-            _ => Self::InvalidDraft,
+            Ok(code) => Self::from_code(code),
+            Err(_) => Self::InvalidDraft,
         }
     }
 }
@@ -233,19 +243,9 @@ pub struct EditClient {
 #[cfg(not(target_family = "wasm"))]
 impl EditClient {
     pub fn submit_table(&self, board: Uuid, command: TableCommand) -> Result<(), EditError> {
-        let url = format!(
-            "{}/navigation/boards/{board}{}",
-            self.origin(),
-            command.path()
-        );
-        let saved: serde_json::Value = if command.method() == "PUT" {
-            decode(self.authorize(self.http.put(url)).send_json(command.body()))?
-        } else {
-            decode(
-                self.authorize(self.http.post(url))
-                    .send_json(command.body()),
-            )?
-        };
+        let path = format!("/navigation/boards/{board}{}", command.path());
+        let (saved, _): (serde_json::Value, _) =
+            self.gql_as(command.method(), &path, Some(command.body()))?;
         command.acknowledge(board, &saved)
     }
     pub fn new(port: u16) -> Self {
@@ -302,8 +302,27 @@ impl EditClient {
         }
     }
 
+    #[cfg(test)]
     fn board_url(&self, board: Uuid) -> String {
         format!("{}/boards/{board}", self.origin())
+    }
+
+    /// POST one GraphQL operation and decode its JSON payload.
+    pub(crate) fn gql_as<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<(T, gql::Meta), EditError> {
+        let call = gql::translate(method, path, body.as_ref())?;
+        let response = self
+            .authorize(self.http.post(format!("{}/graphql", self.origin())))
+            .send_json(serde_json::json!({
+                "query": call.document,
+                "variables": call.variables,
+            }));
+        let value: serde_json::Value = decode(response)?;
+        gql::decode(&call, &value)
     }
 
     pub fn sign_in(port: u16, credentials: Credentials) -> Result<Self, EditError> {
@@ -355,8 +374,8 @@ impl EditClient {
     }
 
     pub fn list_boards(&self) -> Result<Vec<BoardSummary>, EditError> {
-        let url = format!("{}/navigation/boards", self.origin());
-        decode(self.authorize(self.http.get(url)).call())
+        let (boards, _): (Vec<BoardSummary>, _) = self.gql_as("GET", "/navigation/boards", None)?;
+        Ok(boards)
     }
 
     pub fn read(&self, board: Uuid) -> Result<Vec<SavedItem>, EditError> {
@@ -364,31 +383,32 @@ impl EditClient {
     }
 
     pub fn read_selected_board(&self, board: Uuid) -> Result<Vec<SavedItem>, EditError> {
-        let url = format!("{}/navigation/boards/{board}", self.origin());
-        decode(self.authorize(self.http.get(url)).call())
+        let (rows, _): (Vec<SavedItem>, _) =
+            self.gql_as("GET", &format!("/navigation/boards/{board}"), None)?;
+        Ok(rows)
     }
 
     pub fn read_with_access(&self, board: Uuid) -> Result<BoardRead, EditError> {
-        let mut response = self
-            .authorize(self.http.get(self.board_url(board)))
-            .call()
-            .map_err(request_error)?;
+        let (rows, meta): (Vec<SavedItem>, _) =
+            self.gql_as("GET", &format!("/boards/{board}"), None)?;
         Ok(BoardRead {
-            can_edit: edit_hint(response.headers()),
-            rows: response
-                .body_mut()
-                .read_json()
-                .map_err(|_| EditError::Transport)?,
+            can_edit: meta.editable,
+            rows,
         })
     }
 
     pub fn rename(&self, board: Uuid, item: Uuid, edit: &NameEdit) -> Result<SavedItem, EditError> {
-        let url = format!("{}/items/{item}/name", self.board_url(board));
-        decode(self.authorize(self.http.put(url)).send_json(edit))
+        let (saved, _): (SavedItem, _) = self.gql_as(
+            "PUT",
+            &format!("/boards/{board}/items/{item}/name"),
+            Some(serde_json::to_value(edit).map_err(|_| EditError::InvalidDraft)?),
+        )?;
+        Ok(saved)
     }
 }
 
 #[cfg(not(target_family = "wasm"))]
+#[cfg(test)]
 fn edit_hint(headers: &ureq::http::HeaderMap) -> bool {
     let mut hints = headers.get_all(BOARD_ACCESS_HEADER).iter();
     hints.next().is_some_and(|v| v == "edit") && hints.next().is_none()
