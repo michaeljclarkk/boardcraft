@@ -4,11 +4,11 @@
 
 **There is one shared application UI for Windows, browser and Android.** Sharing a rule model, HTTP client or a few controls is not enough. Screen composition, retained drafts, validation, commands, loading/error/retry states, labels and interaction behaviour have one Rust implementation in `crates/boardcraft-ui`. Every client uses it.
 
-Platform differences are conditions within that shared UI: mobile layout and touch density, the search/navigation dock, keyboard and Back handling, desktop chrome and capability-dependent actions. Use compile-time conditions for unavailable OS facilities and explicit presentation options for layout/visibility. A shared dock must remain usable by the browser or desktop even when their default presentation hides it. Do not equate a narrow browser window with Android or omit a feature from mobile because the reference used a WebView.
+Platform differences are conditions within that shared UI, and some screens belong to one platform only. Mobile has Tuesday mobile's own screens — Home (Rise and shine), Chats (Sidekick), My Work, Notifications, the item screen, and the board with its native top controls — plus a floating tab bar on those screens and a dock whose commands follow the current screen (board quick find/filters/home, item write update). More is deprecated: its options move into App Settings. Build each of those once in `crates/boardcraft-ui` and present it through the mobile presentation. Windows and browser compose the same shared components into Tuesday's desktop layout and never present an intentionally mobile screen, tab bar or dock. Board screens keep their own mobile conditions inside that same shared implementation. A component being available to every host does not mean its screen is presented on every host. Use compile-time conditions for unavailable OS facilities and explicit presentation options for layout/visibility. Do not equate a narrow browser window with Android, and do not omit a mobile feature because the reference implements it in a WebView.
 
-Port the reference mobile bridge and custom JavaScript behaviour into those conditional Rust rules. They describe mobile behaviour, not permission for another view layer. After a shared replacement is connected, remove the old platform screen/state/handlers and their unused paths; do not preserve the deviation as a fallback.
+Port the reference mobile bridge and custom JavaScript behaviour into those conditional Rust rules. They describe mobile behaviour, not permission for another view layer. The reference's mobile screens are the specification for mobile; the reference's desktop screens are the specification for desktop. After a shared replacement is connected, remove the old platform screen/state/handlers and their unused paths; do not preserve the deviation as a fallback.
 
-Client shells own only bootstrap, OS integration and transport adapters (window/activity lifecycle, Keystore, browser session binding, clipboard/files and native menus). They must not implement a second version of a product screen. The reference's C#/MAUI/React boundaries do not dictate boardcraft's UI boundaries. New UI lands shared first and is connected to every platform in the same change; do not leave mobile for a later port.
+Client shells own only bootstrap, OS integration and transport adapters (window/activity lifecycle, Keystore, browser session binding, clipboard/files and native menus). They must not implement a second version of a product screen. The reference's C#/MAUI/React boundaries do not dictate boardcraft's UI boundaries. New UI lands shared first and is connected to the platform(s) the reference shows it on in the same change; do not leave mobile for a later port. A mobile-only screen still lives in the shared UI and is presented from there; it is not a second view layer.
 
 That means exactly three things: **write Rust code, run it, and test the UI with Computer Use and GPUI Kit tests.** Nothing else is the job.
 
@@ -34,7 +34,7 @@ UI and cross-platform work should run **concurrently as subagents** wherever the
 
 Once the area's Rust operation and shared UI contract are stable, use the current harness's built-in subagents concurrently:
 
-1. **UI** — “Implement the one shared `<screen>` in `boardcraft-ui`, including its mobile conditions; stay inside the area's code homes; do not commit, add crates or write docs.”
+1. **UI** — “Implement the one shared `<screen>` in `boardcraft-ui`, including the mobile screen or mobile conditions the reference shows; stay inside the area's code homes; do not commit, add crates or write docs.”
 2. **Cross-platform** — “Connect that same shared `<screen>` to Windows, browser and Android using transport/OS adapters; do not create another screen or duplicate its state/rendering; do not commit, add crates or write docs.”
 
 Work the contract and integration while they run. Review their changes, run the app and verify the result. If the contract changes, stop both and restart them from the new contract. Record both session IDs in the progress-log entry; if a call failed, say so there. Do not silently skip the parallel step.
@@ -90,7 +90,7 @@ If `main` moved, `git pull --rebase` and push again. Never force-push.
 ## Verification
 
 - Run the app. That is the primary check.
-- Keep Windows, Chrome and Android running at the same time during development. Exercise the same shared screen and fixture across all three; do not verify each platform as an isolated later port.
+- Keep Windows, Chrome and Android running at the same time during development. Exercise the same shared screen and fixture across all three; do not verify each platform as an isolated later port. Android runs only on its dedicated Pixel 10 AVD (`Tuesday_Test_Pixel_16G`, `emulator-5556`); never install, launch or observe boardcraft on `Rustday_Edit_X64` or any other emulator or device.
 - UI: Computer Use on native windows and Chrome; GPUI Kit tests for control behaviour.
 - Check shared screen ownership as well as visible parity: all three shells must call the same implementation; platform conditions must explain each intended difference. Record missing platform observations and do not call the screen complete without them.
 - Rust tests: only the focused checks for the rule you touched. Do not build test infrastructure.
