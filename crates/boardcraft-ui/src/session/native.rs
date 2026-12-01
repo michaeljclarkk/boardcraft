@@ -498,10 +498,11 @@ impl WorkspaceTransport for NativeSessionTransport {
         self.request(move |client| client.list_users(&query))
     }
     fn board_link(&self, board: Uuid) -> String {
-        format!("{}/boards/{board}", self.client.origin())
+        format!("{}/web/boards/{board}", self.client.origin())
     }
     fn parse_board_link(&self, text: &str) -> Option<Uuid> {
-        let id = Uuid::parse_str(text.rsplit_once('/')?.1).ok()?;
+        let prefix = format!("{}/web/boards/", self.client.origin());
+        let id = Uuid::parse_str(text.strip_prefix(prefix.as_str())?).ok()?;
         (!id.is_nil() && text == self.board_link(id)).then_some(id)
     }
 }
@@ -669,6 +670,24 @@ fn update_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn board_links_use_the_canonical_web_route_and_same_origin(cx: &mut gpui_kit::TestAppContext) {
+        let board = Uuid::from_u128(201);
+        let transport =
+            NativeSessionTransport::new(EditClient::new(5085), cx.background_executor.clone());
+        let canonical = format!("http://127.0.0.1:5085/web/boards/{board}");
+        assert_eq!(transport.board_link(board), canonical);
+        assert_eq!(transport.parse_board_link(&canonical), Some(board));
+        assert_eq!(
+            transport.parse_board_link(&format!("http://127.0.0.1:5085/boards/{board}")),
+            None
+        );
+        assert_eq!(
+            transport.parse_board_link(&format!("http://127.0.0.1:5086/web/boards/{board}")),
+            None
+        );
+    }
 
     #[gpui_kit::test]
     fn cell_drafts_share_connection_store_and_preserve_source_sized_text(

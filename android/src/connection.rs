@@ -11,10 +11,11 @@ pub struct Connection {
     pub address: ServerAddress,
 }
 
-/// No arguments browses the build-configured server, or opens the offline fixture
-/// when no server is configured. Malformed configuration or arguments fail closed.
-/// An explicit `host` or `server` extra selects a numeric IPv4 listener; without
-/// one the port keeps its historical loopback meaning.
+/// No arguments browse the persistent development server at loopback:5085, or
+/// the build-configured `BOARDCRAFT_ANDROID_SERVER` IPv4 address. Malformed
+/// configuration or arguments fail closed. An explicit `host` or `server` extra
+/// selects a numeric IPv4 listener; without one the port keeps its historical
+/// loopback meaning.
 pub fn launch_connection() -> Result<Option<Connection>, String> {
     with_env(|env| {
         let activity = activity(env)?;
@@ -107,19 +108,23 @@ pub fn launch_connection() -> Result<Option<Connection>, String> {
             err.to_string()
         })?;
         let Some((browse, has_board, id, number, host)) = args else {
-            return option_env!("BOARDCRAFT_ANDROID_SERVER")
-                .map(|configured| {
+            return match option_env!("BOARDCRAFT_ANDROID_SERVER") {
+                Some(configured) => {
                     let address = configured
                         .parse::<SocketAddrV4>()
                         .map_err(|_| "Invalid configured server".to_owned())?;
                     let address = ServerAddress::new(*address.ip(), address.port())
                         .map_err(|_| "Invalid configured server".to_owned())?;
-                    Ok(Connection {
+                    Ok(Some(Connection {
                         board: None,
                         address,
-                    })
-                })
-                .transpose();
+                    }))
+                }
+                None => Ok(Some(Connection {
+                    board: None,
+                    address: ServerAddress::loopback(5085),
+                })),
+            };
         };
         let board = match (browse, has_board) {
             (true, false) => None,

@@ -1,7 +1,7 @@
 # Android native shell
 
 Run from the checkout root. Android is a separate locked Rust workspace. The app
-owns its Kit views, worker-driven HTTP session resolution and safe JNI Keystore
+mounts the shared Rust Workspace, with worker-driven HTTP session resolution and safe JNI Keystore
 storage; it does not depend on the operator-tool crate. The original version-1
 AES-GCM record, exact loopback-origin AAD, Keystore alias, atomic writes and
 rejection/logout cleanup remain unchanged. The only compiled Java is the pinned
@@ -26,8 +26,12 @@ cargo run --locked --manifest-path tools/android/Cargo.toml -- build-debug --out
 ```
 
 The [preparation recipe](patches/README.md) validates the complete pinned source
-and rejects tampering. Packaging creates and removes its own disposable signing
-key, verifies the signed APK and never overwrites an output or contacts a device.
+and rejects tampering. Packaging reuses one ignored development signing key,
+`.private/boardcraft-phone-debug.p12` (alias `fixture`, development password
+`android`), creating it once if absent. `BOARDCRAFT_ANDROID_SIGNING_KEY` overrides
+its location; keep the same key across builds and checkouts. Invalid keys fail
+closed and are never replaced. Packaging verifies the signed APK and never
+overwrites an output or contacts a device.
 There are no PowerShell helper entry points. General configured child commands use
 `cargo run --locked --manifest-path tools/Cargo.toml -- dev -- <program> <args>`;
 database children use `cargo run --locked --manifest-path tools/Cargo.toml -- postgres exec -- <program> <args>`.
@@ -50,7 +54,10 @@ The read-only device command's dedicated-emulator prerequisites are documented i
 UI verification uses GPUI Kit's Rust test support and Computer Use only. If
 Computer Use cannot reach the target, record the UI check as unverified. Do not
 replace the retired frame/edit/reopen/OCR journeys with another UI harness.
-The no-argument app still consumes the synthetic offline board in
-`scripts/fixtures/android-kit-board.json`; connected launches keep their existing
-board/port and browse semantics. No lifecycle or session behavior is replaced by
-packaging or host-only tests.
+The no-argument app browses the persistent loopback server at `127.0.0.1:5085`
+(or build-configured `BOARDCRAFT_ANDROID_SERVER`). Explicit board/host/port extras
+select that same shared Workspace; no synthetic offline board is rendered.
+Use `adb reverse tcp:5085 tcp:5085` on the selected emulator and `install -r` with
+subsequent APKs signed by the same key. See the [persistent development
+loop](../docs/development.md#persistent-application-development-loop). No lifecycle
+or session behavior is proved by packaging or host-only tests.

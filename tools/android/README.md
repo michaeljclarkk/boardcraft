@@ -14,9 +14,16 @@ cargo run --locked --manifest-path tools/android/Cargo.toml -- check-device
 ```
 
 `--root <checkout>` is available for relocated binaries. `build-debug` does not
-contact adb, install a package, start an emulator or use a configured signing key.
-It generates and destroys a per-build debug key, verifies the signature and refuses
-to overwrite the output. Packaging uses the installed JDK and SDK tools; only the
+contact adb, install a package or start an emulator.
+It reuses `.private/boardcraft-phone-debug.p12` (alias `fixture`, conventional
+development password `android`), creating it once if absent. An explicit
+`BOARDCRAFT_ANDROID_SIGNING_KEY` path selects the same identity in another location;
+relative paths resolve from the checkout. The key is not deleted on build failure,
+and an invalid existing key fails closed rather than being replaced. Keep the key
+private and backed up; subsequent `adb install -r` updates depend on it.
+Packaging verifies the signature and refuses to overwrite the output. This is a
+local development key, not a production signing-secret design.
+Packaging uses the installed JDK and SDK tools; only the
 unmodified, pinned upstream IME activity is compiled as Java. No displaced script or
 authored Java source is embedded in the Rust implementation.
 

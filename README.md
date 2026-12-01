@@ -41,35 +41,35 @@ Everything here is our own work: our schema, our rules, our controls, our names 
 
 **First workflow:** Two items on a board are both called “Review”. Rename the second one to “Review artwork”, close the app, then reopen the board. The first row should still say “Review”; the second should keep its new name. The edit targets the item's ID, so matching titles never decide which row changes.
 
-**Available today:** The [board integration test](crates/board/tests/board_edit.rs) verifies the rename in memory. The [PostgreSQL test](crates/board/tests/postgres_board.rs) checks persisted results after reconnecting. The desktop editor's [row-boundary test](crates/desktop/tests/desktop_edit.rs) covers save, failure and retry. The [Windows window test](crates/desktop/tests/windows_smoke.rs) verifies rejection, focus, correction and persistence across app restart. Follow the [development runbook](docs/development.md#windows-inline-edit-acceptance) to reproduce it. The [workflow register](docs/workflows.md) tracks what is verified and what is still open.
+**Available today:** The [board integration test](crates/board/tests/board_edit.rs) verifies the rename in memory. The [PostgreSQL test](crates/board/tests/postgres_board.rs) checks persisted results after reconnecting. [Shared Workspace tests](crates/boardcraft-ui/src/workspace/tests.rs) cover navigation, pending edits, focus and recoverable auxiliary reads; every client mounts that same implementation. The legacy desktop-only renderer and its tests are retired. Follow the [persistent development loop](docs/development.md#persistent-application-development-loop). The [workflow register](docs/workflows.md) tracks what is verified and what is still open.
 
 Windows and Android are the active targets; iOS follows Android, once Android's checks pass and a Mac is available. Rust owns the rules for board operations, PostgreSQL stores saved board data, and [Longbridge GPUI Kit](https://github.com/longbridge/gpui-kit) supplies the desktop controls.
 
 ## Open a board in the browser
 
-From the checkout root on Windows:
+The normal development loop uses the persistent application server, not the disposable viewer. From the checkout root on Windows, with the existing database URL in `RUSTDAY_DATABASE_URL`:
 
-```sh
-cargo run --locked --manifest-path tools/Cargo.toml -- viewer
+```powershell
+cargo run --locked --manifest-path tools/Cargo.toml -- dev -- cargo build --locked -p boardcraft-mobile-edit-host
+# Build the current web bundle first; see docs/development.md.
+cargo run --locked -p boardcraft-mobile-edit-host -- serve --database $env:RUSTDAY_DATABASE_URL --bind 127.0.0.1:5085 --web crates/web/dist
 ```
 
-The Rust viewer builds the GPUI WebAssembly client and opens the board list in your default browser as the local owner. Choose **Review** to try the rename journey, or **Backlog** for an empty board. No username or password is needed. Press Enter in the terminal to stop the host and discard the fixture. See the local UI port checklist in `plan/` (ignored) and [viewer setup](docs/development.md#browser-viewer).
-
-For unattended viewer checks, run `cargo run --locked --manifest-path tools/Cargo.toml -- viewer --for-seconds 180`. Open the printed URL in Chrome. The fixture expires automatically; no terminal input or process cleanup is needed.
+Open **http://127.0.0.1:5085/** and sign in using the development identity configured in ignored `.env` (`admin` / `admin` locally). The server reuses the existing Review board and database after restart. Windows and Android connect to that same listener and mount the same Rust Workspace. See the [persistent development loop](docs/development.md#persistent-application-development-loop) for build, launch and Android commands. The passwordless disposable-viewer client path is retired; it is not the full-app acceptance path.
 
 ## Requirements
 
-Install Rust with Cargo, rustfmt and clippy. Desktop work adds Visual Studio's **Desktop development with C++** workload, the Windows SDK, CMake and a graphical session. PostgreSQL journeys need PostgreSQL 17 and a disposable database of their own. Cargo build scripts and tests run with your account's permissions, so use a checkout and development account that hold no production credentials. A fresh public checkout must build without private material; the [development runbook](docs/development.md) names the tools and environment variables.
+Install Rust with Cargo, rustfmt and clippy. Desktop work adds Visual Studio's **Desktop development with C++** workload, the Windows SDK, CMake and a graphical session. Ordinary app runs use PostgreSQL17 with a persistent development database; tests use isolated schemas in their dedicated test database. Cargo build scripts and tests run with your account's permissions, so use a checkout and development account that hold no production credentials. A fresh public checkout must build without private material; the [development runbook](docs/development.md) names the tools and environment variables.
 
 ## Developer commands
 
 Work directly from the checkout: pick the current delivery step, build it, run it, and report what you saw. The tools binary only prepares, builds and runs:
 
 ```sh
-cargo run --locked --manifest-path tools/Cargo.toml -- viewer [--for-seconds N]
 cargo run --locked --manifest-path tools/Cargo.toml -- dev -- cargo build --locked -p boardcraft-desktop
 cargo run --locked --manifest-path tools/Cargo.toml -- postgres start|stop|exec -- PROGRAM [ARG...]
 cargo run --locked --manifest-path tools/Cargo.toml -- prepare-web
+cargo run --locked -p boardcraft-mobile-edit-host -- serve --database $env:RUSTDAY_DATABASE_URL --bind 127.0.0.1:5085 --web crates/web/dist
 ```
 
 The queue runner and unattended dispatch were removed. Do not rebuild them.
