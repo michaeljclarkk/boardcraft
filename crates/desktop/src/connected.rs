@@ -1,5 +1,7 @@
 //! Windows lifecycle and transport adapter for the one shared application UI.
-use boardcraft_mobile_edit_client::{Credentials, EditClient, EditError, UserTimeFormat};
+use boardcraft_mobile_edit_client::{
+    Credentials, EditClient, EditError, ServerAddress, UserTimeFormat,
+};
 use boardcraft_ui::{
     LoginForm, SignIn, SignInFailure, SignInSubmitted, UiPresentation,
     session::{NativeSessionTransport, Session},
@@ -166,7 +168,7 @@ enum Screen {
     Workspace,
 }
 pub(super) struct Connected {
-    port: u16,
+    address: ServerAddress,
     destination: Option<BoardDestination>,
     screen: Screen,
     sign_in: Entity<SignIn>,
@@ -179,16 +181,14 @@ pub(super) struct Connected {
 }
 
 #[cfg(windows)]
-fn configured_session(port: u16) -> Result<Option<EditClient>, ()> {
+fn configured_session(address: ServerAddress) -> Result<Option<EditClient>, ()> {
     match (
         std::env::var_os("BOARDCRAFT_SESSION_ORIGIN"),
         std::env::var_os("BOARDCRAFT_SESSION_TOKEN"),
     ) {
         (None, None) => Ok(None),
-        (Some(origin), Some(token))
-            if origin.to_str() == Some(&format!("http://127.0.0.1:{port}")) =>
-        {
-            EditClient::with_bearer(port, token.to_str().ok_or(())?)
+        (Some(origin), Some(token)) if origin.to_str() == Some(&address.origin()) => {
+            EditClient::with_bearer_at(address, token.to_str().ok_or(())?)
                 .map(Some)
                 .map_err(|_| ())
         }
@@ -196,10 +196,10 @@ fn configured_session(port: u16) -> Result<Option<EditClient>, ()> {
     }
 }
 
-pub(super) fn open(port: u16, destination: Option<Uuid>, cx: &mut App) {
+pub(super) fn open(address: ServerAddress, destination: Option<Uuid>, cx: &mut App) {
     let destination = destination.map(BoardDestination::board);
     gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
-        cx.new(|cx| Connected::new(port, destination, w, cx))
+        cx.new(|cx| Connected::new(address, destination, w, cx))
     })
     .expect("open connected board window");
     cx.activate(true);
@@ -207,7 +207,7 @@ pub(super) fn open(port: u16, destination: Option<Uuid>, cx: &mut App) {
 
 impl Connected {
     fn new(
-        port: u16,
+        address: ServerAddress,
         destination: Option<BoardDestination>,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -222,7 +222,7 @@ impl Connected {
                 }),
             ];
         let mut view = Self {
-            port,
+            address,
             destination,
             screen: Screen::SignIn,
             sign_in,
@@ -234,7 +234,7 @@ impl Connected {
             request: None,
         };
         #[cfg(windows)]
-        match configured_session(port) {
+        match configured_session(address) {
             Ok(Some(client)) => view.resolve(client, w, cx),
             Ok(None) => (),
             Err(()) => view.sign_in.update(cx, |sign_in, cx| {
@@ -244,11 +244,11 @@ impl Connected {
         view
     }
     fn submit(&mut self, credentials: Credentials, w: &mut Window, cx: &mut Context<Self>) {
-        let port = self.port;
+        let address = self.address;
         self.message.clear();
-        let work = cx
-            .background_executor()
-            .spawn(async move { EditClient::sign_in(port, credentials) });
+        let work = cx.background_executor().spawn(async move {
+            EditClient::sign_in_at_with_storage(address, credentials, |_| Ok::<(), EditError>(()))
+        });
         self.request = Some(cx.spawn_in(w, async move |view, cx| {
             let result = work.await;
             let _ = view.update_in(cx, |view, w, cx| {
@@ -300,11 +300,10 @@ impl Connected {
         let mut transport =
             NativeSessionTransport::new(client.clone(), cx.background_executor().clone());
         if let Some(root) = std::env::var_os("LOCALAPPDATA") {
-            transport = transport.draft_directory(
-                std::path::PathBuf::from(root)
-                    .join("boardcraft")
-                    .join(format!("origin-{}", self.port)),
-            );
+            transport =
+                transport.draft_directory(std::path::PathBuf::from(root).join("boardcraft").join(
+                    format!("origin-{}-{}", self.address.host(), self.address.port()),
+                ));
         }
         let transport = Rc::new(transport);
         let session = Session::new(transport.clone())
@@ -341,8 +340,8 @@ impl Connected {
                             .next()
                             .and_then(|s| Uuid::parse_str(s).ok())
                         {
-                            let port = view.port;
-                            open_with_client(port, id, view.client.clone(), cx);
+                            let address = view.address;
+                            open_with_client(address, id, view.client.clone(), cx);
                         }
                     }
                 }
@@ -445,10 +444,10 @@ impl Connected {
         .detach();
     }
 }
-fn open_with_client(port: u16, board: Uuid, client: Option<EditClient>, cx: &mut App) {
+fn open_with_client(address: ServerAddress, board: Uuid, client: Option<EditClient>, cx: &mut App) {
     gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
         cx.new(|cx| {
-            let mut view = Connected::new(port, Some(BoardDestination::board(board)), w, cx);
+            let mut view = Connected::new(address, Some(BoardDestination::board(board)), w, cx);
             if let Some(client) = client {
                 view.resolve(client, w, cx);
             }

@@ -89,6 +89,24 @@ impl Assets {
             return None;
         }
         let path = request.url().split('?').next()?;
+        if path == "/" {
+            let mut response = Response::new(
+                302.into(),
+                vec![],
+                Cursor::new(Arc::<[u8]>::from(&b""[..])),
+                Some(0),
+                None,
+            );
+            for (name, value) in [
+                ("Location", "/web/"),
+                ("Cache-Control", "no-store"),
+                ("X-Content-Type-Options", "nosniff"),
+            ] {
+                response
+                    .add_header(Header::from_bytes(name, value).expect("static response header"));
+            }
+            return Some(response);
+        }
         let path = if path == "/web/" || is_app_route(path) {
             "/web/index.html"
         } else {

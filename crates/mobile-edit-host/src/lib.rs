@@ -13,7 +13,11 @@ mod realtime;
 mod web_assets;
 mod web_session;
 mod wire;
-use std::{sync::Arc, thread};
+use std::{
+    net::{Ipv4Addr, SocketAddrV4},
+    sync::Arc,
+    thread,
+};
 
 use wire::WireRequest;
 
@@ -143,6 +147,29 @@ impl Host {
         Self::listen(config, board, Mode::Web, Some(assets), false)
     }
 
+    /// Run the migrations for an explicitly configured database.
+    pub fn migrate(config: &Config) -> Result<(), &'static str> {
+        let mut db = config
+            .connect(NoTls)
+            .map_err(|_| "database connection failed")?;
+        store::migrate(&mut db).map_err(|_| "board migration failed")?;
+        boardcraft_account::migrate(config).map_err(|_| "account migration failed")?;
+        access::migrate(&mut db).map_err(|_| "board access migration failed")?;
+        Ok(())
+    }
+
+    /// Serve the full browser client and the native session routes on one
+    /// explicit listener. Used by the persistent application engine.
+    pub fn start_application(
+        config: &Config,
+        board: BoardId,
+        bind: SocketAddrV4,
+        dist: &std::path::Path,
+    ) -> Result<Self, &'static str> {
+        let assets = web_assets::Assets::load(dist)?;
+        Self::listen_on(config, board, Mode::Web, Some(assets), false, bind, false)
+    }
+
     /// Serve a passwordless local viewer as the fixed synthetic Review owner.
     pub fn start_disposable_viewer(
         config: &Config,
@@ -160,29 +187,45 @@ impl Host {
         web: Option<web_assets::Assets>,
         disposable_viewer: bool,
     ) -> Result<Self, &'static str> {
+        Self::listen_on(
+            config,
+            board,
+            mode,
+            web,
+            disposable_viewer,
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+            true,
+        )
+    }
+
+    fn listen_on(
+        config: &Config,
+        board: BoardId,
+        mode: Mode,
+        web: Option<web_assets::Assets>,
+        disposable_viewer: bool,
+        bind: SocketAddrV4,
+        require_test_database: bool,
+    ) -> Result<Self, &'static str> {
         let navigation = mode != Mode::Scoped;
-        if config.get_dbname() != Some("rustday_test") {
+        if require_test_database && config.get_dbname() != Some("rustday_test") {
             return Err("expected explicit rustday_test database");
         }
+        Self::migrate(config)?;
         let mut db = config
             .connect(NoTls)
             .map_err(|_| "database connection failed")?;
-        store::migrate(&mut db).map_err(|_| "board migration failed")?;
-        boardcraft_account::migrate(config).map_err(|_| "account migration failed")?;
-        access::migrate(&mut db).map_err(|_| "board access migration failed")?;
         if disposable_viewer {
             db.execute("INSERT INTO accounts(id,username,email,role,active) VALUES ($1,'Review','review@example.invalid','owner',true)", &[&REVIEW_OWNER])
                 .map_err(|_| "cannot seed disposable Review owner")?;
         }
-        let server = Arc::new(
-            Server::http((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|_| "loopback bind failed")?,
-        );
+        let server = Arc::new(Server::http(bind).map_err(|_| "configured listener bind failed")?);
         let port = server.server_addr().to_ip().expect("TCP listener").port();
         let listener = server.clone();
         let config = config.clone();
         let hub = realtime::Hub::new();
         let worker = thread::spawn(move || {
-            let mut sessions = web_session::Sessions::new(port, disposable_viewer);
+            let mut sessions = web_session::Sessions::new(*bind.ip(), port, disposable_viewer);
             while let Ok(mut req) = listener.recv() {
                 let wrong_host = mode == Mode::Web && !sessions.authority_matches(&req);
                 if !wrong_host
