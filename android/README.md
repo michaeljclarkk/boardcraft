@@ -7,6 +7,15 @@ AES-GCM record, exact loopback-origin AAD, Keystore alias, atomic writes and
 rejection/logout cleanup remain unchanged. The only compiled Java is the pinned
 upstream transparent IME activity, not an app-authored session helper.
 
+**From 2026-12-02, run this full application on a dedicated Pixel 10, not the old
+`Rustday_Edit_X64` regular/fixture emulator.** On this workstation boardcraft uses
+the existing `Tuesday_Test_Pixel_16G` AVD at `emulator-5556` (historical AVD name);
+Tuesday stays on its separate Pixel at `emulator-5554`. Use the persistent server
+at `127.0.0.1:5085` and existing application data, never a disposable viewer or
+synthetic fixture. The package name `dev.boardcraft.kitfixture` is historical;
+the APK mounts the full shared Workspace, not a fixture screen. Full application
+does not claim full port parity or identical desktop/mobile feature availability.
+
 ## Prepare and package
 
 Use Git, Rust with `x86_64-linux-android`, JDK 21 (including `javac --release 8`),
@@ -57,7 +66,8 @@ replace the retired frame/edit/reopen/OCR journeys with another UI harness.
 The no-argument app browses the persistent loopback server at `127.0.0.1:5085`
 (or build-configured `BOARDCRAFT_ANDROID_SERVER`). Explicit board/host/port extras
 select that same shared Workspace; no synthetic offline board is rendered.
-Use `adb reverse tcp:5085 tcp:5085` on the selected emulator and `install -r` with
+Use `adb -H 127.0.0.1 -P 5039 -s emulator-5556 reverse tcp:5085 tcp:5085`
+on the boardcraft Pixel and `install -r` with
 subsequent APKs signed by the same key. See the [persistent development
 loop](../docs/development.md#persistent-application-development-loop). No lifecycle
 or session behavior is proved by packaging or host-only tests.

@@ -4,7 +4,7 @@ mod model;
 mod rules;
 mod store;
 
-pub use engine::{Error as EngineError, Event, apply};
+pub use engine::{ButtonError, Error as EngineError, Event, apply, press_button};
 pub use model::*;
 pub use store::{
     HISTORY_PAGE, RULE_PAGE, StoreError, catalog, history, list, parse_rule_id, rule_id, save,

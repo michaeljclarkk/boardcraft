@@ -1,10 +1,25 @@
 //! Unavailable I/O for existing interaction tests that finish before a write.
 use super::*;
+use std::{cell::RefCell, collections::VecDeque};
 struct Unavailable {
     table: Option<MainTableRead>,
     columns: Option<ColumnTable>,
     views: Option<Vec<SavedView>>,
     writes: Option<Rc<std::cell::Cell<usize>>>,
+    buttons: Option<Rc<ButtonTestState>>,
+}
+pub(crate) struct ButtonTestState {
+    pub(crate) click_ids: RefCell<Vec<Uuid>>,
+    pub(crate) results: RefCell<VecDeque<Result<ButtonOutcome, EditError>>>,
+}
+#[cfg(test)]
+impl ButtonTestState {
+    pub(crate) fn new(results: impl IntoIterator<Item = Result<ButtonOutcome, EditError>>) -> Self {
+        Self {
+            click_ids: RefCell::new(Vec::new()),
+            results: RefCell::new(results.into_iter().collect()),
+        }
+    }
 }
 fn unavailable<T: 'static>() -> BoardFuture<T> {
     Box::pin(async { Err(EditError::Transport) })
@@ -36,6 +51,20 @@ impl AutomationTransport for Unavailable {
     }
 }
 impl BoardTransport for Unavailable {
+    #[cfg(test)]
+    fn run_button(&self, _: Uuid, _: Uuid, _: Uuid, click_id: Uuid) -> BoardFuture<ButtonOutcome> {
+        let Some(buttons) = self.buttons.clone() else {
+            return unavailable();
+        };
+        Box::pin(async move {
+            buttons.click_ids.borrow_mut().push(click_id);
+            buttons
+                .results
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or(Err(EditError::Transport))
+        })
+    }
     fn save_cell(&self, _: Uuid, _: Uuid, _: Uuid, _: CellEdit) -> BoardFuture<TypedCell> {
         if let Some(writes) = &self.writes {
             writes.set(writes.get() + 1);
@@ -113,6 +142,7 @@ impl Session {
             columns: None,
             views: None,
             writes: None,
+            buttons: None,
         }))
     }
 
@@ -122,6 +152,7 @@ impl Session {
             columns: None,
             views: None,
             writes: None,
+            buttons: None,
         }))
     }
     pub(crate) fn with_snapshot_and_views_for_tests(
@@ -133,6 +164,7 @@ impl Session {
             columns: None,
             views: Some(views),
             writes: None,
+            buttons: None,
         }))
     }
     pub(crate) fn with_column_snapshot_for_tests(
@@ -144,6 +176,7 @@ impl Session {
             columns: Some(columns),
             views: None,
             writes: None,
+            buttons: None,
         }))
     }
     pub(crate) fn with_column_snapshot_and_writes_for_tests(
@@ -156,6 +189,21 @@ impl Session {
             columns: Some(columns),
             views: None,
             writes: Some(writes),
+            buttons: None,
+        }))
+    }
+    #[cfg(test)]
+    pub(crate) fn with_column_snapshot_and_buttons_for_tests(
+        table: MainTableRead,
+        columns: ColumnTable,
+        buttons: Rc<ButtonTestState>,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: Some(columns),
+            views: None,
+            writes: None,
+            buttons: Some(buttons),
         }))
     }
 }

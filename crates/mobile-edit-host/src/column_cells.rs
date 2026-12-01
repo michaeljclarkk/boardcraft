@@ -58,7 +58,7 @@ pub(super) fn route(
         State(Uuid, SetColumnState),
         Options(Uuid, SaveDropdownOptions),
         Save(Uuid, ItemId, CellEdit),
-        Run(Uuid, ItemId),
+        Run(Uuid, ItemId, Uuid),
     }
     let action = match (req.method(), parts.next(), parts.next(), parts.next()) {
         (&Method::Get, None, None, None) => Action::Read,
@@ -78,6 +78,14 @@ pub(super) fn route(
         (&Method::Post, Some(column), Some(item), Some("run")) => Action::Run(
             column.parse().map_err(|_| 404u16)?,
             item.parse().ok().and_then(ItemId::new).ok_or(404u16)?,
+            {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Press {
+                    click_id: Uuid,
+                }
+                read_json::<Press>(req)?.click_id
+            },
         ),
         _ => return Err(404.into()),
     };
@@ -269,35 +277,24 @@ pub(super) fn route(
             ))
             .map_err(|_| ApiError::Status(503))
         }
-        Action::Run(column, item) => {
-            let kind: String = tx
-                .query_opt(
-                    "SELECT kind FROM board_columns WHERE board_id=$1 AND id=$2 AND state=0",
-                    &[&board.as_uuid(), &column],
-                )
-                .map_err(|_| 503u16)?
-                .ok_or(404u16)?
-                .get(0);
-            if kind != "button" {
-                return Err(422.into());
-            }
-            automation::apply(
-                &mut tx,
-                board,
-                item,
-                automation::Event::button_clicked(account.id, &column.to_string()),
-            )
-            .map_err(|error| match error {
-                automation::EngineError::Rejected(message) => {
-                    log::warn!("button rejected: {message}");
-                    422u16
-                }
-                automation::EngineError::Database(error) => {
-                    log::error!("button automation sqlstate={:?}", error.code());
-                    503u16
-                }
-            })?;
-            table(&mut tx, board, account.id, true)
+        Action::Run(column, item, click) => {
+            let outcome = automation::press_button(&mut tx, board, column, item, account.id, click)
+                .map_err(|error| match error {
+                    automation::ButtonError::AutomationRequired => {
+                        ApiError::ButtonAutomationRequired
+                    }
+                    automation::ButtonError::InvalidClick => ApiError::Status(422),
+                    automation::ButtonError::Missing => ApiError::Status(404),
+                    automation::ButtonError::Engine(automation::EngineError::Rejected(message)) => {
+                        log::warn!("button rejected: {message}");
+                        ApiError::Status(422)
+                    }
+                    automation::ButtonError::Engine(automation::EngineError::Database(error)) => {
+                        log::error!("button automation sqlstate={:?}", error.code());
+                        ApiError::Status(503)
+                    }
+                })?;
+            serde_json::to_vec(&outcome).map_err(|_| ApiError::Status(503))
         }
     }?;
     tx.commit().map_err(|_| 503u16)?;

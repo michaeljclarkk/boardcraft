@@ -1,12 +1,12 @@
 //! Transport boundary used by the single shared board UI.
 use crate::automation::{AutomationFuture, AutomationTransport};
 use boardcraft_mobile_edit_client::{
-    ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, CellEdit, CellValue,
-    ColumnTable, CreateColumn, DirectoryUser, EditError, FileEntry, FilePage, MainTableRead,
-    NameEdit, RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SavedItem,
-    SavedView, SetColumnState, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels,
-    StatusTable, TableCommand, TypedCell, UploadColumnFile, UserPresentation, UserTimeFormat,
-    ViewFilters,
+    ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
+    CellValue, ColumnTable, CreateColumn, DirectoryUser, EditError, FileEntry, FilePage,
+    MainTableRead, NameEdit, RemoveColumnFile, ReorderColumns, SaveAutomationRule,
+    SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell, StatusChoice,
+    StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TypedCell,
+    UploadColumnFile, UserPresentation, UserTimeFormat, ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
     ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
@@ -151,7 +151,7 @@ pub trait BoardTransport: AutomationTransport {
     ) -> BoardFuture<ColumnTable> {
         Box::pin(async { Err(EditError::Transport) })
     }
-    fn run_button(&self, _: Uuid, _: Uuid, _: Uuid) -> BoardFuture<ColumnTable> {
+    fn run_button(&self, _: Uuid, _: Uuid, _: Uuid, _: Uuid) -> BoardFuture<ButtonOutcome> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn list_users(&self, _: String) -> BoardFuture<Vec<DirectoryUser>> {
@@ -810,9 +810,13 @@ pub(crate) async fn run_button(
     board: Uuid,
     column: Uuid,
     item: Uuid,
+    click_id: Uuid,
     _: &BackgroundExecutor,
-) -> Result<ColumnTable, EditError> {
-    binding.transport.run_button(board, column, item).await
+) -> Result<ButtonOutcome, EditError> {
+    binding
+        .transport
+        .run_button(board, column, item, click_id)
+        .await
 }
 pub(crate) async fn save_cell(
     binding: &Session,
@@ -889,6 +893,8 @@ pub(crate) async fn save_view(
 
 #[cfg(test)]
 mod synthetic;
+#[cfg(test)]
+pub(crate) use synthetic::ButtonTestState;
 
 #[cfg(test)]
 impl Session {

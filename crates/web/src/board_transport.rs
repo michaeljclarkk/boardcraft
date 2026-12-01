@@ -249,11 +249,17 @@ impl BoardTransport for BrowserSessionTransport {
             session::save_cell(&s.binding, board, column, item, &edit, &s.executor).await
         })
     }
-    fn run_button(&self, board: Uuid, column: Uuid, item: Uuid) -> BoardFuture<ColumnTable> {
+    fn run_button(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        click_id: Uuid,
+    ) -> BoardFuture<ButtonOutcome> {
         let s = self.clone();
-        Box::pin(
-            async move { session::run_button(&s.binding, board, column, item, &s.executor).await },
-        )
+        Box::pin(async move {
+            session::run_button(&s.binding, board, column, item, click_id, &s.executor).await
+        })
     }
     fn list_users(
         &self,

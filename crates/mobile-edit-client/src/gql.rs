@@ -461,17 +461,28 @@ fn build(
                 json!({"boardId": board, "columnId": column, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
             ),
         ),
-        ("POST", ["navigation", "columns", board, column, item, "run"]) => call(
-            "pressColumnButton",
-            "mutation",
-            &[
-                ("boardId", "UUID!"),
-                ("columnId", "UUID!"),
-                ("itemId", "UUID!"),
-            ],
-            &[],
-            Some(json!({"boardId": board, "columnId": column, "itemId": item})),
-        ),
+        ("POST", ["navigation", "columns", board, column, item, "run"]) => {
+            let click_id = body
+                .and_then(|body| body.get("click_id").cloned())
+                .ok_or(EditError::InvalidDraft)?;
+            call(
+                "pressColumnButton",
+                "mutation",
+                &[
+                    ("boardId", "UUID!"),
+                    ("columnId", "UUID!"),
+                    ("itemId", "UUID!"),
+                    ("clickId", "UUID!"),
+                ],
+                &[],
+                Some(json!({
+                    "boardId": board,
+                    "columnId": column,
+                    "itemId": item,
+                    "clickId": click_id,
+                })),
+            )
+        }
         ("POST", ["navigation", "columns", board, "order"]) => call(
             "reorderBoardResources",
             "mutation",
@@ -756,8 +767,8 @@ fn selection_for(field: &str) -> Option<&'static str> {
         | "saveColumn"
         | "saveColumnOptions"
         | "changeColumnState"
-        | "reorderBoardResources"
-        | "pressColumnButton" => Some(COLUMNS),
+        | "reorderBoardResources" => Some(COLUMNS),
+        "pressColumnButton" => None,
         "statusTable" => Some(STATUS_TABLE),
         "statusLabels" => Some(STATUS_LABELS),
         "saveStatusCell" => Some(STATUS_CELL),
@@ -1196,5 +1207,81 @@ impl Query {
             Some(value) => value.parse().map_err(|_| EditError::Transport),
             None => Ok(default),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Call, decode, translate};
+    use crate::{ButtonOutcome, EditError};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    fn press_call(click_id: Uuid) -> Call {
+        let board = Uuid::from_u128(1);
+        let column = Uuid::from_u128(2);
+        let item = Uuid::from_u128(3);
+        translate(
+            "POST",
+            &format!("/navigation/columns/{board}/{column}/{item}/run"),
+            Some(&json!({ "click_id": click_id })),
+        )
+        .expect("button operation translates")
+    }
+
+    #[test]
+    fn button_press_sends_click_id_and_decodes_scalar_outcomes() {
+        let click_id = Uuid::from_u128(4);
+        let call = press_call(click_id);
+
+        assert_eq!(call.field, "pressColumnButton");
+        assert_eq!(
+            call.document,
+            "mutation($boardId: UUID!,$columnId: UUID!,$itemId: UUID!,$clickId: UUID!){pressColumnButton(boardId:$boardId,columnId:$columnId,itemId:$itemId,clickId:$clickId)}"
+        );
+        assert_eq!(
+            call.variables,
+            json!({
+                "boardId": Uuid::from_u128(1),
+                "columnId": Uuid::from_u128(2),
+                "itemId": Uuid::from_u128(3),
+                "clickId": click_id,
+            })
+        );
+
+        for (wire, expected) in [
+            ("succeeded", ButtonOutcome::Succeeded),
+            ("condition_not_met", ButtonOutcome::ConditionNotMet),
+        ] {
+            let (outcome, _) = decode::<ButtonOutcome>(
+                &call,
+                &json!({ "data": { "pressColumnButton": wire } }),
+            )
+            .expect("scalar button outcome decodes");
+            assert_eq!(outcome, expected);
+        }
+    }
+
+    #[test]
+    fn button_press_decodes_typed_automation_required_errors() {
+        let call = press_call(Uuid::from_u128(4));
+        let response = json!({
+            "errors": [{
+                "message": "A Button column needs an enabled automation.",
+                "extensions": {
+                    "code": "button_automation_required",
+                    "http": 422
+                }
+            }]
+        });
+
+        assert_eq!(
+            decode::<ButtonOutcome>(&call, &response),
+            Err(EditError::ButtonAutomationRequired)
+        );
+        assert_eq!(
+            EditError::from_validation_body(r#"{"code":"button_automation_required"}"#),
+            EditError::ButtonAutomationRequired
+        );
     }
 }

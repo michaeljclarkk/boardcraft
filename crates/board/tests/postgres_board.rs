@@ -5969,6 +5969,192 @@ fn automation_rule_selection_and_run_are_transactional() {
 }
 
 #[test]
+fn button_click_receipts_replay_without_repeating_effects_or_revisions() {
+    use automation::{
+        Action, ActionKind, ButtonError, Condition, ConditionMode, ConditionOperator, Definition,
+        Outcome, Recipient, SaveInput, Trigger, TriggerKind,
+    };
+    let schema = format!("button_run_test_{}", Uuid::new_v4().simple());
+    let mut db = test_config().connect(NoTls).unwrap();
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    db.batch_execute(
+        "CREATE TABLE accounts(id uuid PRIMARY KEY, username text NOT NULL,
+         email text NOT NULL, role text NOT NULL, active boolean NOT NULL)",
+    )
+    .unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let item = ItemId::new(Uuid::new_v4()).unwrap();
+    let actor = Uuid::new_v4();
+    let button = Uuid::new_v4();
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    db.execute(
+        "INSERT INTO accounts VALUES($1,'Owner','owner@example.test','owner',true)",
+        &[&actor],
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    let revision = store::read_columns(&mut tx, board).unwrap().board_revision;
+    store::create_column(
+        &mut tx,
+        board,
+        &store::CreateColumn {
+            id: button,
+            board_revision: revision,
+            column_revision: 0,
+            title: "Run".into(),
+            kind: store::ColumnKind::Button,
+            position: 1,
+            width: 160,
+            button: None,
+        },
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let press = |db: &mut postgres::Client, click| {
+        let mut tx = db.transaction().unwrap();
+        let outcome = automation::press_button(&mut tx, board, button, item, actor, click)?;
+        tx.commit()
+            .map_err(|error| ButtonError::Engine(error.into()))?;
+        Ok::<_, ButtonError>(outcome)
+    };
+    assert!(matches!(
+        press(&mut db, Uuid::nil()),
+        Err(ButtonError::InvalidClick)
+    ));
+    assert!(matches!(
+        press(&mut db, Uuid::new_v4()),
+        Err(ButtonError::AutomationRequired)
+    ));
+    let rule_id = Uuid::new_v4();
+    let input = SaveInput {
+        id: format!("custom-{}", rule_id.simple()),
+        expected_revision: 0,
+        name: "Button notification".into(),
+        enabled: true,
+        definition: Definition {
+            trigger: Trigger {
+                kind: TriggerKind::ButtonClicked,
+                column_id: Some(button.to_string()),
+                value: None,
+                previous_value: None,
+            },
+            conditions: Vec::new(),
+            conditions_mode: ConditionMode::All,
+            action_groups: Vec::new(),
+            actions: vec![Action {
+                kind: ActionKind::Notify,
+                column_id: None,
+                value: None,
+                person_ids: Vec::new(),
+                days: 0,
+                recipient: Some(Recipient::Creator),
+                title: Some("Clicked".into()),
+                message: Some("{item.name}".into()),
+                date_basis: None,
+            }],
+        },
+    };
+    automation::save(&mut db, board.as_uuid(), &input, actor).unwrap();
+    let click = Uuid::new_v4();
+    assert_eq!(press(&mut db, click).unwrap(), Outcome::Succeeded);
+    assert_eq!(press(&mut db, click).unwrap(), Outcome::Succeeded);
+    let counts = |db: &mut postgres::Client| -> (i64, i64, i64) {
+        let row = db
+            .query_one(
+                "SELECT (SELECT revision FROM board_items WHERE id=$1),
+                    (SELECT count(*) FROM automation_runs),
+                    (SELECT count(*) FROM inbox_notifications)",
+                &[&item.as_uuid()],
+            )
+            .unwrap();
+        (row.get(0), row.get(1), row.get(2))
+    };
+    assert_eq!(counts(&mut db), (2, 1, 1));
+    assert_eq!(press(&mut db, Uuid::new_v4()).unwrap(), Outcome::Succeeded);
+    assert_eq!(counts(&mut db), (3, 2, 2));
+
+    // A receipt survives disabling/changing the rule. A new click may not run it.
+    automation::set_enabled(&mut db, board.as_uuid(), rule_id, 1, false, actor).unwrap();
+    assert_eq!(press(&mut db, click).unwrap(), Outcome::Succeeded);
+    assert!(matches!(
+        press(&mut db, Uuid::new_v4()),
+        Err(ButtonError::AutomationRequired)
+    ));
+    assert_eq!(counts(&mut db), (3, 2, 2));
+    let mut conditional = input.clone();
+    conditional.expected_revision = 2;
+    conditional.definition.conditions = vec![Condition {
+        column_id: "Name".into(),
+        operator: ConditionOperator::Is,
+        value: Some("Not Ink".into()),
+    }];
+    automation::save(&mut db, board.as_uuid(), &conditional, actor).unwrap();
+    let unmet = Uuid::new_v4();
+    assert_eq!(press(&mut db, unmet).unwrap(), Outcome::ConditionNotMet);
+    assert_eq!(press(&mut db, unmet).unwrap(), Outcome::ConditionNotMet);
+    assert_eq!(counts(&mut db), (4, 3, 2));
+
+    // Failure rolls back the revision, effect and receipt; the same click can retry.
+    conditional.expected_revision = 3;
+    conditional.definition.conditions.clear();
+    automation::save(&mut db, board.as_uuid(), &conditional, actor).unwrap();
+    assert_eq!(press(&mut db, unmet).unwrap(), Outcome::ConditionNotMet);
+    assert_eq!(counts(&mut db), (4, 3, 2));
+    db.batch_execute(
+        "ALTER TABLE inbox_notifications ADD CONSTRAINT reject_button CHECK (title <> 'Clicked') NOT VALID",
+    ).unwrap();
+    let rejected = Uuid::new_v4();
+    assert!(matches!(
+        press(&mut db, rejected),
+        Err(ButtonError::Engine(_))
+    ));
+    assert_eq!(counts(&mut db), (4, 3, 2));
+    db.batch_execute("ALTER TABLE inbox_notifications DROP CONSTRAINT reject_button")
+        .unwrap();
+    assert_eq!(press(&mut db, rejected).unwrap(), Outcome::Succeeded);
+    assert_eq!(counts(&mut db), (5, 4, 3));
+    let concurrent_click = Uuid::new_v4();
+    let mut isolated = test_config();
+    isolated.options(&format!("-c search_path={schema}"));
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let writers = (0..2)
+        .map(|_| {
+            let config = isolated.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let mut connection = config.connect(NoTls).unwrap();
+                let mut tx = connection.transaction().unwrap();
+                barrier.wait();
+                let outcome =
+                    automation::press_button(&mut tx, board, button, item, actor, concurrent_click)
+                        .unwrap();
+                tx.commit().unwrap();
+                outcome
+            })
+        })
+        .collect::<Vec<_>>();
+    for writer in writers {
+        assert_eq!(writer.join().unwrap(), Outcome::Succeeded);
+    }
+    assert_eq!(counts(&mut db), (6, 5, 4));
+    let mut reopened = isolated.connect(NoTls).unwrap();
+    assert_eq!(
+        press(&mut reopened, concurrent_click).unwrap(),
+        Outcome::Succeeded
+    );
+    assert_eq!(counts(&mut reopened), (6, 5, 4));
+    drop(reopened);
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn automation_migration_preserves_the_first_slice_rule_and_run() {
     let config = test_config();
     let schema = format!("automation_migration_{}", Uuid::new_v4().simple());

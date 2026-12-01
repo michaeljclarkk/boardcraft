@@ -29,13 +29,28 @@ Ignored `.env` supplies `BOARDCRAFT_ADMIN_USERNAME=admin` and `BOARDCRAFT_ADMIN_
 
 Open Chrome at `http://127.0.0.1:5085/`. Native Windows uses `boardcraft-desktop <board-uuid>`, `boardcraft-desktop connect 127.0.0.1:5085 <board-uuid>` or `boardcraft-desktop browse 127.0.0.1:5085`. All three mount the same shared Workspace; no direct-database editor remains. Bare UUID uses `BOARDCRAFT_SERVER`, default `http://127.0.0.1:5085`; the override accepts `http://IPv4:port` or `IPv4:port`. Invalid configuration fails with usage/connect instructions, never a fallback renderer. Sign in with the configured local identity.
 
-Build the signed Android APK using the [existing Android packaging commands](../android/README.md#prepare-and-package). Select the existing boardcraft emulator explicitly; do not replace Tuesday or clear emulator data:
+**Android target from 2026-12-02: run the full boardcraft application on its own Pixel 10 emulator, alongside Tuesday on a different Pixel.** Do not use the old `Rustday_Edit_X64` regular/fixture emulator for application development or acceptance. Boardcraft uses the existing spare Pixel AVD `Tuesday_Test_Pixel_16G` at `emulator-5556`; its AVD name is historical, and this Pixel is now the boardcraft target. Tuesday remains on `Tuesday_Test_Pixel_10_API_36_1` at `emulator-5554`. Always select the serial explicitly; do not replace Tuesday, wipe either Pixel, or clear app data.
+
+The full app means the shared Rust Workspace connected to the persistent application server/database, not a disposable viewer, synthetic board, control fixture or alternate renderer. It does not mean the port is feature-complete, or that mobile should expose desktop-only features absent from Tuesday mobile.
+
+Build the signed Android APK using the [existing Android packaging commands](../android/README.md#prepare-and-package). On this workstation, start the boardcraft Pixel with the installed image and private adb server:
 
 ```powershell
-adb -H 127.0.0.1 -P 5039 -s emulator-5682 install -r <signed-apk>
-adb -H 127.0.0.1 -P 5039 -s emulator-5682 reverse tcp:5085 tcp:5085
-adb -H 127.0.0.1 -P 5039 -s emulator-5682 shell am start -n dev.boardcraft.kitfixture/dev.gpui.mobile.GpuiInputActivity --es host 127.0.0.1 --ei port 5085 --es board <board-uuid>
+$env:ANDROID_AVD_HOME = 'C:\Users\Michael\.android\avd'
+$env:ANDROID_ADB_SERVER_PORT = '5039'
+$env:ADB_SERVER_SOCKET = 'tcp:5039'
+& 'E:\Users\darne\AppData\Local\Android\Sdk\emulator\emulator.exe' -avd Tuesday_Test_Pixel_16G -ports 5556,5557 -no-audio -no-snapshot -gpu host -no-boot-anim
 ```
+
+Leave that emulator running. In another terminal, after Android finishes booting:
+
+```powershell
+adb -H 127.0.0.1 -P 5039 -s emulator-5556 install -r <signed-apk>
+adb -H 127.0.0.1 -P 5039 -s emulator-5556 reverse tcp:5085 tcp:5085
+adb -H 127.0.0.1 -P 5039 -s emulator-5556 shell am start -n dev.boardcraft.kitfixture/dev.gpui.mobile.GpuiInputActivity
+```
+
+The no-argument launch opens the full Workspace against `127.0.0.1:5085`; sign in normally on a fresh Pixel. To select the existing Review board directly, append `--es host 127.0.0.1 --ei port 5085 --es board 9556925d-ab54-4ad5-b093-a1356a437836`. The package ID `dev.boardcraft.kitfixture` and signing alias `fixture` are historical identifiers, not fixture-mode selection.
 
 Android packaging now has one persistent development signing key, `.private/boardcraft-phone-debug.p12` (ignored), alias `fixture`, conventional development password `android`. `BOARDCRAFT_ANDROID_SIGNING_KEY` can point to that same key when it is stored elsewhere; relative paths resolve from the checkout. Missing keys are created once with ten-year validity; existing invalid keys cause an error and are never silently replaced. Keep/back up this key privately: losing it breaks in-place updates. This is development signing, not a production signing-secret design.
 
@@ -163,7 +178,9 @@ Record the control in [the register](gpui-components.md). Do not embed HTML/CSS/
 
 Android uses Kit `=0.11.0` with the [pinned mobile host and compatibility patch](../android/patches/README.md). A packaged APK is not live UI evidence. The frame, edit, browse and cross-client reopen drivers are retired. For a live check use Computer Use on the visible dedicated emulator; keep authorization and store readbacks separate.
 
-### Android emulator edit gate
+### Historical Android emulator edit gate (not the current app target)
+
+The old `Rustday_Edit_X64` probe instructions below are historical. Do not use them to run or accept the full application: use the separate boardcraft Pixel in the persistent application loop above.
 
 Planning preflight (2026-11-26): the installed API 36.1 x86_64 image booted on a fresh, isolated AVD with WHPX. The Rust target plus NDK r27c API 28 linker produced a runnable Android executable. A temporary read-only caller of the existing `EditClient` read through `adb reverse` to the production 04 host; PostgreSQL independently returned the same two ordered IDs, titles and revisions. The mapping, device probe and schema were removed. This did not exercise a save or any Kit UI.
 

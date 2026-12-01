@@ -1,6 +1,8 @@
 # Current gaps
 
-Updated 2026-12-01. This is the short list of what is not done or not verified. A gap leaves this file when the running app shows it fixed, not when a test passes.
+Updated 2026-12-02. This is the short list of what is not done or not verified. A gap leaves this file when the running app shows it fixed, not when a test passes.
+
+**Owner acceptance/stop, 2026-12-02:** Michael tested Windows Luna Button and closed the Button gap. Historical Windows Button-pending statements below are superseded. Work is stopped; do not automatically resume Foundation or platform acceptance. Separate mobile parity issue: Tuesday mobile does not expose automation management, while boardcraft currently does. Shared implementation must not be interpreted as identical feature availability. No mobile correction was made after this clarification. Foundation93% remains unchanged.
 
 ## Application engine
 

@@ -1,9 +1,9 @@
 //! One retained Text editor, shared by every board presentation.
 use super::*;
 use boardcraft_mobile_edit_client::{
-    ButtonColumnSettings, CellEdit, CellValue, ColumnKind, CountryValue, DateValue, DirectoryUser,
-    DocValue, DropdownOption, DropdownValue, EmailValue, LinkValue, LocationValue, PeopleValue,
-    PhoneValue, TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
+    ButtonColumnSettings, ButtonOutcome, CellEdit, CellValue, ColumnKind, CountryValue, DateValue,
+    DirectoryUser, DocValue, DropdownOption, DropdownValue, EmailValue, LinkValue, LocationValue,
+    PeopleValue, PhoneValue, TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
     UserTimeFormat, VoteValue,
 };
 use gpui_kit::{
@@ -1241,6 +1241,8 @@ pub(super) struct TextCell {
     long_text_visit: u64,
     long_text_resize_start: LongTextResizeStart,
     scalar_apply: FocusHandle,
+    button_focus: FocusHandle,
+    button_dialog_focus: FocusHandle,
     color_focus: FocusHandle,
     color_picker: Option<ColorChooser>,
     color_events: Option<Subscription>,
@@ -1294,6 +1296,9 @@ pub(super) struct TextCell {
     editing: bool,
     saving: bool,
     running: bool,
+    button_click_id: Option<Uuid>,
+    button_outcome: Option<ButtonOutcome>,
+    button_error: Option<String>,
     reading: bool,
     loaded: bool,
     unreadable: bool,
@@ -1457,6 +1462,26 @@ fn access_error(error: &EditError) -> bool {
         EditError::PermissionDenied | EditError::SessionRejected
     )
 }
+fn button_error_message(error: &EditError) -> &'static str {
+    match error {
+        EditError::ButtonAutomationRequired => {
+            "Set up and enable this button’s automation in Column settings."
+        }
+        EditError::Transport => {
+            "The server could not be reached. Retry when the connection is restored."
+        }
+        EditError::PermissionDenied => "You do not have access to this board.",
+        EditError::SessionRejected => "Your session has expired. Sign in again.",
+        EditError::Missing => "This button is no longer available.",
+        _ => "We couldn't complete that request. Please try again.",
+    }
+}
+fn button_outcome_message(outcome: ButtonOutcome) -> &'static str {
+    match outcome {
+        ButtonOutcome::Succeeded => "Automation ran",
+        ButtonOutcome::ConditionNotMet => "Conditions were not met",
+    }
+}
 
 impl TextCell {
     pub(super) fn new(
@@ -1616,6 +1641,8 @@ impl TextCell {
             long_text_visit: 0,
             long_text_resize_start: Rc::new(std::cell::Cell::new(None)),
             scalar_apply: cx.focus_handle().tab_stop(true),
+            button_focus: cx.focus_handle().tab_stop(true),
+            button_dialog_focus: cx.focus_handle(),
             color_focus: cx.focus_handle().tab_stop(true),
             color_picker: None,
             color_events: None,
@@ -1669,6 +1696,9 @@ impl TextCell {
             editing: false,
             saving: false,
             running: false,
+            button_click_id: None,
+            button_outcome: None,
+            button_error: None,
             reading: false,
             loaded: false,
             unreadable: false,
@@ -5657,8 +5687,11 @@ impl TextCell {
         {
             return;
         }
+        self.button_focus.focus(w, cx);
+        let click_id = *self.button_click_id.get_or_insert_with(Uuid::new_v4);
         self.running = true;
-        self.error = None;
+        self.button_error = None;
+        self.button_outcome = None;
         let (binding, board, column, item, executor) = (
             self.binding.clone(),
             self.board,
@@ -5667,20 +5700,123 @@ impl TextCell {
             cx.background_executor().clone(),
         );
         self.request = Some(cx.spawn_in(w, async move |cell, cx| {
-            let result = session::run_button(&binding, board, column, item, &executor).await;
+            let result =
+                session::run_button(&binding, board, column, item, click_id, &executor).await;
             let _ = cell.update_in(cx, |cell, w, cx| {
                 cell.running = false;
                 match result {
-                    Ok(_) => cx.emit(TextEvent::Changed),
-                    Err(_) => {
-                        cell.error = Some("Could not run the button. Try again.".into());
-                        let _ = w;
+                    Ok(outcome) => {
+                        cell.button_click_id = None;
+                        cell.button_outcome = Some(outcome);
+                        cell.button_focus.focus(w, cx);
+                        cx.emit(TextEvent::Changed);
+                    }
+                    Err(error) => {
+                        cell.button_error = Some(button_error_message(&error).into());
+                        cell.button_dialog_focus.focus(w, cx);
                     }
                 }
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+    fn button_error_dialog(&mut self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let title = self.title.clone();
+        let error = self.button_error.clone().unwrap_or_default();
+        let owner = cx.weak_entity();
+        let closed = owner.clone();
+        let panel = div()
+            .id(key(format!(
+                "button-error-panel-{}-{}",
+                self.column, self.item
+            )))
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w(rems(22.5)
+                .to_pixels(w.rem_size())
+                .min(w.viewport_size().width - w.rem_size() * 2.))
+            .max_w(rems(28.))
+            .p_4()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius)
+            .shadow_lg()
+            .occlude()
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().foreground)
+            .child(
+                div()
+                    .id(key(format!(
+                        "button-error-title-{}-{}",
+                        self.column, self.item
+                    )))
+                    .test_support()
+                    .role(Role::Heading)
+                    .aria_label(title.clone())
+                    .font_bold()
+                    .child(title.clone().test_text(title.clone())),
+            )
+            .child(
+                div()
+                    .id(key(format!(
+                        "button-error-message-{}-{}",
+                        self.column, self.item
+                    )))
+                    .role(Role::Alert)
+                    .test_support()
+                    .aria_label(error.clone())
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone().test_text(error)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new(key(format!(
+                            "button-error-close-{}-{}",
+                            self.column, self.item
+                        )))
+                        .label("Close")
+                        .ghost()
+                        .on_click(cx.listener(|cell, _, w, cx| {
+                            cell.button_error = None;
+                            cell.button_focus.focus(w, cx);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        Button::new(key(format!(
+                            "button-error-retry-{}-{}",
+                            self.column, self.item
+                        )))
+                        .label("Retry")
+                        .on_click(cx.listener(|cell, _, w, cx| cell.run_button(w, cx))),
+                    ),
+            );
+        gpui_kit::base::Dialog::new(cx)
+            .layer(gpui_kit::base::POPUP_PRIORITY, true)
+            .focus_handle(self.button_dialog_focus.clone())
+            .accessibility_label(title)
+            .open(true)
+            .on_open_change(move |shown, _, w, cx| {
+                if !shown {
+                    let _ = closed.update(cx, |cell, cx| {
+                        cell.button_error = None;
+                        cell.button_focus.focus(w, cx);
+                        cx.notify();
+                    });
+                }
+            })
+            .backdrop(div().size_full().bg(cx.theme().overlay.alpha(0.6)))
+            .popup(panel)
+            .into_any_element()
     }
     fn choose_vote(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.kind == ColumnKind::Vote {
@@ -12753,29 +12889,61 @@ impl Render for TextCell {
                 );
         }
         if self.kind == ColumnKind::Button {
-            let text = match self.accepted.as_ref().map(|cell| &cell.value) {
-                Some(CellValue::Button(text)) if !text.is_empty() => text.clone(),
-                _ => "Click me".into(),
+            let text = if self.running {
+                "Running…".into()
+            } else {
+                match self.accepted.as_ref().map(|cell| &cell.value) {
+                    Some(CellValue::Button(text)) if !text.is_empty() => text.clone(),
+                    _ => "Click me".into(),
+                }
             };
             let bg = Hsla::parse_hex(&self.button_color).unwrap_or(cx.theme().primary);
-            return lane.justify_center().child(
-                Button::new(key(format!("cell-button-{}-{}", self.item, self.column)))
-                    .label(text)
-                    .custom(
-                        ButtonCustomVariant::new(cx)
-                            .color(bg)
-                            .foreground(gpui_kit::white())
-                            .hover(bg.darken(0.08))
-                            .active(bg.darken(0.15)),
-                    )
-                    .bg(bg)
-                    .text_color(gpui_kit::white())
-                    .disabled(!self.editable || self.blocked || !self.loaded || self.running)
-                    .when(self.presentation.is_touch(), |button| {
-                        button.min_w(rems(2.75)).min_h(rems(2.75))
-                    })
-                    .on_click(cx.listener(|cell, _, w, cx| cell.run_button(w, cx))),
-            );
+            let tooltip = self
+                .button_outcome
+                .map(button_outcome_message)
+                .unwrap_or(self.title.as_str());
+            let button = Button::new(key(format!("cell-button-{}-{}", self.item, self.column)))
+                .track_focus(&self.button_focus)
+                .tab_stop(true)
+                .label(text)
+                .tooltip(tooltip)
+                .custom(
+                    ButtonCustomVariant::new(cx)
+                        .color(bg)
+                        .foreground(gpui_kit::white())
+                        .hover(bg.darken(0.08))
+                        .active(bg.darken(0.15)),
+                )
+                .bg(bg)
+                .text_color(gpui_kit::white())
+                .disabled(!self.editable || self.blocked || !self.loaded || self.running)
+                .when(self.presentation.is_touch(), |button| {
+                    button.min_w(rems(2.75)).min_h(rems(2.75))
+                })
+                .on_click(cx.listener(|cell, _, w, cx| cell.run_button(w, cx)));
+            let mut content = lane.justify_center().child(button);
+            if let Some(outcome) = self.button_outcome {
+                let message = button_outcome_message(outcome);
+                content = content.child(
+                    div()
+                        .id(key(format!(
+                            "cell-button-status-{}-{}",
+                            self.item, self.column
+                        )))
+                        .role(Role::Status)
+                        .aria_label(message)
+                        .test_support()
+                        .absolute()
+                        .w_0()
+                        .h_0()
+                        .overflow_hidden()
+                        .child(message),
+                );
+            }
+            if self.button_error.is_some() {
+                content = content.child(self.button_error_dialog(w, cx));
+            }
+            return content;
         }
         if self.kind == ColumnKind::Vote {
             let (voters, checked) = self.intent_preview.as_ref().map_or_else(
@@ -13170,6 +13338,22 @@ mod tests {
     fn tag_id(part: &str, tag: &str) -> String {
         format!("{}-{tag}", tags_id(part))
     }
+    fn button_snapshot(width: i64) -> boardcraft_mobile_edit_client::ColumnTable {
+        let mut read = crate::groups::columns::tests::snapshot(width);
+        read.columns[1].kind = ColumnKind::Button;
+        read.columns[1].title = "Button".into();
+        read.columns[1].button = Some(ButtonColumnSettings::new(
+            "Run review".into(),
+            "#00c875".into(),
+        ));
+        for cell in &mut read.cells {
+            cell.value = CellValue::Button("Run review".into());
+        }
+        read
+    }
+    fn button_id(item: Uuid) -> String {
+        format!("cell-button-{item}-{}", ids().0)
+    }
     #[test]
     fn tags_term_summary_and_retained_value_preserve_source_semantics() {
         assert_eq!(tag_term(" \u{feff}### Alpha \u{feff}"), "Alpha");
@@ -13192,6 +13376,240 @@ mod tests {
         })
         .unwrap();
         assert_eq!(TextCell::stored_failure(&journal), Ok(true));
+    }
+    #[gpui_kit::test]
+    fn button_press_retains_click_id_for_retry_and_reports_outcome(cx: &mut TestAppContext) {
+        let calls = Rc::new(session::ButtonTestState::new([
+            Err(EditError::ButtonAutomationRequired),
+            Ok(ButtonOutcome::Succeeded),
+            Ok(ButtonOutcome::ConditionNotMet),
+        ]));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let read = button_snapshot(240);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.binding = session::Session::with_column_snapshot_and_buttons_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    calls.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let item = ids().1;
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        let button = button_id(item);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(button.clone(), cx);
+            w.click(button.clone(), cx);
+            assert!(cell.read(cx).running);
+            w.render_frame(cx);
+            assert_eq!(w.find(button.clone()).label(), Some("Running…"));
+            assert_eq!(w.find(button).disabled(), Some(true));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let first_click = calls.click_ids.borrow()[0];
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(!cell.read(cx).running);
+            assert_eq!(
+                w.find(format!("button-error-title-{}-{}", ids().0, item))
+                    .label(),
+                Some("Button")
+            );
+            assert_eq!(
+                w.find(format!("button-error-message-{}-{}", ids().0, item))
+                    .label(),
+                Some("Set up and enable this button’s automation in Column settings.")
+            );
+            assert!(
+                w.find(format!("button-error-close-{}-{}", ids().0, item))
+                    .visible()
+            );
+            w.click(format!("button-error-retry-{}-{}", ids().0, item), cx);
+            assert!(cell.read(cx).running);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                calls.click_ids.borrow().as_slice(),
+                &[first_click, first_click]
+            );
+            assert_eq!(
+                w.find(format!("cell-button-status-{}-{}", item, ids().0))
+                    .label(),
+                Some("Automation ran")
+            );
+            assert_eq!(cell.read(cx).button_outcome, Some(ButtonOutcome::Succeeded));
+            w.click(button_id(item), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(calls.click_ids.borrow().len(), 3);
+            assert_ne!(calls.click_ids.borrow()[2], first_click);
+            assert_eq!(
+                w.find(format!("cell-button-status-{}-{}", item, ids().0))
+                    .label(),
+                Some("Conditions were not met")
+            );
+            assert_eq!(
+                cell.read(cx).button_outcome,
+                Some(ButtonOutcome::ConditionNotMet)
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn button_error_close_and_escape_preserve_click_id(cx: &mut TestAppContext) {
+        let calls = Rc::new(session::ButtonTestState::new([
+            Err(EditError::Transport),
+            Err(EditError::Transport),
+            Ok(ButtonOutcome::Succeeded),
+        ]));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let read = button_snapshot(240);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.binding = session::Session::with_column_snapshot_and_buttons_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    calls.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let item = ids().1;
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        let button = button_id(item);
+        cx.update_window(window, |_, w, cx| {
+            w.click(button.clone(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let first_click = calls.click_ids.borrow()[0];
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(cell.read(cx).button_error.is_some());
+            w.press("escape", cx);
+            assert!(cell.read(cx).button_error.is_none());
+            assert_eq!(cell.read(cx).button_click_id, Some(first_click));
+            assert!(
+                w.try_find(format!("button-error-close-{}-{}", ids().0, item))
+                    .is_none()
+            );
+            w.click(button.clone(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            calls.click_ids.borrow().as_slice(),
+            &[first_click, first_click]
+        );
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(format!("button-error-close-{}-{}", ids().0, item), cx);
+            assert!(cell.read(cx).button_error.is_none());
+            assert_eq!(cell.read(cx).button_click_id, Some(first_click));
+            w.click(button, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            calls.click_ids.borrow().as_slice(),
+            &[first_click, first_click, first_click]
+        );
+        assert!(cx.update(|cx| cell.read(cx).button_click_id.is_none()));
+    }
+    #[gpui_kit::test]
+    fn button_error_dismissal_restores_kit_button_focus_for_enter(cx: &mut TestAppContext) {
+        let calls = Rc::new(session::ButtonTestState::new([
+            Err(EditError::ButtonAutomationRequired),
+            Err(EditError::Transport),
+            Ok(ButtonOutcome::Succeeded),
+            Ok(ButtonOutcome::ConditionNotMet),
+        ]));
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let read = button_snapshot(240);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.binding = session::Session::with_column_snapshot_and_buttons_for_tests(
+                    table.read.clone(),
+                    read.clone(),
+                    calls.clone(),
+                );
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        let item = ids().1;
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        let button = button_id(item);
+        let close = format!("button-error-close-{}-{}", ids().0, item);
+        cx.update_window(window, |_, w, cx| {
+            w.click(button.clone(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let first_click = calls.click_ids.borrow()[0];
+
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(cell.read(cx).button_error.is_some());
+            w.press("escape", cx);
+            assert_eq!(w.find(button.clone()).focused(), Some(true));
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            calls.click_ids.borrow().as_slice(),
+            &[first_click, first_click]
+        );
+
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(cell.read(cx).button_error.is_some());
+            w.click(close.clone(), cx);
+            w.render_frame(cx);
+            assert_eq!(w.find(button.clone()).focused(), Some(true));
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            calls.click_ids.borrow().as_slice(),
+            &[first_click, first_click, first_click]
+        );
+        assert!(cx.update(|cx| cell.read(cx).button_click_id.is_none()));
+
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find(button).focused(), Some(true));
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let click_ids = calls.click_ids.borrow();
+        assert_eq!(click_ids.len(), 4);
+        assert_ne!(click_ids[3], first_click);
     }
     #[gpui_kit::test]
     fn tags_editor_enter_stages_remove_and_apply_include_pending_at_opening_revision(

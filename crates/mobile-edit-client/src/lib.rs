@@ -41,7 +41,8 @@ pub use automation::{
     AutomationRun, AutomationTrigger, AutomationTriggerKind, RuleDisposition, SaveAutomationRule,
 };
 pub use columns::{
-    BoardColumn, ButtonColumnSettings, CellEdit, CellValue, ColumnKind, ColumnState, ColumnTable,
+    BoardColumn, ButtonColumnSettings, ButtonOutcome, CellEdit, CellValue, ColumnKind, ColumnState,
+    ColumnTable,
     CountryValue, CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue, EmailValue,
     LinkValue, LocationValue, PeopleValue, PhoneValue, ReorderColumns, SaveDropdownOptions,
     SetColumnState, TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
@@ -132,6 +133,7 @@ pub enum EditError {
     PeopleVoters,
     TagsFormat,
     ConnectionTextConfirmation,
+    ButtonAutomationRequired,
     TextLimit,
     LinkFormat,
     Conflict,
@@ -164,6 +166,7 @@ impl EditError {
             "people_voters" => Self::PeopleVoters,
             "tags_format" => Self::TagsFormat,
             "preserve_connection_text" => Self::ConnectionTextConfirmation,
+            "button_automation_required" => Self::ButtonAutomationRequired,
             "text_limit" => Self::TextLimit,
             "link_format" => Self::LinkFormat,
             _ => Self::InvalidDraft,

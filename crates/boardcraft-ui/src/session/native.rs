@@ -7,11 +7,11 @@ use crate::{
 };
 use boardcraft_mobile_edit_client::{
     ActivityEntry, ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardSummary,
-    CellEdit, ColumnTable, CreateColumn, DirectoryUser, EditClient, EditError, FileEntry, FilePage,
-    MainTableRead, NameEdit, NotificationInbox, RemoveColumnFile, ReorderColumns,
-    SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell,
-    StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TypedCell,
-    UploadColumnFile, ViewFilters,
+    ButtonOutcome, CellEdit, ColumnTable, CreateColumn, DirectoryUser, EditClient, EditError,
+    FileEntry, FilePage, MainTableRead, NameEdit, NotificationInbox, RemoveColumnFile,
+    ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView, SetColumnState,
+    StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
+    TypedCell, UploadColumnFile, ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
     ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
@@ -323,8 +323,14 @@ impl BoardTransport for NativeSessionTransport {
     ) -> BoardFuture<TypedCell> {
         self.request(move |client| client.save_cell(board, column, item, &edit))
     }
-    fn run_button(&self, board: Uuid, column: Uuid, item: Uuid) -> BoardFuture<ColumnTable> {
-        self.request(move |client| client.run_button(board, column, item))
+    fn run_button(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        click_id: Uuid,
+    ) -> BoardFuture<ButtonOutcome> {
+        self.request(move |client| client.run_button(board, column, item, click_id))
     }
     fn save_dropdown_options(
         &self,
