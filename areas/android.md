@@ -7,17 +7,30 @@ code: crates/boardcraft-ui/src, android/src
 ---
 # Android
 
-Native Android parity with the desktop journey: sign-in, sessions, board list, groups, items and recovery on a phone.
+Tuesday mobile's phone screens: native Home (Rise and shine), Chats (Sidekick), My Work, Notifications and the item screen; the board keeps Tuesday's board content with a native top bar and dock; More is deprecated into App Settings. Each screen is built once in the shared UI and presented only on mobile. Boardcraft's Android target is only the dedicated Pixel 10 AVD `Tuesday_Test_Pixel_16G` at `emulator-5556`; the old `Rustday_Edit_X64` emulator and every other device are not boardcraft targets.
 
 ## Workflows
 
 - [x] Sign in and restore a session on cold launch
 - [x] Open a visible board from the picker
+- [ ] Home: greeting, Catch Up, favorites, recently visited, workspaces
+- [ ] Chats (Sidekick)
+- [ ] My Work: filters, buckets, item rows, create item
+- [ ] Notifications: filters, search, read/delete, settings
+- [ ] App Settings replacing More
+- [ ] Board native top controls: back, title, search, more, view picker, add view
+- [ ] Item screen: native header, Columns/Updates/Files/Item Card tabs, write-update dock
+- [ ] Floating tab bar on native phone pages
+- [ ] Dock follows the current screen: board quick find/filters/home, item write update
 - [ ] Main table, groups and item editing
 - [ ] Archive, trash and recovery
 - [ ] Touch, keyboard dismissal and system Back
 
 ## Notes
+
+2026-12-02: owner direction is mobile as its own app, not the desktop layout on a phone. Verified against `../Tuesday/Mobile/Tuesday.Mobile`: the tab bar has five tabs (`Shell/ShellTab.cs`), Home is native (`Views/HomeView.xaml`), Chats hosts Sidekick, My Work and Notifications are native (`Views/MyWorkView.xaml`, `Views/NotificationsView.xaml`), More is native (`Views/MoreView.xaml`) and is being deprecated into App Settings, the item is native (`Views/ItemView.xaml`), and the board is the only hosted web surface with a native top bar (`Views/ShellTopBar.xaml`) and dock (`Views/BoardDock.xaml`). `Shell/ShellNavigation.cs` chooses two dock modes — `boardFind` and `writeUpdate`; `Views/ShellTabBar.xaml` is shown only on native pages. Home's data is the web's `searchHome`/`catchUp` GraphQL plus `setBoardFavorite`. All of these are built once in the shared UI and presented only on mobile; Windows and browser keep Tuesday's desktop layout from the same components and never present the mobile tab bar or dock. Next: the dock.
+
+2026-12-02 board pass: the shared Workspace now renders a Mobile back/title/overflow bar (Share, Reload board) and omits the desktop `Boards/Notifications/People/Log out` and board-address rows. Verified on Pixel `emulator-5556` with the signed APK; Windows Review is unchanged. Still open on the board: the view picker + add view row, the desktop board toolbar (`New item/Filter/Views/Automate`), the `Quick find` dock label and search action. Home and the five-tab dock follow.
 
 2026-11-29: connected Checkbox touch/rejection/Retry and seven captured activity entries were observed on the shared viewer 63449 while Windows and Chrome used the same board. Retry saved the retained Boolean at revision 9 without opening a keyboard. The final APK shows a visible tick: Android's OS asset adapter explicitly embeds the existing Check/Minus icons, avoiding debug-build paths on the Windows development machine. No renderer/state was added. Android 25→26%; Tuesday's native server-load failure still prevents native-reference touch/rotation comparison, and the owner chose to keep the decimal-keyboard gap recorded.
 
@@ -25,6 +38,6 @@ Native Android parity with the desktop journey: sign-in, sessions, board list, g
 
 2026-11-29: owner-requested ARM64 debug APK installed/hash-verified on the pinned physical S23, with a verified private tailnet download and authenticated demo API. Ordinary launcher uses a build-configured server; session/draft storage is full-origin isolated and loopback compatible. Phone network reachability was checked, but no phone UI was opened or observed. No additional parity credit; see the progress log for artifact and checks.
 
-Android mounts the same shared Workspace, Table, editors, filters, automation, notifications, activity and people screens as Windows/browser. Only lifecycle, Keystore, transport and the native feed remain in android/src. Mobile presentation conditions live in boardcraft-ui; the separate Android renderer was deleted.
+Android presents Tuesday mobile's phone screens from the shared UI: native Home, Chats, My Work, Notifications and item, the board with native top controls, the floating tab bar and the screen-driven dock. Windows and browser use the same shared components for Tuesday's desktop layout and never present those mobile screens, the tab bar or the dock. Only lifecycle, Keystore, transport and the native feed remain in android/src; the separate Android renderer was deleted.
 
 2026-11-29: preserved-data companion installation and connected Computer Use verified shared two-step sign-in, board picker, Review groups/table/dock, automation list, toggle, recipe details, empty history, edit wizard, notification composer/Done and Update automation. Windows and Chrome were running on the same fixture and read accepted rule revisions. Android 15→25% credits this connected journey. This is not full Android parity: archive/recovery/auxiliary-page paths, frozen-column gestures, IME dismissal, system Back and source-exact dimensions still require observation. Existing opt1 debug-build workaround remains.

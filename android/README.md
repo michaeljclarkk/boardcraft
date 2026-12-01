@@ -7,10 +7,11 @@ AES-GCM record, exact loopback-origin AAD, Keystore alias, atomic writes and
 rejection/logout cleanup remain unchanged. The only compiled Java is the pinned
 upstream transparent IME activity, not an app-authored session helper.
 
-**From 2026-12-02, run this full application on a dedicated Pixel 10, not the old
-`Rustday_Edit_X64` regular/fixture emulator.** On this workstation boardcraft uses
+**From 2026-12-02, the full application runs only on a dedicated Pixel 10, not the old
+`Rustday_Edit_X64` regular/fixture emulator or any other emulator or device.** On this workstation boardcraft uses
 the existing `Tuesday_Test_Pixel_16G` AVD at `emulator-5556` (historical AVD name);
-Tuesday stays on its separate Pixel at `emulator-5554`. Use the persistent server
+Tuesday stays on its separate Pixel at `emulator-5554`. Do not install, launch or observe
+boardcraft anywhere else. Use the persistent server
 at `127.0.0.1:5085` and existing application data, never a disposable viewer or
 synthetic fixture. The package name `dev.boardcraft.kitfixture` is historical;
 the APK mounts the full shared Workspace, not a fixture screen. Full application

@@ -9,15 +9,16 @@ use boardcraft_mobile_edit_client::{
     ActivityEntry, BoardSummary, ChangeEvent, DirectoryUser, EditError, NotificationInbox,
 };
 use gpui_kit::{
-    App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window,
+    App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window,
     base::Disableable,
     component::{
         ActiveTheme, Sizable,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
         label::Label,
+        menu::{DropdownMenu, PopupMenuItem},
     },
     div,
 };
@@ -714,6 +715,56 @@ impl Workspace {
             button.small().ghost()
         }
     }
+
+    /// Tuesday mobile's board bar: back, title, overflow. Search moves to the dock.
+    fn mobile_board_bar(&self, title: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let weak = cx.weak_entity();
+        div()
+            .id("mobile-board-top-bar")
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .pt_2()
+            .pb_2()
+            .child(
+                Button::new("mobile-board-back")
+                    .label("←")
+                    .large()
+                    .accessibility_label("Back")
+                    .on_click(cx.listener(|v, _, w, cx| v.navigate(None, w, cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.to_owned()),
+            )
+            .child(
+                Button::new("mobile-board-more")
+                    .label("⋯")
+                    .large()
+                    .accessibility_label("Board options")
+                    .dropdown_menu(move |menu, _, _| {
+                        let share = weak.clone();
+                        let reload = weak.clone();
+                        menu.item(PopupMenuItem::new("Share").on_click(move |_, _, cx| {
+                            let _ = share.update(cx, |v, cx| {
+                                v.share = true;
+                                cx.notify();
+                            });
+                        }))
+                        .item(
+                            PopupMenuItem::new("Reload board").on_click(move |_, w, cx| {
+                                let _ = reload.update(cx, |v, cx| v.refresh(w, cx));
+                            }),
+                        )
+                    }),
+            )
+    }
 }
 
 impl Render for Workspace {
@@ -764,19 +815,27 @@ impl Render for Workspace {
                             .find(|board| board.id == destination.board_id)
                     })
                     .map_or("Board", |board| board.name.as_str());
-                let mut header = BoardHeader::new(title.to_owned());
-                if !name_only {
-                    header = header.actions(self.button("share", "Share", cx).on_click(
-                        cx.listener(|v, _, _, cx| {
-                            v.share = !v.share;
-                            cx.notify();
-                        }),
-                    ));
+                if touch {
+                    // Mobile board: one native bar over the shared table; no desktop title/Share row.
+                    content = content
+                        .child(self.mobile_board_bar(title, cx))
+                        .children((!name_only).then(BoardTabs::new))
+                        .children(self.table.clone());
+                } else {
+                    let mut header = BoardHeader::new(title.to_owned());
+                    if !name_only {
+                        header = header.actions(self.button("share", "Share", cx).on_click(
+                            cx.listener(|v, _, _, cx| {
+                                v.share = !v.share;
+                                cx.notify();
+                            }),
+                        ));
+                    }
+                    content = content
+                        .child(header)
+                        .children((!name_only).then(BoardTabs::new))
+                        .children(self.table.clone());
                 }
-                content = content
-                    .child(header)
-                    .children((!name_only).then(BoardTabs::new))
-                    .children(self.table.clone());
             }
             Page::List => {
                 body = body.child(BoardHeader::new("Boards"));
@@ -948,8 +1007,11 @@ impl Render for Workspace {
                 }),
             ));
         }
-        content = content.child(tools);
-        if !name_only {
+        if !touch {
+            // Desktop workspace tools and the loopback board address stay off the phone.
+            content = content.child(tools);
+        }
+        if !touch && !name_only {
             content = content.child(
                 div()
                     .flex()
