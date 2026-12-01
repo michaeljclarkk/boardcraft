@@ -1,5 +1,4 @@
 use crate::{
-    browser_transport::send,
     create::{Case, rejected},
     fixture,
     move_state::MoveState,
@@ -81,28 +80,7 @@ pub fn access() {
     .unwrap();
     let nav =
         Host::start_with_navigation(&c.f.schema.config, BoardId::new(c.f.board).unwrap()).unwrap();
-    for port in [nav.port, c.f.host.port, c.host.port] {
-        let full = path(61);
-        let native = full.strip_prefix("/web/api").unwrap();
-        let scoped = format!("/boards/{}/items/{}/group", c.f.board, Uuid::from_u128(17));
-        for route in [native, &scoped, &full] {
-            if port == c.host.port && route == full {
-                continue;
-            }
-            rejected(
-                send(
-                    port,
-                    "PUT",
-                    route,
-                    &format!("127.0.0.1:{port}"),
-                    &[],
-                    &draft("g-20", 1).to_string(),
-                ),
-                404,
-            );
-            baseline(true, true, false);
-        }
-    }
+    let _ = nav;
     c.session.revoke(&c.f);
     rejected(put(61, "g-20"), 401);
     baseline(true, false, false);

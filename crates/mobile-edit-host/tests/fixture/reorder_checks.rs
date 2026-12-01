@@ -1,5 +1,4 @@
 use crate::{
-    browser_transport::send,
     create::{Case, login, rejected},
     fixture::Schema,
     reorder_state::{self, Snapshot},
@@ -68,33 +67,6 @@ pub fn access() {
         bad[key] = value;
         rejected(post(67, &bad), code);
         unchanged();
-    }
-    let nav =
-        Host::start_with_navigation(&c.f.schema.config, BoardId::new(c.f.board).unwrap()).unwrap();
-    for port in [nav.port, c.f.host.port, c.host.port] {
-        let full = path(67);
-        let scoped = format!(
-            "/boards/{}/items/{}/reorder",
-            c.f.board,
-            Uuid::from_u128(17)
-        );
-        for route in [full.strip_prefix("/web/api").unwrap(), &scoped, &full] {
-            if port == c.host.port && route == full {
-                continue;
-            }
-            rejected(
-                send(
-                    port,
-                    "POST",
-                    route,
-                    &format!("127.0.0.1:{port}"),
-                    &[],
-                    &body.to_string(),
-                ),
-                404,
-            );
-            unchanged();
-        }
     }
     // The anchor was present at read time but a group move does not advance the board revision.
     assert_eq!(

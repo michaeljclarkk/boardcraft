@@ -17,40 +17,20 @@ pub struct DirectoryUser {
 impl super::EditClient {
     /// Tag suggestions are scoped and authorized by the host, with at most 50 results.
     pub fn list_tags(&self, board: Uuid, query: &str) -> Result<Vec<String>, super::EditError> {
-        let url = format!(
-            "{}/navigation/tags/{board}?q={}",
-            self.origin(),
-            encode_query(query)
-        );
-        let mut response = self
-            .authorize(self.http.get(url))
-            .config()
-            .http_status_as_error(false)
-            .build()
-            .call()
-            .map_err(super::request_error)?;
-        let status = response.status().as_u16();
-        if status == 422 {
-            return Err(super::columns::read_validation_error(response.body_mut()));
-        }
-        if (400..600).contains(&status) {
-            return Err(super::request_error(ureq::Error::StatusCode(status)));
-        }
-        super::decode(Ok(response))
+        let path = format!("/navigation/tags/{board}?q={}", encode_query(query));
+        let (tags, _): (Vec<String>, _) = self.gql_as("GET", &path, None)?;
+        Ok(tags)
     }
 
     /// Blank lists the whole directory; the host applies the same substring rule.
     pub fn list_users(&self, query: &str) -> Result<Vec<DirectoryUser>, super::EditError> {
-        let url = if query.is_empty() {
-            format!("{}/navigation/users", self.origin())
+        let path = if query.is_empty() {
+            "/navigation/users".to_owned()
         } else {
-            format!(
-                "{}/navigation/users?q={}",
-                self.origin(),
-                encode_query(query)
-            )
+            format!("/navigation/users?q={}", encode_query(query))
         };
-        super::decode(self.authorize(self.http.get(url)).call())
+        let (users, _): (Vec<DirectoryUser>, _) = self.gql_as("GET", &path, None)?;
+        Ok(users)
     }
 }
 

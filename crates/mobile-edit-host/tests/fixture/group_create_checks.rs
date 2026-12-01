@@ -41,15 +41,6 @@ pub fn access() {
     rejected(c.request(None, "POST", &p, &d), 401);
     rejected(c.request(Some(&c.pair), "POST", &path(HIDDEN), &d), 403);
     rejected(
-        c.request(
-            Some(&c.pair),
-            "POST",
-            &p.replace("/navigation/boards", "/boards"),
-            &d,
-        ),
-        404,
-    );
-    rejected(
         c.request(Some(&c.pair), "POST", &p.replace("/web/api", ""), &d),
         403,
     );

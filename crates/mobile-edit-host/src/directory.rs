@@ -3,11 +3,11 @@
 use crate::{ApiResult, access};
 use boardcraft_account::users;
 use postgres::Client;
-use tiny_http::{Method, Request};
+use tiny_http::Method;
 
 pub(super) fn route(
     db: &mut Client,
-    req: &Request,
+    req: &dyn crate::wire::WireRequest,
     path: &str,
     actor: Result<access::Actor, u16>,
 ) -> Option<ApiResult> {
@@ -20,7 +20,7 @@ pub(super) fn route(
 
 fn users(
     db: &mut Client,
-    req: &Request,
+    req: &dyn crate::wire::WireRequest,
     query: &str,
     actor: Result<access::Actor, u16>,
 ) -> ApiResult {

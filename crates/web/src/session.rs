@@ -1,10 +1,10 @@
 //! Same-origin transport; the host alone holds the account bearer.
 use boardcraft_mobile_edit_client::{
-    ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BOARD_ACCESS_HEADER,
-    CellEdit, ColumnState, ColumnTable, CreateColumn, EditError, FileEntry, FilePage,
-    MAXIMUM_FILE_BYTES, MainTableGroup, MainTableRead, NameEdit, RemoveColumnFile, ReorderColumns,
-    SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell,
-    StatusEdit, StatusTable, TableCommand, TypedCell, UploadColumnFile, ViewFilters,
+    ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, CellEdit, ColumnState,
+    ColumnTable, CreateColumn, EditError, FileEntry, FilePage, MAXIMUM_FILE_BYTES, MainTableGroup,
+    MainTableRead, NameEdit, RemoveColumnFile, ReorderColumns, SaveAutomationRule,
+    SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell, StatusEdit, StatusTable,
+    TableCommand, TypedCell, UploadColumnFile, ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
     ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
@@ -115,6 +115,7 @@ pub(super) enum Resolution {
     Unavailable,
 }
 struct AbortOnDrop(web_sys::AbortController);
+#[derive(Default)]
 struct Metadata {
     editable: bool,
     manageable: bool,
@@ -134,31 +135,60 @@ async fn request<T: DeserializeOwned>(
     body: Option<String>,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<(T, Metadata), EditError> {
+    let parsed = match body.as_deref() {
+        Some(text) => Some(
+            serde_json::from_str::<serde_json::Value>(text).map_err(|_| EditError::InvalidDraft)?,
+        ),
+        None => None,
+    };
+    // Session issuance/revocation and the disposable viewer keep their exact
+    // same-origin HTTP shapes; every product operation is GraphQL.
+    let plain = path == "/session" || path == "/session/logout" || path == "/viewer-board";
+    let translated = if plain {
+        None
+    } else {
+        Some(boardcraft_mobile_edit_client::gql::translate(
+            method,
+            path,
+            parsed.as_ref(),
+        )?)
+    };
+    let request_method = if translated.is_some() { "POST" } else { method };
+    let target = match &translated {
+        Some(_) => "/web/api/graphql".to_owned(),
+        None => format!("/web/api{path}"),
+    };
+    let payload = match &translated {
+        Some(call) => serde_json::json!({
+            "query": call.document,
+            "variables": call.variables,
+        })
+        .to_string(),
+        None => body.unwrap_or_default(),
+    };
     let controller = web_sys::AbortController::new().map_err(|_| EditError::Transport)?;
     let _abort = AbortOnDrop(controller.clone());
     let timeout_error = std::cell::Cell::new(EditError::Transport);
     let work = async {
         let options = RequestInit::new();
-        options.set_method(method);
+        options.set_method(request_method);
         options.set_credentials(RequestCredentials::SameOrigin);
         options.set_mode(RequestMode::SameOrigin);
         options.set_redirect(RequestRedirect::Error);
         options.set_signal(Some(&controller.signal()));
-        if let Some(body) = body {
-            options.set_body(&JsValue::from_str(&body));
+        if !payload.is_empty() {
+            options.set_body(&JsValue::from_str(&payload));
         }
-        let request = Request::new_with_str_and_init(&format!("/web/api{path}"), &options)
-            .map_err(|_| EditError::Transport)?;
+        let request =
+            Request::new_with_str_and_init(&target, &options).map_err(|_| EditError::Transport)?;
         request
             .headers()
             .set("Boardcraft-Web", binding)
             .map_err(|_| EditError::Transport)?;
-        if method != "GET" {
-            request
-                .headers()
-                .set("Content-Type", "application/json")
-                .map_err(|_| EditError::Transport)?;
-        }
+        request
+            .headers()
+            .set("Content-Type", "application/json")
+            .map_err(|_| EditError::Transport)?;
         let window = web_sys::window().ok_or(EditError::Transport)?;
         let response: Response = JsFuture::from(window.fetch_with_request(&request))
             .await
@@ -178,42 +208,31 @@ async fn request<T: DeserializeOwned>(
             503 => return Err(EditError::AccessUnavailable),
             _ => return Err(EditError::HostFault),
         }
-        let editable = response
-            .headers()
-            .get(BOARD_ACCESS_HEADER)
-            .ok()
-            .flatten()
-            .as_deref()
-            == Some("edit");
-        let positive = |key| {
-            response
-                .headers()
-                .get(key)
-                .ok()
-                .flatten()
-                .and_then(|v| v.parse::<i64>().ok())
-                .filter(|v| *v > 0)
-        };
-        let metadata = Metadata {
-            editable,
-            manageable: response
-                .headers()
-                .get("boardcraft-root-lifecycle")
-                .ok()
-                .flatten()
-                .as_deref()
-                == Some("owner"),
-            revision: positive("boardcraft-board-revision"),
-            view_revision: positive("boardcraft-view-revision"),
-        };
         let text = JsFuture::from(response.text().map_err(|_| EditError::Transport)?)
             .await
             .map_err(|_| EditError::Transport)?
             .as_string()
             .ok_or(EditError::Transport)?;
-        serde_json::from_str(&text)
-            .map(|value| (value, metadata))
-            .map_err(|_| EditError::Transport)
+        if translated.is_none() {
+            let value = serde_json::from_str(&text).map_err(|_| EditError::Transport)?;
+            return Ok((value, Metadata::default()));
+        }
+        let reply: serde_json::Value =
+            serde_json::from_str(&text).map_err(|_| EditError::Transport)?;
+        if reply.get("errors").is_some() {
+            timeout_error.set(EditError::InvalidDraft);
+        }
+        let call = translated.as_ref().expect("translated operation");
+        let (value, meta) = boardcraft_mobile_edit_client::gql::decode::<T>(call, &reply)?;
+        Ok((
+            value,
+            Metadata {
+                editable: meta.editable,
+                manageable: meta.manageable,
+                revision: meta.board_revision,
+                view_revision: meta.view_revision,
+            },
+        ))
     }
     .boxed_local();
     match futures::future::select(

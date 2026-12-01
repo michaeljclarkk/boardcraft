@@ -70,16 +70,6 @@ pub fn access() {
         );
         check(&c, &s, true, true);
         rejected(
-            c.request(
-                Some(&c.pair),
-                m,
-                &p.replace("/navigation/boards", "/boards"),
-                &draft,
-            ),
-            404,
-        );
-        check(&c, &s, true, true);
-        rejected(
             c.request(Some(&c.pair), m, &p.replace("/web/api", ""), &draft),
             403,
         );

@@ -176,22 +176,28 @@ fn check(trash: bool) {
             .status,
         401
     );
-    for path in [
-        format!(
-            "/navigation/boards/{SELECTED}/items/{}",
-            if trash {
-                "delete-selection"
-            } else {
-                "archive-selection"
-            }
+    for (path, status) in [
+        (
+            format!(
+                "/navigation/boards/{SELECTED}/items/{}",
+                if trash {
+                    "delete-selection"
+                } else {
+                    "archive-selection"
+                }
+            ),
+            401,
         ),
-        format!(
-            "/boards/{SELECTED}/main-table/items/{}",
-            if trash {
-                "delete-selection"
-            } else {
-                "archive-selection"
-            }
+        (
+            format!(
+                "/boards/{SELECTED}/main-table/items/{}",
+                if trash {
+                    "delete-selection"
+                } else {
+                    "archive-selection"
+                }
+            ),
+            404,
         ),
     ] {
         assert_eq!(
@@ -204,7 +210,7 @@ fn check(trash: bool) {
                 &valid.to_string()
             )
             .status,
-            404
+            status
         );
     }
     unchanged(&initial);

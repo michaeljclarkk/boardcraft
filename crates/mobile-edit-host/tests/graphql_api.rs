@@ -68,6 +68,11 @@ fn json_body(reply: &Reply) -> Value {
     serde_json::from_str(&reply.body).unwrap()
 }
 
+/// GraphQL payloads are typed objects, so the helper returns the selected value.
+fn payload(reply: &Value, field: &str) -> Value {
+    reply["data"][field].clone()
+}
+
 #[test]
 fn graphql_board_read_supports_variables_and_operation_name() {
     let f = Fixture::start();
@@ -80,18 +85,60 @@ fn graphql_board_read_supports_variables_and_operation_name() {
         f.host.port,
         Some(token.encoded()),
         json!({
-            "query": "query BoardRead($id: UUID!) { apiVersion board(boardId: $id) { board { id revision } items { id boardId groupId name revision } } } query ApiOnly { apiVersion }",
+            "query": "query BoardRead($id: UUID!) { apiVersion board(boardId: $id) { board { id name revision } items { id name revision } } } query ApiOnly { apiVersion }",
             "variables": {"id": f.board},
             "operationName": "BoardRead"
         }),
     );
     assert_eq!(body.status, 200);
     let body = json_body(&body);
-    assert!(body["errors"].is_null());
-    assert_eq!(body["data"]["apiVersion"], "boardcraft-graphql-baseline");
-    assert_eq!(body["data"]["board"]["board"]["id"], f.board.to_string());
-    assert_eq!(body["data"]["board"]["items"][0]["id"], FIRST.to_string());
-    assert_eq!(body["data"]["board"]["items"][0]["name"], "Review");
+    assert!(
+        body["errors"].is_null(),
+        "unexpected GraphQL errors: {body}"
+    );
+    assert_eq!(body["data"]["apiVersion"], "boardcraft-graphql-1");
+    let snapshot = payload(&body, "board");
+    assert_eq!(snapshot["board"]["id"], f.board.to_string());
+    assert_eq!(snapshot["items"][0]["id"], FIRST.to_string());
+    assert_eq!(snapshot["items"][0]["name"], "Review");
+}
+
+#[test]
+fn graphql_mutation_uses_the_fixture_path_contract() {
+    let f = Fixture::start();
+    let login = Uuid::new_v4().to_string();
+    let password = Uuid::new_v4().to_string();
+    let actor = f.seed_account(&login, &password, Role::Member);
+    f.set_creator(actor);
+    let token = sign_in(&f.schema.config, &login, &password).unwrap();
+    let body = gql(
+        f.host.port,
+        Some(token.encoded()),
+        json!({
+            "query": "mutation($board: UUID!, $item: UUID!, $input: String!) { saveItem(boardId: $board, itemId: $item, input: $input) { id title revision } }",
+            "variables": {
+                "board": f.board,
+                "item": FIRST,
+                "input": json!({"title": "Review artwork", "revision": 1}).to_string(),
+            }
+        }),
+    );
+    assert_eq!(body.status, 200);
+    let body = json_body(&body);
+    assert!(
+        body["errors"].is_null(),
+        "unexpected GraphQL errors: {body}"
+    );
+    let saved = payload(&body, "saveItem");
+    assert_eq!(saved["title"], "Review artwork");
+    let reader = f
+        .connect()
+        .query_one(
+            "SELECT title FROM board_items WHERE board_id=$1 AND id=$2",
+            &[&f.board, &FIRST],
+        )
+        .unwrap();
+    assert_eq!(reader.get::<_, String>(0), "Review artwork");
 }
 
 #[test]
@@ -113,7 +160,10 @@ fn graphql_introspection_and_invalid_requests_are_json() {
         introspection["data"]["__schema"]["queryType"]["name"],
         "Query"
     );
-    assert!(introspection["data"]["__schema"]["mutationType"].is_null());
+    assert_eq!(
+        introspection["data"]["__schema"]["mutationType"]["name"],
+        "Mutation"
+    );
     assert!(introspection["data"]["__schema"]["subscriptionType"].is_null());
 
     let invalid = gql(
@@ -127,6 +177,10 @@ fn graphql_introspection_and_invalid_requests_are_json() {
     let malformed = send(f.host.port, "POST", "/graphql", &[], "{not-json");
     assert_eq!(malformed.status, 400);
     assert!(malformed.body.is_empty());
+
+    // The superseded JSON operation routes are gone.
+    let removed = send(f.host.port, "GET", "/navigation/boards", &[], "");
+    assert_eq!(removed.status, 404);
 }
 
 #[test]
@@ -216,33 +270,31 @@ fn graphql_auth_access_and_existing_routes_remain_isolated() {
         assert_eq!(denied.status, 200);
         let denied = json_body(&denied);
         assert_eq!(denied["data"]["board"], Value::Null);
-        assert_eq!(denied["errors"][0]["extensions"]["code"], "NOT_FOUND");
+        assert_eq!(denied["errors"][0]["extensions"]["http"], 403);
     }
 
-    let native = send(
-        f.host.port,
-        "GET",
-        &format!("/boards/{}", f.board),
-        &[("Authorization", &format!("Bearer {}", fresh.encoded()))],
-        "",
+    let navigation_read = gql(
+        navigation.port,
+        Some(fresh.encoded()),
+        json!({"query":"query($id: UUID!) { board(boardId: $id) { items { id name revision } } }","variables":{"id":f.board}}),
     );
-    assert_eq!(native.status, 200);
-    assert!(
-        serde_json::from_str::<Value>(&native.body)
-            .unwrap()
-            .is_array()
-    );
+    assert_eq!(navigation_read.status, 200);
+    let navigation_read = json_body(&navigation_read);
+    assert!(navigation_read["errors"].is_null());
+    assert!(payload(&navigation_read, "board")["items"].is_array());
 
     let web = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
     let authority = format!("127.0.0.1:{}", web.port);
     let origin = format!("http://{authority}");
-    let cross_origin = gql_with_fields(
+    let cross_origin = send(
         web.port,
+        "POST",
+        "/web/api/graphql",
         &[
             ("Authorization", &format!("Bearer {}", fresh.encoded())),
             ("Origin", &origin),
         ],
-        json!({"query":"{ apiVersion }"}),
+        &json!({"query":"{ apiVersion }"}).to_string(),
     );
     assert_eq!(cross_origin.status, 403);
     assert!(cross_origin.body.is_empty());
@@ -269,7 +321,7 @@ fn graphql_auth_access_and_existing_routes_remain_isolated() {
         "/web/api/graphql",
         &web_fields,
         &json!({
-            "query":"query BoardRead($id: UUID!) { apiVersion board(boardId: $id) { board { id } items { id name } } }",
+            "query":"query BoardRead($id: UUID!) { board(boardId: $id) { groups { id name revision color collapsed } items { id name groupId revision } } }",
             "variables":{"id":f.board},
             "operationName":"BoardRead"
         })
@@ -277,16 +329,13 @@ fn graphql_auth_access_and_existing_routes_remain_isolated() {
     );
     assert_eq!(same_origin.status, 200);
     let same_origin = json_body(&same_origin);
-    assert!(same_origin["errors"].is_null());
-    assert_eq!(
-        same_origin["data"]["apiVersion"],
-        "boardcraft-graphql-baseline"
+    assert!(
+        same_origin["errors"].is_null(),
+        "unexpected GraphQL errors: {same_origin}"
     );
-    assert_eq!(
-        same_origin["data"]["board"]["board"]["id"],
-        f.board.to_string()
-    );
-    assert_eq!(same_origin["data"]["board"]["items"][0]["name"], "Review");
+    let snapshot = payload(&same_origin, "board");
+    assert_eq!(snapshot["groups"][0]["name"], "Items");
+    assert_eq!(snapshot["items"][0]["name"], "Review");
 
     let wrong_origin = send(
         web.port,
@@ -308,8 +357,4 @@ fn graphql_auth_access_and_existing_routes_remain_isolated() {
         &json!({"query":"{ apiVersion }"}).to_string(),
     );
     assert_eq!(wrong_binding.status, 401);
-}
-
-fn gql_with_fields(port: u16, fields: &[(&str, &str)], request: Value) -> Reply {
-    send(port, "POST", "/graphql", fields, &request.to_string())
 }

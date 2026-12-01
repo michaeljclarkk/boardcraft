@@ -27,6 +27,7 @@ struct State {
     subscribers: Vec<Sender<ChangeEvent>>,
 }
 
+#[derive(Clone)]
 pub(super) struct Hub {
     state: Arc<Mutex<State>>,
 }
@@ -124,27 +125,7 @@ fn subscribe(
     tx.commit().map_err(unavailable)
 }
 
-/// Read exactly the row named by an event through the ordinary board
-/// authorization. This keeps a row refresh independent of table size.
-pub(super) fn read_item(
-    db: &mut Client,
-    req: Request,
-    path: &str,
-    actor: Result<access::Actor, u16>,
-) {
-    let method = req.method().clone();
-    let (path, query) = path.split_once('?').unwrap_or((path, ""));
-    let result = item_body(db, &method, path, query, actor);
-    let response = match result {
-        Ok(body) => Response::from_data(body)
-            .with_header(Header::from_bytes("Content-Type", "application/json").expect("header")),
-        Err(status) => Response::from_data(Vec::new()).with_status_code(status),
-    }
-    .with_header(Header::from_bytes("Cache-Control", "no-store").expect("header"));
-    let _ = req.respond(response);
-}
-
-fn item_body(
+pub(super) fn item_body(
     db: &mut Client,
     method: &Method,
     path: &str,

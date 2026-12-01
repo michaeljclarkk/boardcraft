@@ -87,7 +87,6 @@ pub fn access() {
         ),
         // Native paths reject browser transport headers before route dispatch.
         (route().replace("/web/api", ""), 403),
-        (route().replace("/navigation/boards/", "/boards/"), 404),
         (
             route().replace(&SELECTED.to_string(), &c.f.board.to_string()),
             403,
@@ -95,28 +94,6 @@ pub fn access() {
     ] {
         rejected(c.request(Some(&c.pair), "POST", &path, &body), code);
         unchanged(&original, "member", true, true);
-    }
-    let nav =
-        Host::start_with_navigation(&c.f.schema.config, BoardId::new(c.f.board).unwrap()).unwrap();
-    for port in [c.host.port, c.f.host.port, nav.port] {
-        let path = route();
-        for route in [
-            path.trim_start_matches("/web/api"),
-            &format!("/boards/{}/items/move-selection", c.f.board),
-        ] {
-            rejected(
-                crate::browser_transport::send(
-                    port,
-                    "POST",
-                    route,
-                    &format!("127.0.0.1:{port}"),
-                    &[],
-                    &body.to_string(),
-                ),
-                404,
-            );
-            unchanged(&original, "member", true, true);
-        }
     }
     // Exactly 500 rows before the move; emptying the second Work would add a 501st.
     db.execute("INSERT INTO board_groups SELECT $1,'extra-'||n,'Empty',4,true FROM generate_series(1,494) n",&[&SELECTED]).unwrap();

@@ -100,14 +100,14 @@ impl MainTableRead {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(test, not(target_family = "wasm")))]
 fn revision(headers: &ureq::http::HeaderMap, key: &str) -> Result<i64, EditError> {
     let mut values = headers.get_all(key).iter();
     let value = values
         .next()
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<i64>().ok())
-        .filter(|v| *v > 0)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|value| *value > 0)
         .ok_or(EditError::Transport)?;
     if values.next().is_some() {
         return Err(EditError::Transport);
@@ -152,18 +152,15 @@ impl EditClient {
             #[serde(flatten)]
             item: SavedItem,
         }
-        let url = format!(
-            "{}/navigation/boards/{board}/main-table/items",
-            self.origin()
-        );
         let command = TableCommand::Create {
             id,
             group: group.into(),
             title: title.into(),
         };
-        let saved: Created = decode(
-            self.authorize(self.http.post(url))
-                .send_json(command.body()),
+        let (saved, _): (Created, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/boards/{board}/main-table/items"),
+            Some(command.body()),
         )?;
         if saved.group_id.is_empty() || saved.item.id != id || saved.item.revision < 1 {
             return Err(EditError::Transport);
@@ -177,11 +174,11 @@ impl EditClient {
         item: Uuid,
         edit: &NameEdit,
     ) -> Result<SavedItem, EditError> {
-        let url = format!(
-            "{}/navigation/boards/{board}/main-table/items/{item}/name",
-            self.origin()
-        );
-        let saved: SavedItem = decode(self.authorize(self.http.put(url)).send_json(edit))?;
+        let (saved, _): (SavedItem, _) = self.gql_as(
+            "PUT",
+            &format!("/navigation/boards/{board}/main-table/items/{item}/name"),
+            Some(serde_json::to_value(edit).map_err(|_| EditError::InvalidDraft)?),
+        )?;
         if saved.id != item || saved.revision < edit.revision || saved.revision < 1 {
             return Err(EditError::Transport);
         }
@@ -191,8 +188,11 @@ impl EditClient {
     /// Read one accepted row through the ordinary authorized route. The realtime
     /// feed names the row; it never carries the row's content itself.
     pub fn read_main_table_item(&self, board: Uuid, item: Uuid) -> Result<SavedItem, EditError> {
-        let url = format!("{}/navigation/events/items/{board}/{item}", self.origin());
-        let saved: SavedItem = decode(self.authorize(self.http.get(url)).call())?;
+        let (saved, _): (SavedItem, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/events/items/{board}/{item}"),
+            None,
+        )?;
         if saved.id != item || saved.revision < 1 {
             return Err(EditError::Transport);
         }
@@ -200,25 +200,18 @@ impl EditClient {
     }
 
     pub fn read_main_table(&self, board: Uuid) -> Result<MainTableRead, EditError> {
-        let url = format!("{}/navigation/boards/{board}/main-table", self.origin());
-        let mut response = self
-            .authorize(self.http.get(url))
-            .call()
-            .map_err(request_error)?;
-        let board_revision = revision(response.headers(), "boardcraft-board-revision")?;
-        let view_revision = revision(response.headers(), "boardcraft-view-revision")?;
-        let editable = edit_hint(response.headers());
-        let mut lifecycle = response
-            .headers()
-            .get_all("boardcraft-root-lifecycle")
-            .iter();
-        let manageable =
-            lifecycle.next().is_some_and(|v| v == "owner") && lifecycle.next().is_none();
-        let groups: Vec<MainTableGroup> = response
-            .body_mut()
-            .read_json()
-            .map_err(|_| EditError::Transport)?;
-        MainTableRead::from_response(groups, board_revision, view_revision, editable, manageable)
+        let (groups, meta): (Vec<MainTableGroup>, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/boards/{board}/main-table"),
+            None,
+        )?;
+        MainTableRead::from_response(
+            groups,
+            meta.board_revision()?,
+            meta.view_revision()?,
+            meta.editable,
+            meta.manageable,
+        )
     }
 
     /// Submit once. A lost acknowledgment must be recovered by reading, not replaying.

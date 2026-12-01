@@ -350,12 +350,10 @@ impl crate::EditClient {
         board: Uuid,
         item: Uuid,
     ) -> Result<ConnectionPreview, EditError> {
-        let preview: ConnectionPreview = crate::decode(
-            self.authorize(self.http.get(format!(
-                "{}/navigation/connections/{board}/preview/{item}",
-                self.origin()
-            )))
-            .call(),
+        let (preview, _): (ConnectionPreview, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/connections/{board}/preview/{item}"),
+            None,
         )?;
         preview.checked(board, item)
     }
@@ -365,13 +363,13 @@ impl crate::EditClient {
         search: &str,
         offset: u32,
     ) -> Result<ConnectionBoardPage, EditError> {
-        let page: ConnectionBoardPage = crate::decode(
-            self.authorize(self.http.get(format!(
-                "{}/navigation/connections/{board}/boards?search={}&offset={offset}",
-                self.origin(),
+        let (page, _): (ConnectionBoardPage, _) = self.gql_as(
+            "GET",
+            &format!(
+                "/navigation/connections/{board}/boards?search={}&offset={offset}",
                 crate::encode_query(search)
-            )))
-            .call(),
+            ),
+            None,
         )?;
         page.checked()
     }
@@ -383,7 +381,14 @@ impl crate::EditClient {
         search: &str,
         offset: u32,
     ) -> Result<ConnectionItemPage, EditError> {
-        let page: ConnectionItemPage = crate::decode(self.authorize(self.http.get(format!("{}/navigation/connections/{board}/{column}/items?target_board={target_board}&search={}&offset={offset}", self.origin(), crate::encode_query(search)))).call())?;
+        let (page, _): (ConnectionItemPage, _) = self.gql_as(
+            "GET",
+            &format!(
+                "/navigation/connections/{board}/{column}/items?target_board={target_board}&search={}&offset={offset}",
+                crate::encode_query(search)
+            ),
+            None,
+        )?;
         page.checked(target_board, offset)
     }
     pub fn connection_cell(
@@ -392,12 +397,10 @@ impl crate::EditClient {
         column: Uuid,
         item: Uuid,
     ) -> Result<ConnectionCell, EditError> {
-        let cell: ConnectionCell = crate::decode(
-            self.authorize(self.http.get(format!(
-                "{}/navigation/connections/{board}/{column}/{item}",
-                self.origin()
-            )))
-            .call(),
+        let (cell, _): (ConnectionCell, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/connections/{board}/{column}/{item}"),
+            None,
         )?;
         cell.checked()
     }
@@ -408,12 +411,10 @@ impl crate::EditClient {
         item: Uuid,
         input: &SaveBoardConnections,
     ) -> Result<ConnectionCell, EditError> {
-        let cell: ConnectionCell = crate::decode(
-            self.authorize(self.http.put(format!(
-                "{}/navigation/connections/{board}/{column}/{item}",
-                self.origin()
-            )))
-            .send_json(input),
+        let (cell, _): (ConnectionCell, _) = self.gql_as(
+            "PUT",
+            &format!("/navigation/connections/{board}/{column}/{item}"),
+            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
         )?;
         let cell = cell.checked()?;
         if cell.item_revision < input.item_revision || cell.column_revision != input.column_revision

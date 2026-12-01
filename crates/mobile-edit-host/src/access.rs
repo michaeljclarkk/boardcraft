@@ -2,7 +2,6 @@ use boardcraft_account::{Account, Error, Token};
 use boardcraft_board::BoardId;
 use boardcraft_mobile_edit_client::BoardSummary;
 use postgres::{Client, Transaction};
-use tiny_http::Request;
 
 pub(super) fn migrate(db: &mut Client) -> Result<(), postgres::Error> {
     let mut tx = db.transaction()?;
@@ -19,7 +18,7 @@ pub(super) fn migrate(db: &mut Client) -> Result<(), postgres::Error> {
     tx.commit()
 }
 
-pub(super) fn bearer(req: &Request) -> Result<Token, u16> {
+pub(super) fn bearer(req: &dyn crate::wire::WireRequest) -> Result<Token, u16> {
     let mut values = req
         .headers()
         .iter()
@@ -34,6 +33,7 @@ pub(super) fn bearer(req: &Request) -> Result<Token, u16> {
     Token::from_encoded(raw).map_err(|_| 401)
 }
 
+#[derive(Clone)]
 pub(super) enum Actor {
     Session(Token),
     ReviewOwner,

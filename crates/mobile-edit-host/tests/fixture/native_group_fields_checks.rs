@@ -38,12 +38,11 @@ pub fn current_owner() {
         EditError::Missing,
     );
     both(&c, HIDDEN, EditError::PermissionDenied);
-    // The field commands do not expose a generic structural API.
+    // Malformed structural commands stay unavailable; the shared saveGroup
+    // operation itself is reachable from every client.
     for (method, suffix) in [
         ("POST", "main-table/groups/g-z"),
         ("PUT", "main-table/groups"),
-        ("POST", "groups"),
-        ("PUT", "groups/g-z"),
     ] {
         let response = crate::browser_transport::send(
             f.selection.host.port,

@@ -4,12 +4,12 @@ use boardcraft_mobile_edit_client::{
     StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable,
 };
 use postgres::Client;
-use tiny_http::{Method, Request};
+use tiny_http::Method;
 use uuid::Uuid;
 
 pub(super) fn route(
     db: &mut Client,
-    req: &mut Request,
+    req: &mut dyn crate::wire::WireRequest,
     path: &str,
     actor: Result<access::Actor, u16>,
 ) -> ApiResult {
@@ -119,7 +119,12 @@ pub(super) fn route(
     Ok((body, None))
 }
 
-fn labels_route(db: &mut Client, req: &mut Request, path: &str, actor: access::Actor) -> ApiResult {
+fn labels_route(
+    db: &mut Client,
+    req: &mut dyn crate::wire::WireRequest,
+    path: &str,
+    actor: access::Actor,
+) -> ApiResult {
     let parts: Vec<_> = path
         .trim_start_matches("/navigation/status/")
         .split('/')

@@ -3,7 +3,7 @@ use crate::{ApiResult, access};
 use boardcraft_board::{BoardId, automation};
 use postgres::Client;
 use serde::Deserialize;
-use tiny_http::{Method, Request};
+use tiny_http::Method;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,7 +28,7 @@ struct ArchivedEdit {
 
 pub(super) fn route(
     db: &mut Client,
-    req: &mut Request,
+    req: &mut dyn crate::wire::WireRequest,
     path: &str,
     actor: Result<access::Actor, u16>,
 ) -> ApiResult {

@@ -1095,13 +1095,8 @@ pub struct CellEdit {
 #[cfg(not(target_family = "wasm"))]
 impl crate::EditClient {
     pub fn read_columns(&self, board: Uuid) -> Result<ColumnTable, EditError> {
-        let table: ColumnTable = crate::decode(
-            self.authorize(
-                self.http
-                    .get(format!("{}/navigation/columns/{board}", self.origin())),
-            )
-            .call(),
-        )?;
+        let (table, _): (ColumnTable, _) =
+            self.gql_as("GET", &format!("/navigation/columns/{board}"), None)?;
         table.checked()
     }
     /// Submit once. The returned snapshot includes the accepted column identity.
@@ -1110,24 +1105,11 @@ impl crate::EditClient {
         board: Uuid,
         input: &CreateColumn,
     ) -> Result<ColumnTable, EditError> {
-        let mut response = self
-            .authorize(
-                self.http
-                    .post(format!("{}/navigation/columns/{board}", self.origin())),
-            )
-            .config()
-            .http_status_as_error(false)
-            .build()
-            .send_json(input)
-            .map_err(crate::request_error)?;
-        let status = response.status().as_u16();
-        if status == 422 {
-            return Err(read_validation_error(response.body_mut()));
-        }
-        if (400..600).contains(&status) {
-            return Err(crate::request_error(ureq::Error::StatusCode(status)));
-        }
-        let table: ColumnTable = crate::decode(Ok(response))?;
+        let (table, _): (ColumnTable, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/columns/{board}"),
+            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
+        )?;
         let table = table.checked()?;
         if !table.columns.iter().any(|column| column.id == input.id) {
             return Err(EditError::Transport);
@@ -1141,12 +1123,10 @@ impl crate::EditClient {
         column: Uuid,
         input: &SaveDropdownOptions,
     ) -> Result<ColumnTable, EditError> {
-        let table: ColumnTable = crate::decode(
-            self.authorize(self.http.put(format!(
-                "{}/navigation/columns/{board}/{column}/options",
-                self.origin()
-            )))
-            .send_json(input),
+        let (table, _): (ColumnTable, _) = self.gql_as(
+            "PUT",
+            &format!("/navigation/columns/{board}/{column}/options"),
+            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
         )?;
         let table = table.checked()?;
         if !table.columns.iter().any(|entry| entry.id == column) {
@@ -1161,12 +1141,10 @@ impl crate::EditClient {
         column: Uuid,
         item: Uuid,
     ) -> Result<ColumnTable, EditError> {
-        let table: ColumnTable = crate::decode(
-            self.authorize(self.http.post(format!(
-                "{}/navigation/columns/{board}/{column}/{item}/run",
-                self.origin()
-            )))
-            .send_json(()),
+        let (table, _): (ColumnTable, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/columns/{board}/{column}/{item}/run"),
+            Some(serde_json::Value::Null),
         )?;
         table.checked()
     }
@@ -1176,12 +1154,10 @@ impl crate::EditClient {
         board: Uuid,
         input: &ReorderColumns,
     ) -> Result<ColumnTable, EditError> {
-        let table: ColumnTable = crate::decode(
-            self.authorize(self.http.post(format!(
-                "{}/navigation/columns/{board}/order",
-                self.origin()
-            )))
-            .send_json(input),
+        let (table, _): (ColumnTable, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/columns/{board}/order"),
+            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
         )?;
         let table = table.checked()?;
         let expected = &table
@@ -1201,12 +1177,10 @@ impl crate::EditClient {
         column: Uuid,
         input: &SetColumnState,
     ) -> Result<ColumnTable, EditError> {
-        let table: ColumnTable = crate::decode(
-            self.authorize(self.http.post(format!(
-                "{}/navigation/columns/{board}/{column}/state",
-                self.origin()
-            )))
-            .send_json(input),
+        let (table, _): (ColumnTable, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/columns/{board}/{column}/state"),
+            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
         )?;
         let table = table.checked()?;
         let present = table.columns.iter().any(|entry| entry.id == column);
@@ -1229,24 +1203,11 @@ impl crate::EditClient {
         item: Uuid,
         edit: &CellEdit,
     ) -> Result<TypedCell, EditError> {
-        let mut response = self
-            .authorize(self.http.put(format!(
-                "{}/navigation/columns/{board}/{column}/{item}",
-                self.origin()
-            )))
-            .config()
-            .http_status_as_error(false)
-            .build()
-            .send_json(edit)
-            .map_err(crate::request_error)?;
-        let status = response.status().as_u16();
-        if status == 422 {
-            return Err(read_validation_error(response.body_mut()));
-        }
-        if (400..600).contains(&status) {
-            return Err(crate::request_error(ureq::Error::StatusCode(status)));
-        }
-        let cell: TypedCell = crate::decode(Ok(response))?;
+        let (cell, _): (TypedCell, _) = self.gql_as(
+            "PUT",
+            &format!("/navigation/columns/{board}/{column}/{item}"),
+            Some(serde_json::to_value(edit).map_err(|_| EditError::InvalidDraft)?),
+        )?;
         let cell = cell.checked()?;
         if cell.column_id != column
             || cell.item_id != item
@@ -1261,6 +1222,7 @@ impl crate::EditClient {
 }
 
 #[cfg(not(target_family = "wasm"))]
+#[cfg(test)]
 pub(crate) fn read_validation_error(body: &mut ureq::Body) -> EditError {
     let body = body
         .with_config()

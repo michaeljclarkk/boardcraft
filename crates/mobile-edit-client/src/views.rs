@@ -74,8 +74,9 @@ struct NewView<'a> {
 #[cfg(not(target_family = "wasm"))]
 impl super::EditClient {
     pub fn list_views(&self, board: Uuid) -> Result<Vec<SavedView>, super::EditError> {
-        let url = format!("{}/navigation/boards/{board}/views", self.origin());
-        super::decode(self.authorize(self.http.get(url)).call())
+        let (views, _): (Vec<SavedView>, _) =
+            self.gql_as("GET", &format!("/navigation/boards/{board}/views"), None)?;
+        Ok(views)
     }
 
     /// Saving is personal in this slice; sharing is a separate later action.
@@ -97,12 +98,19 @@ impl super::EditClient {
         filter: &str,
         filters: &ViewFilters,
     ) -> Result<SavedView, super::EditError> {
-        let url = format!("{}/navigation/boards/{board}/views", self.origin());
-        super::decode(self.authorize(self.http.post(url)).send_json(NewView {
-            id,
-            name,
-            filter,
-            filters,
-        }))
+        let (view, _): (SavedView, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/boards/{board}/views"),
+            Some(
+                serde_json::to_value(NewView {
+                    id,
+                    name,
+                    filter,
+                    filters,
+                })
+                .map_err(|_| super::EditError::InvalidDraft)?,
+            ),
+        )?;
+        Ok(view)
     }
 }

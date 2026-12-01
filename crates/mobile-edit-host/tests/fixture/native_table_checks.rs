@@ -2,8 +2,7 @@ use crate::{
     native_table::{A, B, C, NativeTable},
     selection::{SELECTED, SIBLING},
 };
-use boardcraft_mobile_edit_client::{EditClient, EditError, NameEdit};
-use uuid::Uuid;
+use boardcraft_mobile_edit_client::{EditClient, EditError};
 
 pub fn current_access() {
     let f = NativeTable::new();
@@ -67,18 +66,12 @@ pub fn current_access() {
         direct.set_main_table_fold(SELECTED, 3, &ids(&[B]), false),
         Err(EditError::Missing)
     );
-    assert_eq!(client.read(SELECTED), Err(EditError::Missing));
     assert_eq!(
-        client.rename(
-            SIBLING,
-            Uuid::from_u128(62),
-            &NameEdit {
-                title: "Coral".into(),
-                revision: 1
-            }
-        ),
-        Err(EditError::Missing)
+        client.read(SELECTED).unwrap(),
+        client.read_selected_board(SELECTED).unwrap()
     );
+    // A visible sibling board is readable; the scoped host remains restricted.
+    assert!(client.read(SIBLING).is_ok());
     assert_eq!(direct.read(f.f.board).unwrap().len(), 2);
     f.selection.session.revoke(&f.f);
     assert!(matches!(

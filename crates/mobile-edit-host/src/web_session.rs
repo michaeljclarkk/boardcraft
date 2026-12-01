@@ -7,12 +7,15 @@ use boardcraft_mobile_edit_client::{DISPOSABLE_VIEWER, VIEWER_BOARD_PATH};
 use tiny_http::{Header, Method, Request};
 use uuid::Uuid;
 
-use crate::{ApiError, ApiResult, Config, access, login, navigation_boards};
+use crate::{ApiError, ApiResult, Config, access, login, wire::WireRequest};
 
 pub(super) const PREFIX: &str = "/web/api";
 const BINDING: &str = "Boardcraft-Web";
 
-pub(super) fn one<'a>(req: &'a Request, field: &'static str) -> Result<Option<&'a str>, u16> {
+pub(super) fn one<'a>(
+    req: &'a dyn WireRequest,
+    field: &'static str,
+) -> Result<Option<&'a str>, u16> {
     let mut values = req.headers().iter().filter(|h| h.field.equiv(field));
     let value = values.next().map(|h| h.value.as_str());
     if values.next().is_some() {
@@ -77,7 +80,15 @@ impl Sessions {
         }
         if self.disposable_viewer {
             return if binding == DISPOSABLE_VIEWER {
-                board_request(req, path, config, db, board, access::Actor::ReviewOwner, hub)
+                board_request(
+                    req,
+                    path,
+                    config,
+                    db,
+                    board,
+                    access::Actor::ReviewOwner,
+                    hub,
+                )
             } else {
                 Err(403.into())
             };
@@ -153,52 +164,6 @@ fn board_request(
     actor: access::Actor,
     hub: &crate::realtime::Hub,
 ) -> ApiResult<ApiError> {
-    if path == "/graphql" {
-        crate::graphql::route(
-            config,
-            req,
-            board,
-            crate::Mode::Web,
-            Ok(actor),
-        )
-        .map_err(ApiError::from)
-    } else if path == "/navigation/boards" && *req.method() == Method::Get {
-        navigation_boards(db, req, Ok(actor))
-            .map(|body| (body, None))
-            .map_err(ApiError::from)
-    } else if path.starts_with("/navigation/users") {
-        crate::directory::route(db, req, path, Ok(actor))
-            .expect("directory route")
-            .map_err(ApiError::from)
-    } else if path.starts_with("/navigation/notifications") {
-        crate::notifications::route(db, req, path, Ok(actor)).map_err(ApiError::from)
-    } else if path.starts_with("/navigation/activity/") {
-        crate::activity::read_as(db, req, path, Ok(actor)).map_err(ApiError::from)
-    } else if path.starts_with("/navigation/columns/") {
-        crate::column_cells::route(db, req, path, Ok(actor))
-    } else if path.starts_with("/navigation/connections/") {
-        crate::connections::route(db, req, path, Ok(actor))
-    } else if path.starts_with("/navigation/files/") {
-        crate::files::route(db, req, path, Ok(actor))
-    } else if path.starts_with("/navigation/tags/") {
-        crate::column_cells::tags(db, req, path, Ok(actor))
-    } else if path.starts_with("/navigation/status/") {
-        crate::columns::route(db, req, path, Ok(actor)).map_err(ApiError::from)
-    } else if path.starts_with("/navigation/boards/") && path.contains("/automation/") {
-        crate::automation_routes::route(db, req, path, Ok(actor)).map_err(ApiError::from)
-    } else if path.starts_with("/navigation/boards/") {
-        crate::handle(
-            db,
-            board,
-            crate::Mode::Web,
-            req,
-            path,
-            Ok(actor),
-            crate::ReadShape::Grouped,
-            hub,
-        )
-        .map_err(ApiError::from)
-    } else {
-        Err(404.into())
-    }
+    let _ = path;
+    crate::dispatch(config, db, board, crate::Mode::Web, req, hub, Some(actor))
 }
