@@ -539,20 +539,10 @@ impl ViewsDialog {
         if self.pending {
             return;
         }
+        let id = view.id;
         let _ = self.owner.update(cx, |table, cx| {
-            table.search_task = None;
-            table.search.update(cx, |search, cx| {
-                search.set_value(view.filter.clone(), w, cx)
-            });
-            table.search_task = None;
-            table.result_search = view.filter.trim().to_lowercase();
-            table.search_invalid = false;
-            table.view_filters = view.filters;
-            table.drag.borrow_mut().cancel();
-            for drag in table.row_drags.values() {
-                drag.borrow_mut().cancel();
-            }
-            cx.notify();
+            table.show_saved_view(&view, w, cx);
+            cx.emit(OpenView(id));
         });
         self.close(w, cx);
     }
@@ -634,6 +624,36 @@ impl Render for ViewsDialog {
 }
 
 impl Table {
+    /// Show one saved view's search and filters on the accepted table.
+    ///
+    /// The view picker emits [`OpenView`] after calling this; a deep-linked
+    /// destination calls it directly while the board is opening.
+    #[cfg(test)]
+    pub(crate) fn filters(&self) -> &ViewFilters {
+        &self.view_filters
+    }
+
+    pub(crate) fn show_saved_view(
+        &mut self,
+        view: &SavedView,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search_task = None;
+        self.search.update(cx, |search, cx| {
+            search.set_value(view.filter.clone(), w, cx)
+        });
+        self.search_task = None;
+        self.result_search = view.filter.trim().to_lowercase();
+        self.search_invalid = false;
+        self.view_filters = view.filters.clone();
+        self.drag.borrow_mut().cancel();
+        for drag in self.row_drags.values() {
+            drag.borrow_mut().cancel();
+        }
+        cx.notify();
+    }
+
     pub(super) fn matches_view_filters(&self, id: Uuid) -> bool {
         let Some(group) = self
             .read

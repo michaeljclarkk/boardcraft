@@ -210,7 +210,12 @@ impl BoardView {
             _ = view.update_in(cx, |view, window, cx| {
                 match result {
                     Ok((client, board)) => {
-                        view.install_workspace(client, Some(board), window, cx);
+                        view.install_workspace(
+                            client,
+                            Some(BoardDestination::board(board)),
+                            window,
+                            cx,
+                        );
                     }
                     Err(error) => {
                         view.login = Some(Login::RetryLoad);
@@ -277,7 +282,12 @@ impl BoardView {
                         view.message = "Could not read stored session.";
                     }
                     Open::Ready(client) => {
-                        view.install_workspace(client, conn.board, window, cx);
+                        view.install_workspace(
+                            client,
+                            conn.board.map(BoardDestination::board),
+                            window,
+                            cx,
+                        );
                     }
                     Open::Rejected => {
                         view.forget_session(conn, identifier, cx);

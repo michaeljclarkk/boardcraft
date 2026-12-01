@@ -89,10 +89,7 @@ impl Assets {
             return None;
         }
         let path = request.url().split('?').next()?;
-        let board_address = path.strip_prefix("/web/boards/").is_some_and(|text| {
-            uuid::Uuid::parse_str(text).is_ok_and(|id| !id.is_nil() && id.to_string() == text)
-        });
-        let path = if path == "/web/" || board_address {
+        let path = if path == "/web/" || is_app_route(path) {
             "/web/index.html"
         } else {
             path
@@ -125,9 +122,46 @@ impl Assets {
     }
 }
 
+/// Tuesday's board route, including an explicit saved view, is served the app
+/// shell so a reload or cold link does not 404 before the wasm client parses it.
+fn is_app_route(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/web/boards/") else {
+        return false;
+    };
+    let mut parts = rest.split('/');
+    let valid = |segment: &str| {
+        uuid::Uuid::parse_str(segment).is_ok_and(|id| !id.is_nil() && id.to_string() == segment)
+    };
+    if !parts.next().is_some_and(valid) {
+        return false;
+    }
+    match (parts.next(), parts.next(), parts.next()) {
+        (None, None, None) => true,
+        (Some("views"), Some(view), None) => valid(view),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Assets;
+    use super::{Assets, is_app_route};
+    use uuid::Uuid;
+
+    #[test]
+    fn board_and_view_routes_are_served_the_app_shell() {
+        let board = Uuid::from_u128(201);
+        let view = Uuid::from_u128(301);
+        assert!(is_app_route(&format!("/web/boards/{board}")));
+        assert!(is_app_route(&format!("/web/boards/{board}/views/{view}")));
+        assert!(!is_app_route("/web/boards/not-a-uuid"));
+        assert!(!is_app_route(&format!(
+            "/web/boards/{board}/views/not-a-uuid"
+        )));
+        assert!(!is_app_route(&format!(
+            "/web/boards/{board}/views/{view}/extra"
+        )));
+        assert!(!is_app_route(&format!("/web/boards/{board}/views")));
+    }
 
     #[test]
     fn bundle_snapshot_cannot_serve_later_filesystem_edits() {

@@ -1,7 +1,7 @@
 //! The signed-in application. Every host mounts this same retained view.
 use crate::{
     ActivityContent, BoardHeader, BoardTabs, InboxContent, NotificationAction, UiPresentation,
-    groups::{AccessLost, OpenActivity, OpenBoard, Table, TableHome},
+    groups::{AccessLost, OpenActivity, OpenBoard, OpenView, Table, TableHome},
     navigation::{Navigation, NavigationEvent},
     session::{self, Session},
 };
@@ -29,6 +29,62 @@ mod tests;
 
 pub type WorkspaceFuture<T> = Pin<Box<dyn Future<Output = Result<T, EditError>>>>;
 
+/// The board and the saved view the shared UI is showing.
+///
+/// The view is part of the destination, not table-only state: the browser
+/// route, the Windows window and the Android activity all carry the same value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoardDestination {
+    pub board_id: Uuid,
+    pub view_id: Option<Uuid>,
+}
+
+impl BoardDestination {
+    pub fn board(board_id: Uuid) -> Self {
+        Self {
+            board_id,
+            view_id: None,
+        }
+    }
+
+    pub fn view(board_id: Uuid, view_id: Option<Uuid>) -> Self {
+        Self { board_id, view_id }
+    }
+
+    /// Tuesday's `boardPath(boardId, viewId)` under the browser app root.
+    pub fn web_path(self) -> String {
+        match self.view_id {
+            Some(view) => format!("/web/boards/{}/views/{view}", self.board_id),
+            None => format!("/web/boards/{}", self.board_id),
+        }
+    }
+
+    /// Parse the browser route; an explicit malformed view never falls back to
+    /// the board-only route, matching Tuesday's invalid-destination rule.
+    pub fn parse_web_path(path: &str) -> Option<Self> {
+        let mut parts = path.strip_prefix("/web/boards/")?.split('/');
+        let board = Uuid::parse_str(parts.next()?).ok()?;
+        if board.is_nil() {
+            return None;
+        }
+        let view = match (parts.next(), parts.next(), parts.next()) {
+            (None, None, None) => None,
+            (Some("views"), Some(view), None) => {
+                let view = Uuid::parse_str(view).ok()?;
+                if view.is_nil() {
+                    return None;
+                }
+                Some(view)
+            }
+            _ => return None,
+        };
+        Some(Self {
+            board_id: board,
+            view_id: view,
+        })
+    }
+}
+
 /// Host I/O only. Navigation, drafts, state transitions and rendering stay here.
 pub trait WorkspaceTransport {
     fn has_secondary_windows(&self) -> bool {
@@ -49,7 +105,7 @@ pub trait WorkspaceTransport {
 
 #[derive(Clone, Debug)]
 pub enum WorkspaceEvent {
-    BoardChanged(Option<Uuid>),
+    BoardChanged(Option<BoardDestination>),
     LogOut,
     SessionRejected,
     OpenWindow(String),
@@ -71,7 +127,7 @@ pub struct Workspace {
     presentation: UiPresentation,
     navigation: Entity<Navigation>,
     boards: Vec<BoardSummary>,
-    destination: Option<Uuid>,
+    destination: Option<BoardDestination>,
     table: Option<Entity<Table>>,
     page: Page,
     message: String,
@@ -100,13 +156,15 @@ impl Workspace {
         session: Session,
         services: Rc<dyn WorkspaceTransport>,
         presentation: UiPresentation,
-        destination: Option<Uuid>,
+        destination: Option<BoardDestination>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let navigation = cx.new(|cx| Navigation::new(window, cx));
         let events = cx.subscribe_in(&navigation, window, |view, _, event, w, cx| match event {
-            NavigationEvent::Open(board) => view.navigate(*board, w, cx),
+            NavigationEvent::Open(board) => {
+                view.navigate((*board).map(BoardDestination::board), w, cx)
+            }
             NavigationEvent::Refresh => view.refresh(w, cx),
             NavigationEvent::LogOut => cx.emit(WorkspaceEvent::LogOut),
         });
@@ -154,12 +212,12 @@ impl Workspace {
         view
     }
 
-    pub fn destination(&self) -> Option<Uuid> {
+    pub fn destination(&self) -> Option<BoardDestination> {
         self.destination
     }
     pub fn displayed_board(&self) -> Option<Uuid> {
         if matches!(self.page, Page::Board) {
-            self.destination
+            self.destination.map(|destination| destination.board_id)
         } else {
             None
         }
@@ -199,7 +257,7 @@ impl Workspace {
         self.generation += 1;
         self.requests.clear();
         self.pending = false;
-        self.destination = Some(board);
+        self.destination = Some(BoardDestination::board(board));
         let session = self.session.clone();
         let presentation = self.presentation;
         let table = cx.new(|cx| {
@@ -240,18 +298,39 @@ impl Workspace {
         );
         self.events.push(
             cx.subscribe_in(table, w, |view, _, event: &OpenBoard, w, cx| {
-                view.navigate(Some(event.0), w, cx)
+                view.navigate(Some(BoardDestination::board(event.0)), w, cx)
+            }),
+        );
+        self.events.push(
+            cx.subscribe_in(table, w, |view, _, event: &OpenView, _, cx| {
+                let Some(destination) = view.destination.as_mut() else {
+                    return;
+                };
+                if destination.view_id == Some(event.0) {
+                    return;
+                }
+                destination.view_id = Some(event.0);
+                let destination = *destination;
+                cx.emit(WorkspaceEvent::BoardChanged(Some(destination)));
+                cx.notify();
             }),
         );
     }
 
-    pub fn navigate(&mut self, board: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn navigate(
+        &mut self,
+        destination: Option<BoardDestination>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_busy(cx) {
             return;
         }
         self.generation += 1;
         let generation = self.generation;
-        self.destination = board;
+        let board = destination.map(|destination| destination.board_id);
+        let view_id = destination.and_then(|destination| destination.view_id);
+        self.destination = destination;
         self.pending_item = None;
         self.page = Page::Loading;
         self.pending = true;
@@ -269,6 +348,12 @@ impl Workspace {
                     Some(session::table(&session, board, &executor).await)
                 } else {
                     None
+                };
+                let views = match (board, view_id) {
+                    (Some(board), Some(_)) => {
+                        Some(session::list_views(&session, board, &executor).await)
+                    }
+                    _ => None,
                 };
                 _ = view.update_in(cx, |view, w, cx| {
                     if generation != view.generation {
@@ -314,6 +399,28 @@ impl Workspace {
                                 table.set_presentation(presentation, cx);
                                 table
                             });
+                            if let Some(view_id) = view_id {
+                                match views {
+                                    Some(Ok(views)) => {
+                                        let Some(saved) =
+                                            views.into_iter().find(|saved| saved.id == view_id)
+                                        else {
+                                            // An explicit missing or cross-board view never
+                                            // falls back to the unfiltered Main table.
+                                            view.fail(EditError::Missing, cx);
+                                            return;
+                                        };
+                                        table.update(cx, |table, cx| {
+                                            table.show_saved_view(&saved, w, cx)
+                                        });
+                                    }
+                                    Some(Err(error)) => {
+                                        view.fail(error, cx);
+                                        return;
+                                    }
+                                    None => {}
+                                }
+                            }
                             view.attach_table(&table, w, cx);
                             if let Some(item) = view.pending_item.take() {
                                 table.update(cx, |table, cx| table.focus_item(item, w, cx));
@@ -327,7 +434,7 @@ impl Workspace {
                             view.page = Page::List;
                         }
                     }
-                    cx.emit(WorkspaceEvent::BoardChanged(board));
+                    cx.emit(WorkspaceEvent::BoardChanged(destination));
                     cx.notify();
                 });
             }));
@@ -345,7 +452,10 @@ impl Workspace {
     }
 
     pub fn changed(&mut self, event: &ChangeEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.destination == Some(event.board_id) {
+        if self
+            .destination
+            .is_some_and(|destination| destination.board_id == event.board_id)
+        {
             if let Some(table) = &self.table {
                 table.update(cx, |table, cx| {
                     table.external_change(event.clone(), window, cx)
@@ -489,7 +599,7 @@ impl Workspace {
                     match result {
                         Ok(()) => {
                             if let NotificationAction::Open { board, item, .. } = action {
-                                view.navigate(Some(board), w, cx);
+                                view.navigate(Some(BoardDestination::board(board)), w, cx);
                                 view.pending_item = Some(item);
                             } else {
                                 view.open_inbox(w, cx);
@@ -635,8 +745,12 @@ impl Render for Workspace {
             Page::Board => {
                 let title = self
                     .destination
-                    .and_then(|id| self.boards.iter().find(|b| b.id == id))
-                    .map_or("Board", |b| b.name.as_str());
+                    .and_then(|destination| {
+                        self.boards
+                            .iter()
+                            .find(|board| board.id == destination.board_id)
+                    })
+                    .map_or("Board", |board| board.name.as_str());
                 let mut header = BoardHeader::new(title.to_owned());
                 if !name_only {
                     header = header.actions(self.button("share", "Share", cx).on_click(
@@ -658,7 +772,9 @@ impl Render for Workspace {
                     body = body.child(
                         Button::new(SharedString::from(format!("board-{id}")))
                             .label(board.name.clone())
-                            .on_click(cx.listener(move |v, _, w, cx| v.navigate(Some(id), w, cx))),
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                v.navigate(Some(BoardDestination::board(id)), w, cx)
+                            })),
                     );
                 }
                 if self.boards.is_empty() {
@@ -769,7 +885,8 @@ impl Render for Workspace {
             );
         }
         if self.share {
-            if let Some(board) = self.destination {
+            if let Some(destination) = self.destination {
+                let board = destination.board_id;
                 let address = self.services.board_link(board);
                 content = content.child(
                     div()
@@ -823,7 +940,7 @@ impl Render for Workspace {
                             .on_click(cx.listener(|v, _, w, cx| {
                                 let text = v.link.read(cx).value().to_string();
                                 if let Some(id) = v.services.parse_board_link(&text) {
-                                    v.navigate(Some(id), w, cx);
+                                    v.navigate(Some(BoardDestination::board(id)), w, cx);
                                 } else {
                                     v.message = "Use a board address from this host.".into();
                                     cx.notify();

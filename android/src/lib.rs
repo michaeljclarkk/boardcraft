@@ -13,7 +13,7 @@ use boardcraft_mobile_edit_client::{
 use boardcraft_ui::{
     UiPresentation,
     session::{NativeSessionTransport, Session},
-    workspace::{Workspace, WorkspaceEvent},
+    workspace::{BoardDestination, Workspace, WorkspaceEvent},
 };
 use connection::{Connection, launch_connection};
 use gpui_kit::{
@@ -117,7 +117,7 @@ impl BoardView {
     fn install_workspace(
         &mut self,
         client: EditClient,
-        destination: Option<Uuid>,
+        destination: Option<BoardDestination>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

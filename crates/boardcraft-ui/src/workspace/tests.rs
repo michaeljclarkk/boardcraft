@@ -1,5 +1,6 @@
 use super::*;
-use boardcraft_mobile_edit_client::{InboxNotification, MainTableRead};
+use crate::groups::OpenView;
+use boardcraft_mobile_edit_client::{InboxNotification, MainTableRead, SavedView, ViewFilters};
 use gpui_kit::{
     AnyWindowHandle, Bounds, TestAppContext, WindowBounds, WindowOptions, px, size,
     test::TestWindowExt,
@@ -80,6 +81,15 @@ fn read() -> MainTableRead {
 }
 
 fn visit(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Visit>) {
+    visit_with(cx, Session::with_snapshot_for_tests(read()), None)
+}
+
+fn visit_with(
+    cx: &mut TestAppContext,
+    session: Session,
+    destination: Option<BoardDestination>,
+) -> (AnyWindowHandle, Entity<Visit>) {
+    let destination = destination.or_else(|| Some(BoardDestination::board(Uuid::from_u128(201))));
     cx.update(gpui_kit::init);
     let pair = cx.update(|cx| {
         gpui_kit::open_window(
@@ -97,10 +107,10 @@ fn visit(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Visit>) {
                     previous_password.update(cx, |input, cx| input.focus(window, cx));
                     let workspace = cx.new(|cx| {
                         Workspace::new(
-                            Session::with_snapshot_for_tests(read()),
+                            session,
                             Rc::new(Services),
                             UiPresentation::Mobile,
-                            Some(Uuid::from_u128(201)),
+                            destination,
                             window,
                             cx,
                         )
@@ -138,8 +148,98 @@ fn linked_preview_board_destination_uses_shared_workspace_navigation(cx: &mut Te
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(matches!(workspace.read(cx).page, Page::Board));
-        assert_eq!(workspace.read(cx).destination, Some(target));
+        assert_eq!(
+            workspace.read(cx).destination,
+            Some(BoardDestination::board(target))
+        );
         assert!(workspace.read(cx).pending_item.is_none());
+    })
+    .unwrap();
+}
+
+#[test]
+fn browser_route_matches_tuesday_board_paths() {
+    let board = Uuid::from_u128(201);
+    let view = Uuid::from_u128(301);
+    let board_only = BoardDestination::board(board);
+    let with_view = BoardDestination::view(board, Some(view));
+    assert_eq!(board_only.web_path(), format!("/web/boards/{board}"));
+    assert_eq!(
+        with_view.web_path(),
+        format!("/web/boards/{board}/views/{view}")
+    );
+    assert_eq!(
+        BoardDestination::parse_web_path(&board_only.web_path()),
+        Some(board_only)
+    );
+    assert_eq!(
+        BoardDestination::parse_web_path(&with_view.web_path()),
+        Some(with_view)
+    );
+    assert_eq!(BoardDestination::parse_web_path("/web/"), None);
+    assert_eq!(
+        BoardDestination::parse_web_path(&format!("/web/boards/{board}/views/not-a-uuid")),
+        None
+    );
+    assert_eq!(
+        BoardDestination::parse_web_path(&format!("/web/boards/{board}/views/{view}/extra")),
+        None
+    );
+}
+
+#[gpui_kit::test]
+fn picking_a_saved_view_raises_it_through_the_shared_destination(cx: &mut TestAppContext) {
+    let (window, visit) = visit(cx);
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let view = Uuid::from_u128(301);
+    cx.update_window(window, |_, _, cx| {
+        let table = workspace.read(cx).table.clone().unwrap();
+        table.update(cx, |_, cx| cx.emit(OpenView(view)));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            workspace.read(cx).destination,
+            Some(BoardDestination::view(Uuid::from_u128(201), Some(view)))
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn deep_linked_view_applies_its_saved_filters(cx: &mut TestAppContext) {
+    let view = Uuid::from_u128(302);
+    let (window, visit) = visit_with(
+        cx,
+        Session::with_snapshot_and_views_for_tests(
+            read(),
+            vec![SavedView {
+                id: view,
+                name: "Blank".into(),
+                filter: String::new(),
+                shared: false,
+                owner: Uuid::from_u128(1),
+                filters: ViewFilters {
+                    include_empty_status: true,
+                    ..Default::default()
+                },
+            }],
+        ),
+        Some(BoardDestination::view(Uuid::from_u128(201), Some(view))),
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            workspace.read(cx).destination,
+            Some(BoardDestination::view(Uuid::from_u128(201), Some(view)))
+        );
+        assert!(matches!(workspace.read(cx).page, Page::Board));
+        let table = workspace.read(cx).table.clone().unwrap();
+        assert!(
+            table.read(cx).filters().include_empty_status,
+            "the deep-linked view's saved filters must reach the shared table"
+        );
     })
     .unwrap();
 }
@@ -257,7 +357,10 @@ fn name_submission_blocks_logout_navigation_and_back_until_it_settles(cx: &mut T
         assert_eq!(window.find("logout").disabled(), Some(true));
         workspace.update(cx, |workspace, cx| workspace.navigate(None, window, cx));
         assert!(matches!(workspace.read(cx).page, Page::Board));
-        assert_eq!(workspace.read(cx).destination, Some(Uuid::from_u128(201)));
+        assert_eq!(
+            workspace.read(cx).destination,
+            Some(BoardDestination::board(Uuid::from_u128(201)))
+        );
         window.press("escape", cx);
         assert!(matches!(workspace.read(cx).page, Page::Board));
     })

@@ -3,6 +3,7 @@ use super::*;
 struct Unavailable {
     table: Option<MainTableRead>,
     columns: Option<ColumnTable>,
+    views: Option<Vec<SavedView>>,
     writes: Option<Rc<std::cell::Cell<usize>>>,
 }
 fn unavailable<T: 'static>() -> BoardFuture<T> {
@@ -80,7 +81,8 @@ impl BoardTransport for Unavailable {
         unavailable()
     }
     fn list_views(&self, _: Uuid) -> BoardFuture<Vec<SavedView>> {
-        unavailable()
+        let views = self.views.clone();
+        Box::pin(async move { views.ok_or(EditError::Transport) })
     }
     fn save_view(
         &self,
@@ -109,6 +111,7 @@ impl Session {
         Self::new(Rc::new(Unavailable {
             table: None,
             columns: None,
+            views: None,
             writes: None,
         }))
     }
@@ -117,6 +120,18 @@ impl Session {
         Self::new(Rc::new(Unavailable {
             table: Some(table),
             columns: None,
+            views: None,
+            writes: None,
+        }))
+    }
+    pub(crate) fn with_snapshot_and_views_for_tests(
+        table: MainTableRead,
+        views: Vec<SavedView>,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: None,
+            views: Some(views),
             writes: None,
         }))
     }
@@ -127,6 +142,7 @@ impl Session {
         Self::new(Rc::new(Unavailable {
             table: Some(table),
             columns: Some(columns),
+            views: None,
             writes: None,
         }))
     }
@@ -138,6 +154,7 @@ impl Session {
         Self::new(Rc::new(Unavailable {
             table: Some(table),
             columns: Some(columns),
+            views: None,
             writes: Some(writes),
         }))
     }
