@@ -1,54 +1,9 @@
 //! Typed GraphQL output objects for the mobile-edit host.
 
-use juniper::{
-    GraphQLEnum, GraphQLObject, GraphQLScalar, ParseScalarResult, ParseScalarValue, ScalarToken,
-    ScalarValue,
-};
-use serde::Deserialize;
+use juniper::{GraphQLEnum, GraphQLObject, GraphQLUnion};
+use serde::{Deserialize, Deserializer, de, de::DeserializeOwned};
 use serde_json::Value;
 use uuid::Uuid;
-
-/// A JSON scalar is used only for the polymorphic `CellValue.value` member.
-/// The enclosing cell and its discriminator remain ordinary GraphQL objects.
-#[derive(Clone, Debug, Deserialize, GraphQLScalar)]
-#[graphql(name = "JSON", with = json_scalar)]
-pub(crate) struct JsonValue(Value);
-
-impl JsonValue {
-    fn to_output_impl<S: ScalarValue>(&self) -> S {
-        match &self.0 {
-            Value::Null => S::from_displayable("__boardcraft_json__null"),
-            Value::Bool(value) => S::from(*value),
-            Value::Number(value) => S::from(value.as_i64().unwrap_or_default() as i32),
-            Value::String(value) => S::from(value.clone()),
-            Value::Array(_) | Value::Object(_) => {
-                let encoded = format!(
-                    "__boardcraft_json__{}",
-                    serde_json::to_string(&self.0).unwrap_or_else(|_| "null".into())
-                );
-                S::from_displayable(&encoded)
-            }
-        }
-    }
-}
-
-mod json_scalar {
-    use super::*;
-
-    pub(super) fn to_output<S: ScalarValue>(value: &JsonValue) -> S {
-        value.to_output_impl()
-    }
-
-    pub(super) fn from_input(value: &str) -> Result<JsonValue, Box<str>> {
-        serde_json::from_str(value)
-            .map(JsonValue)
-            .map_err(|_| "invalid JSON".into())
-    }
-
-    pub(super) fn parse_token<S: ScalarValue>(value: ScalarToken<'_>) -> ParseScalarResult<S> {
-        <String as ParseScalarValue<S>>::from_str(value)
-    }
-}
 
 #[derive(Clone, Debug, Deserialize, GraphQLEnum)]
 #[graphql(name = "ColumnKind")]
@@ -281,11 +236,207 @@ pub(crate) struct GqlButtonColumnSettings {
     pub color: String,
 }
 
+/// One typed payload from the shared `CellValue` union.
+#[derive(Clone, Debug, GraphQLObject)]
+#[graphql(name = "TextCellValue")]
+pub(crate) struct GqlTextCellValue {
+    pub text: String,
+}
+
+#[derive(Clone, Debug, GraphQLObject)]
+#[graphql(name = "FilesCellValue")]
+pub(crate) struct GqlFilesCellValue {
+    pub count: i32,
+}
+
+#[derive(Clone, Debug, GraphQLObject)]
+#[graphql(name = "CheckboxCellValue")]
+pub(crate) struct GqlCheckboxCellValue {
+    pub checked: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "DateCellValue")]
+pub(crate) struct GqlDateCellValue {
+    pub date: String,
+    pub time: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "LinkCellValue")]
+pub(crate) struct GqlLinkCellValue {
+    pub url: String,
+    pub label: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "EmailCellValue")]
+pub(crate) struct GqlEmailCellValue {
+    pub address: String,
+    pub label: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "PhoneCellValue")]
+pub(crate) struct GqlPhoneCellValue {
+    pub number: String,
+    pub country: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "CountryCellValue")]
+pub(crate) struct GqlCountryCellValue {
+    pub code: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "LocationCellValue")]
+pub(crate) struct GqlLocationCellValue {
+    pub address: String,
+    pub latitude: String,
+    pub longitude: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "TimelineCellValue")]
+pub(crate) struct GqlTimelineCellValue {
+    pub start: String,
+    pub end: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "DocCellValue")]
+pub(crate) struct GqlDocCellValue {
+    pub title: String,
+    pub html: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "VoteCellValue")]
+pub(crate) struct GqlVoteCellValue {
+    pub voters: Vec<String>,
+    pub checked: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "PeopleCellValue")]
+pub(crate) struct GqlPeopleCellValue {
+    pub people: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "DropdownCellValue")]
+pub(crate) struct GqlDropdownCellValue {
+    pub label_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "TagsCellValue")]
+pub(crate) struct GqlTagsCellValue {
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, GraphQLUnion)]
+#[graphql(name = "CellPayload")]
+pub(crate) enum GqlCellPayload {
+    Text(GqlTextCellValue),
+    Files(GqlFilesCellValue),
+    Checkbox(GqlCheckboxCellValue),
+    Date(GqlDateCellValue),
+    Link(GqlLinkCellValue),
+    Email(GqlEmailCellValue),
+    Phone(GqlPhoneCellValue),
+    Country(GqlCountryCellValue),
+    Location(GqlLocationCellValue),
+    Timeline(GqlTimelineCellValue),
+    Doc(GqlDocCellValue),
+    Vote(GqlVoteCellValue),
+    People(GqlPeopleCellValue),
+    Dropdown(GqlDropdownCellValue),
+    Tags(GqlTagsCellValue),
+    ConnectBoards(GqlConnectionCell),
+}
+
+#[derive(Clone, Debug, GraphQLObject)]
 #[graphql(name = "CellValue")]
 pub(crate) struct GqlCellValue {
     pub kind: GqlColumnKind,
-    pub value: Option<JsonValue>,
+    pub value: Option<GqlCellPayload>,
+}
+
+impl<'de> Deserialize<'de> for GqlCellValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Wire {
+            kind: GqlColumnKind,
+            #[serde(default)]
+            value: Option<Value>,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let value = match wire.value {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(payload(wire.kind.clone(), value).map_err(de::Error::custom)?),
+        };
+        Ok(Self {
+            kind: wire.kind,
+            value,
+        })
+    }
+}
+
+fn payload(kind: GqlColumnKind, value: Value) -> Result<GqlCellPayload, String> {
+    fn text(value: Value) -> Result<GqlTextCellValue, String> {
+        value
+            .as_str()
+            .map(|text| GqlTextCellValue {
+                text: text.to_owned(),
+            })
+            .ok_or_else(|| "text cell value".into())
+    }
+    fn read<T: DeserializeOwned>(value: Value, name: &str) -> Result<T, String> {
+        serde_json::from_value(value).map_err(|_| format!("{name} cell value"))
+    }
+    Ok(match kind {
+        GqlColumnKind::Text
+        | GqlColumnKind::LongText
+        | GqlColumnKind::Status
+        | GqlColumnKind::Number
+        | GqlColumnKind::Rating
+        | GqlColumnKind::ColorPicker
+        | GqlColumnKind::Hour
+        | GqlColumnKind::Week
+        | GqlColumnKind::WorldClock
+        | GqlColumnKind::ItemId
+        | GqlColumnKind::CreationLog
+        | GqlColumnKind::LastUpdated
+        | GqlColumnKind::AutoNumber
+        | GqlColumnKind::Button => GqlCellPayload::Text(text(value)?),
+        GqlColumnKind::Files => GqlCellPayload::Files(GqlFilesCellValue {
+            count: value
+                .as_u64()
+                .map(|count| i32::try_from(count).unwrap_or(i32::MAX))
+                .ok_or_else(|| "files cell value".to_owned())?,
+        }),
+        GqlColumnKind::Checkbox => GqlCellPayload::Checkbox(GqlCheckboxCellValue {
+            checked: value
+                .as_bool()
+                .ok_or_else(|| "checkbox cell value".to_owned())?,
+        }),
+        GqlColumnKind::Date => GqlCellPayload::Date(read(value, "date")?),
+        GqlColumnKind::Link => GqlCellPayload::Link(read(value, "link")?),
+        GqlColumnKind::Email => GqlCellPayload::Email(read(value, "email")?),
+        GqlColumnKind::Phone => GqlCellPayload::Phone(read(value, "phone")?),
+        GqlColumnKind::Country => GqlCellPayload::Country(read(value, "country")?),
+        GqlColumnKind::Location => GqlCellPayload::Location(read(value, "location")?),
+        GqlColumnKind::Timeline => GqlCellPayload::Timeline(read(value, "timeline")?),
+        GqlColumnKind::Doc => GqlCellPayload::Doc(read(value, "doc")?),
+        GqlColumnKind::Vote => GqlCellPayload::Vote(read(value, "vote")?),
+        GqlColumnKind::People => GqlCellPayload::People(read(value, "people")?),
+        GqlColumnKind::Dropdown => GqlCellPayload::Dropdown(read(value, "dropdown")?),
+        GqlColumnKind::Tags => GqlCellPayload::Tags(read(value, "tags")?),
+        GqlColumnKind::ConnectBoards => GqlCellPayload::ConnectBoards(read(value, "connection")?),
+    })
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

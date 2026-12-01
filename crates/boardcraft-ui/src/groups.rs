@@ -57,6 +57,9 @@ impl EventEmitter<OpenActivity> for Table {}
 /// A board destination requested by a linked-item preview, not an item-details route.
 pub struct OpenBoard(pub Uuid);
 impl EventEmitter<OpenBoard> for Table {}
+/// The saved view the user chose; the workspace carries it in the destination.
+pub struct OpenView(pub Uuid);
+impl EventEmitter<OpenView> for Table {}
 pub struct TableHome;
 impl EventEmitter<TableHome> for Table {}
 struct Entry {

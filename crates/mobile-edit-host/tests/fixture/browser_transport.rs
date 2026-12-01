@@ -128,7 +128,7 @@ pub(super) fn send(
         }
         payload => payload,
     };
-    let payload = snake_case_keys(payload);
+    let payload = cell_payloads_to_client_wire(snake_case_keys(payload));
     let payload = serde_json::to_string(&payload).unwrap_or_else(|_| "null".into());
     let access = parsed
         .get("extensions")
@@ -209,6 +209,44 @@ fn snake_case_keys(value: serde_json::Value) -> serde_json::Value {
                 values.remove("group_id");
             }
             serde_json::Value::Object(values)
+        }
+        value => value,
+    }
+}
+
+fn cell_payloads_to_client_wire(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Array(values) => serde_json::Value::Array(
+            values
+                .into_iter()
+                .map(cell_payloads_to_client_wire)
+                .collect(),
+        ),
+        serde_json::Value::Object(object) => {
+            let mut object: serde_json::Map<String, serde_json::Value> = object
+                .into_iter()
+                .map(|(key, value)| (key, cell_payloads_to_client_wire(value)))
+                .collect();
+            if let (Some(serde_json::Value::String(_)), Some(serde_json::Value::Object(payload))) =
+                (object.get("kind").cloned(), object.get("value").cloned())
+                && let Some(name) = payload
+                    .get("__typename")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            {
+                let mut payload = payload;
+                payload.remove("__typename");
+                let converted = match name.as_str() {
+                    "TextCellValue" => payload.remove("text").unwrap_or(serde_json::Value::Null),
+                    "FilesCellValue" => payload.remove("count").unwrap_or(serde_json::Value::Null),
+                    "CheckboxCellValue" => {
+                        payload.remove("checked").unwrap_or(serde_json::Value::Null)
+                    }
+                    _ => serde_json::Value::Object(payload),
+                };
+                object.insert("value".into(), converted);
+            }
+            serde_json::Value::Object(object)
         }
         value => value,
     }

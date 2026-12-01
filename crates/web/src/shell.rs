@@ -6,7 +6,7 @@ use boardcraft_mobile_edit_client::{
 use boardcraft_ui::{
     LoginForm, SignIn, SignInFailure, SignInSubmitted, UiPresentation,
     session::{ExternalUrlTarget, Session},
-    workspace::{Workspace, WorkspaceEvent},
+    workspace::{BoardDestination, Workspace, WorkspaceEvent},
 };
 use gpui_kit::{component::button::Button, *};
 use std::rc::Rc;
@@ -121,7 +121,7 @@ enum HostKind {
 pub(super) struct Shell {
     host: HostKind,
     screen: Screen,
-    destination: Option<Uuid>,
+    destination: Option<BoardDestination>,
     binding: Option<String>,
     sign_in: Entity<SignIn>,
     workspace: Option<Entity<Workspace>>,
@@ -334,13 +334,11 @@ impl Shell {
         self.events
             .push(cx.subscribe_in(&workspace, w, |shell, _, event, w, cx| {
                 match event {
-                    WorkspaceEvent::BoardChanged(board) => {
-                        if shell.destination != *board {
-                            shell.destination = *board;
-                            let path = board.map_or_else(
-                                || "/web/".to_owned(),
-                                |id| format!("/web/boards/{id}"),
-                            );
+                    WorkspaceEvent::BoardChanged(destination) => {
+                        if shell.destination != *destination {
+                            shell.destination = *destination;
+                            let path = destination
+                                .map_or_else(|| "/web/".to_owned(), BoardDestination::web_path);
                             if let Some(history) = web_sys::window().and_then(|b| b.history().ok())
                             {
                                 let _ = history.push_state_with_url(
@@ -411,13 +409,8 @@ impl Shell {
         cx.notify();
     }
 }
-fn address() -> Option<Uuid> {
-    web_sys::window()?
-        .location()
-        .pathname()
-        .ok()?
-        .strip_prefix("/web/boards/")
-        .and_then(|id| Uuid::parse_str(id).ok())
+fn address() -> Option<BoardDestination> {
+    BoardDestination::parse_web_path(&web_sys::window()?.location().pathname().ok()?)
 }
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

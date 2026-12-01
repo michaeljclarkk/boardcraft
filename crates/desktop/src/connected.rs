@@ -3,7 +3,7 @@ use boardcraft_mobile_edit_client::{Credentials, EditClient, EditError, UserTime
 use boardcraft_ui::{
     LoginForm, SignIn, SignInFailure, SignInSubmitted, UiPresentation,
     session::{NativeSessionTransport, Session},
-    workspace::{Workspace, WorkspaceEvent},
+    workspace::{BoardDestination, Workspace, WorkspaceEvent},
 };
 use gpui_kit::{component::button::Button, *};
 use std::{
@@ -167,7 +167,7 @@ enum Screen {
 }
 pub(super) struct Connected {
     port: u16,
-    destination: Option<Uuid>,
+    destination: Option<BoardDestination>,
     screen: Screen,
     sign_in: Entity<SignIn>,
     client: Option<EditClient>,
@@ -197,6 +197,7 @@ fn configured_session(port: u16) -> Result<Option<EditClient>, ()> {
 }
 
 pub(super) fn open(port: u16, destination: Option<Uuid>, cx: &mut App) {
+    let destination = destination.map(BoardDestination::board);
     gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
         cx.new(|cx| Connected::new(port, destination, w, cx))
     })
@@ -205,7 +206,12 @@ pub(super) fn open(port: u16, destination: Option<Uuid>, cx: &mut App) {
 }
 
 impl Connected {
-    fn new(port: u16, destination: Option<Uuid>, w: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        port: u16,
+        destination: Option<BoardDestination>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let sign_in = cx.new(|cx| SignIn::new(UiPresentation::Desktop, w, cx));
         let events =
             vec![
@@ -328,7 +334,7 @@ impl Connected {
                 match event {
                     WorkspaceEvent::LogOut => view.logout(w, cx),
                     WorkspaceEvent::SessionRejected => view.signed_out(w, cx),
-                    WorkspaceEvent::BoardChanged(board) => view.destination = *board,
+                    WorkspaceEvent::BoardChanged(destination) => view.destination = *destination,
                     WorkspaceEvent::OpenWindow(address) => {
                         if let Some(id) = address
                             .rsplit('/')
@@ -442,7 +448,7 @@ impl Connected {
 fn open_with_client(port: u16, board: Uuid, client: Option<EditClient>, cx: &mut App) {
     gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
         cx.new(|cx| {
-            let mut view = Connected::new(port, Some(board), w, cx);
+            let mut view = Connected::new(port, Some(BoardDestination::board(board)), w, cx);
             if let Some(client) = client {
                 view.resolve(client, w, cx);
             }
