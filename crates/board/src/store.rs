@@ -12,12 +12,12 @@ pub use connections::{
 mod files;
 pub(crate) use columns::set_date_automatic;
 pub use columns::{
-    BoardColumn, CellValue, ColumnError, ColumnKind, ColumnState, ColumnTable, CountryValue,
-    CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue, EmailValue, LinkValue,
-    LocationValue, PeopleValue, PhoneValue, TagsValue, TimelineValue, TypedCell, UserDateFormat,
-    UserPresentation, UserTimeFormat, VoteValue, change_column_state, create_column, current_cell,
-    list_tags, read_columns, read_user_presentation, reorder_columns, save_cell,
-    save_dropdown_options,
+    BoardColumn, ButtonColumnSettings, CellValue, ColumnError, ColumnKind, ColumnState,
+    ColumnTable, CountryValue, CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue,
+    EmailValue, LinkValue, LocationValue, PeopleValue, PhoneValue, TagsValue, TimelineValue,
+    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue, change_column_state,
+    create_column, current_cell, list_tags, read_columns, read_user_presentation, reorder_columns,
+    save_cell, save_dropdown_options,
 };
 pub use files::{
     FileEntry, FileError, FilePage, RemoveColumnFile, UploadColumnFile, read_file, read_files,

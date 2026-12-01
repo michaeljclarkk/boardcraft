@@ -542,6 +542,26 @@ pub struct BoardColumn {
     /// Configured options for Dropdown columns; empty for other kinds.
     pub labels: Vec<DropdownOption>,
     pub connection_config: Option<super::connections::ConnectionConfig>,
+    pub button: Option<ButtonColumnSettings>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ButtonColumnSettings {
+    pub text: String,
+    pub color: String,
+}
+
+impl ButtonColumnSettings {
+    pub fn new(text: String, color: String) -> Self {
+        Self { text, color }
+    }
+}
+
+impl Default for ButtonColumnSettings {
+    fn default() -> Self {
+        Self::new("Click me".into(), "#0073ea".into())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -599,6 +619,14 @@ pub struct CreateColumn {
     pub kind: ColumnKind,
     pub position: i64,
     pub width: i64,
+    pub button: Option<ButtonColumnSettings>,
+}
+
+impl CreateColumn {
+    pub fn with_button(mut self, button: ButtonColumnSettings) -> Self {
+        self.button = Some(button);
+        self
+    }
 }
 
 #[derive(Debug)]
@@ -889,6 +917,17 @@ pub fn read_columns(
     })
 }
 
+fn valid_button_settings(button: &ButtonColumnSettings) -> bool {
+    let text = button.text.trim();
+    !text.is_empty()
+        && text.encode_utf16().count() <= 160
+        && button.color.len() == 7
+        && button.color.starts_with('#')
+        && button.color.as_bytes()[1..]
+            .iter()
+            .all(u8::is_ascii_hexdigit)
+}
+
 /// Repeated client identity is a read of the original creation, never a second column.
 pub fn create_column(
     db: &mut postgres::Transaction<'_>,
@@ -933,6 +972,9 @@ pub fn create_column(
                 | ColumnKind::Date
         ) || (input.column_revision > 0 && input.kind == ColumnKind::Status))
         || input.column_revision < 0
+        || input.button.as_ref().is_some_and(|button| {
+            input.kind != ColumnKind::Button || !valid_button_settings(button)
+        })
     {
         return Err(ColumnError::Invalid);
     }
@@ -961,6 +1003,12 @@ pub fn create_column(
         }
         db.execute("UPDATE board_columns SET title=$3,position=$4,width=$5,revision=revision+1 WHERE board_id=$1 AND id=$2",
             &[&board.as_uuid(),&input.id,&title,&input.position,&input.width])?;
+        if let Some(button) = &input.button {
+            db.execute(
+                "UPDATE board_columns SET button_text=$3,button_color=$4 WHERE board_id=$1 AND id=$2",
+                &[&board.as_uuid(), &input.id, &button.text.trim(), &button.color],
+            )?;
+        }
         db.execute(
             "UPDATE boards SET revision=revision+1 WHERE id=$1",
             &[&board.as_uuid()],
@@ -980,8 +1028,10 @@ pub fn create_column(
     if count >= 200 {
         return Err(ColumnError::Invalid);
     }
-    db.execute("INSERT INTO board_columns(board_id,id,title,kind,position,width) VALUES($1,$2,$3,$4,$5,$6)",
-        &[&board.as_uuid(),&input.id,&title,&input.kind.as_str(),&input.position,&input.width])?;
+    let button_text = input.button.as_ref().map(|button| button.text.trim());
+    let button_color = input.button.as_ref().map(|button| button.color.as_str());
+    db.execute("INSERT INTO board_columns(board_id,id,title,kind,position,width,button_text,button_color) VALUES($1,$2,$3,$4,$5,$6,COALESCE($7,'Click me'),COALESCE($8,'#0073ea'))",
+        &[&board.as_uuid(),&input.id,&title,&input.kind.as_str(),&input.position,&input.width,&button_text,&button_color])?;
     db.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
         &[&board.as_uuid()],
@@ -1179,21 +1229,24 @@ fn read_column_definitions(
 ) -> Result<Vec<BoardColumn>, ColumnError> {
     let definitions = db
         .query(
-            "SELECT id,title,kind,position,width,revision,connected_board_ids,allow_multiple_connections FROM board_columns
+            "SELECT id,title,kind,position,width,revision,connected_board_ids,allow_multiple_connections,button_text,button_color FROM board_columns
         WHERE board_id=$1 AND state=$2 ORDER BY position,id",
             &[&board.as_uuid(), &state],
         )?
         .into_iter()
         .map(|row| {
+            let kind = ColumnKind::read(row.get(2))?;
             Ok(BoardColumn {
                 id: row.get(0),
                 title: row.get(1),
-                kind: ColumnKind::read(row.get(2))?,
+                kind,
                 position: row.get(3),
                 width: row.get(4),
                 revision: row.get(5),
                 labels: Vec::new(),
                 connection_config: (row.get::<_, &str>(2) == "connect_boards").then(|| super::connections::ConnectionConfig::new(row.get(6),row.get(7))),
+                button: (kind == ColumnKind::Button)
+                    .then(|| ButtonColumnSettings::new(row.get(8), row.get(9))),
             })
         })
         .collect::<Result<Vec<_>, ColumnError>>()?;

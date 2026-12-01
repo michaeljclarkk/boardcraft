@@ -4,14 +4,16 @@ use super::files::FilesCell;
 use super::text_cell::{TextCell, TextEvent};
 use super::*;
 use boardcraft_mobile_edit_client::{
-    BoardColumn, CellValue, ColumnKind, ColumnState, ColumnTable, CreateColumn, DropdownOption,
-    ReorderColumns, SaveDropdownOptions, SetColumnState, UserDateFormat,
+    BoardColumn, ButtonColumnSettings, CellValue, ColumnKind, ColumnState, ColumnTable,
+    CreateColumn, DropdownOption, ReorderColumns, SaveDropdownOptions, SetColumnState,
+    UserDateFormat,
 };
 use gpui_kit::{
-    AnyElement, ScrollHandle,
+    AnyElement, Hsla, ScrollHandle,
     component::{
-        Selectable,
-        button::ButtonVariants,
+        Colorize, Selectable,
+        button::{ButtonCustomVariant, ButtonVariants},
+        color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
         popover::{Popover, PopoverState},
         scroll::ScrollableElement,
     },
@@ -49,6 +51,14 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::ConnectBoards => "Connect boards",
         ColumnKind::Status => "Status",
     }
+}
+
+fn valid_button_color(color: &str) -> bool {
+    color.len() == 7
+        && color.as_bytes()[0] == b'#'
+        && color.as_bytes()[1..]
+            .iter()
+            .all(|byte| byte.is_ascii_hexdigit())
 }
 
 // Source settings order includes unported kinds as disabled choices.
@@ -299,7 +309,8 @@ impl Table {
             let id = (accepted.column_id, accepted.item_id);
             if let Some(cell) = self.columns.text.get(&id) {
                 cell.update(cx, |cell, cx| {
-                    cell.sync(accepted, &column.title, &name, &column.labels, cx)
+                    cell.sync(accepted, &column.title, &name, &column.labels, cx);
+                    cell.sync_button_settings(column.button.as_ref(), cx);
                 });
             } else {
                 let cell = cx.new(|cx| {
@@ -313,7 +324,8 @@ impl Table {
                     )
                 });
                 cell.update(cx, |cell, cx| {
-                    cell.sync(accepted, &column.title, &name, &column.labels, cx)
+                    cell.sync(accepted, &column.title, &name, &column.labels, cx);
+                    cell.sync_button_settings(column.button.as_ref(), cx);
                 });
                 self.retain_text_cell(id, cell, w, cx);
             }
@@ -2325,7 +2337,7 @@ impl Table {
                 };
                 input.update(cx, |input, cx| input.focus(w, cx));
             }
-            let busy = editor.read(cx).busy;
+            let busy = editor.read(cx).interaction_busy();
             let compact = editor.read(cx).presentation.is_touch()
                 || w.viewport_size().width <= gpui_kit::px(700.);
             let owner = owner.clone();
@@ -2374,7 +2386,7 @@ impl Table {
             .columns
             .editor
             .as_ref()
-            .is_some_and(|editor| editor.read(cx).busy)
+            .is_some_and(|editor| editor.read(cx).interaction_busy())
         {
             return true;
         }
@@ -2918,12 +2930,16 @@ pub(super) struct ColumnEditor {
     focus: FocusHandle,
     name: Entity<InputState>,
     width: Entity<InputState>,
+    button_text: Entity<InputState>,
+    button_color: Entity<ColorPickerState>,
+    button_color_value: String,
     search: Entity<InputState>,
     choosing: bool,
     pub(super) connections: Entity<ConnectionSettings>,
     editing: bool,
     presentation: UiPresentation,
     busy: bool,
+    pub(super) automation_busy: bool,
     uncertain: bool,
     error: Option<String>,
     latest: Option<ColumnTable>,
@@ -2931,6 +2947,10 @@ pub(super) struct ColumnEditor {
     _inputs: Vec<Subscription>,
 }
 impl ColumnEditor {
+    fn interaction_busy(&self) -> bool {
+        self.busy || self.automation_busy
+    }
+
     fn new(
         owner: WeakEntity<Table>,
         binding: session::Session,
@@ -2942,11 +2962,19 @@ impl ColumnEditor {
     ) -> Self {
         let name = cx.new(|cx| InputState::new(w, cx).default_value("Text"));
         let width = cx.new(|cx| InputState::new(w, cx).default_value("160"));
+        let button_text = cx.new(|cx| InputState::new(w, cx).default_value("Click me"));
+        let button_color_value = ButtonColumnSettings::default().color;
+        let button_color = cx.new(|cx| {
+            ColorPickerState::new(w, cx).default_value(
+                Hsla::parse_hex(&button_color_value)
+                    .unwrap_or_else(|_| Hsla::parse_hex("#0073ea").unwrap()),
+            )
+        });
         let search = cx.new(|cx| InputState::new(w, cx).placeholder("Search columns"));
         let connections = cx.new(|cx| {
             ConnectionSettings::new(binding.clone(), board, presentation.is_touch(), w, cx)
         });
-        let inputs = [&name, &width, &search]
+        let mut inputs: Vec<Subscription> = [&name, &width, &button_text, &search]
             .into_iter()
             .map(|input| {
                 cx.subscribe_in(input, w, |editor, _, event, w, cx| {
@@ -2959,6 +2987,23 @@ impl ColumnEditor {
                 })
             })
             .collect();
+        inputs.push(
+            cx.subscribe_in(&button_color, w, |editor, _, event, w, cx| {
+                if let ColorPickerEvent::Change(Some(color)) = event {
+                    let color = Hsla {
+                        h: color.h,
+                        s: color.s,
+                        l: color.l,
+                        a: 1.,
+                    };
+                    editor.button_color_value = color.to_hex();
+                    editor
+                        .button_color
+                        .update(cx, |picker, cx| picker.set_value(color, w, cx));
+                    cx.notify();
+                }
+            }),
+        );
         Self {
             owner,
             binding,
@@ -2972,12 +3017,16 @@ impl ColumnEditor {
             focus: cx.focus_handle(),
             name,
             width,
+            button_text,
+            button_color,
+            button_color_value,
             search,
             choosing: false,
             connections,
             editing: false,
             presentation,
             busy: false,
+            automation_busy: false,
             uncertain: false,
             error: None,
             latest: None,
@@ -2986,11 +3035,35 @@ impl ColumnEditor {
         }
     }
     fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.busy {
+        if !self.busy && !self.automation_busy {
             let _ = self
                 .owner
                 .update(cx, |table, cx| table.finish_column_form(w, cx));
         }
+    }
+    fn open_button_automation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.interaction_busy() || self.kind != ColumnKind::Button || !self.editing {
+            return;
+        }
+        self.automation_busy = true;
+        cx.notify();
+        let column = self.id;
+        let _ = self.owner.update(cx, |table, cx| {
+            table.open_automation_for_button(column, w, cx);
+        });
+    }
+    pub(super) fn finish_button_automation_lookup(&mut self, cx: &mut Context<Self>) {
+        self.automation_busy = false;
+        cx.notify();
+    }
+    pub(super) fn fail_button_automation_lookup(
+        &mut self,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.automation_busy = false;
+        self.error = Some(message);
+        cx.notify();
     }
     /// Fill existing settings, retaining the opening kind for conversion validation.
     fn prepare_settings(
@@ -3018,16 +3091,24 @@ impl ColumnEditor {
         }
         let name = accepted.title.clone();
         let width = accepted.width.to_string();
+        let button = accepted.button.clone().unwrap_or_default();
         self.snapshot = snapshot.clone();
         self.name
             .update(cx, |input, cx| input.set_value(name, w, cx));
         self.width
             .update(cx, |input, cx| input.set_value(width, w, cx));
+        self.button_text
+            .update(cx, |input, cx| input.set_value(button.text, w, cx));
+        self.button_color_value = button.color.clone();
+        if let Ok(color) = Hsla::parse_hex(&button.color) {
+            self.button_color
+                .update(cx, |picker, cx| picker.set_value(color, w, cx));
+        }
         self.name.update(cx, |input, cx| input.focus(w, cx));
         cx.notify();
     }
     fn choose_kind(&mut self, kind: ColumnKind, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy
+        if self.interaction_busy()
             || (self.editing
                 && !(self.original_kind == Some(ColumnKind::Text)
                     && kind == ColumnKind::ConnectBoards))
@@ -3049,6 +3130,16 @@ impl ColumnEditor {
             self.connections
                 .update(cx, |settings, cx| settings.prepare(None, w, cx));
         }
+        if kind == ColumnKind::Button && changed {
+            let button = ButtonColumnSettings::default();
+            self.button_text
+                .update(cx, |input, cx| input.set_value(button.text, w, cx));
+            self.button_color_value = button.color.clone();
+            if let Ok(color) = Hsla::parse_hex(&button.color) {
+                self.button_color
+                    .update(cx, |picker, cx| picker.set_value(color, w, cx));
+            }
+        }
         self.choosing = false;
         if self.editing && self.presentation.is_touch() {
             // A type selection leaves text entry so the mobile IME can dismiss.
@@ -3059,7 +3150,8 @@ impl ColumnEditor {
         cx.notify();
     }
     fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.uncertain || self.name.read(cx).value().trim().is_empty() {
+        if self.interaction_busy() || self.uncertain || self.name.read(cx).value().trim().is_empty()
+        {
             return;
         }
         let title = self.name.read(cx).value().to_string();
@@ -3072,6 +3164,25 @@ impl ColumnEditor {
             cx.notify();
             return;
         }
+        let button = if self.kind == ColumnKind::Button {
+            let text = self.button_text.read(cx).value().trim().to_owned();
+            if text.is_empty() || text.encode_utf16().count() > 160 {
+                self.error = Some("Use a name of 1–160 characters.".into());
+                cx.notify();
+                return;
+            }
+            if !valid_button_color(&self.button_color_value) {
+                self.error = Some("Choose a six-digit hex colour.".into());
+                cx.notify();
+                return;
+            }
+            Some(ButtonColumnSettings::new(
+                text,
+                self.button_color_value.clone(),
+            ))
+        } else {
+            None
+        };
         self.busy = true;
         self.error = None;
         self.connections
@@ -3104,6 +3215,7 @@ impl ColumnEditor {
                 .then(|| self.connections.read(cx).config()),
             preserve_text_on_connect: self.kind == ColumnKind::ConnectBoards
                 && self.preserve_text_on_connect,
+            button,
         };
         let (binding, board, executor) = (
             self.binding.clone(),
@@ -3152,7 +3264,7 @@ impl ColumnEditor {
                 && kind == ColumnKind::Text)
     }
     fn review(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.interaction_busy() {
             return;
         }
         self.busy = true;
@@ -3196,10 +3308,21 @@ impl ColumnEditor {
                 && (self.kind != ColumnKind::ConnectBoards
                     || column.connection_config.as_ref()
                         == Some(&self.connections.read(cx).config()))
+                && (self.kind != ColumnKind::Button
+                    || column.button.as_ref()
+                        == Some(&ButtonColumnSettings::new(
+                            self.button_text.read(cx).value().trim().to_owned(),
+                            self.button_color_value.clone(),
+                        )))
             {
+                let open_button_automation = self.kind == ColumnKind::Button && !self.editing;
+                let button_column = self.id;
                 let _ = self.owner.update(cx, |table, cx| {
                     table.accept_columns(read, w, cx);
                     table.finish_column_form(w, cx);
+                    if open_button_automation {
+                        table.open_automation_for_button(button_column, w, cx);
+                    }
                     table.reconcile = true;
                     table.reload(w, cx);
                 });
@@ -3865,7 +3988,7 @@ impl Render for ColumnEditor {
             Input::new(input)
                 .id(id)
                 .aria_label(label)
-                .disabled(self.busy)
+                .disabled(self.interaction_busy())
                 .min_h(rems(2.625))
                 .when(self.presentation.is_touch(), |input| input.large())
         };
@@ -3888,7 +4011,7 @@ impl Render for ColumnEditor {
                     Button::new("column-change-type")
                         .label(format!("{} · Change type", kind_name(self.kind)))
                         .self_start()
-                        .disabled(self.busy)
+                        .disabled(self.interaction_busy())
                         .on_click(cx.listener(|editor, _, w, cx| {
                             editor.choosing = true;
                             editor.search.update(cx, |input, cx| {
@@ -3916,7 +4039,7 @@ impl Render for ColumnEditor {
                         Some(ColumnKind::Location) => IconName::Map,
                         Some(ColumnKind::ColorPicker) => IconName::Palette,
                         _ => IconName::FileText,
-                    }).child(div().flex_1().min_w_0().whitespace_normal().child(label)).selected(kind == Some(self.kind)).toggled(kind == Some(self.kind)).disabled(self.busy || !enabled).min_w_0().w_full().min_h(rems(3.)).px_3().text_sm().justify_start().on_click(cx.listener(move |editor, _, w, cx| {
+                    }).child(div().flex_1().min_w_0().whitespace_normal().child(label)).selected(kind == Some(self.kind)).toggled(kind == Some(self.kind)).disabled(self.interaction_busy() || !enabled).min_w_0().w_full().min_h(rems(3.)).px_3().text_sm().justify_start().on_click(cx.listener(move |editor, _, w, cx| {
                         if let Some(kind) = kind { editor.choose_kind(kind,w,cx); }
                     })));
                 }
@@ -3939,10 +4062,59 @@ impl Render for ColumnEditor {
             })
             .child("Width (pixels)")
             .child(input(&self.width, "column-width", "Width (pixels)"));
+        if self.kind == ColumnKind::Button {
+            let button_color = Hsla::parse_hex(&self.button_color_value)
+                .unwrap_or_else(|_| Hsla::parse_hex("#0073ea").unwrap());
+            let color_control = if self.interaction_busy() {
+                Button::new("column-button-color-disabled")
+                    .disabled(true)
+                    .w(rems(3.5))
+                    .h(rems(2.25))
+                    .custom(
+                        ButtonCustomVariant::new(cx)
+                            .color(button_color)
+                            .foreground(gpui_kit::white()),
+                    )
+                    .bg(button_color)
+                    .into_any_element()
+            } else {
+                ColorPicker::new(&self.button_color)
+                    .label("Button color")
+                    .accessibility_label("Button color")
+                    .into_any_element()
+            };
+            body = body
+                .child("Button text")
+                .child(input(
+                    &self.button_text,
+                    "column-button-text",
+                    "Button text",
+                ))
+                .child(
+                    div()
+                        .id("column-button-color-field")
+                        .test_support()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child("Button color")
+                        .child(color_control),
+                );
+            if self.editing {
+                body = body.child(
+                    Button::new("column-button-automation")
+                        .label("Configure button automation")
+                        .disabled(self.interaction_busy())
+                        .on_click(
+                            cx.listener(|editor, _, w, cx| editor.open_button_automation(w, cx)),
+                        ),
+                );
+            }
+        }
         if self.kind == ColumnKind::ConnectBoards {
             body = body.child(self.connections.clone());
             if self.original_kind == Some(ColumnKind::Text) {
-                body = body.child(Checkbox::new("connection-preserve-text").label("Keep original text and link unique matching item names on the selected boards").checked(self.preserve_text_on_connect).disabled(self.busy).when(self.presentation.is_touch(), |checkbox| checkbox.min_h(rems(2.75))).on_click(cx.listener(|editor, checked, _, cx| { editor.preserve_text_on_connect = *checked; cx.notify(); })));
+                body = body.child(Checkbox::new("connection-preserve-text").label("Keep original text and link unique matching item names on the selected boards").checked(self.preserve_text_on_connect).disabled(self.interaction_busy()).when(self.presentation.is_touch(), |checkbox| checkbox.min_h(rems(2.75))).on_click(cx.listener(|editor, checked, _, cx| { editor.preserve_text_on_connect = *checked; cx.notify(); })));
             }
         }
         let feedback = self.error.as_ref().map(|error| {
@@ -3965,7 +4137,7 @@ impl Render for ColumnEditor {
                 .child(
                     Button::new("column-review")
                         .label("Review latest board")
-                        .disabled(self.busy)
+                        .disabled(self.interaction_busy())
                         .on_click(cx.listener(|editor, _, w, cx| editor.review(w, cx))),
                 )
         });
@@ -3978,8 +4150,8 @@ impl Render for ColumnEditor {
             body=body.child(div().id("column-latest").flex().flex_col().gap_2()
                 .child(format!("Latest board revision: {}. Review the accepted names below before applying your retained draft.",latest.board_revision))
                 .child(latest.columns.iter().map(|column|column.title.as_str()).collect::<Vec<_>>().join(" · "))
-                .children(latest.columns.iter().find(|column|column.id==self.id).map(|column|format!("Accepted column: {} · {} · Width {} pixels · Revision {}",column.title,kind_name(column.kind),column.width,column.revision)))
-                .child(Button::new("column-use-revision").label("Keep my draft and use this revision").disabled(self.busy || incompatible).on_click(cx.listener(|editor,_,_,cx|{if editor.latest.as_ref().is_some_and(|read|read.columns.iter().any(|column|column.id==editor.id && !editor.review_kind_compatible(column.kind))){return;}if let Some(read)=editor.latest.take(){editor.column_revision=read.columns.iter().find(|column|column.id==editor.id).map_or(0,|column|column.revision);editor.snapshot=read;editor.uncertain=false;editor.error=None;cx.notify();}}))));
+                .children(latest.columns.iter().find(|column|column.id==self.id).map(|column|format!("Accepted column: {} · {} · Width {} pixels · Revision {}{}",column.title,kind_name(column.kind),column.width,column.revision,column.button.as_ref().map_or_else(String::new, |button| format!(" · Button text: {} · Color: {}",button.text,button.color)))))
+                .child(Button::new("column-use-revision").label("Keep my draft and use this revision").disabled(self.interaction_busy() || incompatible).on_click(cx.listener(|editor,_,_,cx|{if editor.latest.as_ref().is_some_and(|read|read.columns.iter().any(|column|column.id==editor.id && !editor.review_kind_compatible(column.kind))){return;}if let Some(read)=editor.latest.take(){editor.column_revision=read.columns.iter().find(|column|column.id==editor.id).map_or(0,|column|column.revision);editor.snapshot=read;editor.uncertain=false;editor.error=None;cx.notify();}}))));
         }
         div()
             .id("column-form-content")
@@ -4010,7 +4182,7 @@ impl Render for ColumnEditor {
                     .child(
                         Button::new("column-cancel")
                             .label("Cancel")
-                            .disabled(self.busy)
+                            .disabled(self.interaction_busy())
                             .on_click(cx.listener(|editor, _, w, cx| editor.cancel(w, cx))),
                     )
                     .child(
@@ -4024,7 +4196,7 @@ impl Render for ColumnEditor {
                             })
                             .primary()
                             .disabled(
-                                self.busy
+                                self.interaction_busy()
                                     || self.uncertain
                                     || self.name.read(cx).value().trim().is_empty(),
                             )
@@ -4058,6 +4230,7 @@ pub(super) mod tests {
                     labels: Vec::new(),
                     connection_config: None,
                     connected_boards: Vec::new(),
+                    button: None,
                 },
                 BoardColumn {
                     id: Uuid::from_u128(501),
@@ -4069,6 +4242,7 @@ pub(super) mod tests {
                     labels: Vec::new(),
                     connection_config: None,
                     connected_boards: Vec::new(),
+                    button: None,
                 },
             ],
             cells: [59, 61]
@@ -4531,6 +4705,140 @@ pub(super) mod tests {
             assert_eq!(
                 w.find("cell-button-00000000-0000-0000-0000-00000000003b-00000000-0000-0000-0000-0000000001f5").label(),
                 Some("Click me")
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn button_column_settings_validate_and_render_accepted_color_contract(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            w.input("button", cx);
+            w.click("choose-button-column", cx);
+            assert_eq!(w.find("column-button-text").value(), Some("Click me"));
+            assert!(w.try_find("column-button-color-field").is_some());
+            let editor = table.read(cx).columns.editor.clone().unwrap();
+            editor.update(cx, |editor, cx| {
+                editor
+                    .button_text
+                    .update(cx, |input, cx| input.set_value("", w, cx));
+            });
+            w.click("column-create", cx);
+            assert_eq!(
+                w.find("column-save-error").label(),
+                Some("Use a name of 1–160 characters.")
+            );
+            editor.update(cx, |editor, cx| {
+                editor
+                    .button_text
+                    .update(cx, |input, cx| input.set_value("Run me", w, cx));
+                editor.button_color_value = "#12345678".into();
+                cx.notify();
+            });
+            w.click("column-create", cx);
+            assert_eq!(
+                w.find("column-save-error").label(),
+                Some("Choose a six-digit hex colour.")
+            );
+            w.click("column-cancel", cx);
+            let mut read = snapshot(160);
+            read.columns[1].kind = ColumnKind::Button;
+            read.columns[1].title = "Button".into();
+            read.columns[1].button = Some(ButtonColumnSettings::new(
+                "Run review".into(),
+                "#00c875".into(),
+            ));
+            read.cells[0].value = CellValue::Button("Run review".into());
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("cell-button-00000000-0000-0000-0000-00000000003b-00000000-0000-0000-0000-0000000001f5").label(),
+                Some("Run review")
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn button_settings_lookup_busy_gates_all_controls(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let mut read = snapshot(160);
+            read.columns[1].kind = ColumnKind::Button;
+            read.columns[1].title = "Button".into();
+            read.columns[1].button = Some(ButtonColumnSettings::new(
+                "Run review".into(),
+                "#00c875".into(),
+            ));
+            read.cells[0].value = CellValue::Button("Run review".into());
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.double_click("column-title-g-a-00000000-0000-0000-0000-0000000001f5", cx);
+            let editor = table.read(cx).columns.editor.clone().unwrap();
+            let button_text = editor.read(cx).button_text.read(cx).value().to_string();
+            editor.update(cx, |editor, cx| {
+                editor.automation_busy = true;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find("column-cancel").disabled(), Some(true));
+            assert_eq!(w.find("column-create").disabled(), Some(true));
+            assert_eq!(w.find("column-button-automation").disabled(), Some(true));
+            // The disabled swatch is an erased Button element, so its
+            // snapshot does not expose the disabled bit; its presence proves
+            // the busy branch selected the non-interactive control.
+            assert!(w.try_find("column-button-color-disabled").is_some());
+            assert!(editor.read(cx).interaction_busy());
+            w.scroll(
+                "column-form-content",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::Pixels::ZERO,
+                    -w.viewport_size().height * 4.,
+                )),
+                cx,
+            );
+            w.click("column-button-text", cx);
+            w.press("secondary-a", cx);
+            w.input("Changed", cx);
+            w.click("column-create", cx);
+            assert_eq!(editor.read(cx).button_text.read(cx).value(), button_text);
+            assert!(table.read(cx).columns.editor.is_some());
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn button_color_escape_dismisses_picker_and_keeps_form_draft(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            w.input("button", cx);
+            w.click("choose-button-column", cx);
+            let editor = table.read(cx).columns.editor.clone().unwrap();
+            let hex_input = editor.read(cx).button_color.read(cx).hex_input().clone();
+            editor.update(cx, |editor, cx| {
+                editor
+                    .button_text
+                    .update(cx, |input, cx| input.set_value("Retained draft", w, cx));
+                editor
+                    .button_color
+                    .update(cx, |picker, cx| picker.set_open(true, cx));
+            });
+            hex_input.update(cx, |input, cx| input.focus(w, cx));
+            w.render_frame(cx);
+            assert!(editor.read(cx).button_color.read(cx).is_open());
+            w.press("escape", cx);
+            assert!(table.read(cx).columns.editor.is_some());
+            assert!(!editor.read(cx).button_color.read(cx).is_open());
+            assert_eq!(
+                editor.read(cx).button_text.read(cx).value(),
+                "Retained draft"
             );
         })
         .unwrap();
@@ -5786,6 +6094,7 @@ pub(super) mod tests {
                 labels: Vec::new(),
                 connection_config: None,
                 connected_boards: Vec::new(),
+                button: None,
             });
             editor.update(cx, |editor, cx| {
                 editor.uncertain = true;

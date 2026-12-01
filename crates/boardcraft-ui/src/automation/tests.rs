@@ -1,7 +1,7 @@
 use super::*;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, Bounds, TestAppContext, WindowBounds, WindowOptions, size};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
 struct Responses {
@@ -20,6 +20,18 @@ fn rule() -> AutomationRule {
             "recipient":"creator","title":"Hello","message":"Welcome aboard"}]}
     }))
     .unwrap()
+}
+
+fn button_rule(id: &str, column: Uuid) -> AutomationRule {
+    let mut rule = rule();
+    rule.id = id.into();
+    rule.definition.as_mut().unwrap().trigger = AutomationTrigger {
+        kind: AutomationTriggerKind::ButtonClicked,
+        column_id: Some(column.to_string()),
+        value: None,
+        previous_value: None,
+    };
+    rule
 }
 
 impl AutomationTransport for Responses {
@@ -125,6 +137,118 @@ fn visit(
     (window, panel, transport)
 }
 
+struct PagedButtonResponses {
+    pages: Vec<Vec<AutomationRule>>,
+    fail_next: Cell<bool>,
+    calls: RefCell<Vec<i64>>,
+}
+
+impl PagedButtonResponses {
+    fn new(pages: Vec<Vec<AutomationRule>>) -> Self {
+        Self {
+            pages,
+            fail_next: Cell::new(false),
+            calls: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn fail_next(&self) {
+        self.fail_next.set(true);
+    }
+}
+
+impl AutomationTransport for PagedButtonResponses {
+    fn catalog(&self, _: Uuid) -> AutomationFuture<AutomationCatalog> {
+        Box::pin(async {
+            Ok(AutomationCatalog {
+                board_name: "Review".into(),
+                columns: vec![],
+                triggers: vec![AutomationTriggerKind::ButtonClicked],
+                actions: vec![],
+                maximum_conditions: 8,
+                maximum_actions: 8,
+                maximum_rules: 250,
+                people: vec![],
+                items: vec![],
+            })
+        })
+    }
+
+    fn rules(&self, _: Uuid, _: bool, offset: i64) -> AutomationFuture<Vec<AutomationRule>> {
+        self.calls.borrow_mut().push(offset);
+        if self.fail_next.replace(false) {
+            return Box::pin(async { Err(EditError::Transport) });
+        }
+        let page = self
+            .pages
+            .get((offset / 250) as usize)
+            .cloned()
+            .unwrap_or_default();
+        Box::pin(async move { Ok(page) })
+    }
+
+    fn history(&self, _: Uuid, _: Option<String>, _: i64) -> AutomationFuture<AutomationHistory> {
+        Box::pin(async {
+            Ok(AutomationHistory {
+                runs: vec![],
+                has_more: false,
+            })
+        })
+    }
+
+    fn save(&self, _: Uuid, _: SaveAutomationRule) -> AutomationFuture<AutomationRule> {
+        Box::pin(async { Err(EditError::Conflict) })
+    }
+
+    fn set_enabled(&self, _: Uuid, _: String, _: i64, _: bool) -> AutomationFuture<AutomationRule> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+
+    fn set_archived(
+        &self,
+        _: Uuid,
+        _: String,
+        _: i64,
+        _: bool,
+    ) -> AutomationFuture<AutomationRule> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+}
+
+fn visit_with_button_transport(
+    cx: &mut TestAppContext,
+    transport: Rc<PagedButtonResponses>,
+) -> (AnyWindowHandle, Entity<AutomationPanel>) {
+    cx.update(gpui_kit::init);
+    let adapter: Rc<dyn AutomationTransport> = transport;
+    cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1000.), px(800.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            |w, cx| {
+                cx.new(|cx| {
+                    AutomationPanel::new(
+                        adapter,
+                        Uuid::from_u128(1),
+                        "Review".into(),
+                        true,
+                        AutomationLayout::Desktop,
+                        w,
+                        cx,
+                    )
+                })
+            },
+        )
+        .unwrap()
+    })
+}
+
 #[gpui_kit::test]
 fn shared_manage_search_toggle_and_history_use_the_screen(cx: &mut TestAppContext) {
     let (window, panel, responses) = visit(cx, AutomationLayout::Desktop);
@@ -225,4 +349,117 @@ fn adding_to_an_existing_rule_keeps_distinct_controls_and_removes_only_the_new_a
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn button_lookup_pages_before_seeding_and_opens_existing_rule(cx: &mut TestAppContext) {
+    let column = Uuid::from_u128(88);
+    let first_page = (0..250)
+        .map(|index| {
+            let mut rule = rule();
+            rule.id = format!("filler-{index}");
+            rule
+        })
+        .collect();
+    let transport = Rc::new(PagedButtonResponses::new(vec![
+        first_page,
+        vec![button_rule("button-rule", column)],
+    ]));
+    let (window, panel) = visit_with_button_transport(cx, transport.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        panel.update(cx, |panel, cx| panel.open_button_draft(column, w, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let panel = panel.read(cx);
+        assert_eq!(transport.calls.borrow().as_slice(), &[0, 250]);
+        assert_eq!(panel.draft_key.as_deref(), Some("button-rule"));
+        assert_eq!(panel.active_draft().unwrap().id, "button-rule");
+        assert_eq!(
+            panel.active_draft().unwrap().trigger.kind,
+            AutomationTriggerKind::ButtonClicked
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn button_lookup_failure_keeps_pending_request_and_retry_seeds_draft(cx: &mut TestAppContext) {
+    let column = Uuid::from_u128(89);
+    let transport = Rc::new(PagedButtonResponses::new(vec![vec![]]));
+    let (window, panel) = visit_with_button_transport(cx, transport.clone());
+    cx.run_until_parked();
+    let failed = Rc::new(Cell::new(false));
+    let failed_event = failed.clone();
+    let _subscription = cx.update(|cx| {
+        cx.subscribe(&panel, move |_, _: &AutomationButtonLookupFailed, _| {
+            failed_event.set(true);
+        })
+    });
+    transport.fail_next();
+    cx.update_window(window, |_, w, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.rules = None;
+            panel.open_button_draft(column, w, cx);
+            panel.load_rules(false, w, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let panel = panel.read(cx);
+        assert!(failed.get());
+        assert!(panel.pending_button_column.is_some());
+        assert!(panel.rules_error.contains("result is unconfirmed"));
+    });
+    cx.update_window(window, |_, w, cx| {
+        panel.update(cx, |panel, cx| panel.load_rules(false, w, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let panel = panel.read(cx);
+        let column_id = column.to_string();
+        assert!(panel.pending_button_column.is_none());
+        assert_eq!(
+            panel.active_draft().unwrap().trigger.kind,
+            AutomationTriggerKind::ButtonClicked
+        );
+        assert_eq!(
+            panel.active_draft().unwrap().trigger.column_id.as_deref(),
+            Some(column_id.as_str())
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn button_lookup_keeps_unrelated_new_draft(cx: &mut TestAppContext) {
+    let column = Uuid::from_u128(90);
+    let transport = Rc::new(PagedButtonResponses::new(vec![vec![]]));
+    let (window, panel) = visit_with_button_transport(cx, transport);
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.open_new_draft(w, cx);
+            panel.open_button_draft(column, w, cx);
+        });
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let panel = panel.read(cx);
+        assert!(panel.drafts.contains_key("new"));
+        assert_eq!(
+            panel.drafts["new"].trigger.kind,
+            AutomationTriggerKind::ItemCreated
+        );
+        assert_eq!(
+            panel.draft_key.as_deref(),
+            Some("button-00000000-0000-0000-0000-00000000005a")
+        );
+        assert_eq!(
+            panel.active_draft().unwrap().trigger.kind,
+            AutomationTriggerKind::ButtonClicked
+        );
+    });
 }

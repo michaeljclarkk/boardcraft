@@ -40,6 +40,7 @@ fn connection_text_conversion_preserves_notes_matches_and_manual_clears() {
         width: 160,
         connection_config: None,
         preserve_text_on_connect: false,
+        button: None,
     };
     let text = c.create_column(SELECTED, &input).unwrap();
     let source = [
@@ -584,6 +585,7 @@ fn connections_http_native_browser_visibility_conflicts_and_retained_removal() {
         width: 180,
         preserve_text_on_connect: false,
         connection_config: Some(ConnectionConfig::new(vec![SIBLING], true)),
+        button: None,
     };
     let table = c.create_column(SELECTED, &create).unwrap();
     let definition = table
@@ -802,6 +804,161 @@ fn connections_http_native_browser_visibility_conflicts_and_retained_removal() {
         c.connection_cell(SELECTED, column, item),
         Err(EditError::PermissionDenied)
     );
+}
+
+#[test]
+fn button_settings_native_browser_http_round_trip_and_validation() {
+    use boardcraft_mobile_edit_client::{
+        ButtonColumnSettings, ColumnKind, ColumnTable, CreateColumn, EditClient,
+    };
+    use selection::{SELECTED, Selection};
+    use uuid::Uuid;
+    let f = fixture::Fixture::start();
+    let s = Selection::new(&f);
+    let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
+    let mut db = f.connect();
+    db.execute(
+        "UPDATE accounts SET role='owner' WHERE username='reader'",
+        &[],
+    )
+    .unwrap();
+    let column = Uuid::from_u128(9811);
+    let initial = c.read_columns(SELECTED).unwrap();
+    let create = CreateColumn {
+        id: column,
+        board_revision: initial.board_revision,
+        column_revision: 0,
+        title: "Button".into(),
+        kind: ColumnKind::Button,
+        position: 1,
+        width: 160,
+        connection_config: None,
+        preserve_text_on_connect: false,
+        button: Some(ButtonColumnSettings::new(
+            "Native button".into(),
+            "#00C875".into(),
+        )),
+    };
+    let created = c.create_column(SELECTED, &create).unwrap();
+    assert_eq!(
+        created
+            .columns
+            .iter()
+            .find(|entry| entry.id == column)
+            .unwrap()
+            .button,
+        create.button.clone()
+    );
+
+    let password = Uuid::new_v4().to_string();
+    let browser_actor =
+        f.seed_account("button-browser", &password, boardcraft_account::Role::Owner);
+    db.execute(
+        "INSERT INTO workspace_members(workspace_id,account_id) SELECT workspace_id,$2 FROM board_policies WHERE board_id=$1",
+        &[&SELECTED, &browser_actor],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2)",
+        &[&SELECTED, &browser_actor],
+    )
+    .unwrap();
+    let web = boardcraft_mobile_edit_host::Host::start_web_api(
+        &f.schema.config,
+        boardcraft_board::BoardId::new(f.board).unwrap(),
+    )
+    .unwrap();
+    let authority = format!("127.0.0.1:{}", web.port);
+    let origin = format!("http://{authority}");
+    let login = browser_transport::send(
+        web.port,
+        "POST",
+        "/web/api/session",
+        &authority,
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &serde_json::json!({"identifier":"button-browser","password":password}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.unwrap().split(';').next().unwrap().to_owned();
+    let fields = [
+        ("Origin", origin.as_str()),
+        ("Cookie", cookie.as_str()),
+        ("Boardcraft-Web", binding.as_str()),
+    ];
+    let current = c.read_columns(SELECTED).unwrap();
+    let definition = current
+        .columns
+        .iter()
+        .find(|entry| entry.id == column)
+        .unwrap();
+    let path = format!("/web/api/navigation/columns/{SELECTED}");
+    let mut update = CreateColumn {
+        id: column,
+        board_revision: current.board_revision,
+        column_revision: definition.revision,
+        title: "Button".into(),
+        kind: ColumnKind::Button,
+        position: 1,
+        width: 160,
+        connection_config: None,
+        preserve_text_on_connect: false,
+        button: Some(ButtonColumnSettings::new(
+            "Browser button".into(),
+            "#abcdef".into(),
+        )),
+    };
+    let reply = browser_transport::send(
+        web.port,
+        "POST",
+        &path,
+        &authority,
+        &fields,
+        &serde_json::to_string(&update).unwrap(),
+    );
+    assert_eq!(reply.status, 200);
+    let browser_table: ColumnTable = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(
+        browser_table
+            .columns
+            .iter()
+            .find(|entry| entry.id == column)
+            .unwrap()
+            .button,
+        update.button.clone()
+    );
+    assert_eq!(browser_table.clone().checked().unwrap(), browser_table);
+    let native_after = c.read_columns(SELECTED).unwrap();
+    assert_eq!(native_after.board_revision, browser_table.board_revision);
+    assert_eq!(native_after.columns, browser_table.columns);
+    assert_eq!(native_after.hidden_columns, browser_table.hidden_columns);
+    assert_eq!(native_after.cells, browser_table.cells);
+
+    update.board_revision = browser_table.board_revision;
+    update.column_revision = browser_table
+        .columns
+        .iter()
+        .find(|entry| entry.id == column)
+        .unwrap()
+        .revision;
+    update.button = Some(ButtonColumnSettings::new(
+        "Bad color".into(),
+        "#12345".into(),
+    ));
+    let reply = browser_transport::send(
+        web.port,
+        "POST",
+        &path,
+        &authority,
+        &fields,
+        &serde_json::to_string(&update).unwrap(),
+    );
+    assert_eq!(reply.status, 422);
+    let retained = c.read_columns(SELECTED).unwrap();
+    assert_eq!(retained.board_revision, native_after.board_revision);
+    assert_eq!(retained.columns, native_after.columns);
+    assert_eq!(retained.hidden_columns, native_after.hidden_columns);
+    assert_eq!(retained.cells, native_after.cells);
 }
 
 #[test]
@@ -1696,6 +1853,7 @@ fn typed_text_column_create_edit_clear_reopen_and_atomic_failures() {
         kind: ColumnKind::Text,
         position: 1,
         width: 180,
+        button: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -1907,6 +2065,7 @@ fn typed_long_text_columns_preserve_raw_strings_limits_and_reopened_reads() {
         kind: ColumnKind::LongText,
         position: 1,
         width: 160,
+        button: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -2068,6 +2227,7 @@ fn typed_number_columns_keep_exact_values_history_effects_and_clear_after_reopen
         kind: ColumnKind::Number,
         position: 2,
         width: 160,
+        button: None,
     };
     let created = c.create_column(SELECTED, &input).unwrap();
     assert_eq!(c.create_column(SELECTED, &input).unwrap(), created);
@@ -2317,6 +2477,7 @@ fn typed_number_scale_only_ack_differs_from_durable_read_and_drives_effects_once
             kind: ColumnKind::Number,
             position: 1,
             width: 160,
+            button: None,
         },
     )
     .unwrap();
@@ -2535,6 +2696,7 @@ fn typed_rating_columns_keep_stars_scale_history_and_reopened_values() {
         kind: ColumnKind::Rating,
         position: 1,
         width: 160,
+        button: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -2763,6 +2925,7 @@ fn typed_hour_preserves_minutes_null_noops_history_effects_and_atomic_reopen() {
         kind: ColumnKind::Hour,
         position: 1,
         width: 160,
+        button: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -2942,6 +3105,7 @@ fn typed_country_pair_preserves_code_name_events_errors_and_atomic_reopen() {
         kind: ColumnKind::Country,
         position: 1,
         width: 160,
+        button: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -3143,6 +3307,7 @@ fn typed_week_preserves_monday_keys_events_and_atomic_reopen() {
         kind: ColumnKind::Week,
         position: 1,
         width: 160,
+        button: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -3324,6 +3489,7 @@ fn typed_phone_pair_preserves_raw_country_events_errors_and_atomic_reopen() {
         kind: ColumnKind::Phone,
         position: 1,
         width: 160,
+        button: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -3530,6 +3696,7 @@ fn typed_email_pair_keeps_nullable_labels_exact_events_errors_and_atomic_reopen(
         kind: ColumnKind::Email,
         position: 1,
         width: 160,
+        button: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -3754,6 +3921,7 @@ fn typed_link_pairs_preserve_raw_fields_noops_activity_events_and_atomic_reopen(
         kind: ColumnKind::Link,
         position: 1,
         width: 160,
+        button: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -3967,6 +4135,7 @@ fn typed_color_picker_preserves_case_events_history_and_atomic_reopened_values()
         kind: ColumnKind::ColorPicker,
         position: 1,
         width: 160,
+        button: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -4202,6 +4371,7 @@ fn typed_checkbox_columns_keep_false_null_history_and_atomic_effects_after_reope
         kind: ColumnKind::Checkbox,
         position: 1,
         width: 160,
+        button: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -4538,6 +4708,7 @@ fn typed_date_columns_preserve_optional_seconds_history_effects_and_recovery() {
         kind: ColumnKind::Date,
         position: 1,
         width: 160,
+        button: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -6071,6 +6242,7 @@ fn typed_text_and_automation_routes_save_list_toggle_archive_and_record_runs() {
             kind: boardcraft_mobile_edit_client::ColumnKind::Text,
             position: 1,
             width: 160,
+            button: None,
         },
     )
     .unwrap();

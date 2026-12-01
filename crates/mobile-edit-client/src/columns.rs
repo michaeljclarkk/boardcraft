@@ -352,6 +352,29 @@ impl UserPresentation {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ButtonColumnSettings {
+    pub text: String,
+    pub color: String,
+}
+
+impl ButtonColumnSettings {
+    pub fn new(text: String, color: String) -> Self {
+        Self { text, color }
+    }
+}
+
+impl Default for ButtonColumnSettings {
+    fn default() -> Self {
+        Self {
+            text: "Click me".into(),
+            color: "#0073ea".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BoardColumn {
     pub id: Uuid,
     pub title: String,
@@ -366,6 +389,8 @@ pub struct BoardColumn {
     pub connection_config: Option<crate::ConnectionConfig>,
     #[serde(default)]
     pub connected_boards: Vec<crate::ConnectionBoardChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<ButtonColumnSettings>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -959,12 +984,26 @@ impl ColumnTable {
                     .iter()
                     .all(|board| ids.contains(&board.id) && names.insert(board.id))
         };
+        let valid_button = |column: &BoardColumn| {
+            column.button.as_ref().is_none_or(|button| {
+                column.kind == ColumnKind::Button
+                    && button.text == button.text.trim()
+                    && !button.text.trim().is_empty()
+                    && button.text.trim().encode_utf16().count() <= 160
+                    && button.color.len() == 7
+                    && button.color.starts_with('#')
+                    && button.color.as_bytes()[1..]
+                        .iter()
+                        .all(u8::is_ascii_hexdigit)
+            })
+        };
         if self.actor_id.is_nil()
             || !(0..=i64::from(i32::MAX)).contains(&self.user_presentation.revision)
             || self.board_revision < 1
             || self.columns.iter().any(|column| {
                 column.id.is_nil()
                     || !valid_connections(column)
+                    || !valid_button(column)
                     || column.revision < 1
                     || !(48..=800).contains(&column.width)
                     || columns.insert(column.id, column.kind).is_some()
@@ -972,6 +1011,7 @@ impl ColumnTable {
             || self.hidden_columns.iter().any(|column| {
                 column.id.is_nil()
                     || !valid_connections(column)
+                    || !valid_button(column)
                     || column.revision < 1
                     || !(48..=800).contains(&column.width)
                     || columns.insert(column.id, column.kind).is_some()
@@ -1003,6 +1043,15 @@ pub struct CreateColumn {
     pub connection_config: Option<crate::ConnectionConfig>,
     #[serde(default)]
     pub preserve_text_on_connect: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<ButtonColumnSettings>,
+}
+
+impl CreateColumn {
+    pub fn with_button(mut self, button: ButtonColumnSettings) -> Self {
+        self.button = Some(button);
+        self
+    }
 }
 
 /// Replace a Dropdown column's options at the accepted revisions.
@@ -1256,6 +1305,29 @@ mod tests {
     }
 
     #[test]
+    fn button_settings_round_trip_and_create_builder_preserve_exact_text_and_color() {
+        let settings = ButtonColumnSettings::new(" Run now ".into(), "#00C875".into());
+        let wire = to_value(&settings).unwrap();
+        assert_eq!(wire, json!({"text": " Run now ", "color": "#00C875"}));
+        assert_eq!(from_value::<ButtonColumnSettings>(wire).unwrap(), settings);
+        let request = CreateColumn {
+            id: Uuid::from_u128(11),
+            board_revision: 2,
+            column_revision: 0,
+            title: "Run".into(),
+            kind: ColumnKind::Button,
+            position: 1,
+            width: 160,
+            connection_config: None,
+            preserve_text_on_connect: false,
+            button: None,
+        }
+        .with_button(settings.clone());
+        assert_eq!(request.button, Some(settings));
+        assert_eq!(request.button.as_ref().unwrap().color, "#00C875");
+    }
+
+    #[test]
     fn tags_round_trip_exact_spellings_separate_from_dropdown_option_ids() {
         assert_eq!(to_value(ColumnKind::Tags).unwrap(), json!("tags"));
         for tags in [
@@ -1481,6 +1553,7 @@ mod tests {
                 revision: 1,
                 connection_config: None,
                 connected_boards: Vec::new(),
+                button: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -1555,6 +1628,7 @@ mod tests {
                 revision: 1,
                 connection_config: None,
                 connected_boards: Vec::new(),
+                button: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2529,6 +2603,7 @@ mod tests {
                 revision: 1,
                 connection_config: None,
                 connected_boards: Vec::new(),
+                button: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2602,6 +2677,7 @@ mod tests {
                 revision: 1,
                 connection_config: None,
                 connected_boards: Vec::new(),
+                button: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2773,6 +2849,7 @@ mod tests {
                 revision: 1,
                 connection_config: None,
                 connected_boards: Vec::new(),
+                button: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2851,6 +2928,7 @@ mod tests {
                 revision: 1,
                 connection_config: None,
                 connected_boards: Vec::new(),
+                button: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
