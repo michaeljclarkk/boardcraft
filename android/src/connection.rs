@@ -1,7 +1,7 @@
 use boardcraft_mobile_edit_client::ServerAddress;
 use gpui_mobile::android::jni::{activity, get_string, with_env};
 use jni::{jni_sig, jni_str, objects::JValue};
-use std::net::SocketAddrV4;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use uuid::Uuid;
 
 #[derive(Clone, Copy)]
@@ -13,6 +13,8 @@ pub struct Connection {
 
 /// No arguments browses the build-configured server, or opens the offline fixture
 /// when no server is configured. Malformed configuration or arguments fail closed.
+/// An explicit `host` or `server` extra selects a numeric IPv4 listener; without
+/// one the port keeps its historical loopback meaning.
 pub fn launch_connection() -> Result<Option<Connection>, String> {
     with_env(|env| {
         let activity = activity(env)?;
@@ -27,6 +29,8 @@ pub fn launch_connection() -> Result<Option<Connection>, String> {
                 .l()?;
             let board = env.new_string("board")?;
             let port = env.new_string("port")?;
+            let host_key = env.new_string("host")?;
+            let server_key = env.new_string("server")?;
             let mut has = |key| {
                 env.call_method(
                     &intent,
@@ -38,6 +42,7 @@ pub fn launch_connection() -> Result<Option<Connection>, String> {
             };
             let has_board = has(&board)?;
             let has_port = has(&port)?;
+            let has_host = has(&host_key)? || has(&server_key)?;
             let action = env
                 .call_method(
                     &intent,
@@ -47,7 +52,7 @@ pub fn launch_connection() -> Result<Option<Connection>, String> {
                 )?
                 .l()?;
             let browse = !action.is_null() && get_string(env, &action) == "dev.boardcraft.BROWSE";
-            if !browse && !has_board && !has_port {
+            if !browse && !has_board && !has_port && !has_host {
                 return Ok(None);
             }
             let id = env
@@ -66,18 +71,42 @@ pub fn launch_connection() -> Result<Option<Connection>, String> {
                     &[JValue::Object(&port), JValue::Int(0)],
                 )?
                 .i()?;
+            let host = env
+                .call_method(
+                    &intent,
+                    jni_str!("getStringExtra"),
+                    jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+                    &[JValue::Object(&host_key)],
+                )?
+                .l()?;
+            let server = env
+                .call_method(
+                    &intent,
+                    jni_str!("getStringExtra"),
+                    jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+                    &[JValue::Object(&server_key)],
+                )?
+                .l()?;
+            let host = if !host.is_null() {
+                Some(get_string(env, &host))
+            } else if !server.is_null() {
+                Some(get_string(env, &server))
+            } else {
+                None
+            };
             Ok(Some((
                 browse,
                 has_board,
                 (!id.is_null()).then(|| get_string(env, &id)),
                 number,
+                host,
             )))
         })()
         .map_err(|err| {
             env.exception_clear();
             err.to_string()
         })?;
-        let Some((browse, has_board, id, number)) = args else {
+        let Some((browse, has_board, id, number, host)) = args else {
             return option_env!("BOARDCRAFT_ANDROID_SERVER")
                 .map(|configured| {
                     let address = configured
@@ -105,9 +134,15 @@ pub fn launch_connection() -> Result<Option<Connection>, String> {
             .ok()
             .filter(|n| *n != 0)
             .ok_or("Invalid port")?;
-        Ok(Some(Connection {
-            board,
-            address: ServerAddress::loopback(port),
-        }))
+        let address = match host.filter(|host| !host.is_empty()) {
+            Some(host) => {
+                let host = host
+                    .parse::<Ipv4Addr>()
+                    .map_err(|_| "Invalid host".to_owned())?;
+                ServerAddress::new(host, port).map_err(|_| "Invalid server".to_owned())?
+            }
+            None => ServerAddress::loopback(port),
+        };
+        Ok(Some(Connection { board, address }))
     })
 }

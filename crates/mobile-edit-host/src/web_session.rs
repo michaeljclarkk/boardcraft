@@ -34,8 +34,8 @@ pub(super) struct Sessions {
 }
 
 impl Sessions {
-    pub(super) fn new(port: u16, disposable_viewer: bool) -> Self {
-        let authority = format!("127.0.0.1:{port}");
+    pub(super) fn new(host: std::net::Ipv4Addr, port: u16, disposable_viewer: bool) -> Self {
+        let authority = format!("{host}:{port}");
         Self {
             origin: format!("http://{authority}"),
             authority,

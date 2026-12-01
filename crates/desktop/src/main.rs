@@ -3,6 +3,7 @@ use boardcraft_board::{
     store::{self, StoredItem},
 };
 use boardcraft_desktop::{Failure, InlineEdit, Phase, Save, database};
+use boardcraft_mobile_edit_client::ServerAddress;
 use gpui_kit::component::{
     button::Button,
     input::{InputEvent, InputState},
@@ -517,7 +518,7 @@ impl Render for Workbench {
 fn main() {
     fn usage() -> ! {
         eprintln!(
-            "Usage: boardcraft-desktop <board-uuid> | connect <loopback-port> <board-uuid> | browse <loopback-port>"
+            "Usage: boardcraft-desktop <board-uuid> | connect <host-or-origin>:<port>| <loopback-port> <board-uuid> | browse <host-or-origin>:<port>| <loopback-port>"
         );
         std::process::exit(2);
     }
@@ -529,16 +530,36 @@ fn main() {
             .and_then(BoardId::new)
             .unwrap_or_else(|| usage())
     };
+    let parse_address = |s: String| {
+        let raw = s
+            .strip_prefix("http://")
+            .unwrap_or(&s)
+            .trim_end_matches('/');
+        if let Some((host, port)) = raw.rsplit_once(':') {
+            let host = host
+                .parse::<std::net::Ipv4Addr>()
+                .unwrap_or_else(|_| usage());
+            let port = port
+                .parse::<u16>()
+                .ok()
+                .filter(|n| *n != 0)
+                .unwrap_or_else(|| usage());
+            ServerAddress::new(host, port).unwrap_or_else(|_| usage())
+        } else {
+            ServerAddress::loopback(
+                raw.parse::<u16>()
+                    .ok()
+                    .filter(|n| *n != 0)
+                    .unwrap_or_else(|| usage()),
+            )
+        }
+    };
     enum Launch {
         Local(BoardId),
-        Connected(u16, Option<BoardId>),
+        Connected(ServerAddress, Option<BoardId>),
     }
     let launch = if first == "connect" || first == "browse" {
-        let port = args
-            .next()
-            .and_then(|s| s.parse::<u16>().ok())
-            .filter(|n| *n != 0)
-            .unwrap_or_else(|| usage());
+        let address = parse_address(args.next().unwrap_or_else(|| usage()));
         let board =
             (first == "connect").then(|| parse_board(args.next().unwrap_or_else(|| usage())));
         if let Some(extra) = args.next()
@@ -673,7 +694,7 @@ fn main() {
         {
             usage();
         }
-        Launch::Connected(port, board)
+        Launch::Connected(address, board)
     } else {
         Launch::Local(parse_board(first))
     };
@@ -687,8 +708,8 @@ fn main() {
         })
         .detach();
         let board = match launch {
-            Launch::Connected(port, board) => {
-                connected::open(port, board.map(|id| id.as_uuid()), cx);
+            Launch::Connected(address, board) => {
+                connected::open(address, board.map(|id| id.as_uuid()), cx);
                 return;
             }
             Launch::Local(board) => board,

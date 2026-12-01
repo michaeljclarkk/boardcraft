@@ -110,6 +110,70 @@ fn identifier(raw: &str) -> Result<&str, Error> {
     }
 }
 
+/// Ensure the configured development identity is the active Owner account.
+/// Reuses the sign-in PBKDF2 parameters so an env change takes effect on restart.
+pub fn ensure_owner(config: &Config, login: &str, password: &str) -> Result<Uuid, Error> {
+    let login = identifier(login)?;
+    if password.is_empty() || password.encode_utf16().take(1025).count() > 1024 {
+        return Err(Error::Rejected);
+    }
+    let mut salt = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut salt)
+        .map_err(unavailable("ensure owner"))?;
+    let mut verifier = [0u8; 32];
+    pbkdf2::derive(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        NonZeroU32::new(600_000).unwrap(),
+        &salt,
+        password.as_bytes(),
+        &mut verifier,
+    );
+    let mut db = config.connect(NoTls).map_err(unavailable("ensure owner"))?;
+    let mut tx = db.transaction().map_err(unavailable("ensure owner"))?;
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtext('boardcraft.account.development-owner'))",
+        &[],
+    )
+    .map_err(unavailable("ensure owner"))?;
+    let id = match tx
+        .query_opt(
+            "SELECT id FROM accounts WHERE lower(username)=lower($1) FOR UPDATE",
+            &[&login],
+        )
+        .map_err(unavailable("ensure owner"))?
+    {
+        Some(row) => {
+            let id = row.get(0);
+            tx.execute(
+                "UPDATE accounts SET username=$2, role='owner', active=true,
+                 password_salt=$3, password_verifier=$4 WHERE id=$1",
+                &[&id, &login, &&salt[..], &&verifier[..]],
+            )
+            .map_err(unavailable("ensure owner"))?;
+            id
+        }
+        None => {
+            let id = Uuid::new_v4();
+            tx.execute(
+                "INSERT INTO accounts(id, username, email, role, active,
+                 password_salt, password_verifier) VALUES ($1,$2,$3,'owner',true,$4,$5)",
+                &[
+                    &id,
+                    &login,
+                    &format!("{login}@example.invalid"),
+                    &&salt[..],
+                    &&verifier[..],
+                ],
+            )
+            .map_err(unavailable("ensure owner"))?;
+            id
+        }
+    };
+    tx.commit().map_err(unavailable("ensure owner"))?;
+    Ok(id)
+}
+
 pub fn sign_in(config: &Config, login: &str, password: &str) -> Result<Token, Error> {
     let login = identifier(login)?;
     if password.is_empty() || password.encode_utf16().take(1025).count() > 1024 {
