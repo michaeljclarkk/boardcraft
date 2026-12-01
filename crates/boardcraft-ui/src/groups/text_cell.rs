@@ -1,17 +1,17 @@
 //! One retained Text editor, shared by every board presentation.
 use super::*;
 use boardcraft_mobile_edit_client::{
-    CellEdit, CellValue, ColumnKind, CountryValue, DateValue, DirectoryUser, DocValue,
-    DropdownOption, DropdownValue, EmailValue, LinkValue, LocationValue, PeopleValue, PhoneValue,
-    TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
-    VoteValue,
+    ButtonColumnSettings, CellEdit, CellValue, ColumnKind, CountryValue, DateValue, DirectoryUser,
+    DocValue, DropdownOption, DropdownValue, EmailValue, LinkValue, LocationValue, PeopleValue,
+    PhoneValue, TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
+    UserTimeFormat, VoteValue,
 };
 use gpui_kit::{
-    AnyElement,
+    AnyElement, Hsla,
     base::{CalendarItemKind, CalendarView, StyledExt as _, TestTextExt},
     component::{
         Colorize as _, ThemeStyled as _, VirtualListScrollHandle,
-        button::ButtonVariants,
+        button::{ButtonCustomVariant, ButtonVariants},
         calendar::{Calendar, CalendarEvent, CalendarState, Date},
         color_picker::ColorPickerState,
         input::{Textarea, TextareaState},
@@ -1232,6 +1232,7 @@ pub(super) struct TextCell {
     item: Uuid,
     title: String,
     name: String,
+    button_color: String,
     accepted: Option<TypedCell>,
     baseline: i64,
     input: Entity<InputState>,
@@ -1607,6 +1608,7 @@ impl TextCell {
             board,
             title: String::new(),
             name: String::new(),
+            button_color: ButtonColumnSettings::default().color,
             accepted,
             input,
             long_text: None,
@@ -3827,6 +3829,21 @@ impl TextCell {
         self.name = name.into();
         self.dropdown_labels = labels.to_vec();
         cx.notify();
+    }
+
+    pub(super) fn sync_button_settings(
+        &mut self,
+        settings: Option<&ButtonColumnSettings>,
+        cx: &mut Context<Self>,
+    ) {
+        let color = settings.map_or_else(
+            || ButtonColumnSettings::default().color,
+            |settings| settings.color.clone(),
+        );
+        if self.button_color != color {
+            self.button_color = color;
+            cx.notify();
+        }
     }
     pub(super) fn configure(
         &mut self,
@@ -12740,9 +12757,19 @@ impl Render for TextCell {
                 Some(CellValue::Button(text)) if !text.is_empty() => text.clone(),
                 _ => "Click me".into(),
             };
+            let bg = Hsla::parse_hex(&self.button_color).unwrap_or(cx.theme().primary);
             return lane.justify_center().child(
                 Button::new(key(format!("cell-button-{}-{}", self.item, self.column)))
                     .label(text)
+                    .custom(
+                        ButtonCustomVariant::new(cx)
+                            .color(bg)
+                            .foreground(gpui_kit::white())
+                            .hover(bg.darken(0.08))
+                            .active(bg.darken(0.15)),
+                    )
+                    .bg(bg)
+                    .text_color(gpui_kit::white())
                     .disabled(!self.editable || self.blocked || !self.loaded || self.running)
                     .when(self.presentation.is_touch(), |button| {
                         button.min_w(rems(2.75)).min_h(rems(2.75))

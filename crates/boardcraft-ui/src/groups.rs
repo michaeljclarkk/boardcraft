@@ -2,7 +2,8 @@
 use crate::{BoardFindDock, BoardSelectionBar, BoardToolbar, HeadingDrag, UiPresentation};
 use crate::{
     automation::{
-        AutomationClosed, AutomationItemOpened, AutomationPanel, AutomationSessionRejected,
+        AutomationButtonLookupFailed, AutomationButtonLookupReady, AutomationClosed,
+        AutomationItemOpened, AutomationPanel, AutomationSessionRejected,
     },
     board_view::{NameRow, Rename},
     session,
@@ -1194,6 +1195,24 @@ fn status(text: impl Into<SharedString>) -> impl IntoElement {
 
 impl Table {
     fn open_automation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_automation_for(None, w, cx);
+    }
+
+    pub(super) fn open_automation_for_button(
+        &mut self,
+        column: Uuid,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_automation_for(Some(column), w, cx);
+    }
+
+    fn open_automation_for(
+        &mut self,
+        button_column: Option<Uuid>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.read.is_name_only() {
             return;
         }
@@ -1209,6 +1228,11 @@ impl Table {
             )
         });
         let close = cx.subscribe_in(&panel, w, |table, _, _: &AutomationClosed, w, cx| {
+            if let Some(editor) = &table.columns.editor {
+                editor.update(cx, |editor, cx| {
+                    editor.finish_button_automation_lookup(cx);
+                });
+            }
             table.automation_panel = None;
             table._automation_subscription = None;
             table.automation_events.clear();
@@ -1231,9 +1255,45 @@ impl Table {
                 cx.emit(AccessLost(EditError::SessionRejected));
             },
         ));
+        if button_column.is_some() {
+            self.automation_events.push(cx.subscribe_in(
+                &panel,
+                w,
+                |table, _, _: &AutomationButtonLookupReady, w, cx| {
+                    if let Some(editor) = &table.columns.editor {
+                        editor.update(cx, |editor, cx| {
+                            editor.finish_button_automation_lookup(cx);
+                        });
+                    }
+                    table.close_column_form(w, cx);
+                },
+            ));
+            self.automation_events.push(cx.subscribe_in(
+                &panel,
+                w,
+                |table, _, error: &AutomationButtonLookupFailed, _w, cx| {
+                    let message = error.0.clone();
+                    table.automation_panel = None;
+                    table._automation_subscription = None;
+                    if let Some(editor) = &table.columns.editor {
+                        editor.update(cx, |editor, cx| {
+                            editor.fail_button_automation_lookup(message, cx);
+                        });
+                    }
+                    table.automation_events.clear();
+                    cx.notify();
+                },
+            ));
+        }
         self.automation_panel = Some(panel.clone());
         self._automation_subscription = Some(close);
-        panel.update(cx, |panel, cx| panel.focus_first(w, cx));
+        panel.update(cx, |panel, cx| {
+            if let Some(column) = button_column {
+                panel.open_button_draft(column, w, cx);
+            } else {
+                panel.focus_first(w, cx);
+            }
+        });
         cx.notify();
     }
 }

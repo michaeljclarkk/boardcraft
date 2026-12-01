@@ -457,6 +457,7 @@ mod tests {
                     labels: vec![],
                     connection_config: None,
                     connected_boards: vec![],
+                    button: None,
                 }],
                 hidden_columns: vec![],
                 cells: vec![TypedCell {

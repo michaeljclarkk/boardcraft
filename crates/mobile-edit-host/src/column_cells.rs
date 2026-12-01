@@ -2,11 +2,11 @@
 use crate::{ApiError, ApiResult, access, read_json, read_json_limit};
 use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use boardcraft_mobile_edit_client::{
-    BoardColumn, CellEdit, CellValue, ColumnKind, ColumnState, ColumnTable, CountryValue,
-    CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue, EmailValue, LinkValue,
-    LocationValue, PeopleValue, PhoneValue, ReorderColumns, SaveDropdownOptions, SetColumnState,
-    TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
-    VoteValue,
+    BoardColumn, ButtonColumnSettings, CellEdit, CellValue, ColumnKind, ColumnState, ColumnTable,
+    CountryValue, CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue, EmailValue,
+    LinkValue, LocationValue, PeopleValue, PhoneValue, ReorderColumns, SaveDropdownOptions,
+    SetColumnState, TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
+    UserTimeFormat, VoteValue,
 };
 use postgres::Client;
 use tiny_http::{Method, Request};
@@ -106,6 +106,7 @@ pub(super) fn route(
         Action::Create(input) => {
             let config = input.connection_config.clone();
             let preserve_text = input.preserve_text_on_connect;
+            let button = input.button.clone();
             if config.is_some() && input.kind != ColumnKind::ConnectBoards {
                 return Err(422.into());
             }
@@ -140,6 +141,8 @@ pub(super) fn route(
                 kind: to_kind(input.kind),
                 position: input.position,
                 width: input.width,
+                button: button
+                    .map(|button| store::ButtonColumnSettings::new(button.text, button.color)),
             };
             if let Some(config) = config {
                 store::configure_connections(
@@ -406,6 +409,9 @@ pub(super) fn read_table(
                         config.allow_multiple,
                     )
                 }),
+                button: column
+                    .button
+                    .map(|button| ButtonColumnSettings::new(button.text, button.color)),
                 labels: column
                     .labels
                     .into_iter()
@@ -452,6 +458,9 @@ pub(super) fn read_table(
                         config.allow_multiple,
                     )
                 }),
+                button: column
+                    .button
+                    .map(|button| ButtonColumnSettings::new(button.text, button.color)),
                 labels: column
                     .labels
                     .into_iter()

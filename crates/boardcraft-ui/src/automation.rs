@@ -83,9 +83,15 @@ pub struct AutomationClosed;
 /// A run's item button was pressed; the board selects that item.
 #[allow(dead_code)]
 pub struct AutomationItemOpened(pub String);
+/// The Button automation lookup completed and the shared composer is ready.
+pub struct AutomationButtonLookupReady;
+/// The Button automation lookup failed before the composer could open.
+pub struct AutomationButtonLookupFailed(pub String);
 
 impl EventEmitter<AutomationClosed> for AutomationPanel {}
 impl EventEmitter<AutomationItemOpened> for AutomationPanel {}
+impl EventEmitter<AutomationButtonLookupReady> for AutomationPanel {}
+impl EventEmitter<AutomationButtonLookupFailed> for AutomationPanel {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
@@ -547,6 +553,7 @@ pub struct AutomationPanel {
     drafts: HashMap<String, Draft>,
     draft_key: Option<String>,
     wizard_open: bool,
+    pending_button_column: Option<Uuid>,
     wizard_error: String,
     wizard_saving: bool,
     latest: Option<AutomationRule>,
@@ -677,6 +684,7 @@ impl AutomationPanel {
             drafts: HashMap::new(),
             draft_key: None,
             wizard_open: false,
+            pending_button_column: None,
             wizard_error: String::new(),
             wizard_saving: false,
             latest: None,
@@ -699,6 +707,63 @@ impl AutomationPanel {
 
     pub fn focus_first(&mut self, w: &mut Window, cx: &mut App) {
         self.focus.focus(w, cx);
+    }
+
+    /// Open the existing ButtonClicked rule for a column, or seed the shared
+    /// composer with that trigger when the column has no rule yet.
+    pub fn open_button_draft(&mut self, column: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+        self.pending_button_column = Some(column);
+        self.try_open_button_draft(w, cx);
+    }
+
+    fn try_open_button_draft(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(column) = self.pending_button_column else {
+            return;
+        };
+        let column_id = column.to_string();
+        let existing = self.rules.as_ref().and_then(|rules| {
+            rules
+                .iter()
+                .find(|rule| {
+                    rule.definition.as_ref().is_some_and(|definition| {
+                        definition.trigger.kind == AutomationTriggerKind::ButtonClicked
+                            && definition.trigger.column_id.as_deref() == Some(column_id.as_str())
+                    })
+                })
+                .cloned()
+        });
+        if self.rules.is_none() {
+            return;
+        }
+        if self.rules_loading {
+            return;
+        }
+        if self.rules_has_more {
+            self.load_rules(true, w, cx);
+            return;
+        }
+        self.pending_button_column = None;
+        if let Some(rule) = existing {
+            self.open_rule_draft(&rule, w, cx);
+            cx.emit(AutomationButtonLookupReady);
+            return;
+        }
+        let key = format!("button-{column_id}");
+        if !self.drafts.contains_key(&key) {
+            let draft = Draft::blank(&mut self.next_slot);
+            self.drafts.insert(key.clone(), draft);
+        }
+        if let Some(draft) = self.drafts.get_mut(&key) {
+            draft.trigger_chosen = true;
+            draft.trigger = AutomationTrigger {
+                kind: AutomationTriggerKind::ButtonClicked,
+                column_id: Some(column_id),
+                value: None,
+                previous_value: None,
+            };
+        }
+        self.show_draft(key, w, cx);
+        cx.emit(AutomationButtonLookupReady);
     }
 
     fn active_draft(&self) -> Option<&Draft> {
@@ -729,7 +794,7 @@ impl AutomationPanel {
             (self.transport.clone(), self.board, self.rules_archived);
         self.requests.push(cx.spawn_in(w, async move |panel, cx| {
             let result = transport.rules(board, archived, offset).await;
-            let _ = panel.update(cx, |panel, cx| {
+            let _ = panel.update_in(cx, |panel, w, cx| {
                 if panel.rules_generation != generation {
                     return;
                 }
@@ -741,12 +806,20 @@ impl AutomationPanel {
                             if let Some(current) = &mut panel.rules {
                                 current.append(&mut rules);
                             }
+                            panel.try_open_button_draft(w, cx);
                         } else {
                             panel.rules = Some(rules);
                             panel.rule_busy = None;
+                            panel.try_open_button_draft(w, cx);
                         }
                     }
-                    Err(error) => panel.rules_error = panel.request_error(&error, cx),
+                    Err(error) => {
+                        let message = panel.request_error(&error, cx);
+                        panel.rules_error = message.clone();
+                        if panel.pending_button_column.is_some() {
+                            cx.emit(AutomationButtonLookupFailed(message));
+                        }
+                    }
                 }
                 cx.notify();
             });
