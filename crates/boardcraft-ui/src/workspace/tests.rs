@@ -214,6 +214,16 @@ fn visit_with_services(
     destination: Option<BoardDestination>,
     services: Rc<dyn WorkspaceTransport>,
 ) -> (AnyWindowHandle, Entity<Visit>) {
+    visit_with_presentation(cx, session, destination, services, UiPresentation::Desktop)
+}
+
+fn visit_with_presentation(
+    cx: &mut TestAppContext,
+    session: Session,
+    destination: Option<BoardDestination>,
+    services: Rc<dyn WorkspaceTransport>,
+    presentation: UiPresentation,
+) -> (AnyWindowHandle, Entity<Visit>) {
     let destination = destination.or_else(|| Some(BoardDestination::board(Uuid::from_u128(201))));
     cx.update(gpui_kit::init);
     let pair = cx.update(|cx| {
@@ -231,14 +241,7 @@ fn visit_with_services(
                     let previous_password = cx.new(|cx| InputState::new(window, cx).masked(true));
                     previous_password.update(cx, |input, cx| input.focus(window, cx));
                     let workspace = cx.new(|cx| {
-                        Workspace::new(
-                            session,
-                            services,
-                            UiPresentation::Mobile,
-                            destination,
-                            window,
-                            cx,
-                        )
+                        Workspace::new(session, services, presentation, destination, window, cx)
                     });
                     let events = cx.subscribe(&workspace, |visit: &mut Visit, _, event, _| {
                         if matches!(event, WorkspaceEvent::SessionRejected) {
@@ -409,6 +412,37 @@ fn auxiliary_session_rejection_emits_event_without_generic_failure_page(cx: &mut
         assert_eq!(visit.read(cx).rejected, 1);
         assert!(matches!(workspace.read(cx).page, Page::Inbox));
         assert!(window.try_find("notifications-retry").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn mobile_board_chrome_keeps_back_title_overflow_and_omits_desktop_tools(cx: &mut TestAppContext) {
+    let (window, visit) = visit_with_presentation(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        None,
+        Rc::new(Services),
+        UiPresentation::Mobile,
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let (page_is_board, is_touch) = cx.read(|cx| {
+        let workspace = workspace.read(cx);
+        (
+            matches!(workspace.page, Page::Board),
+            workspace.presentation.is_touch(),
+        )
+    });
+    assert!(page_is_board);
+    assert!(is_touch);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("mobile-board-back").is_some());
+        assert!(window.try_find("mobile-board-more").is_some());
+        assert!(window.try_find("notifications").is_none());
+        assert!(window.try_find("people").is_none());
+        assert!(window.try_find("logout").is_none());
+        assert!(window.try_find("board-link-input").is_none());
     })
     .unwrap();
 }
@@ -622,7 +656,7 @@ fn notification_opens_its_item_uuid_and_unfolds_the_group(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn name_submission_blocks_logout_navigation_and_back_until_it_settles(cx: &mut TestAppContext) {
+fn name_submission_blocks_share_and_navigation_until_it_settles(cx: &mut TestAppContext) {
     let (window, visit) = visit(cx);
     let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
     let item = Uuid::from_u128(59);
@@ -632,12 +666,12 @@ fn name_submission_blocks_logout_navigation_and_back_until_it_settles(cx: &mut T
         window.render_frame(cx);
         window.double_click(format!("item-{item}"), cx);
         assert!(workspace.read(cx).is_busy(cx));
-        assert_eq!(window.find("logout").disabled(), Some(true));
+        assert_eq!(window.find("share").disabled(), Some(true));
         window.press("ctrl-a", cx);
         window.input("Pending name", cx);
         window.press("enter", cx);
         assert!(workspace.read(cx).is_busy(cx));
-        assert_eq!(window.find("logout").disabled(), Some(true));
+        assert_eq!(window.find("share").disabled(), Some(true));
         workspace.update(cx, |workspace, cx| workspace.navigate(None, window, cx));
         assert!(matches!(workspace.read(cx).page, Page::Board));
         assert_eq!(
@@ -652,7 +686,7 @@ fn name_submission_blocks_logout_navigation_and_back_until_it_settles(cx: &mut T
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(!workspace.read(cx).is_busy(cx));
-        assert_ne!(window.find("logout").disabled(), Some(true));
+        assert_ne!(window.find("share").disabled(), Some(true));
     })
     .unwrap();
 }
