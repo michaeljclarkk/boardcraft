@@ -173,6 +173,75 @@ pub(crate) struct GqlBoardNavigation {
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "HomeWorkspace")]
+pub(crate) struct GqlHomeWorkspace {
+    pub id: Uuid,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "HomeDestination")]
+pub(crate) struct GqlHomeDestination {
+    pub board_id: Uuid,
+    pub name: String,
+    pub workspace_name: String,
+    pub favorite: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ThemePalette")]
+pub(crate) struct GqlThemePalette {
+    pub mode: String,
+    pub background: String,
+    pub home_background: String,
+    pub surface: String,
+    pub raised: String,
+    pub foreground: String,
+    pub secondary: String,
+    pub accent: String,
+    pub selected: String,
+    pub outline: String,
+    pub link: String,
+    pub favorites: String,
+    pub favorite_star: String,
+    pub art: String,
+    pub art_panel: String,
+    pub art_row: String,
+    pub art_green: String,
+    pub art_amber: String,
+    pub art_red: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "Home")]
+pub(crate) struct GqlHome {
+    pub person_name: String,
+    pub unread: i32,
+    pub favorites: Vec<GqlHomeDestination>,
+    pub recent: Vec<GqlHomeDestination>,
+    pub workspaces: Vec<GqlHomeWorkspace>,
+    pub theme: GqlThemePalette,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "MyWorkItem")]
+pub(crate) struct GqlMyWorkItem {
+    pub board_id: Uuid,
+    pub board_name: String,
+    pub group_name: String,
+    pub item_id: Uuid,
+    pub item_name: String,
+    pub status: Option<String>,
+    pub done: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "MyWork")]
+pub(crate) struct GqlMyWork {
+    pub items: Vec<GqlMyWorkItem>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "ViewFilters")]
 pub(crate) struct GqlViewFilters {
     pub status_values: Vec<String>,

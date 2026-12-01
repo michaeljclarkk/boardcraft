@@ -75,6 +75,45 @@ fn build(
     let method = method.to_ascii_uppercase();
     match (method.as_str(), segments) {
         ("GET", ["navigation", "boards"]) => call("navigation", "query", &[], &[], None),
+        ("GET", ["navigation", "home"]) => call("home", "query", &[], &[], None),
+        ("GET", ["navigation", "my-work"]) => call("myWork", "query", &[], &[], None),
+        ("GET", ["navigation", "theme"]) => call("theme", "query", &[], &[], None),
+        ("PUT", ["navigation", "theme"]) => call(
+            "setThemePreference",
+            "mutation",
+            &[("surface", "String!"), ("preference", "String!")],
+            &[],
+            Some(json!({
+                "surface": body
+                    .and_then(|body| body.get("surface"))
+                    .and_then(Value::as_str)
+                    .ok_or(EditError::InvalidDraft)?,
+                "preference": body
+                    .and_then(|body| body.get("preference"))
+                    .and_then(Value::as_str)
+                    .ok_or(EditError::InvalidDraft)?,
+            })),
+        ),
+        ("PUT", ["navigation", "boards", board, "favorite"]) => call(
+            "setBoardFavorite",
+            "mutation",
+            &[("boardId", "UUID!"), ("favorite", "Boolean!")],
+            &[],
+            Some(json!({
+                "boardId": board,
+                "favorite": body
+                    .and_then(|body| body.get("favorite"))
+                    .and_then(Value::as_bool)
+                    .ok_or(EditError::InvalidDraft)?,
+            })),
+        ),
+        ("PUT", ["navigation", "boards", board, "visit"]) => call(
+            "recordBoardVisit",
+            "mutation",
+            &[("boardId", "UUID!")],
+            &[],
+            Some(json!({ "boardId": board })),
+        ),
         ("GET", ["navigation", "boards", board]) => snapshot_call(board),
         ("GET", ["boards", board]) => snapshot_call(board),
         ("GET", ["navigation", "boards", board, "main-table"]) => snapshot_call(board),
@@ -749,6 +788,9 @@ fn selection_for(field: &str) -> Option<&'static str> {
     const AUTOMATION_HISTORY: &str = "{runs{id idempotencyKey ruleId ruleName ruleRevision itemId itemRevision actorId outcome triggerSnapshot actionSnapshot createdAt} hasMore}";
     const NOTIFICATION: &str = "{id boardId itemId automationId kind title message boardName itemName automationName createdAt readAt seenAt}";
     const INBOX: &str = "{unread notifications{id boardId itemId automationId kind title message boardName itemName automationName createdAt readAt seenAt}}";
+    const HOME: &str = "{personName unread favorites{boardId name workspaceName favorite} recent{boardId name workspaceName favorite} workspaces{id name} theme{mode background homeBackground surface raised foreground secondary accent selected outline link favorites favoriteStar art artPanel artRow artGreen artAmber artRed}}";
+    const THEME: &str = "{mode background homeBackground surface raised foreground secondary accent selected outline link favorites favoriteStar art artPanel artRow artGreen artAmber artRed}";
+    const MY_WORK: &str = "{items{boardId boardName groupName itemId itemName status done}}";
     const ACTIVITY: &str =
         "{id boardId itemId actorId actorName occurredAt field before after revision}";
     const ARCHIVE: &str = "{boardRevision canManage total hasMore items{id title groupName revision state effectiveState restorable groupActive} groups{id name revision} nextGroupOffset}";
@@ -760,6 +802,10 @@ fn selection_for(field: &str) -> Option<&'static str> {
     const REORDER_RECEIPT: &str = "{operationId itemId boardId}";
     match field {
         "navigation" => Some(NAVIGATION),
+        "home" => Some(HOME),
+        "theme" => Some(THEME),
+        "myWork" => Some(MY_WORK),
+        "setBoardFavorite" | "recordBoardVisit" => None,
         "board" => Some(SNAPSHOT),
         "mainTableItem" | "saveItem" | "moveItem" => Some(ITEM),
         "savedViews" | "saveView" => Some(VIEW),
@@ -1253,11 +1299,9 @@ mod tests {
             ("succeeded", ButtonOutcome::Succeeded),
             ("condition_not_met", ButtonOutcome::ConditionNotMet),
         ] {
-            let (outcome, _) = decode::<ButtonOutcome>(
-                &call,
-                &json!({ "data": { "pressColumnButton": wire } }),
-            )
-            .expect("scalar button outcome decodes");
+            let (outcome, _) =
+                decode::<ButtonOutcome>(&call, &json!({ "data": { "pressColumnButton": wire } }))
+                    .expect("scalar button outcome decodes");
             assert_eq!(outcome, expected);
         }
     }

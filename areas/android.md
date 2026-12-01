@@ -2,7 +2,7 @@
 id: android
 name: Android
 order: 16
-percent: 26
+percent: 29
 code: crates/boardcraft-ui/src, android/src
 ---
 # Android
@@ -13,20 +13,22 @@ Tuesday mobile's phone screens: native Home (Rise and shine), Chats (Sidekick), 
 
 - [x] Sign in and restore a session on cold launch
 - [x] Open a visible board from the picker
-- [ ] Home: greeting, Catch Up, favorites, recently visited, workspaces
+- [~] Home: greeting, Catch Up, favorites, recently visited, workspaces
 - [ ] Chats (Sidekick)
 - [ ] My Work: filters, buckets, item rows, create item
 - [ ] Notifications: filters, search, read/delete, settings
 - [ ] App Settings replacing More
 - [ ] Board native top controls: back, title, search, more, view picker, add view
 - [ ] Item screen: native header, Columns/Updates/Files/Item Card tabs, write-update dock
-- [ ] Floating tab bar on native phone pages
+- [~] Floating tab bar on native phone pages (Home + Notifications only so far)
 - [ ] Dock follows the current screen: board quick find/filters/home, item write update
 - [ ] Main table, groups and item editing
 - [ ] Archive, trash and recovery
 - [ ] Touch, keyboard dismissal and system Back
 
 ## Notes
+
+2026-12-02 mobile Home slice: `Workspace` now lands on the shared Home screen for the Mobile presentation: local-time greeting and initials, Catch Up unread count, My favorites (cards or the reference empty copy), Recently visited, Workspaces, loading/retry that keeps the loaded list, and working favorite stars. The floating bar is wired for Home and Notifications only; Chats, My Work and More are not rendered until their screens exist, and the bar grows to the reference's five slots as those slices land. Server additions: `board_favorites`, `board_visits`, `GET /navigation/home`, favorites/visit mutations, and `account_theme_preferences` keyed by account and surface (`app`/`web`) with Tuesday's Light/Dark/Night palettes; Home and the bar read the resolved palette from the server, not local color constants. Android 15 edge-to-edge means the shell reports `status_bar_height` to `Workspace::set_safe_area`, so Home and the board bar start below the status bar. Verified on `emulator-5556` against Tuesday Home on `emulator-5554`: both states of My favorites, the recently visited row, opening Review and Back, unfavoriting and cold-launch persistence; setting the app preference to light over GraphQL changed the cold-launched Home palette, then it was restored to dark. Windows was rebuilt, signed in and still shows the desktop Review layout with no Home or tab bar. Checks: UI 274, `workspace::tests` 18, client Home, `cargo check` UI/host, desktop build, Android x86_64 build and signed APK. Still open: the two-slot bar, the desktop-shaped Notifications content, Home's profile/search/section-arrow destinations, workspace-row navigation, pull-to-refresh, item recents, Catch Up creator avatars, the light-mode status-bar icons, and the browser bundle was not rebuilt/re-observed after this change.
 
 2026-12-02: owner direction is mobile as its own app, not the desktop layout on a phone. Verified against `../Tuesday/Mobile/Tuesday.Mobile`: the tab bar has five tabs (`Shell/ShellTab.cs`), Home is native (`Views/HomeView.xaml`), Chats hosts Sidekick, My Work and Notifications are native (`Views/MyWorkView.xaml`, `Views/NotificationsView.xaml`), More is native (`Views/MoreView.xaml`) and is being deprecated into App Settings, the item is native (`Views/ItemView.xaml`), and the board is the only hosted web surface with a native top bar (`Views/ShellTopBar.xaml`) and dock (`Views/BoardDock.xaml`). `Shell/ShellNavigation.cs` chooses two dock modes — `boardFind` and `writeUpdate`; `Views/ShellTabBar.xaml` is shown only on native pages. Home's data is the web's `searchHome`/`catchUp` GraphQL plus `setBoardFavorite`. All of these are built once in the shared UI and presented only on mobile; Windows and browser keep Tuesday's desktop layout from the same components and never present the mobile tab bar or dock. Next: the dock.
 

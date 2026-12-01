@@ -1,6 +1,9 @@
 use super::*;
 use crate::groups::OpenView;
-use boardcraft_mobile_edit_client::{InboxNotification, MainTableRead, SavedView, ViewFilters};
+use boardcraft_mobile_edit_client::{
+    HomeData, HomeDestination, HomeWorkspace, InboxNotification, MainTableRead, SavedView,
+    ThemePalette, ViewFilters,
+};
 use gpui_kit::{
     AnyWindowHandle, Bounds, TestAppContext, WindowBounds, WindowOptions, px, size,
     test::TestWindowExt,
@@ -68,6 +71,11 @@ struct AuxiliaryState {
     people_calls: Cell<usize>,
     people_failures: Cell<usize>,
     reject_notifications: Cell<bool>,
+    home_calls: Cell<usize>,
+    home_failures: Cell<usize>,
+    favorite_calls: Cell<usize>,
+    favorite_failures: Cell<usize>,
+    favorite: Cell<bool>,
 }
 
 #[derive(Clone)]
@@ -168,6 +176,70 @@ impl WorkspaceTransport for AuxiliaryServices {
         })
     }
 
+    fn home(&self) -> WorkspaceFuture<HomeData> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            state.home_calls.set(state.home_calls.get() + 1);
+            let failures = state.home_failures.get();
+            if failures > 0 {
+                state.home_failures.set(failures - 1);
+                return Err(EditError::Transport);
+            }
+            let favorite = state.favorite.get();
+            let review = HomeDestination {
+                board_id: Uuid::from_u128(202),
+                name: "Review".into(),
+                workspace_name: "rustday".into(),
+                favorite,
+            };
+            Ok(HomeData {
+                person_name: "Michael Clark".into(),
+                unread: 2,
+                favorites: favorite.then(|| review.clone()).into_iter().collect(),
+                recent: vec![review],
+                workspaces: vec![HomeWorkspace {
+                    id: Uuid::from_u128(1),
+                    name: "rustday".into(),
+                }],
+                theme: ThemePalette {
+                    mode: "dark".into(),
+                    background: "#181B22".into(),
+                    home_background: "#1C1F25".into(),
+                    surface: "#25262A".into(),
+                    raised: "#34363B".into(),
+                    foreground: "#F1F3F6".into(),
+                    secondary: "#B7BBC5".into(),
+                    accent: "#0073EA".into(),
+                    selected: "#133774".into(),
+                    outline: "#5F626A".into(),
+                    link: "#86B7FF".into(),
+                    favorites: "#6866FF".into(),
+                    favorite_star: "#FFD600".into(),
+                    art: "#5554C6".into(),
+                    art_panel: "#F1F2F6".into(),
+                    art_row: "#CED1D8".into(),
+                    art_green: "#00C875".into(),
+                    art_amber: "#FDCA00".into(),
+                    art_red: "#F55B7D".into(),
+                },
+            })
+        })
+    }
+
+    fn set_board_favorite(&self, _: Uuid, favorite: bool) -> WorkspaceFuture<()> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            state.favorite_calls.set(state.favorite_calls.get() + 1);
+            let failures = state.favorite_failures.get();
+            if failures > 0 {
+                state.favorite_failures.set(failures - 1);
+                return Err(EditError::Transport);
+            }
+            state.favorite.set(favorite);
+            Ok(())
+        })
+    }
+
     fn board_link(&self, board: Uuid) -> String {
         format!("http://127.0.0.1:4321/web/boards/{board}")
     }
@@ -225,6 +297,18 @@ fn visit_with_presentation(
     presentation: UiPresentation,
 ) -> (AnyWindowHandle, Entity<Visit>) {
     let destination = destination.or_else(|| Some(BoardDestination::board(Uuid::from_u128(201))));
+    visit_open(cx, session, presentation, destination, services)
+}
+
+/// One mount without the test helper's default board, so a mobile launch can
+/// reach its own landing page.
+fn visit_open(
+    cx: &mut TestAppContext,
+    session: Session,
+    presentation: UiPresentation,
+    destination: Option<BoardDestination>,
+    services: Rc<dyn WorkspaceTransport>,
+) -> (AnyWindowHandle, Entity<Visit>) {
     cx.update(gpui_kit::init);
     let pair = cx.update(|cx| {
         gpui_kit::open_window(
@@ -260,6 +344,150 @@ fn visit_with_presentation(
     });
     cx.run_until_parked();
     pair
+}
+
+fn visit_home(
+    cx: &mut TestAppContext,
+    services: Rc<dyn WorkspaceTransport>,
+) -> (AnyWindowHandle, Entity<Visit>) {
+    visit_open(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        UiPresentation::Mobile,
+        None,
+        services,
+    )
+}
+
+#[test]
+fn home_greeting_and_initials_follow_the_reference_rules() {
+    assert_eq!(home::greeting_label(Some(0)), "Rise and shine,");
+    assert_eq!(home::greeting_label(Some(11)), "Rise and shine,");
+    assert_eq!(home::greeting_label(Some(12)), "Good afternoon,");
+    assert_eq!(home::greeting_label(Some(17)), "Good afternoon,");
+    assert_eq!(home::greeting_label(Some(18)), "Good evening,");
+    assert_eq!(home::greeting_label(Some(23)), "Good evening,");
+    assert_eq!(home::greeting_label(None), "Rise and shine,");
+    assert_eq!(home::initials("Michael Clark"), "MC");
+    assert_eq!(home::initials("Tuesday"), "T");
+    assert_eq!(home::initials("Alex · Owner"), "AO");
+    assert_eq!(home::initials("  alice   bob  carol "), "AC");
+    assert_eq!(home::initials(""), "T");
+}
+
+#[gpui_kit::test]
+fn mobile_launch_without_a_destination_opens_home_and_its_tab_bar(cx: &mut TestAppContext) {
+    let services = Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default())));
+    let (window, visit) = visit_home(cx, services);
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Home));
+        assert!(window.try_find("mobile-home").is_some());
+        assert!(window.try_find("mobile-home-name").is_some());
+        assert!(window.try_find("mobile-tab-home").is_some());
+        assert!(window.try_find("mobile-tab-notifications").is_some());
+        assert!(window.try_find("mobile-tab-chats").is_none());
+        assert!(window.try_find("back-to-board").is_none());
+        window.click("mobile-tab-notifications", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Inbox));
+        assert!(window.try_find("mobile-tab-bar").is_some());
+        assert!(window.try_find("back-to-board").is_none());
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let workspace = workspace.read(cx);
+        assert!(matches!(workspace.page, Page::Home));
+        assert!(workspace.destination.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn desktop_launch_without_a_destination_stays_on_the_board_list(cx: &mut TestAppContext) {
+    let services = Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default())));
+    let (window, visit) = visit_open(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        UiPresentation::Desktop,
+        None,
+        services,
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::List));
+        assert!(window.try_find("mobile-home").is_none());
+        assert!(window.try_find("mobile-tab-bar").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn home_favorite_failure_keeps_the_loaded_list_and_retries_the_same_toggle(
+    cx: &mut TestAppContext,
+) {
+    let state = Rc::new(AuxiliaryState {
+        favorite_failures: Cell::new(1),
+        ..Default::default()
+    });
+    let services = Rc::new(AuxiliaryServices::new(state.clone()));
+    let (window, visit) = visit_home(cx, services);
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Home));
+        window.click(format!("home-star-{}", Uuid::from_u128(202)), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let workspace = workspace.read(cx);
+        assert!(matches!(workspace.page, Page::Home));
+        assert_eq!(
+            workspace
+                .home
+                .as_ref()
+                .expect("loaded list is kept")
+                .recent
+                .len(),
+            1
+        );
+        assert_eq!(
+            workspace.home_message,
+            "Favorites could not be updated. Check your connection and try again."
+        );
+        assert_eq!(
+            workspace.home_failed_favorite,
+            Some((Uuid::from_u128(202), true))
+        );
+        assert!(window.try_find("home-retry").is_some());
+        window.click("home-retry", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let workspace = workspace.read(cx);
+        assert!(workspace.home_message.is_empty());
+        assert!(workspace.home_failed_favorite.is_none());
+        assert!(!workspace.home_saving_favorite);
+        assert_eq!(workspace.home.as_ref().unwrap().favorites.len(), 1);
+        assert_eq!(state.favorite_calls.get(), 2);
+        assert!(
+            window
+                .try_find(format!("home-favorite-{}", Uuid::from_u128(202)))
+                .is_some()
+        );
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

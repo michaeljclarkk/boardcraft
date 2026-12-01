@@ -2,11 +2,14 @@
 use crate::{
     ActivityContent, BoardHeader, BoardTabs, InboxContent, NotificationAction, UiPresentation,
     groups::{AccessLost, OpenActivity, OpenBoard, OpenView, Table, TableHome},
+    home::{self, HomeAction, HomeContent},
     navigation::{Navigation, NavigationEvent},
     session::{self, Session},
+    tab_bar::{ShellTab, ShellTabBar},
 };
 use boardcraft_mobile_edit_client::{
-    ActivityEntry, BoardSummary, ChangeEvent, DirectoryUser, EditError, NotificationInbox,
+    ActivityEntry, BoardSummary, ChangeEvent, DirectoryUser, EditError, HomeData, HomeDestination,
+    MyWorkData, NotificationInbox,
 };
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -20,7 +23,7 @@ use gpui_kit::{
         label::Label,
         menu::{DropdownMenu, PopupMenuItem},
     },
-    div,
+    div, px,
 };
 use std::{future::Future, pin::Pin, rc::Rc};
 use uuid::Uuid;
@@ -92,6 +95,18 @@ pub trait WorkspaceTransport {
         true
     }
     fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>>;
+    fn home(&self) -> WorkspaceFuture<HomeData> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn my_work(&self) -> WorkspaceFuture<MyWorkData> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn set_board_favorite(&self, _: Uuid, _: bool) -> WorkspaceFuture<()> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn record_board_visit(&self, _: Uuid) -> WorkspaceFuture<()> {
+        Box::pin(async { Ok(()) })
+    }
     fn notifications(&self) -> WorkspaceFuture<NotificationInbox>;
     fn notification_action(&self, action: NotificationAction) -> WorkspaceFuture<()>;
     fn mark_seen(&self, ids: Vec<Uuid>) -> WorkspaceFuture<()>;
@@ -116,6 +131,7 @@ enum Page {
     Loading,
     List,
     Board,
+    Home,
     Inbox,
     People,
     Activity,
@@ -140,6 +156,13 @@ pub struct Workspace {
     link: Entity<InputState>,
     share: bool,
     inbox: Option<NotificationInbox>,
+    home: Option<HomeData>,
+    home_loading: bool,
+    home_progress: bool,
+    home_message: String,
+    home_failed_favorite: Option<(Uuid, bool)>,
+    home_saving_favorite: bool,
+    safe_top: gpui_kit::Pixels,
     people_query: Entity<InputState>,
     people: Vec<DirectoryUser>,
     activity_query: Entity<InputState>,
@@ -197,6 +220,13 @@ impl Workspace {
             link,
             share: false,
             inbox: None,
+            home: None,
+            home_loading: false,
+            home_progress: false,
+            home_message: String::new(),
+            home_failed_favorite: None,
+            home_saving_favorite: false,
+            safe_top: px(0.),
             people_query,
             people: Vec::new(),
             activity_query,
@@ -241,6 +271,12 @@ impl Workspace {
     }
     pub fn set_message(&mut self, message: String, cx: &mut Context<Self>) {
         self.message = message;
+        cx.notify();
+    }
+    /// The phone's status bar / cutout height in logical pixels. The Android
+    /// shell reads it from the system; desktop and the browser leave it zero.
+    pub fn set_safe_area(&mut self, top: f32, cx: &mut Context<Self>) {
+        self.safe_top = gpui_kit::px(top.max(0.));
         cx.notify();
     }
     pub fn receive_change(&mut self, event: ChangeEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -327,10 +363,23 @@ impl Workspace {
         if self.is_busy(cx) {
             return;
         }
+        if destination.is_none() && self.presentation.is_touch() {
+            // Mobile has no desktop board list: Home is the destination and the way back.
+            self.open_home(cx);
+            return;
+        }
         self.generation += 1;
         let generation = self.generation;
         let board = destination.map(|destination| destination.board_id);
         let view_id = destination.and_then(|destination| destination.view_id);
+        if let Some(board) = board {
+            // Every presentation records the visit; Home reflects it next time it opens.
+            let services = self.services.clone();
+            cx.spawn(async move |_, _| {
+                let _ = services.record_board_visit(board).await;
+            })
+            .detach();
+        }
         self.destination = destination;
         self.pending_item = None;
         self.page = Page::Loading;
@@ -442,11 +491,143 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Tuesday mobile's Home. Loading keeps the previous list mounted so a
+    /// failed refresh never replaces what the reader can already see.
+    fn open_home(&mut self, cx: &mut Context<Self>) {
+        if !self.presentation.is_touch() {
+            return;
+        }
+        self.generation += 1;
+        self.pending = false;
+        self.destination = None;
+        self.table = None;
+        self.write_pending = false;
+        self.pending_item = None;
+        self.share = false;
+        self.message.clear();
+        self.page = Page::Home;
+        self.navigation
+            .update(cx, |nav, cx| nav.set_busy(false, cx));
+        cx.emit(WorkspaceEvent::BoardChanged(None));
+        self.load_home(false, cx);
+    }
+
+    fn load_home(&mut self, show_progress: bool, cx: &mut Context<Self>) {
+        self.generation += 1;
+        let generation = self.generation;
+        self.requests.clear();
+        self.home_loading = true;
+        self.home_progress = show_progress;
+        self.home_failed_favorite = None;
+        self.home_message.clear();
+        let services = self.services.clone();
+        self.requests.push(cx.spawn(async move |view, cx| {
+            let result = services.home().await;
+            _ = view.update(cx, |view, cx| {
+                if view.generation != generation || !matches!(view.page, Page::Home) {
+                    return;
+                }
+                view.home_loading = false;
+                view.home_progress = false;
+                match result {
+                    Ok(data) => {
+                        view.home = Some(data);
+                        view.home_message.clear();
+                    }
+                    Err(error) => {
+                        if matches!(error, EditError::SessionRejected) {
+                            cx.emit(WorkspaceEvent::SessionRejected);
+                        }
+                        let reason = home::reason(&error);
+                        view.home_message = if view.home.is_some() {
+                            format!("Could not refresh Home. Your loaded list is kept. {reason}")
+                        } else {
+                            reason.to_owned()
+                        };
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn toggle_home_favorite(&mut self, board: Uuid, favorite: bool, cx: &mut Context<Self>) {
+        if self.home_saving_favorite || !matches!(self.page, Page::Home) {
+            return;
+        }
+        self.home_saving_favorite = true;
+        self.home_failed_favorite = None;
+        self.home_message = "Updating favorites…".into();
+        let generation = self.generation;
+        let services = self.services.clone();
+        cx.spawn(async move |view, cx| {
+            let result = services.set_board_favorite(board, favorite).await;
+            _ = view.update(cx, |view, cx| {
+                if view.generation != generation || !matches!(view.page, Page::Home) {
+                    return;
+                }
+                view.home_saving_favorite = false;
+                match result {
+                    Ok(()) => {
+                        // The accepted set/unset result is authoritative even when the refresh fails.
+                        if let Some(data) = view.home.as_mut() {
+                            if let Some(row) =
+                                data.recent.iter_mut().find(|row| row.board_id == board)
+                            {
+                                row.favorite = favorite;
+                            }
+                            let accepted = data
+                                .recent
+                                .iter()
+                                .find(|row| row.board_id == board)
+                                .cloned()
+                                .or_else(|| {
+                                    data.favorites
+                                        .iter()
+                                        .find(|row| row.board_id == board)
+                                        .cloned()
+                                })
+                                .map(|row| HomeDestination { favorite, ..row });
+                            data.favorites.retain(|row| row.board_id != board);
+                            if favorite && let Some(row) = accepted {
+                                data.favorites.push(row);
+                            }
+                        }
+                        view.home_message.clear();
+                        view.load_home(false, cx);
+                    }
+                    Err(error) => {
+                        if matches!(error, EditError::SessionRejected) {
+                            cx.emit(WorkspaceEvent::SessionRejected);
+                        }
+                        view.home_message =
+                            format!("Favorites could not be updated. {}", home::reason(&error));
+                        view.home_failed_favorite = Some((board, favorite));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn retry_home(&mut self, cx: &mut Context<Self>) {
+        if let Some((board, favorite)) = self.home_failed_favorite {
+            self.toggle_home_favorite(board, favorite, cx);
+        } else {
+            self.load_home(true, cx);
+        }
+    }
+
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.page, Page::Board) {
             if let Some(table) = &self.table {
                 table.update(cx, |table, cx| table.reload(window, cx));
             }
+        } else if matches!(self.page, Page::Home) {
+            self.load_home(false, cx);
         } else {
             self.navigate(self.destination, window, cx);
         }
@@ -487,12 +668,16 @@ impl Workspace {
             self.pending = false;
             self.navigation
                 .update(cx, |nav, cx| nav.set_busy(false, cx));
-            self.page = if self.table.is_some() {
-                Page::Board
-            } else {
-                Page::List
-            };
             self.message.clear();
+            if self.table.is_some() {
+                self.page = Page::Board;
+            } else if self.presentation.is_touch() {
+                // Mobile leaves an auxiliary page for Home, never a desktop board list.
+                self.open_home(cx);
+                return true;
+            } else {
+                self.page = Page::List;
+            }
             cx.notify();
             return true;
         }
@@ -725,7 +910,7 @@ impl Workspace {
             .items_center()
             .gap_1()
             .px_2()
-            .pt_2()
+            .pt(self.safe_top + px(8.))
             .pb_2()
             .child(
                 Button::new("mobile-board-back")
@@ -769,6 +954,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let safe_top = self.safe_top;
         let touch = self.presentation.is_touch();
         let name_only = self
             .table
@@ -805,6 +991,12 @@ impl Render for Workspace {
             );
         }
         let mut body = div().flex().flex_col().gap_3().min_w_0();
+        let mut body_owns_scroll = false;
+        let palette = self
+            .home
+            .as_ref()
+            .map(|home| home::Palette::from_server(&home.theme))
+            .unwrap_or_else(|| home::Palette::from_theme(cx));
         match self.page {
             Page::Board => {
                 let title = self
@@ -836,6 +1028,33 @@ impl Render for Workspace {
                         .children((!name_only).then(BoardTabs::new))
                         .children(self.table.clone());
                 }
+            }
+            Page::Home => {
+                let weak = cx.weak_entity();
+                body_owns_scroll = true;
+                body = body.flex_1().min_h_0().child(
+                    HomeContent::new(
+                        self.home.clone(),
+                        self.session.local_clock().map(|(hour, _, _)| hour),
+                    )
+                    .loading(self.home_loading && (self.home.is_none() || self.home_progress))
+                    .top_inset(safe_top)
+                    .message(self.home_message.clone())
+                    .retry_favorite(self.home_failed_favorite.is_some())
+                    .saving_favorite(self.home_saving_favorite)
+                    .scroll(self.auxiliary_scroll.clone())
+                    .on_action(move |action, w, cx| {
+                        _ = weak.update(cx, |view, cx| match action {
+                            HomeAction::OpenBoard(board) => {
+                                view.navigate(Some(BoardDestination::board(*board)), w, cx)
+                            }
+                            HomeAction::ToggleFavorite { board, favorite } => {
+                                view.toggle_home_favorite(*board, *favorite, cx)
+                            }
+                            HomeAction::Retry => view.retry_home(cx),
+                        });
+                    }),
+                );
             }
             Page::List => {
                 body = body.child(BoardHeader::new("Boards"));
@@ -956,17 +1175,25 @@ impl Render for Workspace {
                 )
             }
         }
-        if !matches!(self.page, Page::Board) {
-            content = content.child(
-                div()
-                    .id("workspace-scroll")
-                    .track_scroll(&self.auxiliary_scroll)
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p_4()
-                    .child(body),
-            );
+        if body_owns_scroll {
+            content = content.child(body);
+        } else if !matches!(self.page, Page::Board) {
+            let mut scroll = div()
+                .id("workspace-scroll")
+                .track_scroll(&self.auxiliary_scroll)
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_4();
+            if touch && matches!(self.page, Page::Inbox) {
+                // The phone status bar is above the page and the floating tab bar
+                // sits over it; keep the reference's page background and clearance.
+                scroll = scroll
+                    .pt(safe_top + px(16.))
+                    .pb(px(96.))
+                    .bg(palette.background);
+            }
+            content = content.child(scroll.child(body));
         }
         if self.share {
             if let Some(destination) = self.destination {
@@ -1000,7 +1227,9 @@ impl Render for Workspace {
         {
             content = content.child(Label::new(self.message.clone()));
         }
-        if !matches!(self.page, Page::Board) {
+        if !matches!(self.page, Page::Board | Page::Home)
+            && !(touch && matches!(self.page, Page::Inbox))
+        {
             content = content.child(self.button("back-to-board", "Back", cx).on_click(
                 cx.listener(|v, _, w, cx| {
                     v.back(w, cx);
@@ -1036,11 +1265,36 @@ impl Render for Workspace {
                     ),
             );
         }
+        let tab_bar = (touch && matches!(self.page, Page::Home | Page::Inbox)).then(|| {
+            let selected = if matches!(self.page, Page::Inbox) {
+                ShellTab::Notifications
+            } else {
+                ShellTab::Home
+            };
+            let unread = self.home.as_ref().map_or(0, |home| home.unread);
+            div().absolute().bottom_0().left_0().right_0().child(
+                ShellTabBar::new(selected, unread, palette).on_selected(cx.listener(
+                    |view, tab: &ShellTab, w, cx| match tab {
+                        ShellTab::Home => {
+                            if !matches!(view.page, Page::Home) {
+                                view.open_home(cx);
+                            }
+                        }
+                        ShellTab::Notifications => {
+                            if !matches!(view.page, Page::Inbox) {
+                                view.open_inbox(w, cx);
+                            }
+                        }
+                    },
+                )),
+            )
+        });
         div()
             .id("boardcraft-workspace")
             .role(Role::Application)
             .aria_label("boardcraft")
             .track_focus(&self.focus)
+            .relative()
             .flex()
             .size_full()
             .bg(cx.theme().background)
@@ -1052,5 +1306,6 @@ impl Render for Workspace {
             }))
             .children((!touch && !name_only).then(|| self.navigation.clone()))
             .child(content)
+            .children(tab_bar)
     }
 }

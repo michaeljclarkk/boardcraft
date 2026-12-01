@@ -1,0 +1,908 @@
+//! Tuesday mobile's Home (Rise and shine): greeting, Catch Up, favorites,
+//! recently visited and workspaces. Presented only by the mobile shell.
+//!
+//! Colors are Tuesday's mobile palette rather than the desktop theme tokens;
+//! the reference mobile screen does not follow the board's Night palette.
+use boardcraft_mobile_edit_client::{EditError, HomeData, HomeDestination, ThemePalette};
+use gpui_kit::{
+    App, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
+    component::{ActiveTheme, spinner::Spinner},
+    div, px, rgb,
+};
+use std::rc::Rc;
+use uuid::Uuid;
+
+/// The colors this screen draws with. They are the account's server-side theme
+/// preference resolved by the host; the fallback reads the shared Kit theme so
+/// the first frame before Home loads still uses the application theme.
+#[derive(Clone, Copy)]
+pub(crate) struct Palette {
+    pub background: Hsla,
+    pub surface: Hsla,
+    pub raised: Hsla,
+    pub foreground: Hsla,
+    pub secondary: Hsla,
+    pub accent: Hsla,
+    pub selected: Hsla,
+    pub outline: Hsla,
+    pub link: Hsla,
+    pub favorites: Hsla,
+    pub favorite_star: Hsla,
+    pub art: Hsla,
+    pub art_panel: Hsla,
+    pub art_row: Hsla,
+    pub art_green: Hsla,
+    pub art_amber: Hsla,
+    pub art_red: Hsla,
+}
+
+fn parse(value: &str) -> Hsla {
+    let hex = value.trim().trim_start_matches('#');
+    if hex.len() != 6 {
+        return rgb(0x808080).into();
+    }
+    u32::from_str_radix(hex, 16)
+        .map(|value| rgb(value).into())
+        .unwrap_or_else(|_| rgb(0x808080).into())
+}
+
+impl Palette {
+    pub(crate) fn from_server(theme: &ThemePalette) -> Self {
+        Self {
+            background: parse(&theme.home_background),
+            surface: parse(&theme.surface),
+            raised: parse(&theme.raised),
+            foreground: parse(&theme.foreground),
+            secondary: parse(&theme.secondary),
+            accent: parse(&theme.accent),
+            selected: parse(&theme.selected),
+            outline: parse(&theme.outline),
+            link: parse(&theme.link),
+            favorites: parse(&theme.favorites),
+            favorite_star: parse(&theme.favorite_star),
+            art: parse(&theme.art),
+            art_panel: parse(&theme.art_panel),
+            art_row: parse(&theme.art_row),
+            art_green: parse(&theme.art_green),
+            art_amber: parse(&theme.art_amber),
+            art_red: parse(&theme.art_red),
+        }
+    }
+
+    pub(crate) fn from_theme(cx: &App) -> Self {
+        let theme = cx.theme();
+        Self {
+            background: theme.background,
+            surface: theme.muted,
+            raised: theme.secondary,
+            foreground: theme.foreground,
+            secondary: theme.muted_foreground,
+            accent: theme.primary,
+            selected: theme.selection,
+            outline: theme.border,
+            link: theme.link,
+            favorites: theme.primary,
+            favorite_star: theme.warning,
+            art: theme.primary,
+            art_panel: theme.background,
+            art_row: theme.border,
+            art_green: theme.success,
+            art_amber: theme.warning,
+            art_red: theme.danger,
+        }
+    }
+}
+
+/// Home's decisions the shell can raise without a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HomeAction {
+    OpenBoard(Uuid),
+    ToggleFavorite { board: Uuid, favorite: bool },
+    Retry,
+}
+
+type HomeActionFn = Rc<dyn Fn(&HomeAction, &mut Window, &mut App)>;
+
+/// `HomeView.UpdateGreeting`: the greeting is the reader's local clock hour.
+pub(crate) fn greeting_label(hour: Option<u8>) -> &'static str {
+    match hour {
+        Some(hour) if hour < 12 => "Rise and shine,",
+        Some(hour) if hour < 18 => "Good afternoon,",
+        Some(_) => "Good evening,",
+        None => "Rise and shine,",
+    }
+}
+
+/// First letter of the first and last whitespace-separated word, upper case.
+/// `PersonText.Initials`: "Alex · Owner" is AO, and one word is one letter.
+pub(crate) fn initials(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let (Some(first), Some(last)) = (words.first(), words.last()) else {
+        return "T".into();
+    };
+    let mut initials = String::new();
+    if let Some(character) = first.chars().next().and_then(|c| c.to_uppercase().next()) {
+        initials.push(character);
+    }
+    if words.len() > 1
+        && let Some(character) = last.chars().next().and_then(|c| c.to_uppercase().next())
+    {
+        initials.push(character);
+    }
+    if initials.is_empty() {
+        "T".into()
+    } else {
+        initials
+    }
+}
+
+/// The reference shows the transport's message; this port reads one typed error.
+pub(crate) fn reason(error: &EditError) -> &'static str {
+    match error {
+        EditError::SessionRejected => "Your session has ended.",
+        EditError::PermissionDenied => "This is no longer available.",
+        EditError::Missing => "This is no longer available.",
+        EditError::AccessUnavailable => "Access could not be checked. Try again.",
+        _ => "Check your connection and try again.",
+    }
+}
+
+#[derive(IntoElement)]
+pub(crate) struct HomeContent {
+    data: Option<HomeData>,
+    hour: Option<u8>,
+    top_inset: gpui_kit::Pixels,
+    palette: Option<Palette>,
+    loading: bool,
+    message: SharedString,
+    retry_favorite: bool,
+    saving_favorite: bool,
+    scroll: ScrollHandle,
+    action: Option<HomeActionFn>,
+}
+
+impl HomeContent {
+    pub(crate) fn new(data: Option<HomeData>, hour: Option<u8>) -> Self {
+        let palette = data.as_ref().map(|data| Palette::from_server(&data.theme));
+        Self {
+            data,
+            hour,
+            top_inset: px(0.),
+            palette,
+            loading: false,
+            message: SharedString::default(),
+            retry_favorite: false,
+            saving_favorite: false,
+            scroll: ScrollHandle::new(),
+            action: None,
+        }
+    }
+
+    pub(crate) fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    /// The phone status bar / notch, so the header starts below the system UI.
+    pub(crate) fn top_inset(mut self, inset: gpui_kit::Pixels) -> Self {
+        self.top_inset = inset;
+        self
+    }
+
+    pub(crate) fn message(mut self, message: impl Into<SharedString>) -> Self {
+        self.message = message.into();
+        self
+    }
+
+    pub(crate) fn retry_favorite(mut self, retry_favorite: bool) -> Self {
+        self.retry_favorite = retry_favorite;
+        self
+    }
+
+    pub(crate) fn saving_favorite(mut self, saving_favorite: bool) -> Self {
+        self.saving_favorite = saving_favorite;
+        self
+    }
+
+    pub(crate) fn scroll(mut self, scroll: ScrollHandle) -> Self {
+        self.scroll = scroll;
+        self
+    }
+
+    pub(crate) fn on_action(
+        mut self,
+        listener: impl Fn(&HomeAction, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.action = Some(Rc::new(listener));
+        self
+    }
+}
+
+impl RenderOnce for HomeContent {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = self.palette.unwrap_or_else(|| Palette::from_theme(cx));
+        let (name, initials) = match self.data.as_ref() {
+            Some(data) if !data.person_name.trim().is_empty() => {
+                (data.person_name.clone(), initials(&data.person_name))
+            }
+            _ => ("Tuesday".to_owned(), "T".to_owned()),
+        };
+        let unread = self.data.as_ref().map_or("— unread".to_owned(), |data| {
+            format!("{} unread", data.unread)
+        });
+
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .gap(px(22.))
+            .px(px(16.))
+            .pt(self.top_inset + px(4.))
+            .pb(px(112.))
+            .child(header(p, &name, &initials, greeting_label(self.hour)));
+        if self.loading || !self.message.is_empty() {
+            column = column.child(feedback(
+                p,
+                self.loading,
+                !self.saving_favorite && !self.message.is_empty(),
+                self.message.clone(),
+                self.retry_favorite,
+                &self.action,
+            ));
+        }
+        column = column.child(catch_up(p, &unread));
+        column = column.child(section_card(
+            p,
+            "mobile-home-favorites",
+            "My favorites",
+            "Browse boards",
+            p.favorites,
+            16.,
+            favorites_body(p, self.data.as_ref(), self.saving_favorite, &self.action),
+        ));
+        column = column.child(section_card(
+            p,
+            "mobile-home-recent",
+            "Recently visited",
+            "Show recent destinations",
+            p.raised,
+            8.,
+            recent_body(p, self.data.as_ref(), self.saving_favorite, &self.action),
+        ));
+        column = column.child(section_card(
+            p,
+            "mobile-home-workspaces",
+            "Workspaces",
+            "Browse all workspaces",
+            p.raised,
+            8.,
+            workspaces_body(p, self.data.as_ref()),
+        ));
+
+        div()
+            .id("mobile-home")
+            .test_support()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .bg(p.background)
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .child(column)
+    }
+}
+
+fn header(p: Palette, name: &str, initials: &str, greeting: &'static str) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .h(px(64.))
+        .child(
+            div()
+                .id("mobile-home-profile")
+                .role(Role::Button)
+                .aria_label("Open app settings")
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(44.))
+                .flex_shrink_0()
+                .rounded(px(22.))
+                .bg(p.selected)
+                .text_size(px(21.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(p.foreground)
+                .child(initials.to_owned()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .id("mobile-home-greeting")
+                        .text_size(px(14.))
+                        .text_color(p.secondary)
+                        .child(greeting),
+                )
+                .child(
+                    div()
+                        .id("mobile-home-name")
+                        .test_support()
+                        .truncate()
+                        .text_size(px(21.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.foreground)
+                        .child(name.to_owned()),
+                ),
+        )
+        .child(
+            div()
+                .id("mobile-home-search")
+                .role(Role::Button)
+                .aria_label("Search Tuesday")
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(44.))
+                .flex_shrink_0()
+                .rounded(px(16.))
+                .bg(p.surface)
+                .child(
+                    div()
+                        .text_size(px(22.))
+                        .text_color(p.foreground)
+                        .child(gpui_kit::assets::IconName::Search),
+                ),
+        )
+}
+
+fn feedback(
+    p: Palette,
+    loading: bool,
+    retry: bool,
+    message: SharedString,
+    retry_favorite: bool,
+    action: &Option<HomeActionFn>,
+) -> impl IntoElement {
+    let mut row = div()
+        .id("mobile-home-feedback")
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .min_h(px(32.));
+    if loading {
+        row = row.child(Spinner::new().color(p.accent));
+    }
+    row = row.child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .text_size(px(13.))
+            .text_color(p.secondary)
+            .child(message),
+    );
+    if !retry {
+        return row;
+    }
+    let run = action.clone();
+    let retry = div()
+        .id("home-retry")
+        .test_support()
+        .role(Role::Button)
+        .aria_label(if retry_favorite {
+            "Retry favorite"
+        } else {
+            "Retry Home"
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(36.))
+        .px(px(12.))
+        .rounded(px(8.))
+        .bg(p.selected)
+        .text_size(px(14.))
+        .text_color(p.accent)
+        .child(if retry_favorite {
+            "Retry favorite"
+        } else {
+            "Retry"
+        });
+    let retry = match run {
+        Some(run) => retry.on_click(move |_, window, cx| run(&HomeAction::Retry, window, cx)),
+        None => retry,
+    };
+    row.child(retry)
+}
+
+fn catch_up(p: Palette, unread: &str) -> impl IntoElement {
+    div()
+        .id("mobile-home-catch-up")
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .rounded(px(24.))
+        .bg(p.surface)
+        .px(px(20.))
+        .py(px(16.))
+        .child(
+            div()
+                .text_size(px(23.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(p.foreground)
+                .child("Catch Up"),
+        )
+        .child(
+            div()
+                .flex()
+                .rounded(px(8.))
+                .bg(p.selected)
+                .px(px(7.))
+                .py(px(4.))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .text_color(p.link)
+                        .child(unread.to_owned()),
+                ),
+        )
+}
+
+fn section_card(
+    p: Palette,
+    id: &'static str,
+    heading: &'static str,
+    action_label: &'static str,
+    background: Hsla,
+    spacing: f32,
+    body: impl IntoElement,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .gap(px(spacing))
+        .rounded(px(30.))
+        .bg(background)
+        .p(px(20.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(23.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.foreground)
+                        .child(heading),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}-browse")))
+                        .role(Role::Button)
+                        .aria_label(action_label)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(44.))
+                        .flex_shrink_0()
+                        .rounded(px(16.))
+                        .bg(p.surface)
+                        .text_size(px(28.))
+                        .text_color(p.foreground)
+                        .child("→"),
+                ),
+        )
+        .child(body)
+}
+
+fn empty_text(p: Palette, text: &'static str, primary: bool) -> impl IntoElement {
+    div()
+        .my(px(8.))
+        .text_size(px(if primary { 18. } else { 14. }))
+        .text_color(if primary { p.foreground } else { p.secondary })
+        .child(text)
+}
+
+fn favorites_body(
+    p: Palette,
+    data: Option<&HomeData>,
+    saving: bool,
+    action: &Option<HomeActionFn>,
+) -> impl IntoElement {
+    match data {
+        None => div()
+            .flex()
+            .flex_col()
+            .child(empty_text(
+                p,
+                "Your favorite boards will appear here.",
+                true,
+            ))
+            .into_any_element(),
+        Some(data) if data.favorites.is_empty() => div()
+            .flex()
+            .flex_col()
+            .child(empty_text(p, "Keep your boards close", true))
+            .child(empty_text(
+                p,
+                "Tap a star beside a recently visited board to add it here.",
+                true,
+            ))
+            .into_any_element(),
+        Some(data) => {
+            let mut cards = div().flex().gap(px(14.));
+            for row in &data.favorites {
+                cards = cards.child(favorite_card(p, row, saving, action));
+            }
+            div()
+                .id("mobile-home-favorites-carousel")
+                .h(px(120.))
+                .overflow_x_scroll()
+                .child(cards)
+                .into_any_element()
+        }
+    }
+}
+
+fn favorite_card(
+    p: Palette,
+    row: &HomeDestination,
+    saving: bool,
+    action: &Option<HomeActionFn>,
+) -> impl IntoElement {
+    let mut art_rows = div()
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .p(px(8.))
+        .bg(p.art_panel);
+    for accent in [p.art_green, p.art_amber, p.art_red] {
+        art_rows = art_rows.child(
+            div()
+                .flex()
+                .h(px(6.))
+                .gap(px(12.))
+                .child(div().flex_1().bg(p.art_row))
+                .child(div().w(px(36.)).bg(accent)),
+        );
+    }
+    let open = action.clone();
+    let board = row.board_id;
+    let name = row.name.clone();
+    let graphic = div()
+        .id(SharedString::from(format!("home-art-{board}")))
+        .role(Role::Button)
+        .aria_label(SharedString::from(format!("Open {name}")))
+        .h(px(56.))
+        .px(px(16.))
+        .py(px(6.))
+        .bg(p.art)
+        .child(art_rows)
+        .on_click(move |_, window, cx| {
+            if let Some(run) = &open {
+                run(&HomeAction::OpenBoard(board), window, cx);
+            }
+        });
+    let open = action.clone();
+    let title = row.name.clone();
+    let subtitle = subtitle(row);
+    let details = div()
+        .id(SharedString::from(format!("home-open-{board}")))
+        .role(Role::Button)
+        .aria_label(SharedString::from(format!("Open {}", row.name)))
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(4.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.foreground)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(p.secondary)
+                        .child(subtitle),
+                ),
+        )
+        .on_click(move |_, window, cx| {
+            if let Some(run) = &open {
+                run(&HomeAction::OpenBoard(board), window, cx);
+            }
+        });
+    div()
+        .id(SharedString::from(format!("home-favorite-{board}")))
+        .test_support()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .w(px(184.))
+        .h(px(120.))
+        .rounded(px(24.))
+        .overflow_hidden()
+        .bg(p.background)
+        .child(graphic)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .px(px(12.))
+                .py(px(6.))
+                .child(details)
+                .child(star_button(
+                    p,
+                    row.board_id,
+                    &row.name,
+                    true,
+                    !saving,
+                    action,
+                )),
+        )
+}
+
+fn recent_body(
+    p: Palette,
+    data: Option<&HomeData>,
+    saving: bool,
+    action: &Option<HomeActionFn>,
+) -> impl IntoElement {
+    match data {
+        None => div()
+            .child(empty_text(
+                p,
+                "Connect to load recently visited destinations.",
+                false,
+            ))
+            .into_any_element(),
+        Some(data) if data.recent.is_empty() => div()
+            .child(empty_text(
+                p,
+                "The boards and items you open will appear here.",
+                false,
+            ))
+            .into_any_element(),
+        Some(data) => {
+            let mut rows = div().flex().flex_col();
+            for row in data.recent.iter().take(3) {
+                rows = rows.child(destination_row(
+                    p,
+                    row,
+                    BoardSymbol::Board,
+                    Some(row.favorite),
+                    !saving,
+                    action,
+                ));
+            }
+            rows.into_any_element()
+        }
+    }
+}
+
+fn workspaces_body(p: Palette, data: Option<&HomeData>) -> impl IntoElement {
+    match data {
+        None => div()
+            .child(empty_text(p, "Connect to load your workspaces.", false))
+            .into_any_element(),
+        Some(data) if data.workspaces.is_empty() => div()
+            .child(empty_text(
+                p,
+                "No workspaces are available for this identity.",
+                false,
+            ))
+            .into_any_element(),
+        Some(data) => {
+            let mut rows = div().flex().flex_col();
+            for workspace in &data.workspaces {
+                rows = rows.child(non_interactive_row(
+                    p,
+                    BoardSymbol::Workspace,
+                    &workspace.name,
+                    "Workspace",
+                ));
+            }
+            rows.into_any_element()
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BoardSymbol {
+    Board,
+    Workspace,
+}
+
+impl BoardSymbol {
+    fn symbol(self) -> &'static str {
+        match self {
+            Self::Board => "▤",
+            Self::Workspace => "▦",
+        }
+    }
+}
+
+fn destination_tile(p: Palette, symbol: &'static str) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(48.))
+        .flex_shrink_0()
+        .rounded(px(17.))
+        .bg(p.surface)
+        .text_size(px(28.))
+        .text_color(p.accent)
+        .child(symbol)
+}
+
+fn details(p: Palette, title: &str, subtitle: &str) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(px(4.))
+        .child(
+            div()
+                .text_size(px(17.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(p.foreground)
+                .line_height(px(22.))
+                .max_h(px(44.))
+                .overflow_hidden()
+                .child(title.to_owned()),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(p.secondary)
+                .child(subtitle.to_owned()),
+        )
+}
+
+fn destination_row(
+    p: Palette,
+    row: &HomeDestination,
+    symbol: BoardSymbol,
+    favorite: Option<bool>,
+    enabled: bool,
+    action: &Option<HomeActionFn>,
+) -> impl IntoElement {
+    let board = row.board_id;
+    let name = row.name.clone();
+    let row_subtitle = subtitle(row);
+    let open = action.clone();
+    let open_name = name.clone();
+    let tile_box = div()
+        .id(SharedString::from(format!("home-tile-{board}")))
+        .role(Role::Button)
+        .aria_label(SharedString::from(format!("Open {name}")))
+        .flex_shrink_0()
+        .on_click(move |_, window, cx| {
+            if let Some(run) = &open {
+                run(&HomeAction::OpenBoard(board), window, cx);
+            }
+        })
+        .child(destination_tile(p, symbol.symbol()));
+    let open = action.clone();
+    let body = div()
+        .id(SharedString::from(format!("home-open-{board}")))
+        .role(Role::Button)
+        .aria_label(SharedString::from(format!("Open {open_name}")))
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .on_click(move |_, window, cx| {
+            if let Some(run) = &open {
+                run(&HomeAction::OpenBoard(board), window, cx);
+            }
+        })
+        .child(details(p, &row.name, &row_subtitle));
+    let mut result = div()
+        .id(SharedString::from(format!("home-row-{board}")))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(0.))
+        .py(px(4.))
+        .min_h(px(56.))
+        .child(tile_box)
+        .child(body);
+    if let Some(favorite) = favorite {
+        result = result.child(star_button(p, board, &row.name, favorite, enabled, action));
+    }
+    result
+}
+
+fn non_interactive_row(
+    p: Palette,
+    symbol: BoardSymbol,
+    title: &str,
+    subtitle: &str,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(0.))
+        .py(px(4.))
+        .min_h(px(56.))
+        .child(destination_tile(p, symbol.symbol()))
+        .child(details(p, title, subtitle))
+}
+
+fn star_button(
+    p: Palette,
+    board: Uuid,
+    name: &str,
+    favorite: bool,
+    enabled: bool,
+    action: &Option<HomeActionFn>,
+) -> impl IntoElement {
+    let (label, glyph, tint) = if favorite {
+        (
+            format!("Remove {name} from favorites"),
+            "★",
+            p.favorite_star,
+        )
+    } else {
+        (format!("Add {name} to favorites"), "☆", p.secondary)
+    };
+    let star = div()
+        .id(SharedString::from(format!("home-star-{board}")))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label)
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(44.))
+        .h(px(48.))
+        .flex_shrink_0()
+        .text_size(px(26.))
+        .text_color(tint)
+        .child(glyph);
+    if !enabled {
+        return star;
+    }
+    let run = action.clone();
+    star.on_click(move |_, window, cx| {
+        if let Some(run) = &run {
+            run(
+                &HomeAction::ToggleFavorite {
+                    board,
+                    favorite: !favorite,
+                },
+                window,
+                cx,
+            );
+        }
+    })
+}
+
+fn subtitle(row: &HomeDestination) -> String {
+    format!("{} · {}", row.name, row.workspace_name)
+}

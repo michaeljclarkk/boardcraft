@@ -8,8 +8,10 @@ mod connections;
 mod directory;
 mod files;
 mod graphql;
+mod home;
 mod notifications;
 mod realtime;
+mod theme;
 mod web_assets;
 mod web_session;
 mod wire;
@@ -574,6 +576,17 @@ fn operation(
                 .is_some_and(|path| path.starts_with("/navigation/notifications")) =>
         {
             notifications::route(db, req, &path, actor()).map_err(ApiError::from)
+        }
+        _ if navigation
+            && path.split('?').next().is_some_and(|path| {
+                path == "/navigation/home"
+                    || path == "/navigation/my-work"
+                    || path == "/navigation/theme"
+                    || path.starts_with("/navigation/boards/")
+                        && (path.ends_with("/favorite") || path.ends_with("/visit"))
+            }) =>
+        {
+            home::route(db, req, &path, actor()).map_err(ApiError::from)
         }
         _ => {
             let shape = if mode == Mode::Web {

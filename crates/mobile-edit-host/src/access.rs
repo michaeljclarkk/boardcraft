@@ -15,6 +15,21 @@ pub(super) fn migrate(db: &mut Client) -> Result<(), postgres::Error> {
         tx.batch_execute(include_str!("../migrations/0001_private_board_access.sql"))?;
         tx.batch_execute(include_str!("../migrations/0002_navigation.sql"))?;
     }
+    if !tx
+        .query_one("SELECT to_regclass('board_favorites') IS NOT NULL", &[])?
+        .get::<_, bool>(0)
+    {
+        tx.batch_execute(include_str!("../migrations/0003_home.sql"))?;
+    }
+    if !tx
+        .query_one(
+            "SELECT to_regclass('account_theme_preferences') IS NOT NULL",
+            &[],
+        )?
+        .get::<_, bool>(0)
+    {
+        tx.batch_execute(include_str!("../migrations/0004_theme.sql"))?;
+    }
     tx.commit()
 }
 
@@ -70,14 +85,14 @@ pub(super) fn account_status(e: Error) -> u16 {
 
 // The target operation locks each row supplying access through commit. Listing
 // needs only a statement snapshot and never acquires a durable grant.
-fn workspace_visible(lock: &str) -> String {
+pub(super) fn workspace_visible(lock: &str) -> String {
     format!(
         "w.active AND (w.is_open OR w.creator_id=$1 OR EXISTS (
         SELECT 1 FROM workspace_members WHERE workspace_id=w.id AND account_id=$1 {lock}))"
     )
 }
 
-fn board_visible(lock: &str) -> String {
+pub(super) fn board_visible(lock: &str) -> String {
     format!(
         "b.active AND (b.kind='main' OR b.creator_id=$1 OR EXISTS (
         SELECT 1 FROM board_subscribers WHERE board_id=b.board_id AND account_id=$1 {lock}))"

@@ -23,6 +23,7 @@ mod connections;
 mod group_fields;
 #[cfg(not(target_family = "wasm"))]
 mod group_order;
+mod home;
 mod item_placement;
 mod main_table;
 mod notifications;
@@ -42,11 +43,10 @@ pub use automation::{
 };
 pub use columns::{
     BoardColumn, ButtonColumnSettings, ButtonOutcome, CellEdit, CellValue, ColumnKind, ColumnState,
-    ColumnTable,
-    CountryValue, CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue, EmailValue,
-    LinkValue, LocationValue, PeopleValue, PhoneValue, ReorderColumns, SaveDropdownOptions,
-    SetColumnState, TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
-    UserTimeFormat, VoteValue, sum_number_texts,
+    ColumnTable, CountryValue, CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue,
+    EmailValue, LinkValue, LocationValue, PeopleValue, PhoneValue, ReorderColumns,
+    SaveDropdownOptions, SetColumnState, TagsValue, TimelineValue, TypedCell, UserDateFormat,
+    UserPresentation, UserTimeFormat, VoteValue, sum_number_texts,
 };
 pub use connections::{
     ConnectionBoardChoice, ConnectionBoardPage, ConnectionCell, ConnectionConfig,
@@ -55,6 +55,7 @@ pub use connections::{
 };
 pub use directory::{DirectoryUser, encode_query};
 pub use group_fields::GroupFields;
+pub use home::{HomeData, HomeDestination, HomeWorkspace, MyWorkData, MyWorkItem, ThemePalette};
 pub use item_placement::ItemReorder;
 pub use main_table::MainTableRead;
 pub use notifications::{InboxNotification, NotificationInbox};
@@ -379,6 +380,44 @@ impl EditClient {
     pub fn list_boards(&self) -> Result<Vec<BoardSummary>, EditError> {
         let (boards, _): (Vec<BoardSummary>, _) = self.gql_as("GET", "/navigation/boards", None)?;
         Ok(boards)
+    }
+
+    /// Tuesday mobile's Home read: person, unread count, favorites, recents, workspaces.
+    pub fn home(&self) -> Result<HomeData, EditError> {
+        let (home, _): (HomeData, _) = self.gql_as("GET", "/navigation/home", None)?;
+        Ok(home)
+    }
+
+    /// Items assigned to the acting account through a People column.
+    pub fn my_work(&self) -> Result<MyWorkData, EditError> {
+        let (work, _): (MyWorkData, _) = self.gql_as("GET", "/navigation/my-work", None)?;
+        Ok(work)
+    }
+
+    pub fn set_board_favorite(&self, board: Uuid, favorite: bool) -> Result<(), EditError> {
+        let (accepted, _): (bool, _) = self.gql_as(
+            "PUT",
+            &format!("/navigation/boards/{board}/favorite"),
+            Some(serde_json::json!({ "favorite": favorite })),
+        )?;
+        if accepted {
+            Ok(())
+        } else {
+            Err(EditError::HostFault)
+        }
+    }
+
+    pub fn record_board_visit(&self, board: Uuid) -> Result<(), EditError> {
+        let (accepted, _): (bool, _) = self.gql_as(
+            "PUT",
+            &format!("/navigation/boards/{board}/visit"),
+            Some(serde_json::json!({})),
+        )?;
+        if accepted {
+            Ok(())
+        } else {
+            Err(EditError::HostFault)
+        }
     }
 
     pub fn read(&self, board: Uuid) -> Result<Vec<SavedItem>, EditError> {

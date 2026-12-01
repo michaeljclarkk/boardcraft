@@ -376,6 +376,56 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
         let s = self.clone();
         Box::pin(async move { session::list(&s.binding, &s.executor).await })
     }
+    fn home(
+        &self,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<boardcraft_mobile_edit_client::HomeData> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(&s.binding, "GET", "/navigation/home", None, &s.executor)
+                .await
+        })
+    }
+    fn my_work(
+        &self,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<boardcraft_mobile_edit_client::MyWorkData> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(&s.binding, "GET", "/navigation/my-work", None, &s.executor)
+                .await
+        })
+    }
+    fn set_board_favorite(
+        &self,
+        board: Uuid,
+        favorite: bool,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request::<bool>(
+                &s.binding,
+                "PUT",
+                &format!("/navigation/boards/{board}/favorite"),
+                Some(serde_json::json!({"favorite": favorite}).to_string()),
+                &s.executor,
+            )
+            .await
+            .map(drop)
+        })
+    }
+    fn record_board_visit(&self, board: Uuid) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request::<bool>(
+                &s.binding,
+                "PUT",
+                &format!("/navigation/boards/{board}/visit"),
+                Some("{}".into()),
+                &s.executor,
+            )
+            .await
+            .map(drop)
+        })
+    }
     fn notifications(&self) -> boardcraft_ui::workspace::WorkspaceFuture<NotificationInbox> {
         let s = self.clone();
         Box::pin(async move {

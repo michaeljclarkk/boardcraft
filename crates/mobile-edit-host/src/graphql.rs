@@ -365,6 +365,27 @@ impl Query {
         context.navigation(include_inactive)
     }
 
+    /// Tuesday mobile's Home read: person, unread, favorites, recents, workspaces.
+    fn home(context: &GraphqlContext) -> FieldResult<GqlHome> {
+        payload(context.call(Method::Get, "/navigation/home".into(), None)?)
+    }
+
+    /// Items assigned to the acting account through a People column.
+    fn my_work(context: &GraphqlContext) -> FieldResult<GqlMyWork> {
+        payload(context.call(Method::Get, "/navigation/my-work".into(), None)?)
+    }
+
+    /// The account's appearance, resolved to one palette. `app` is the phone's
+    /// surface; `web` keeps its own preference.
+    fn theme(context: &GraphqlContext, surface: Option<String>) -> FieldResult<GqlThemePalette> {
+        let path = if surface.as_deref() == Some("web") {
+            "/navigation/theme?surface=web"
+        } else {
+            "/navigation/theme"
+        };
+        payload(context.call(Method::Get, path.into(), None)?)
+    }
+
     fn board(context: &GraphqlContext, board_id: Uuid) -> FieldResult<GqlBoardSnapshot> {
         context.read_board(board_id)
     }
@@ -996,6 +1017,37 @@ impl Mutation {
             "/navigation/notifications/read-all".into(),
             Some(&Value::Null),
         )?)
+    }
+
+    fn set_board_favorite(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        favorite: bool,
+    ) -> FieldResult<bool> {
+        let body = serde_json::json!({ "favorite": favorite });
+        payload(context.call(
+            Method::Put,
+            format!("/navigation/boards/{board_id}/favorite"),
+            Some(&body),
+        )?)
+    }
+
+    fn record_board_visit(context: &GraphqlContext, board_id: Uuid) -> FieldResult<bool> {
+        payload(context.call(
+            Method::Put,
+            format!("/navigation/boards/{board_id}/visit"),
+            Some(&serde_json::json!({})),
+        )?)
+    }
+
+    /// Store one surface's appearance. The app and web preferences are separate.
+    fn set_theme_preference(
+        context: &GraphqlContext,
+        surface: String,
+        preference: String,
+    ) -> FieldResult<GqlThemePalette> {
+        let body = serde_json::json!({ "surface": surface, "preference": preference });
+        payload(context.call(Method::Put, "/navigation/theme".into(), Some(&body))?)
     }
 
     fn delete_notification(context: &GraphqlContext, id: Uuid) -> FieldResult<bool> {
