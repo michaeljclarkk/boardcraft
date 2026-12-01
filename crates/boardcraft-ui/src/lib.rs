@@ -8,6 +8,7 @@ mod board_view;
 mod developer_board;
 pub mod groups;
 mod heading_drag;
+mod home;
 mod inbox;
 mod item_name;
 mod login;
@@ -16,6 +17,7 @@ mod presentation;
 pub mod session;
 mod status_labels;
 mod status_palette;
+mod tab_bar;
 pub mod workspace;
 pub use activity::ActivityContent;
 pub use board_chrome::{
@@ -31,7 +33,8 @@ pub use status_labels::{LabelEntry, STATUS_LABEL_COLORS, StatusLabelEditor, Stat
 pub use status_palette::StatusPalette;
 
 /// The reference desktop's default Night palette (MobileTheme.Night).
-/// Clients call this once after Kit initialization; Android retains its native theme.
+/// Clients call this once after Kit initialization; screens resolve the
+/// account's own server-side theme separately.
 pub fn apply_board_theme(cx: &mut gpui_kit::App) {
     use gpui_kit::{
         component::{Theme, ThemeMode},

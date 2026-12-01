@@ -15,7 +15,7 @@ use boardcraft_ui::{
 };
 use connection::{Connection, launch_connection};
 use gpui_kit::{
-    component::{Root, Theme, ThemeMode, button::Button},
+    component::{Root, button::Button},
     *,
 };
 use gpui_mobile::android::{host, jni};
@@ -48,7 +48,10 @@ gpui_kit::assets::icon_assets!(
         Palette,
         Globe,
         Map,
-        FileText
+        FileText,
+        House,
+        Bell,
+        Loader
     ]
 );
 
@@ -164,6 +167,9 @@ impl BoardView {
             },
         );
         self.client = Some(client);
+        if let Some(top) = status_bar_inset() {
+            workspace.update(cx, |workspace, cx| workspace.set_safe_area(top, cx));
+        }
         self.workspace = Some(workspace);
         self.workspace_events = Some(events);
         self.login = None;
@@ -323,6 +329,72 @@ fn try_open_external_url(url: &str) -> Result<bool, ()> {
     .map_err(|_| ())
 }
 
+/// Status bar / cutout height in logical pixels. Android 15 draws the native
+/// activity edge-to-edge, so the system's content rect covers the bars and the
+/// shell must hand the shared UI the top safe area.
+fn status_bar_inset() -> Option<f32> {
+    use ::jni::{JValue, jni_sig, jni_str};
+    jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        let result: ::jni::errors::Result<f32> = env.with_local_frame(24, |env| {
+            let resources = env
+                .call_method(
+                    &activity,
+                    jni_str!("getResources"),
+                    jni_sig!("()Landroid/content/res/Resources;"),
+                    &[],
+                )?
+                .l()?;
+            let metrics = env
+                .call_method(
+                    &resources,
+                    jni_str!("getDisplayMetrics"),
+                    jni_sig!("()Landroid/util/DisplayMetrics;"),
+                    &[],
+                )?
+                .l()?;
+            let density: f32 = env
+                .get_field(&metrics, jni_str!("density"), jni_sig!("F"))?
+                .f()?;
+            if density <= 0.0 {
+                return Ok(0.0);
+            }
+            let name = env.new_string("status_bar_height")?;
+            let kind = env.new_string("dimen")?;
+            let package = env.new_string("android")?;
+            let id = env
+                .call_method(
+                    &resources,
+                    jni_str!("getIdentifier"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I"),
+                    &[
+                        JValue::Object(&name),
+                        JValue::Object(&kind),
+                        JValue::Object(&package),
+                    ],
+                )?
+                .i()?;
+            let px = if id > 0 {
+                env.call_method(
+                    &resources,
+                    jni_str!("getDimensionPixelSize"),
+                    jni_sig!("(I)I"),
+                    &[JValue::Int(id)],
+                )?
+                .i()?
+            } else {
+                0
+            };
+            Ok((px as f32).max(0.0) / density)
+        });
+        if result.is_err() {
+            env.exception_clear();
+        }
+        result.map_err(|error| error.to_string())
+    })
+    .ok()
+}
+
 fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
     use ::jni::{JValue, jni_sig, jni_str};
     jni::with_env(|env| {
@@ -418,7 +490,7 @@ fn android_main(app: android_activity::AndroidApp) {
         .with_assets(AndroidAssets)
         .run(|cx| {
             gpui_kit::init(cx);
-            Theme::change(ThemeMode::Light, None, cx);
+            boardcraft_ui::apply_board_theme(cx);
             cx.open_window(WindowOptions::default(), |window, cx| {
                 let view = cx.new(|cx| BoardView::new(window, cx));
                 cx.new(|cx| Root::new(view, window, cx))

@@ -476,6 +476,18 @@ impl WorkspaceTransport for NativeSessionTransport {
     fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>> {
         self.request(|client| client.list_boards())
     }
+    fn home(&self) -> WorkspaceFuture<boardcraft_mobile_edit_client::HomeData> {
+        self.request(|client| client.home())
+    }
+    fn my_work(&self) -> WorkspaceFuture<boardcraft_mobile_edit_client::MyWorkData> {
+        self.request(|client| client.my_work())
+    }
+    fn set_board_favorite(&self, board: Uuid, favorite: bool) -> WorkspaceFuture<()> {
+        self.request(move |client| client.set_board_favorite(board, favorite))
+    }
+    fn record_board_visit(&self, board: Uuid) -> WorkspaceFuture<()> {
+        self.request(move |client| client.record_board_visit(board))
+    }
     fn notifications(&self) -> WorkspaceFuture<NotificationInbox> {
         self.request(|client| client.list_notifications(false))
     }
