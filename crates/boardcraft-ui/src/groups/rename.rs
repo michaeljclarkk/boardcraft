@@ -68,7 +68,8 @@ fn reason(error: &EditError) -> &'static str {
         | EditError::HourFormat
         | EditError::TextLimit
         | EditError::DateClock
-        | EditError::DateRange => "The server could not complete the request.",
+        | EditError::DateRange
+        | EditError::ButtonAutomationRequired => "The server could not complete the request.",
         EditError::Transport => {
             "The server response could not be confirmed. Check your connection and try again."
         }

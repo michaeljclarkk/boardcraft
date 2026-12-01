@@ -114,6 +114,109 @@ impl From<postgres::Error> for Error {
     }
 }
 
+#[derive(Debug)]
+pub enum ButtonError {
+    InvalidClick,
+    Missing,
+    AutomationRequired,
+    Engine(Error),
+}
+
+impl From<postgres::Error> for ButtonError {
+    fn from(error: postgres::Error) -> Self {
+        Self::Engine(Error::Database(error))
+    }
+}
+
+/// Accept one identified button press inside the caller's transaction. The item
+/// lock serializes concurrent retries; its revision, actions and run receipts
+/// commit together. A replay returns the original result even after rule edits.
+pub fn press_button(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    column: Uuid,
+    item: ItemId,
+    actor: Uuid,
+    click: Uuid,
+) -> Result<Outcome, ButtonError> {
+    if click.is_nil() {
+        return Err(ButtonError::InvalidClick);
+    }
+    db.query_opt(
+        "SELECT id FROM boards WHERE id=$1 FOR SHARE",
+        &[&board.as_uuid()],
+    )?
+    .ok_or(ButtonError::Missing)?;
+    db.query_opt(
+        "SELECT i.id FROM board_items i
+         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
+         JOIN board_columns c ON c.board_id=i.board_id
+         WHERE i.board_id=$1 AND i.id=$2 AND i.state=0 AND g.active
+           AND c.id=$3 AND c.kind='button' AND c.state=0
+         FOR UPDATE OF i FOR SHARE OF g,c",
+        &[&board.as_uuid(), &item.as_uuid(), &column],
+    )?
+    .ok_or(ButtonError::Missing)?;
+    let source = format!("button:{actor}:{column}:{click}");
+    let prefix = format!("{}:{source}:", item.as_uuid().simple());
+    fn accepted_outcome(
+        db: &mut impl GenericClient,
+        board: BoardId,
+        item: ItemId,
+        actor: Uuid,
+        prefix: &str,
+    ) -> Result<Vec<postgres::Row>, postgres::Error> {
+        db.query(
+            "SELECT outcome FROM automation_runs
+             WHERE board_id=$1 AND item_id=$2 AND actor_id=$3
+               AND left(idempotency_key,length($4))=$4",
+            &[&board.as_uuid(), &item.as_uuid(), &actor, &prefix],
+        )
+    }
+    let previous = accepted_outcome(db, board, item, actor, &prefix)?;
+    if !previous.is_empty() {
+        return Ok(
+            if previous
+                .iter()
+                .any(|row| row.get::<_, &str>(0) == "succeeded")
+            {
+                Outcome::Succeeded
+            } else {
+                Outcome::ConditionNotMet
+            },
+        );
+    }
+    let column_id = column.to_string();
+    let rules = load_rules(db, board).map_err(ButtonError::Engine)?;
+    let configured = rules.iter().any(|rule| {
+        rule.enabled
+            && rule.definition.as_ref().is_some_and(|definition| {
+                definition.trigger.kind == TriggerKind::ButtonClicked
+                    && definition.trigger.column_id.as_deref() == Some(column_id.as_str())
+            })
+    });
+    if !configured {
+        return Err(ButtonError::AutomationRequired);
+    }
+    db.execute(
+        "UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2",
+        &[&board.as_uuid(), &item.as_uuid()],
+    )?;
+    let mut event = Event::button_clicked(actor, &column_id);
+    event.source = Some(source);
+    apply_rules(db, board, item, event, rules).map_err(ButtonError::Engine)?;
+    Ok(
+        if accepted_outcome(db, board, item, actor, &prefix)?
+            .iter()
+            .any(|row| row.get::<_, &str>(0) == "succeeded")
+        {
+            Outcome::Succeeded
+        } else {
+            Outcome::ConditionNotMet
+        },
+    )
+}
+
 struct ItemState {
     id: String,
     title: String,
@@ -338,6 +441,16 @@ pub fn apply(
     event: Event,
 ) -> Result<usize, Error> {
     let rules = load_rules(db, board)?;
+    apply_rules(db, board, item, event, rules)
+}
+
+fn apply_rules(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    item: ItemId,
+    event: Event,
+    rules: Vec<Rule>,
+) -> Result<usize, Error> {
     if rules.is_empty() {
         return Ok(0);
     }

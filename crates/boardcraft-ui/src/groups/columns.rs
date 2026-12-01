@@ -4000,6 +4000,17 @@ impl Render for ColumnEditor {
             .p(if compact { rems(1.) } else { rems(1.5) })
             .capture_action(
                 cx.listener(|editor, _: &gpui_kit::component::input::Escape, w, cx| {
+                    if editor.kind == ColumnKind::Button
+                        && editor.button_color.read(cx).is_open()
+                    {
+                        let picker_focus = editor.button_color.read(cx).focus_handle(cx);
+                        editor
+                            .button_color
+                            .update(cx, |picker, cx| picker.set_open(false, cx));
+                        picker_focus.focus(w, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     editor.cancel(w, cx);
                     cx.stop_propagation();
                 }),
@@ -5764,7 +5775,9 @@ pub(super) mod tests {
         .unwrap();
     }
     #[gpui_kit::test]
-    fn checkbox_column_picker_uses_existing_form_and_keeps_custom_name(cx: &mut TestAppContext) {
+    fn checkbox_column_picker_resets_name_when_the_new_column_type_changes(
+        cx: &mut TestAppContext,
+    ) {
         let (window, table) = visit(cx);
         cx.update_window(window, |_, w, cx| {
             w.render_frame(cx);
@@ -5793,15 +5806,15 @@ pub(super) mod tests {
             w.input("Approved", cx);
             w.click("column-change-type", cx);
             w.click("choose-text-column", cx);
-            assert_eq!(w.find("column-name").value(), Some("Approved"));
+            assert_eq!(w.find("column-name").value(), Some("Text"));
             w.click("column-change-type", cx);
             w.click("choose-checkbox-column", cx);
-            assert_eq!(w.find("column-name").value(), Some("Approved"));
+            assert_eq!(w.find("column-name").value(), Some("Checkbox"));
         })
         .unwrap();
     }
     #[gpui_kit::test]
-    fn number_column_picker_defaults_and_type_switch_keep_the_form_draft(cx: &mut TestAppContext) {
+    fn number_column_picker_defaults_and_type_switch_reset_the_name(cx: &mut TestAppContext) {
         let (window, table) = visit(cx);
         cx.update_window(window, |_, w, cx| {
             w.render_frame(cx);
@@ -5826,10 +5839,10 @@ pub(super) mod tests {
             w.input("Effort", cx);
             w.click("column-change-type", cx);
             w.click("choose-text-column", cx);
-            assert_eq!(w.find("column-name").value(), Some("Effort"));
+            assert_eq!(w.find("column-name").value(), Some("Text"));
             w.click("column-change-type", cx);
             w.click("choose-number-column", cx);
-            assert_eq!(w.find("column-name").value(), Some("Effort"));
+            assert_eq!(w.find("column-name").value(), Some("Numbers"));
             assert_eq!(
                 w.find("column-change-type").label(),
                 Some("Numbers · Change type")
@@ -5851,13 +5864,13 @@ pub(super) mod tests {
                     .unwrap()
                     .contains("type cannot be changed")
             );
-            assert_eq!(w.find("column-name").value(), Some("Effort"));
+            assert_eq!(w.find("column-name").value(), Some("Numbers"));
             w.click("column-change-type", cx);
             w.click("choose-text-column", cx);
             w.click("column-use-revision", cx);
             assert_eq!(editor.read(cx).column_revision, 1);
             assert!(!editor.read(cx).uncertain);
-            assert_eq!(w.find("column-name").value(), Some("Effort"));
+            assert_eq!(w.find("column-name").value(), Some("Text"));
             w.click("column-cancel", cx);
         })
         .unwrap();

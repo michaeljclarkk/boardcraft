@@ -373,6 +373,13 @@ impl Default for ButtonColumnSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ButtonOutcome {
+    Succeeded,
+    ConditionNotMet,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoardColumn {
@@ -1134,19 +1141,20 @@ impl crate::EditClient {
         }
         Ok(table)
     }
-    /// Run a button column's automations for one item.
+    /// Run a button column's automations for one item with a stable click identity.
     pub fn run_button(
         &self,
         board: Uuid,
         column: Uuid,
         item: Uuid,
-    ) -> Result<ColumnTable, EditError> {
-        let (table, _): (ColumnTable, _) = self.gql_as(
+        click_id: Uuid,
+    ) -> Result<ButtonOutcome, EditError> {
+        let (outcome, _): (ButtonOutcome, _) = self.gql_as(
             "POST",
             &format!("/navigation/columns/{board}/{column}/{item}/run"),
-            Some(serde_json::Value::Null),
+            Some(serde_json::json!({"click_id": click_id})),
         )?;
-        table.checked()
+        Ok(outcome)
     }
     /// Reorder the whole visible column list at the accepted board revision.
     pub fn reorder_columns(

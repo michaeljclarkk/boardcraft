@@ -1,8 +1,8 @@
 //! Same-origin transport; the host alone holds the account bearer.
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, CellEdit, ColumnState,
-    ColumnTable, CreateColumn, EditError, FileEntry, FilePage, MAXIMUM_FILE_BYTES, MainTableGroup,
-    MainTableRead, NameEdit, RemoveColumnFile, ReorderColumns, SaveAutomationRule,
+    ButtonOutcome, ColumnTable, CreateColumn, EditError, FileEntry, FilePage, MAXIMUM_FILE_BYTES,
+    MainTableGroup, MainTableRead, NameEdit, RemoveColumnFile, ReorderColumns, SaveAutomationRule,
     SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell, StatusEdit, StatusTable,
     TableCommand, TypedCell, UploadColumnFile, ViewFilters,
 };
@@ -652,17 +652,18 @@ pub(super) async fn run_button(
     board: Uuid,
     column: Uuid,
     item: Uuid,
+    click_id: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
-) -> Result<ColumnTable, EditError> {
-    let (table, _) = request::<ColumnTable>(
+) -> Result<ButtonOutcome, EditError> {
+    let (outcome, _) = request::<ButtonOutcome>(
         binding,
         "POST",
         &format!("/navigation/columns/{board}/{column}/{item}/run"),
-        body(&())?,
+        body(&serde_json::json!({"click_id": click_id}))?,
         executor,
     )
     .await?;
-    table.checked()
+    Ok(outcome)
 }
 pub(super) async fn save_cell(
     binding: &str,

@@ -849,11 +849,12 @@ impl Mutation {
         board_id: Uuid,
         column_id: Uuid,
         item_id: Uuid,
-    ) -> FieldResult<GqlColumnTable> {
+        click_id: Uuid,
+    ) -> FieldResult<GqlAutomationOutcome> {
         payload(context.call(
             Method::Post,
             format!("/navigation/columns/{board_id}/{column_id}/{item_id}/run"),
-            Some(&Value::Null),
+            Some(&serde_json::json!({"click_id": click_id})),
         )?)
     }
 

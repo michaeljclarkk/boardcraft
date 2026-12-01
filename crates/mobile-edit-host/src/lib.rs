@@ -63,6 +63,7 @@ enum ApiError {
     TagsFormat,
     TextLimit,
     LinkFormat,
+    ButtonAutomationRequired,
 }
 
 impl From<u16> for ApiError {
@@ -99,6 +100,7 @@ impl ApiError {
             Self::TagsFormat => (422, Some("tags_format")),
             Self::TextLimit => (422, Some("text_limit")),
             Self::LinkFormat => (422, Some("link_format")),
+            Self::ButtonAutomationRequired => (422, Some("button_automation_required")),
         }
     }
 }

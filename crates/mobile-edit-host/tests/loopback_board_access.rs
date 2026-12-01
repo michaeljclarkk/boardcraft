@@ -936,6 +936,92 @@ fn button_settings_native_browser_http_round_trip_and_validation() {
     assert_eq!(retained.columns, native_after.columns);
     assert_eq!(retained.hidden_columns, native_after.hidden_columns);
     assert_eq!(retained.cells, native_after.cells);
+
+    // Identified presses use the same protected GraphQL operation on native
+    // and browser transports, including the precise unconfigured rejection.
+    use boardcraft_board::automation;
+    use boardcraft_mobile_edit_client::{ButtonOutcome, EditError};
+    let item = Uuid::from_u128(61);
+    let click = Uuid::new_v4();
+    assert_eq!(
+        c.run_button(SELECTED, column, item, click),
+        Err(EditError::ButtonAutomationRequired)
+    );
+    let actor: Uuid = db
+        .query_one("SELECT id FROM accounts WHERE username='reader'", &[])
+        .unwrap()
+        .get(0);
+    let rule = automation::SaveInput {
+        id: format!("custom-{}", Uuid::new_v4().simple()),
+        expected_revision: 0,
+        name: "Button click".into(),
+        enabled: true,
+        definition: automation::Definition {
+            trigger: automation::Trigger {
+                kind: automation::TriggerKind::ButtonClicked,
+                column_id: Some(column.to_string()),
+                value: None,
+                previous_value: None,
+            },
+            conditions: Vec::new(),
+            conditions_mode: automation::ConditionMode::All,
+            action_groups: Vec::new(),
+            actions: vec![automation::Action {
+                kind: automation::ActionKind::Notify,
+                column_id: None,
+                value: None,
+                person_ids: Vec::new(),
+                days: 0,
+                recipient: Some(automation::Recipient::Creator),
+                title: Some("Button clicked".into()),
+                message: Some("{item.name}".into()),
+                date_basis: None,
+            }],
+        },
+    };
+    automation::save(&mut db, SELECTED, &rule, actor).unwrap();
+    assert_eq!(
+        c.run_button(SELECTED, column, item, click).unwrap(),
+        ButtonOutcome::Succeeded
+    );
+    assert_eq!(
+        c.run_button(SELECTED, column, item, click).unwrap(),
+        ButtonOutcome::Succeeded
+    );
+    let run_path = format!("/web/api/navigation/columns/{SELECTED}/{column}/{item}/run");
+    let body = serde_json::json!({"click_id":click}).to_string();
+    for _ in 0..2 {
+        let reply =
+            browser_transport::send(web.port, "POST", &run_path, &authority, &fields, &body);
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body, "\"succeeded\"");
+    }
+    // Same click UUID from a different actor is a distinct intent; each actor's
+    // repeated request creates exactly one receipt and one item revision.
+    let revision: i64 = db
+        .query_one("SELECT revision FROM board_items WHERE id=$1", &[&item])
+        .unwrap()
+        .get(0);
+    assert_eq!(revision, 3);
+    let runs: i64 = db
+        .query_one(
+            "SELECT count(*) FROM automation_runs WHERE board_id=$1 AND item_id=$2",
+            &[&SELECTED, &item],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(runs, 2);
+    assert_eq!(
+        c.run_button(SELECTED, column, item, Uuid::nil()),
+        Err(EditError::InvalidDraft)
+    );
+    // Every replay still checks current authorization.
+    db.execute("UPDATE accounts SET role='viewer' WHERE id=$1", &[&actor])
+        .unwrap();
+    assert_eq!(
+        c.run_button(SELECTED, column, item, click),
+        Err(EditError::PermissionDenied)
+    );
 }
 
 #[test]
