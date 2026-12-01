@@ -7,6 +7,7 @@ mod columns;
 mod connections;
 mod directory;
 mod files;
+mod graphql;
 mod notifications;
 mod realtime;
 mod web_assets;
@@ -186,6 +187,11 @@ impl Host {
                     Err(ApiError::Status(403))
                 } else {
                     match path.as_str() {
+                        "/graphql" => {
+                            let actor = access::bearer(&req).map(access::Actor::Session);
+                            graphql::route(&config, &mut req, board, mode, actor)
+                                .map_err(ApiError::from)
+                        }
                         "/session" => session(&config, &mut db, &mut req)
                             .map(|body| (body, None))
                             .map_err(ApiError::from),

@@ -77,7 +77,7 @@ impl Sessions {
         }
         if self.disposable_viewer {
             return if binding == DISPOSABLE_VIEWER {
-                board_request(req, path, db, board, access::Actor::ReviewOwner, hub)
+                board_request(req, path, config, db, board, access::Actor::ReviewOwner, hub)
             } else {
                 Err(403.into())
             };
@@ -119,6 +119,7 @@ impl Sessions {
             _ => board_request(
                 req,
                 path,
+                config,
                 db,
                 board,
                 access::Actor::Session(token.clone()),
@@ -146,12 +147,22 @@ impl Sessions {
 fn board_request(
     req: &mut Request,
     path: &str,
+    config: &Config,
     db: &mut postgres::Client,
     board: crate::BoardId,
     actor: access::Actor,
     hub: &crate::realtime::Hub,
 ) -> ApiResult<ApiError> {
-    if path == "/navigation/boards" && *req.method() == Method::Get {
+    if path == "/graphql" {
+        crate::graphql::route(
+            config,
+            req,
+            board,
+            crate::Mode::Web,
+            Ok(actor),
+        )
+        .map_err(ApiError::from)
+    } else if path == "/navigation/boards" && *req.method() == Method::Get {
         navigation_boards(db, req, Ok(actor))
             .map(|body| (body, None))
             .map_err(ApiError::from)
