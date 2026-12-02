@@ -4,7 +4,7 @@ use boardcraft_mobile_edit_client::{SavedView, StatusTable};
 use gpui_kit::{
     Hsla,
     base::{Selectable, StyledExt},
-    component::{Colorize, button::ButtonVariants},
+    component::{Colorize, Placement, button::ButtonVariants},
 };
 
 pub(super) struct FilterDialog {
@@ -366,6 +366,7 @@ pub(super) struct ViewsDialog {
     binding: session::Session,
     board: Uuid,
     writable: bool,
+    sheet: bool,
     name: Entity<InputState>,
     views: Vec<SavedView>,
     pending: bool,
@@ -532,7 +533,11 @@ impl ViewsDialog {
             table.views_open = false;
             cx.notify();
         });
-        w.close_dialog(cx);
+        if self.sheet {
+            w.close_sheet(cx);
+        } else {
+            w.close_dialog(cx);
+        }
     }
 
     fn apply(&mut self, view: SavedView, w: &mut Window, cx: &mut Context<Self>) {
@@ -736,6 +741,7 @@ impl Table {
                 binding: self.binding.clone(),
                 board: self.board,
                 writable: self.read.is_editable(),
+                sheet: false,
                 name: cx.new(|cx| InputState::new(w, cx).placeholder("View name")),
                 views: Vec::new(),
                 pending: false,
@@ -763,25 +769,50 @@ impl Table {
         self.views_focus.focus(w, cx);
         let dialog = self.saved_views_model(w, cx);
         self.views_open = true;
-        dialog.update(cx, |dialog, _| dialog.writable = self.read.is_editable());
+        let touch = self.presentation.is_touch();
+        dialog.update(cx, |dialog, cx| {
+            dialog.writable = self.read.is_editable();
+            dialog.sheet = touch;
+            cx.notify();
+        });
         #[cfg(not(test))]
         dialog.update(cx, |dialog, cx| dialog.reload(w, cx));
-        let owner = cx.weak_entity();
-        w.open_dialog(cx, move |shell, _, cx| {
-            let owner = owner.clone();
-            shell
-                .title("Saved views")
-                .overlay_closable(false)
-                .keyboard(false)
-                .close_button(!dialog.read(cx).pending)
-                .child(dialog.clone())
-                .on_close(move |_, _, cx| {
-                    let _ = owner.update(cx, |table, cx| {
-                        table.views_open = false;
-                        cx.notify();
-                    });
-                })
-        });
+        if touch {
+            let owner = cx.weak_entity();
+            w.open_sheet_at(Placement::Bottom, cx, move |sheet, _, _| {
+                let owner = owner.clone();
+                sheet
+                    .title("Views")
+                    .size(gpui_kit::px(560.))
+                    .rounded(gpui_kit::px(24.))
+                    .overflow_hidden()
+                    .overlay_closable(true)
+                    .child(div().pb(gpui_kit::px(24.)).child(dialog.clone()))
+                    .on_close(move |_, _, cx| {
+                        let _ = owner.update(cx, |table, cx| {
+                            table.views_open = false;
+                            cx.notify();
+                        });
+                    })
+            });
+        } else {
+            let owner = cx.weak_entity();
+            w.open_dialog(cx, move |shell, _, cx| {
+                let owner = owner.clone();
+                shell
+                    .title("Saved views")
+                    .overlay_closable(false)
+                    .keyboard(false)
+                    .close_button(!dialog.read(cx).pending)
+                    .child(dialog.clone())
+                    .on_close(move |_, _, cx| {
+                        let _ = owner.update(cx, |table, cx| {
+                            table.views_open = false;
+                            cx.notify();
+                        });
+                    })
+            });
+        }
         cx.notify();
     }
 
@@ -932,6 +963,30 @@ mod tests {
         .unwrap();
         advance(cx, 300);
         cx.update(|cx| assert_eq!(table.read(cx).view_filters.status_values, ["done"]));
+    }
+
+    #[gpui_kit::test]
+    fn touch_views_opens_the_bottom_sheet_and_closing_it_clears_the_block(cx: &mut TestAppContext) {
+        let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(handle, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(crate::UiPresentation::Mobile, cx)
+            });
+            w.render_frame(cx);
+            table.update(cx, |table, cx| table.open_views(w, cx));
+            w.render_frame(cx);
+            assert!(table.read(cx).views_open);
+            assert!(table.read(cx).busy());
+            assert!(w.has_active_sheet(cx));
+            assert!(w.try_find("close-views").is_some());
+            w.click("close-views", cx);
+            w.render_frame(cx);
+            assert!(!table.read(cx).views_open);
+            assert!(!table.read(cx).busy());
+            assert!(!w.has_active_sheet(cx));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

@@ -2,8 +2,9 @@
 use crate::{
     ActivityContent, BoardHeader, BoardTabs, InboxContent, NotificationAction, UiPresentation,
     board_chrome::BoardViewRow,
-    groups::{AccessLost, OpenActivity, OpenBoard, OpenView, Table, TableHome},
+    groups::{AccessLost, OpenActivity, OpenBoard, OpenItem, OpenView, Table, TableHome},
     home::{self, HomeAction, HomeContent},
+    item::{ItemScreen, ItemScreenEvent},
     navigation::{Navigation, NavigationEvent},
     session::{self, Session},
     tab_bar::{ShellTab, ShellTabBar},
@@ -136,6 +137,7 @@ enum Page {
     Inbox,
     People,
     Activity,
+    Item,
     Failed,
 }
 
@@ -170,6 +172,8 @@ pub struct Workspace {
     activity: Vec<ActivityEntry>,
     activity_target: Option<(Uuid, Uuid, String)>,
     activity_offset: usize,
+    item_screen: Option<Entity<ItemScreen>>,
+    item_events: Vec<Subscription>,
     auxiliary_scroll: gpui_kit::ScrollHandle,
     requests: Vec<Task<()>>,
     events: Vec<Subscription>,
@@ -234,6 +238,8 @@ impl Workspace {
             activity: Vec::new(),
             activity_target: None,
             activity_offset: 0,
+            item_screen: None,
+            item_events: Vec::new(),
             auxiliary_scroll: gpui_kit::ScrollHandle::new(),
             requests: Vec::new(),
             events: vec![events, search],
@@ -278,6 +284,10 @@ impl Workspace {
     /// shell reads it from the system; desktop and the browser leave it zero.
     pub fn set_safe_area(&mut self, top: f32, cx: &mut Context<Self>) {
         self.safe_top = gpui_kit::px(top.max(0.));
+        let safe_top = self.safe_top;
+        if let Some(screen) = &self.item_screen {
+            screen.update(cx, |screen, cx| screen.set_safe_area(safe_top, cx));
+        }
         cx.notify();
     }
     pub fn receive_change(&mut self, event: ChangeEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -296,6 +306,8 @@ impl Workspace {
         self.requests.clear();
         self.pending = false;
         self.destination = Some(BoardDestination::board(board));
+        self.item_screen = None;
+        self.item_events.clear();
         let session = self.session.clone();
         let presentation = self.presentation;
         let table = cx.new(|cx| {
@@ -346,6 +358,11 @@ impl Workspace {
             }),
         );
         self.events.push(
+            cx.subscribe_in(table, w, |view, _, event: &OpenItem, w, cx| {
+                view.open_item(event.board, event.item, event.title.clone(), w, cx)
+            }),
+        );
+        self.events.push(
             cx.subscribe_in(table, w, |view, _, event: &OpenView, _, cx| {
                 let Some(destination) = view.destination.as_mut() else {
                     return;
@@ -359,6 +376,62 @@ impl Workspace {
                 cx.notify();
             }),
         );
+    }
+
+    /// Open the touch item destination without replacing the accepted table.
+    fn open_item(
+        &mut self,
+        board: Uuid,
+        item: Uuid,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.presentation.is_touch() || !matches!(self.page, Page::Board) {
+            return;
+        }
+        self.page = Page::Item;
+        self.message.clear();
+        let workspace = self.workspace_name(board);
+        let session = self.session.clone();
+        let safe_top = self.safe_top;
+        let screen = cx.new(|cx| {
+            let mut screen = ItemScreen::new(session, board, item, title, safe_top, window, cx);
+            screen.set_workspace(workspace, cx);
+            screen
+        });
+        self.item_events.clear();
+        self.item_events.push(cx.subscribe_in(
+            &screen,
+            window,
+            |view, _, event: &ItemScreenEvent, window, cx| match event {
+                ItemScreenEvent::Close => {
+                    if matches!(view.page, Page::Item) {
+                        view.page = Page::Board;
+                        cx.notify();
+                    }
+                }
+                ItemScreenEvent::OpenActivity { board, item, title } => {
+                    view.open_activity(*board, *item, title.clone(), window, cx)
+                }
+            },
+        ));
+        self.item_screen = Some(screen);
+        cx.notify();
+    }
+
+    fn workspace_name(&self, board: Uuid) -> Option<String> {
+        let workspace_id = self
+            .boards
+            .iter()
+            .find(|summary| summary.id == board)?
+            .workspace_id;
+        self.home
+            .as_ref()?
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id == workspace_id)
+            .map(|workspace| workspace.name.clone())
     }
 
     pub fn navigate(
@@ -375,6 +448,8 @@ impl Workspace {
             self.open_home(cx);
             return;
         }
+        self.item_screen = None;
+        self.item_events.clear();
         self.generation += 1;
         let generation = self.generation;
         let board = destination.map(|destination| destination.board_id);
@@ -508,6 +583,8 @@ impl Workspace {
         self.pending = false;
         self.destination = None;
         self.table = None;
+        self.item_screen = None;
+        self.item_events.clear();
         self.write_pending = false;
         self.pending_item = None;
         self.share = false;
@@ -633,6 +710,10 @@ impl Workspace {
             if let Some(table) = &self.table {
                 table.update(cx, |table, cx| table.reload(window, cx));
             }
+        } else if matches!(self.page, Page::Item) {
+            if let Some(screen) = &self.item_screen {
+                screen.update(cx, |screen, cx| screen.reload(window, cx));
+            }
         } else if matches!(self.page, Page::Home) {
             self.load_home(false, cx);
         } else {
@@ -657,6 +738,11 @@ impl Workspace {
         if self.write_pending {
             return false;
         }
+        if matches!(self.page, Page::Item) {
+            self.page = Page::Board;
+            cx.notify();
+            return true;
+        }
         if let Some(table) = &self.table {
             if matches!(self.page, Page::Board)
                 && table.update(cx, |table, cx| table.dismiss_top(window, cx))
@@ -670,13 +756,24 @@ impl Workspace {
             return true;
         }
         if matches!(self.page, Page::Inbox | Page::People | Page::Activity) {
+            let returns_to_item = matches!(self.page, Page::Activity)
+                && self.item_screen.as_ref().is_some_and(|screen| {
+                    let screen = screen.read(cx);
+                    self.activity_target
+                        .as_ref()
+                        .is_some_and(|(board, item, _)| {
+                            screen.board() == *board && screen.item() == *item
+                        })
+                });
             self.generation += 1;
             self.requests.clear();
             self.pending = false;
             self.navigation
                 .update(cx, |nav, cx| nav.set_busy(false, cx));
             self.message.clear();
-            if self.table.is_some() {
+            if returns_to_item {
+                self.page = Page::Item;
+            } else if self.table.is_some() {
                 self.page = Page::Board;
             } else if self.presentation.is_touch() {
                 // Mobile leaves an auxiliary page for Home, never a desktop board list.
@@ -1053,6 +1150,11 @@ impl Render for Workspace {
                         .children(self.table.clone());
                 }
             }
+            Page::Item => {
+                // The item screen owns its own safe area, scrolling and header.
+                body_owns_scroll = true;
+                content = content.children(self.item_screen.clone());
+            }
             Page::Home => {
                 let weak = cx.weak_entity();
                 body_owns_scroll = true;
@@ -1247,11 +1349,14 @@ impl Render for Workspace {
             }
         }
         if !self.message.is_empty()
-            && !matches!(self.page, Page::Inbox | Page::Activity | Page::Failed)
+            && !matches!(
+                self.page,
+                Page::Inbox | Page::Activity | Page::Item | Page::Failed
+            )
         {
             content = content.child(Label::new(self.message.clone()));
         }
-        if !matches!(self.page, Page::Board | Page::Home)
+        if !matches!(self.page, Page::Board | Page::Home | Page::Item)
             && !(touch && matches!(self.page, Page::Inbox))
         {
             content = content.child(self.button("back-to-board", "Back", cx).on_click(

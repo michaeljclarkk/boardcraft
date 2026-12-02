@@ -33,6 +33,12 @@ impl Rename {
 }
 impl EventEmitter<Rename> for NameRow {}
 
+/// A touch tap on the item name asks the board to open the item screen.
+pub(super) struct OpenItemRequest {
+    pub item: Uuid,
+}
+impl EventEmitter<OpenItemRequest> for NameRow {}
+
 enum Phase {
     Display,
     Editing(SavedItem),
@@ -131,6 +137,10 @@ impl NameRow {
         });
         cx.notify();
     }
+    /// The item menu keeps rename reachable on touch.
+    pub(super) fn begin_edit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open(w, cx);
+    }
     fn submit(&mut self, return_focus: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.blocked {
             return;
@@ -205,7 +215,15 @@ impl Render for NameRow {
         })
         .on_action(move |action, w, cx| {
             let _ = owner.update(cx, |row, cx| match action {
-                crate::ItemNameAction::Open => row.open(w, cx),
+                crate::ItemNameAction::Open => {
+                    if row.presentation.is_touch() && w.last_input_was_touch() {
+                        cx.emit(OpenItemRequest {
+                            item: row.accepted.id,
+                        });
+                    } else {
+                        row.open(w, cx);
+                    }
+                }
                 crate::ItemNameAction::Cancel => {
                     row.dismiss(w, cx);
                 }

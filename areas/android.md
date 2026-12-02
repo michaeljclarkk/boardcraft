@@ -2,7 +2,7 @@
 id: android
 name: Android
 order: 16
-percent: 30
+percent: 31
 code: crates/boardcraft-ui/src, android/src
 ---
 # Android
@@ -19,7 +19,7 @@ Tuesday mobile's phone screens: native Home (Rise and shine), Chats (Sidekick), 
 - [ ] Notifications: filters, search, read/delete, settings
 - [ ] App Settings replacing More
 - [x] Board native top controls: back, title, search, more, view picker, add view
-- [ ] Item screen: native header, Columns/Updates/Files/Item Card tabs, write-update dock
+- [~] Item screen: native header, Columns/Updates/Files/Item Card tabs, write-update dock
 - [~] Floating tab bar on native phone pages (Home + Notifications only so far)
 - [ ] Dock follows the current screen: board quick find/filters/home, item write update
 - [ ] Main table, groups and item editing
@@ -27,6 +27,8 @@ Tuesday mobile's phone screens: native Home (Rise and shine), Chats (Sidekick), 
 - [ ] Touch, keyboard dismissal and system Back
 
 ## Notes
+
+2026-12-02 mobile item screen and sliding drawer: tapping an item's name on the phone now opens the shared `ItemScreen` (the row's "…" menu keeps `Edit name`). The screen uses the existing authorized single-item snapshot (`Session::connection_preview`) and shows the native back/overflow bar, the 26px item name, `Up to date`, the workspace › board › group breadcrumb, and Columns/Updates/Files/Item Card tabs. Columns renders the item's real typed values (Status, Files, Luna Button on Review) through the one `item_value::display_value` rule shared with the linked-item preview; Updates and Files use the reference empty copy (no update or file models), and Item Card uses the reference's unavailable message. No write-update dock is rendered because no update-post operation exists. The overflow uses the Kit sliding sheet at the bottom (Activity, Reload item, Close); Activity returns to the item first, then the board. The board's saved views are now the same sliding Views sheet on the phone (desktop keeps its dialog), with the reference's rounded top, title, × and the existing list/save content; overlay and system Back close it. Android Back closed the sheet before the item, then the item before the board, and the desktop double-click still opened the inline rename editor unchanged. Subagents (both `deepseek/deepseek-flash`): UI `ses_dcba6fc06ffeqw955QqHqYUfy2`; cross-platform `ses_dcba6fc04ffepDQOzI4WBN0gWd` (no adapter change). Open: no write-update/post timeline, field editing, file preview/download/upload, rename in the item sheet, views search/selected-state content, and the phone sheet's close glyph was visible on this build although inline SVG assets are generally blank.
 
 2026-12-02 mobile board chrome: the phone board now matches Tuesday's chrome — the verified back/title/overflow bar, then the full-width view row (table glyph, current view name, chevron) with the separate square "+" add view, and no desktop `Main table` tab strip or `New item/Filter/Views/Automate` toolbar. The row opens the existing saved-view picker; selecting a view renames the row and applies its filters. `+` performs the smallest real create-view operation (a Table view through the existing `save_view`), then opens it. The dock now reads `Quick find` as its label/placeholder and filters the shared board table on the existing 250ms search. Verified on `emulator-5556` against Tuesday's board on `emulator-5554`: opening the picker (the existing dialog listed `Artwork`, then the new `Table`), selecting `Artwork` (row name + 1 matching item + dock query), pressing `+` (created and opened `Table`, dock cleared), quick-find typing `Sketch` (1 matching item, clear × and Cancel), and the dock Filter opening Quick filters after the toolbar removal. Windows was rebuilt and still shows the title/Share row, Main table tab, toolbar, tools row and board address. Subagents (both `deepseek/deepseek-flash`): UI `ses_dcbfc96adffeY11auj1VUFiTqT`, cross-platform `ses_dcbfc96abffe6stuEe0Lrs7mN2`; the cross-platform audit changed no shell. Checks: UI 276, `workspace::tests` 18, rustfmt on touched files, desktop build, Android x86_64 build and signed APK. Open on this screen: the dock's magnifier/Filter/Home render as text because inline SVG assets are blank on the pinned Android host, the row chevron is the shared `v` glyph, the mobile saved-view picker is the existing dialog rather than Tuesday's searchable bottom sheet, `+` creates a Table view directly instead of the reference's kind chooser, and the Home quick-search screen the owner requested is still unbuilt.
 

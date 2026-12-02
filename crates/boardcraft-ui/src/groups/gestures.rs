@@ -447,6 +447,7 @@ impl Table {
                                     })),
                             );
                         let weak = cx.weak_entity();
+                        let edit_name = name_row.clone();
                         let editable = self.read.is_editable();
                         let manageable = self.read.is_manageable();
                         let activity_title = title.clone();
@@ -487,11 +488,22 @@ impl Table {
                                             .accessibility_id(format!("menu-{item_id}"))
                                             .disabled(self.exact_commands_blocked(cx))
                                             .dropdown_menu(move |menu, _, _| {
+                                                let edit_name = edit_name.clone();
                                                 let moving = weak.clone();
                                                 let archive = weak.clone();
                                                 let activity = weak.clone();
                                                 let activity_title = activity_title.clone();
                                                 menu.item(
+                                                    PopupMenuItem::new("Edit name")
+                                                        .disabled(!editable)
+                                                        .on_click(move |_, w, cx| {
+                                                            let _ = edit_name
+                                                                .update(cx, |row, cx| {
+                                                                    row.begin_edit(w, cx)
+                                                                });
+                                                        }),
+                                                )
+                                                .item(
                                                     PopupMenuItem::new("Move to…")
                                                         .disabled(!editable)
                                                         .on_click(move |_, w, cx| {

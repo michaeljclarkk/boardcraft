@@ -1,0 +1,1318 @@
+//! Tuesday mobile's item screen: one shared presentation for the single-item
+//! authorized snapshot, its four tabs, overflow sheet and retry state.
+use crate::session::Session;
+use boardcraft_mobile_edit_client::{CellValue, ConnectionPreview};
+use gpui_kit::{
+    AnyElement, Context, EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Task, TestSupportExt, Window,
+    component::{ActiveTheme, Placement, WindowExt, button::Button, spinner::Spinner},
+    div, px,
+};
+use uuid::Uuid;
+
+pub(crate) const UPDATES_EMPTY_TITLE: &str = "Write the first update on this item";
+pub(crate) const UPDATES_EMPTY_BODY: &str =
+    "Mention someone or upload files to share with your team";
+pub(crate) const FILES_EMPTY_TITLE: &str = "There are no files in this item";
+pub(crate) const FILES_EMPTY_BODY: &str =
+    "You can upload files to a file columns or through an update. All files will be shown in here";
+pub(crate) const ITEM_CARD_MESSAGE: &str =
+    "This view is currently unavailable in mobile go to desktop to view";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ItemTab {
+    #[default]
+    Columns,
+    Updates,
+    Files,
+    ItemCard,
+}
+
+impl ItemTab {
+    const ALL: [Self; 4] = [Self::Columns, Self::Updates, Self::Files, Self::ItemCard];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Columns => "Columns",
+            Self::Updates => "Updates",
+            Self::Files => "Files",
+            Self::ItemCard => "Item Card",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Columns => "mobile-item-tab-columns",
+            Self::Updates => "mobile-item-tab-updates",
+            Self::Files => "mobile-item-tab-files",
+            Self::ItemCard => "mobile-item-tab-item-card",
+        }
+    }
+}
+
+pub(crate) enum ItemScreenEvent {
+    OpenActivity {
+        board: Uuid,
+        item: Uuid,
+        title: String,
+    },
+    Close,
+}
+
+impl EventEmitter<ItemScreenEvent> for ItemScreen {}
+
+pub struct ItemScreen {
+    session: Session,
+    board: Uuid,
+    item: Uuid,
+    title: String,
+    workspace: Option<String>,
+    safe_top: Pixels,
+    preview: Option<ConnectionPreview>,
+    loading: bool,
+    message: SharedString,
+    failed: bool,
+    tab: ItemTab,
+    request: Option<Task<()>>,
+    generation: u64,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+}
+
+impl ItemScreen {
+    pub fn new(
+        session: Session,
+        board: Uuid,
+        item: Uuid,
+        title: String,
+        safe_top: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut screen = Self {
+            session,
+            board,
+            item,
+            title,
+            workspace: None,
+            safe_top,
+            preview: None,
+            loading: false,
+            message: SharedString::default(),
+            failed: false,
+            tab: ItemTab::Columns,
+            request: None,
+            generation: 0,
+            focus: cx.focus_handle().tab_stop(true),
+            scroll: ScrollHandle::new(),
+        };
+        screen.focus.focus(window, cx);
+        screen.reload(window, cx);
+        screen
+    }
+
+    pub(crate) fn board(&self) -> Uuid {
+        self.board
+    }
+
+    pub(crate) fn item(&self) -> Uuid {
+        self.item
+    }
+
+    pub(crate) fn set_workspace(&mut self, workspace: Option<String>, cx: &mut Context<Self>) {
+        self.workspace = workspace;
+        cx.notify();
+    }
+
+    pub(crate) fn set_safe_area(&mut self, top: Pixels, cx: &mut Context<Self>) {
+        self.safe_top = top;
+        cx.notify();
+    }
+
+    pub(crate) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        self.failed = false;
+        self.message = "Loading item…".into();
+        self.generation += 1;
+        let generation = self.generation;
+        let (session, board, item) = (self.session.clone(), self.board, self.item);
+        self.request = Some(cx.spawn_in(window, async move |screen, cx| {
+            let result = session.connection_preview(board, item).await;
+            let _ = screen.update_in(cx, |screen, window, cx| {
+                if screen.generation != generation {
+                    return;
+                }
+                screen.loading = false;
+                match result {
+                    Ok(preview) => {
+                        screen.preview = Some(preview);
+                        screen.message = SharedString::default();
+                        screen.failed = false;
+                    }
+                    Err(error) => {
+                        let reason = crate::home::reason(&error);
+                        screen.failed = true;
+                        screen.message = if screen.preview.is_some() {
+                            format!("Could not refresh this item. {reason}").into()
+                        } else {
+                            reason.to_owned().into()
+                        };
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn current_title(&self) -> String {
+        self.preview
+            .as_ref()
+            .map_or_else(|| self.title.clone(), |preview| preview.item_name.clone())
+    }
+
+    fn breadcrumb(&self) -> Option<String> {
+        let preview = self.preview.as_ref()?;
+        let mut parts = Vec::new();
+        if let Some(workspace) = &self.workspace {
+            parts.push(workspace.clone());
+        }
+        if !preview.board_name.is_empty() {
+            parts.push(preview.board_name.clone());
+        }
+        if !preview.group_name.is_empty() {
+            parts.push(preview.group_name.clone());
+        }
+        (!parts.is_empty()).then(|| parts.join(" › "))
+    }
+
+    fn open_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = cx.weak_entity();
+        window.open_sheet_at(Placement::Bottom, cx, move |sheet, _, _| {
+            let activity = owner.clone();
+            let reload = owner.clone();
+            sheet
+                .title("Item")
+                .size(px(300.))
+                .rounded(px(24.))
+                .overflow_hidden()
+                .overlay_closable(true)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .pb(px(24.))
+                        .child(
+                            Button::new("mobile-item-sheet-activity")
+                                .label("Activity")
+                                .w_full()
+                                .on_click(move |_, window, cx| {
+                                    let _ = activity.update(cx, |screen, cx| {
+                                        cx.emit(ItemScreenEvent::OpenActivity {
+                                            board: screen.board,
+                                            item: screen.item,
+                                            title: screen.current_title(),
+                                        });
+                                    });
+                                    window.close_sheet(cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("mobile-item-sheet-reload")
+                                .label("Reload item")
+                                .w_full()
+                                .on_click(move |_, window, cx| {
+                                    let _ =
+                                        reload.update(cx, |screen, cx| screen.reload(window, cx));
+                                    window.close_sheet(cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("mobile-item-sheet-close")
+                                .label("Close")
+                                .w_full()
+                                .on_click(move |_, window, cx| window.close_sheet(cx)),
+                        ),
+                )
+        });
+    }
+
+    fn retry(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("mobile-item-retry")
+            .test_support()
+            .role(Role::Button)
+            .aria_label("Retry item")
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(44.))
+            .px(px(24.))
+            .rounded(px(22.))
+            .bg(cx.theme().selection)
+            .text_size(px(15.))
+            .text_color(cx.theme().primary)
+            .child("Retry")
+            .on_click(cx.listener(|screen, _, window, cx| screen.reload(window, cx)))
+    }
+
+    fn state_layer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut layer = div()
+            .id("mobile-item-state")
+            .test_support()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .p(px(24.));
+        if self.loading {
+            layer = layer.child(Spinner::new().color(cx.theme().primary)).child(
+                div()
+                    .id("mobile-item-loading")
+                    .test_support()
+                    .role(Role::Status)
+                    .aria_label("Loading item…")
+                    .text_size(px(14.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Loading item…"),
+            );
+        } else {
+            layer = layer.child(
+                div()
+                    .id("mobile-item-error")
+                    .test_support()
+                    .role(Role::Alert)
+                    .aria_label(self.message.clone())
+                    .text_size(px(14.))
+                    .text_color(cx.theme().muted_foreground)
+                    .text_center()
+                    .child(self.message.clone()),
+            );
+        }
+        if self.failed {
+            layer = layer.child(self.retry(cx));
+        }
+        layer
+    }
+
+    fn feedback(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut row = div()
+            .id("mobile-item-feedback")
+            .test_support()
+            .aria_label(self.message.clone())
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .min_h(px(32.));
+        if self.loading {
+            row = row.child(Spinner::new().color(cx.theme().primary));
+        }
+        row = row.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(13.))
+                .text_color(cx.theme().muted_foreground)
+                .child(self.message.clone()),
+        );
+        if self.failed {
+            row = row.child(self.retry(cx));
+        }
+        row
+    }
+
+    fn columns_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(preview) = &self.preview else {
+            return div().into_any_element();
+        };
+        if preview.columns.columns.is_empty() {
+            return div()
+                .text_size(px(14.))
+                .text_color(cx.theme().muted_foreground)
+                .child("This board has no columns to show.")
+                .into_any_element();
+        }
+        let format = self.session.user_presentation().date_format;
+        let mut list = div().flex().flex_col().gap(px(33.));
+        for column in &preview.columns.columns {
+            let value = crate::item_value::display_value(preview, column, format);
+            let shown = if value.is_empty() {
+                "—".to_owned()
+            } else {
+                value
+            };
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "mobile-item-field-{}",
+                        column.id
+                    )))
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(column.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "mobile-item-value-{}",
+                                column.id
+                            )))
+                            .test_support()
+                            .aria_label(shown.clone())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .min_h(px(40.))
+                            .py(px(6.))
+                            .px(px(12.))
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .bg(cx.theme().accent)
+                            .text_size(px(14.))
+                            .text_color(cx.theme().foreground)
+                            .text_center()
+                            .child(shown),
+                    ),
+            );
+        }
+        list.into_any_element()
+    }
+
+    fn updates_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("mobile-item-updates-empty")
+            .test_support()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .py(px(40.))
+            .px(px(8.))
+            .child(
+                div()
+                    .id("mobile-item-updates-title")
+                    .test_support()
+                    .aria_label(UPDATES_EMPTY_TITLE)
+                    .text_size(px(18.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(cx.theme().foreground)
+                    .text_center()
+                    .child(UPDATES_EMPTY_TITLE),
+            )
+            .child(
+                div()
+                    .id("mobile-item-updates-body")
+                    .test_support()
+                    .aria_label(UPDATES_EMPTY_BODY)
+                    .max_w(px(320.))
+                    .text_size(px(14.))
+                    .text_color(cx.theme().muted_foreground)
+                    .text_center()
+                    .child(UPDATES_EMPTY_BODY),
+            )
+    }
+
+    fn files_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(preview) = &self.preview else {
+            return div().into_any_element();
+        };
+        let mut rows = Vec::new();
+        let mut total = 0u64;
+        for column in &preview.columns.columns {
+            let Some(cell) = preview
+                .columns
+                .cells
+                .iter()
+                .find(|cell| cell.item_id == preview.item_id && cell.column_id == column.id)
+            else {
+                continue;
+            };
+            let CellValue::Files(count) = &cell.value else {
+                continue;
+            };
+            total += count;
+            if *count > 0 {
+                rows.push((column.id, column.title.clone(), *count));
+            }
+        }
+        if total == 0 || rows.is_empty() {
+            return div()
+                .id("mobile-item-files-empty")
+                .test_support()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.))
+                .py(px(40.))
+                .px(px(8.))
+                .child(
+                    div()
+                        .id("mobile-item-files-title")
+                        .test_support()
+                        .aria_label(FILES_EMPTY_TITLE)
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(cx.theme().foreground)
+                        .text_center()
+                        .child(FILES_EMPTY_TITLE),
+                )
+                .child(
+                    div()
+                        .id("mobile-item-files-body")
+                        .test_support()
+                        .aria_label(FILES_EMPTY_BODY)
+                        .max_w(px(340.))
+                        .text_size(px(14.))
+                        .text_color(cx.theme().muted_foreground)
+                        .text_center()
+                        .child(FILES_EMPTY_BODY),
+                )
+                .into_any_element();
+        }
+        let mut list = div().flex().flex_col().gap(px(12.));
+        for (id, title, count) in rows {
+            let detail = if count == 1 {
+                "1 file".to_owned()
+            } else {
+                format!("{count} files")
+            };
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("mobile-item-file-{id}")))
+                    .test_support()
+                    .aria_label(SharedString::from(format!("{title} · {detail}")))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .text_color(cx.theme().foreground)
+                            .child(detail),
+                    ),
+            );
+        }
+        list.into_any_element()
+    }
+
+    fn item_card_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("mobile-item-card")
+            .test_support()
+            .aria_label(ITEM_CARD_MESSAGE)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .p(px(24.))
+            .child(
+                div()
+                    .max_w(px(335.))
+                    .text_size(px(16.))
+                    .text_color(cx.theme().muted_foreground)
+                    .text_center()
+                    .child(ITEM_CARD_MESSAGE),
+            )
+    }
+
+    fn tab_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        match self.tab {
+            ItemTab::Columns => self.columns_body(cx).into_any_element(),
+            ItemTab::Updates => self.updates_body(cx).into_any_element(),
+            ItemTab::Files => self.files_body(cx).into_any_element(),
+            ItemTab::ItemCard => self.item_card_body(cx).into_any_element(),
+        }
+    }
+}
+
+impl Render for ItemScreen {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.current_title();
+        let breadcrumb = self.breadcrumb();
+        let state_loading = self.loading && self.preview.is_none();
+        let state_error = self.failed && self.preview.is_none();
+        let feedback_visible = self.preview.is_some() && !self.message.is_empty();
+
+        let mut header = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .px(px(16.))
+            .pt(px(2.))
+            .pb(px(10.))
+            .child(
+                div()
+                    .id("mobile-item-name")
+                    .test_support()
+                    .aria_label(title.clone())
+                    .w_full()
+                    .min_w_0()
+                    .text_size(px(26.))
+                    .line_height(px(34.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(cx.theme().foreground)
+                    .child(title),
+            );
+        if self.preview.is_some() {
+            header = header.child(
+                div()
+                    .id("mobile-item-freshness")
+                    .test_support()
+                    .h(px(16.))
+                    .text_size(px(11.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Up to date"),
+            );
+        }
+        if let Some(breadcrumb) = breadcrumb {
+            header = header.child(
+                div()
+                    .id("mobile-item-breadcrumb")
+                    .test_support()
+                    .aria_label(breadcrumb.clone())
+                    .flex()
+                    .items_center()
+                    .max_w_full()
+                    .min_w_0()
+                    .rounded(px(12.))
+                    .bg(cx.theme().muted)
+                    .px(px(12.))
+                    .py(px(6.))
+                    .text_size(px(13.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(div().truncate().child(breadcrumb)),
+            );
+        }
+        if feedback_visible {
+            header = header.child(self.feedback(cx));
+        }
+
+        let mut tabs = div()
+            .id("mobile-item-tabs")
+            .mx(px(16.))
+            .flex()
+            .gap(px(2.))
+            .p(px(3.))
+            .rounded(px(12.))
+            .bg(cx.theme().muted)
+            .overflow_x_scroll();
+        for tab in ItemTab::ALL {
+            let selected = self.tab == tab;
+            tabs = tabs.child(
+                div()
+                    .id(tab.id())
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!("{} tab", tab.label())))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .rounded(px(20.))
+                    .bg(if selected {
+                        cx.theme().selection
+                    } else {
+                        cx.theme().background.opacity(0.)
+                    })
+                    .text_size(px(15.))
+                    .font_weight(if selected {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(cx.theme().foreground)
+                    .child(tab.label())
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        if screen.tab != tab {
+                            screen.tab = tab;
+                            screen.scroll.set_offset(Default::default());
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+
+        let body = if self.tab == ItemTab::ItemCard {
+            self.item_card_body(cx).into_any_element()
+        } else if state_loading || state_error {
+            self.state_layer(cx).into_any_element()
+        } else {
+            self.tab_body(cx)
+        };
+
+        div()
+            .id("mobile-item")
+            .test_support()
+            .relative()
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .w_full()
+            .min_h_0()
+            .pt(self.safe_top)
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(64.))
+                    .pl(px(4.))
+                    .pr(px(12.))
+                    .child(
+                        div()
+                            .id("mobile-item-back")
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label("Go back")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(48.))
+                            .text_size(px(24.))
+                            .text_color(cx.theme().foreground)
+                            .child("←")
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(ItemScreenEvent::Close);
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("mobile-item-more")
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label("Item options")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(48.))
+                            .text_size(px(24.))
+                            .text_color(cx.theme().foreground)
+                            .child("⋯")
+                            .on_click(
+                                cx.listener(|screen, _, window, cx| {
+                                    screen.open_options(window, cx)
+                                }),
+                            ),
+                    ),
+            )
+            .child(header)
+            .child(tabs)
+            .child(
+                div()
+                    .id("mobile-item-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .px(px(16.))
+                    .pt(px(8.))
+                    .pb(px(24.))
+                    .child(body),
+            )
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+    use crate::automation::{AutomationFuture, AutomationTransport};
+    use crate::session::{BoardFuture, Session};
+    use boardcraft_mobile_edit_client::{
+        ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardColumn,
+        ButtonOutcome, CellEdit, ColumnTable, CreateColumn, DirectoryUser, FileEntry, FilePage,
+        LinkValue, MainTableRead, NameEdit, RemoveColumnFile, ReorderColumns, SaveAutomationRule,
+        SaveBoardConnections, SaveDropdownOptions, SavedItem, SavedView, SetColumnState,
+        StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable,
+        UploadColumnFile, UserPresentation, ViewFilters,
+    };
+    use gpui_kit::{
+        AnyWindowHandle, AppContext, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
+        px, size,
+        test::{TestQueryExt, TestWindowExt},
+    };
+    use std::{
+        cell::{Cell, RefCell},
+        collections::VecDeque,
+        rc::Rc,
+    };
+
+    type FixtureResult = Result<ConnectionPreview, boardcraft_mobile_edit_client::EditError>;
+
+    fn unavailable<T: 'static>() -> BoardFuture<T> {
+        Box::pin(async { Err(boardcraft_mobile_edit_client::EditError::Transport) })
+    }
+
+    #[derive(Clone)]
+    struct Fixture {
+        responses: Rc<RefCell<VecDeque<FixtureResult>>>,
+        calls: Rc<Cell<usize>>,
+    }
+
+    impl Fixture {
+        fn new(responses: impl IntoIterator<Item = FixtureResult>) -> Self {
+            Self {
+                responses: Rc::new(RefCell::new(responses.into_iter().collect())),
+                calls: Rc::new(Cell::new(0)),
+            }
+        }
+    }
+
+    impl AutomationTransport for Fixture {
+        fn catalog(&self, _: Uuid) -> AutomationFuture<AutomationCatalog> {
+            unavailable()
+        }
+        fn rules(&self, _: Uuid, _: bool, _: i64) -> AutomationFuture<Vec<AutomationRule>> {
+            unavailable()
+        }
+        fn history(
+            &self,
+            _: Uuid,
+            _: Option<String>,
+            _: i64,
+        ) -> AutomationFuture<AutomationHistory> {
+            unavailable()
+        }
+        fn save(&self, _: Uuid, _: SaveAutomationRule) -> AutomationFuture<AutomationRule> {
+            unavailable()
+        }
+        fn set_enabled(
+            &self,
+            _: Uuid,
+            _: String,
+            _: i64,
+            _: bool,
+        ) -> AutomationFuture<AutomationRule> {
+            unavailable()
+        }
+        fn set_archived(
+            &self,
+            _: Uuid,
+            _: String,
+            _: i64,
+            _: bool,
+        ) -> AutomationFuture<AutomationRule> {
+            unavailable()
+        }
+    }
+
+    impl crate::session::BoardTransport for Fixture {
+        fn connection_preview(&self, _: Uuid, _: Uuid) -> BoardFuture<ConnectionPreview> {
+            self.calls.set(self.calls.get() + 1);
+            let next = self
+                .responses
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or(Err(boardcraft_mobile_edit_client::EditError::Transport));
+            Box::pin(async move { next })
+        }
+        fn table(&self, _: Uuid) -> BoardFuture<MainTableRead> {
+            unavailable()
+        }
+        fn command(
+            &self,
+            _: Uuid,
+            _: boardcraft_mobile_edit_client::TableCommand,
+        ) -> BoardFuture<()> {
+            unavailable()
+        }
+        fn recovery(&self, _: Uuid, _: bool, _: Option<(i64, i64)>) -> BoardFuture<ArchiveRead> {
+            unavailable()
+        }
+        fn name_for_retry(&self, _: Uuid, _: Uuid) -> BoardFuture<SavedItem> {
+            unavailable()
+        }
+        fn rename(&self, _: Uuid, _: Uuid, _: NameEdit) -> BoardFuture<SavedItem> {
+            unavailable()
+        }
+        fn read_status(&self, _: Uuid) -> BoardFuture<StatusTable> {
+            unavailable()
+        }
+        fn set_status(&self, _: Uuid, _: Uuid, _: Uuid, _: StatusEdit) -> BoardFuture<StatusCell> {
+            unavailable()
+        }
+        fn read_status_labels(&self, _: Uuid, _: Uuid) -> BoardFuture<StatusLabels> {
+            unavailable()
+        }
+        fn save_status_label(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: String,
+            _: StatusLabelEdit,
+        ) -> BoardFuture<StatusChoice> {
+            unavailable()
+        }
+        fn list_views(&self, _: Uuid) -> BoardFuture<Vec<SavedView>> {
+            unavailable()
+        }
+        fn save_view(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: String,
+            _: String,
+            _: ViewFilters,
+        ) -> BoardFuture<SavedView> {
+            unavailable()
+        }
+        fn read_label_draft(&self, _: String) -> BoardFuture<Option<String>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn update_label_draft(
+            &self,
+            _: String,
+            _: Option<String>,
+            _: Option<String>,
+        ) -> BoardFuture<bool> {
+            Box::pin(async { Ok(true) })
+        }
+        fn read_columns(&self, _: Uuid) -> BoardFuture<ColumnTable> {
+            unavailable()
+        }
+        fn create_column(&self, _: Uuid, _: CreateColumn) -> BoardFuture<ColumnTable> {
+            unavailable()
+        }
+        fn reorder_columns(&self, _: Uuid, _: ReorderColumns) -> BoardFuture<ColumnTable> {
+            unavailable()
+        }
+        fn set_column_state(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: SetColumnState,
+        ) -> BoardFuture<ColumnTable> {
+            unavailable()
+        }
+        fn save_dropdown_options(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: SaveDropdownOptions,
+        ) -> BoardFuture<ColumnTable> {
+            unavailable()
+        }
+        fn run_button(&self, _: Uuid, _: Uuid, _: Uuid, _: Uuid) -> BoardFuture<ButtonOutcome> {
+            unavailable()
+        }
+        fn list_users(&self, _: String) -> BoardFuture<Vec<DirectoryUser>> {
+            unavailable()
+        }
+        fn list_tags(&self, _: Uuid, _: String) -> BoardFuture<Vec<String>> {
+            unavailable()
+        }
+        fn save_cell(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: CellEdit,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::TypedCell> {
+            unavailable()
+        }
+        fn read_files(&self, _: Uuid, _: Uuid, _: Uuid, _: u32) -> BoardFuture<FilePage> {
+            unavailable()
+        }
+        fn upload_file(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: UploadColumnFile,
+        ) -> BoardFuture<FileEntry> {
+            unavailable()
+        }
+        fn remove_file(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: RemoveColumnFile,
+        ) -> BoardFuture<()> {
+            unavailable()
+        }
+        fn read_file(&self, _: Uuid, _: Uuid, _: Uuid, _: Uuid) -> BoardFuture<Vec<u8>> {
+            unavailable()
+        }
+        fn stored_cell_drafts(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> BoardFuture<Vec<crate::session::StoredCellDraft>> {
+            unavailable()
+        }
+        fn connection_boards(
+            &self,
+            _: Uuid,
+            _: String,
+            _: u32,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::ConnectionBoardPage> {
+            unavailable()
+        }
+        fn connection_items(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: String,
+            _: u32,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::ConnectionItemPage> {
+            unavailable()
+        }
+        fn connection_cell(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::ConnectionCell> {
+            unavailable()
+        }
+        fn save_connections(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: SaveBoardConnections,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::ConnectionCell> {
+            unavailable()
+        }
+    }
+
+    const BOARD: u128 = 201;
+    const ITEM: u128 = 59;
+    const STATUS: u128 = 501;
+    const NOTES: u128 = 502;
+    const LINKS: u128 = 503;
+    const FILES: u128 = 504;
+
+    fn snapshot() -> ConnectionPreview {
+        let board = Uuid::from_u128(BOARD);
+        let item = Uuid::from_u128(ITEM);
+        let actor = Uuid::from_u128(900);
+        let column = |id: u128, title: &str, kind, position: i64| BoardColumn {
+            id: Uuid::from_u128(id),
+            title: title.into(),
+            kind,
+            position,
+            width: 180,
+            revision: 1,
+            labels: Vec::new(),
+            connection_config: None,
+            connected_boards: Vec::new(),
+            button: None,
+        };
+        let columns = ColumnTable {
+            actor_id: actor,
+            user_presentation: UserPresentation::new(
+                1,
+                boardcraft_mobile_edit_client::UserDateFormat::DayFirst,
+                boardcraft_mobile_edit_client::UserTimeFormat::TwentyFourHour,
+            ),
+            board_revision: 1,
+            can_manage: false,
+            columns: vec![
+                column(
+                    STATUS,
+                    "Status",
+                    boardcraft_mobile_edit_client::ColumnKind::Status,
+                    0,
+                ),
+                column(
+                    NOTES,
+                    "Notes",
+                    boardcraft_mobile_edit_client::ColumnKind::Text,
+                    1,
+                ),
+                column(
+                    LINKS,
+                    "Link",
+                    boardcraft_mobile_edit_client::ColumnKind::Link,
+                    2,
+                ),
+                column(
+                    FILES,
+                    "Files",
+                    boardcraft_mobile_edit_client::ColumnKind::Files,
+                    3,
+                ),
+            ],
+            hidden_columns: Vec::new(),
+            cells: vec![
+                boardcraft_mobile_edit_client::TypedCell {
+                    column_id: Uuid::from_u128(STATUS),
+                    item_id: item,
+                    revision: 1,
+                    value: CellValue::Status(Some("done".into())),
+                },
+                boardcraft_mobile_edit_client::TypedCell {
+                    column_id: Uuid::from_u128(NOTES),
+                    item_id: item,
+                    revision: 1,
+                    value: CellValue::Text(Some("Foundation".into())),
+                },
+                boardcraft_mobile_edit_client::TypedCell {
+                    column_id: Uuid::from_u128(LINKS),
+                    item_id: item,
+                    revision: 1,
+                    value: CellValue::Link(Some(LinkValue::new(
+                        "https://example.invalid".into(),
+                        Some("Spec".into()),
+                    ))),
+                },
+                boardcraft_mobile_edit_client::TypedCell {
+                    column_id: Uuid::from_u128(FILES),
+                    item_id: item,
+                    revision: 1,
+                    value: CellValue::Files(2),
+                },
+            ],
+        };
+        let labels = vec![StatusLabels {
+            actor_id: actor,
+            column_id: Uuid::from_u128(STATUS),
+            can_edit: false,
+            choices: vec![StatusChoice {
+                key: "done".into(),
+                label: "Done".into(),
+                color: "#00c875".into(),
+            }],
+        }];
+        ConnectionPreview::new(
+            board,
+            item,
+            "Review".into(),
+            "Ink".into(),
+            "work".into(),
+            "Work".into(),
+            "#579bfc".into(),
+            columns,
+            labels,
+            Vec::new(),
+        )
+    }
+
+    fn visit(cx: &mut TestAppContext, fixture: Fixture) -> (AnyWindowHandle, Entity<ItemScreen>) {
+        cx.update(gpui_kit::init);
+        let session = Session::new(Rc::new(fixture));
+        let board = Uuid::from_u128(BOARD);
+        let item = Uuid::from_u128(ITEM);
+        cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(390.), px(820.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| {
+                    cx.new(move |cx| {
+                        let mut screen = ItemScreen::new(
+                            session,
+                            board,
+                            item,
+                            "Published".into(),
+                            px(24.),
+                            window,
+                            cx,
+                        );
+                        screen.set_workspace(Some("rustday".into()), cx);
+                        screen
+                    })
+                },
+            )
+            .unwrap()
+        })
+    }
+
+    fn field_id(id: u128) -> String {
+        format!("mobile-item-value-{}", Uuid::from_u128(id))
+    }
+
+    #[gpui_kit::test]
+    fn item_screen_renders_the_reference_fields_and_all_four_tabs(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let (window, _screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("mobile-item-name").label(), Some("Ink"));
+            assert_eq!(
+                window.find("mobile-item-breadcrumb").label(),
+                Some("rustday › Review › Work")
+            );
+            assert!(window.find("mobile-item-freshness").visible());
+            for id in [
+                "mobile-item-tab-columns",
+                "mobile-item-tab-updates",
+                "mobile-item-tab-files",
+                "mobile-item-tab-item-card",
+            ] {
+                assert!(window.try_find(id).is_some(), "{id}");
+            }
+            assert_eq!(window.find(field_id(STATUS)).label(), Some("Done"));
+            assert_eq!(window.find(field_id(NOTES)).label(), Some("Foundation"));
+            assert_eq!(
+                window.find(field_id(LINKS)).label(),
+                Some("—"),
+                "display-only values keep the reference blank rule as an empty chip"
+            );
+            assert_eq!(window.find(field_id(FILES)).label(), Some("2 files"));
+            window.click("mobile-item-tab-updates", cx);
+            assert_eq!(
+                window.find("mobile-item-updates-title").label(),
+                Some(UPDATES_EMPTY_TITLE)
+            );
+            assert_eq!(
+                window.find("mobile-item-updates-body").label(),
+                Some(UPDATES_EMPTY_BODY)
+            );
+            window.click("mobile-item-tab-files", cx);
+            assert_eq!(
+                window
+                    .find(format!("mobile-item-file-{}", Uuid::from_u128(FILES)))
+                    .label(),
+                Some("Files · 2 files")
+            );
+            window.click("mobile-item-tab-item-card", cx);
+            assert_eq!(
+                window.find("mobile-item-card").label(),
+                Some(ITEM_CARD_MESSAGE)
+            );
+        })
+        .unwrap();
+        assert_eq!(fixture.calls.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn item_screen_failure_keeps_the_published_name_and_retry_repeats_the_read(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([
+            Err(boardcraft_mobile_edit_client::EditError::Transport),
+            Ok(snapshot()),
+        ]);
+        let (window, _screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("mobile-item-name").label(), Some("Published"));
+            assert_eq!(
+                window.find("mobile-item-error").label(),
+                Some("Check your connection and try again.")
+            );
+            assert!(window.try_find("mobile-item-retry").is_some());
+            window.click("mobile-item-retry", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("mobile-item-name").label(), Some("Ink"));
+            assert_eq!(fixture.calls.get(), 2);
+            assert_eq!(window.find(field_id(NOTES)).label(), Some("Foundation"));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn item_screen_refresh_failure_keeps_the_loaded_preview_mounted(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([
+            Ok(snapshot()),
+            Err(boardcraft_mobile_edit_client::EditError::Transport),
+        ]);
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("mobile-item-name").label(), Some("Ink"));
+            screen.update(cx, |screen, cx| screen.reload(window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("mobile-item-name").label(), Some("Ink"));
+            assert_eq!(window.find(field_id(NOTES)).label(), Some("Foundation"));
+            assert_eq!(
+                window.find("mobile-item-feedback").label(),
+                Some("Could not refresh this item. Check your connection and try again.")
+            );
+            assert!(window.try_find("mobile-item-retry").is_some());
+            assert_eq!(fixture.calls.get(), 2);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn item_screen_overflow_sheet_activity_and_reload_are_real(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot()), Ok(snapshot())]);
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let observed = events.clone();
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&screen, move |_, event: &ItemScreenEvent, _| {
+                let label = match event {
+                    ItemScreenEvent::OpenActivity { .. } => "activity",
+                    ItemScreenEvent::Close => "close",
+                };
+                observed.borrow_mut().push(label);
+            })
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("mobile-item-more", cx);
+            assert!(window.find_by_label("Activity").visible());
+            assert!(window.find_by_label("Reload item").visible());
+            window.click("mobile-item-sheet-activity", cx);
+        })
+        .unwrap();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(&events.borrow()[..], ["activity"]);
+            assert!(!window.has_active_sheet(cx));
+            window.click("mobile-item-more", cx);
+            window.click("mobile-item-sheet-reload", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(&events.borrow()[..], ["activity"]);
+            assert!(!window.has_active_sheet(cx));
+            assert_eq!(fixture.calls.get(), 2);
+        })
+        .unwrap();
+    }
+}
