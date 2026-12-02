@@ -22,7 +22,7 @@ use boardcraft_mobile_edit_client::{
     DirectoryUser, EditError, HomeData, HomeDestination, MyWorkData, MyWorkGroup, MyWorkInput,
     MyWorkPreferences, NotificationInbox, NotificationSettings, PersonalProfile, QuickSearchKind,
     QuickSearchPage, QuickSearchRow, SaveMyWorkPreferences, SaveNotificationSettings,
-    SaveProfileTitle, ThemeState,
+    SaveProfileTitle, ThemeState, WorkspaceDetails,
 };
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -111,6 +111,9 @@ pub trait WorkspaceTransport {
         true
     }
     fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>>;
+    fn workspace_details(&self, _: Uuid) -> WorkspaceFuture<WorkspaceDetails> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn home(&self, appearance: &str) -> WorkspaceFuture<HomeData> {
         let _ = appearance;
         Box::pin(async { Err(EditError::Transport) })

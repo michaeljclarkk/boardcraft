@@ -1,13 +1,19 @@
 //! The desktop presentation shared by the native window and browser.
 use super::*;
+use boardcraft_mobile_edit_client::{UserDateFormat, WorkspaceAsset, WorkspaceCollaborator};
 use gpui_kit::{
-    Anchor, AnyElement, Focusable, ScrollHandle,
+    Anchor, AnyElement, Focusable, ScrollHandle, TestSupportExt,
     assets::IconName,
     base::Selectable,
-    component::{Icon, Theme, ThemeMode, popover::Popover},
+    component::{
+        Icon, IndexPath, Theme, ThemeMode,
+        popover::Popover,
+        select::{Select, SelectEvent, SelectItem, SelectState},
+    },
     prelude::FluentBuilder,
     relative, rgb,
 };
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum WorkspaceTab {
@@ -15,6 +21,49 @@ enum WorkspaceTab {
     #[default]
     Content,
     Collaborators,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AssetFilter {
+    All,
+    Boards,
+    Templates,
+    Favorites,
+}
+
+impl AssetFilter {
+    fn matches(self, asset: &WorkspaceAsset) -> bool {
+        match self {
+            Self::All => true,
+            Self::Boards => !asset.is_template,
+            Self::Templates => asset.is_template,
+            Self::Favorites => asset.favorite,
+        }
+    }
+}
+
+impl SelectItem for AssetFilter {
+    type Value = Self;
+
+    fn title(&self) -> SharedString {
+        match self {
+            Self::All => "All assets",
+            Self::Boards => "Boards",
+            Self::Templates => "Templates",
+            Self::Favorites => "Favorites",
+        }
+        .into()
+    }
+
+    fn value(&self) -> &Self {
+        self
+    }
+}
+
+struct WorkspaceManagement {
+    id: Uuid,
+    details: Option<Result<WorkspaceDetails, EditError>>,
+    request: Option<Task<()>>,
 }
 
 pub(super) struct Desktop {
@@ -31,7 +80,9 @@ pub(super) struct Desktop {
     query: Entity<InputState>,
     global_query: Entity<InputState>,
     tab: WorkspaceTab,
-    favorites_only: bool,
+    management: Option<WorkspaceManagement>,
+    filter: Entity<SelectState<Vec<AssetFilter>>>,
+    filters_visible: bool,
     scroll: ScrollHandle,
 }
 
@@ -40,6 +91,21 @@ impl Desktop {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let global_query =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search for anything…"));
+        let filter = cx.new(|cx| {
+            SelectState::new(
+                vec![
+                    AssetFilter::All,
+                    AssetFilter::Boards,
+                    AssetFilter::Templates,
+                    AssetFilter::Favorites,
+                ],
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
+        cx.subscribe(&filter, |_, _, _: &SelectEvent<_>, cx| cx.notify())
+            .detach();
         for input in [&query, &global_query] {
             cx.subscribe(input, |_, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -62,7 +128,9 @@ impl Desktop {
             query,
             global_query,
             tab: WorkspaceTab::default(),
-            favorites_only: false,
+            management: None,
+            filter,
+            filters_visible: false,
             scroll: ScrollHandle::new(),
         }
     }
@@ -555,21 +623,17 @@ impl Workspace {
     }
 
     pub(super) fn load_workspace_catalogue(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.page, Page::ManageWorkspace) {
+            self.load_workspace_details(cx);
+        }
         if self.desktop.catalogue_loading {
             return;
         }
         self.desktop.catalogue_loading = true;
         self.desktop.catalogue_message.clear();
         let request = self.services.home(self.session.platform_appearance());
-        let workspace = self.quick_search_workspace.as_ref().map(|(id, _)| *id);
-        let services = self.services.clone();
         cx.spawn(async move |view, cx| {
             let result = request.await;
-            let boards = if workspace.is_some() {
-                Some(services.list_boards().await)
-            } else {
-                None
-            };
             _ = view.update(cx, |view, cx| {
                 view.desktop.catalogue_loading = false;
                 match result {
@@ -585,22 +649,58 @@ impl Workspace {
                             format!("Could not load workspaces. {}", home::reason(&error));
                     }
                 }
-                if let Some(boards) = boards
-                    && view.quick_search_workspace.as_ref().map(|(id, _)| *id) == workspace
-                {
-                    match boards {
-                        Ok(boards) => view.boards = boards,
-                        Err(EditError::SessionRejected) => cx.emit(WorkspaceEvent::SessionRejected),
-                        Err(error) => {
-                            view.desktop.catalogue_message =
-                                format!("Could not load workspace boards. {}", home::reason(&error))
-                        }
-                    }
-                }
                 cx.notify();
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    fn load_workspace_details(&mut self, cx: &mut Context<Self>) {
+        let Some(management) = self.desktop.management.as_mut() else {
+            return;
+        };
+        if matches!(management.details, Some(Err(_))) {
+            management.details = None;
+        }
+        let id = management.id;
+        let details = self.services.workspace_details(id);
+        let boards = self.services.list_boards();
+        management.request = Some(cx.spawn(async move |view, cx| {
+            let (details, boards) = futures::join!(details, boards);
+            _ = view.update(cx, |view, cx| {
+                let Some(management) = view
+                    .desktop
+                    .management
+                    .as_mut()
+                    .filter(|management| management.id == id)
+                else {
+                    return;
+                };
+                management.request = None;
+                if !matches!(view.page, Page::ManageWorkspace) {
+                    return;
+                }
+                let details = details.and_then(|details| {
+                    view.boards = boards?;
+                    Ok(details)
+                });
+                if matches!(details, Err(EditError::SessionRejected)) {
+                    cx.emit(WorkspaceEvent::SessionRejected);
+                }
+                if view.desktop.tab == WorkspaceTab::Collaborators
+                    && details
+                        .as_ref()
+                        .ok()
+                        .and_then(|details| details.collaborators.as_ref())
+                        .is_none()
+                {
+                    view.desktop.tab = WorkspaceTab::Content;
+                }
+                management.details = Some(details);
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -613,13 +713,22 @@ impl Workspace {
         if self.is_busy(cx) {
             return;
         }
-        let previous = self.navigation.read(cx).current_workspace();
         self.navigation.update(cx, |navigation, cx| {
             navigation.show_workspace(workspace, window, cx)
         });
-        if previous != Some(workspace) || !matches!(self.page, Page::ManageWorkspace) {
+        if !matches!(self.page, Page::ManageWorkspace)
+            || self.desktop.management.as_ref().map(|page| page.id) != Some(workspace)
+        {
+            self.desktop.management = Some(WorkspaceManagement {
+                id: workspace,
+                details: None,
+                request: None,
+            });
             self.desktop.tab = WorkspaceTab::Content;
-            self.desktop.favorites_only = false;
+            self.desktop.filters_visible = false;
+            self.desktop.filter.update(cx, |filter, cx| {
+                filter.set_selected_value(&AssetFilter::All, window, cx);
+            });
             self.desktop
                 .query
                 .update(cx, |input, cx| input.set_value("", window, cx));
@@ -637,6 +746,7 @@ impl Workspace {
             return;
         }
         self.page = Page::WorkspaceDirectory;
+        self.desktop.management = None;
         self.message.clear();
         self.share = false;
         self.desktop
@@ -735,23 +845,20 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
-        let selected = self.quick_search_workspace.as_ref();
-        let workspace = selected
-            .map(|(id, _)| *id)
-            .or_else(|| self.navigation.read(cx).current_workspace());
-        let title = selected
-            .map(|(_, title)| title.as_str())
-            .unwrap_or_else(|| {
-                workspace
-                    .and_then(|workspace| {
-                        self.home
-                            .as_ref()?
-                            .workspaces
-                            .iter()
-                            .find(|entry| entry.id == workspace)
-                    })
-                    .map_or("Workspace", |entry| entry.name.as_str())
-            });
+        let management = self.desktop.management.as_ref();
+        let workspace = management.map(|page| page.id);
+        let details = management.and_then(|page| page.details.as_ref());
+        let loaded = details.and_then(|details| details.as_ref().ok());
+        let collaborators = loaded.and_then(|details| details.collaborators.as_deref());
+        let title = workspace
+            .and_then(|workspace| {
+                self.home
+                    .as_ref()?
+                    .workspaces
+                    .iter()
+                    .find(|entry| entry.id == workspace)
+            })
+            .map_or("Workspace", |entry| entry.name.as_str());
         let cover = (window.viewport_size().height * 0.18).clamp(px(124.), px(205.));
         let inset = (window.viewport_size().width * 0.04).clamp(px(20.), px(64.));
         let title_size = (window.viewport_size().width * 0.021).clamp(px(21.), px(34.));
@@ -765,6 +872,8 @@ impl Workspace {
                     (WorkspaceTab::Content, "Content"),
                     (WorkspaceTab::Collaborators, "Collaborators"),
                 ]
+                .into_iter()
+                .filter(|(tab, _)| *tab != WorkspaceTab::Collaborators || collaborators.is_some())
                 .map(|(tab, label)| {
                     let selected = self.desktop.tab == tab;
                     div()
@@ -797,9 +906,12 @@ impl Workspace {
                     .px_4(),
             );
         let panel = match self.desktop.tab {
-            WorkspaceTab::Content => self.workspace_assets(workspace, cx),
+            WorkspaceTab::Content => self.workspace_assets(
+                workspace.zip(loaded.map(|details| details.assets.as_slice())),
+                cx,
+            ),
             WorkspaceTab::Recents => self.workspace_recents(workspace, cx),
-            WorkspaceTab::Collaborators => self.workspace_collaborators(cx),
+            WorkspaceTab::Collaborators => self.workspace_collaborators(collaborators, cx),
         };
         div()
             .id("desktop-manage-workspace")
@@ -838,13 +950,55 @@ impl Workspace {
                     )
                     .child(div().mt_3().mb_4().child(tabs))
                     .children(self.workspace_status(cx))
+                    .children(self.workspace_details_status(details, cx))
                     .child(panel),
             )
+    }
+
+    fn workspace_details_status(
+        &self,
+        details: Option<&Result<WorkspaceDetails, EditError>>,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        match details {
+            Some(Ok(_)) => None,
+            Some(Err(error)) => Some(
+                div()
+                    .id("workspace-details-error")
+                    .role(Role::Status)
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .pb_3()
+                    .child(format!(
+                        "Could not load workspace details. {}",
+                        home::reason(error)
+                    ))
+                    .child(
+                        Button::new("refresh-workspace-details")
+                            .small()
+                            .label("Refresh workspace")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.load_workspace_catalogue(cx);
+                            })),
+                    ),
+            ),
+            None if self.desktop.tab == WorkspaceTab::Content => Some(
+                div()
+                    .id("workspace-details-loading")
+                    .role(Role::Status)
+                    .pb_3()
+                    .child("Loading workspace details…"),
+            ),
+            None => None,
+        }
     }
 
     fn workspace_actions(&self) -> impl IntoElement {
         div()
             .flex()
+            .ml_auto()
             .items_center()
             .gap_2()
             .child(
@@ -883,34 +1037,49 @@ impl Workspace {
             )
     }
 
-    fn workspace_assets(&self, workspace: Option<Uuid>, cx: &mut Context<Self>) -> AnyElement {
+    fn workspace_assets(
+        &self,
+        loaded: Option<(Uuid, &[WorkspaceAsset])>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let query = self.desktop.query.read(cx).value().trim().to_lowercase();
-        let mut boards = self
-            .boards
-            .iter()
-            .filter(|board| {
-                Some(board.workspace_id) == workspace
-                    && board.name.to_lowercase().contains(&query)
-                    && (!self.desktop.favorites_only || self.is_favorite(board.id))
-            })
-            .collect::<Vec<_>>();
-        boards.sort_by_cached_key(|board| board.name.to_lowercase());
+        let filter = self
+            .desktop
+            .filter
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or(AssetFilter::All);
+        let mut rows = Vec::new();
+        if let Some((workspace, assets)) = loaded {
+            let catalogue: HashMap<_, _> = self
+                .boards
+                .iter()
+                .filter(|board| board.workspace_id == workspace)
+                .map(|board| (board.id, board))
+                .collect();
+            rows.extend(assets.iter().filter_map(|asset| {
+                let board = catalogue.get(&asset.board_id).copied()?;
+                (filter.matches(asset) && board.name.to_lowercase().contains(&query))
+                    .then_some((board, asset))
+            }));
+        }
+        let empty = loaded.is_some() && rows.is_empty();
+        let date_format = self.session.user_presentation().date_format;
         let border = cx.theme().border;
-        let field = |label: &'static str| div().w(relative(0.17)).min_w_0().child(label);
-        let header = div()
-            .flex()
-            .items_center()
-            .px_4()
-            .h(px(38.))
-            .border_b_1()
-            .border_color(border)
+        let muted = cx.theme().muted_foreground;
+        let table_row = || div().flex().items_center().min_h(px(40.));
+        let field = |width: f32| div().w(relative(width)).min_w_0().px_2();
+        let columns = [
+            (0.54, "Asset name"),
+            (0.11, "Creator"),
+            (0.12, "Creation date"),
+            (0.125, "Last modified"),
+            (0.105, "Folder"),
+        ];
+        let header = table_row()
             .font_weight(FontWeight::SEMIBOLD)
-            .child(div().w(relative(0.32)).child("Asset name"))
-            .child(field("Creator"))
-            .child(field("Creation date"))
-            .child(field("Last modified"))
-            .child(field("Folder"));
-        let filters = cx.weak_entity();
+            .children(columns.map(|(width, label)| field(width).child(label)));
         div()
             .flex()
             .flex_col()
@@ -918,12 +1087,16 @@ impl Workspace {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap_3()
+                    .gap(px(10.))
                     .child(
-                        div().w(px(152.)).child(
+                        div().w(px(164.)).child(
                             Input::new(&self.desktop.query)
+                                .id("workspace-asset-search")
                                 .small()
+                                .prefix(Icon::new(IconName::Search).text_color(muted).small())
+                                .cleanable(true)
                                 .aria_label("Search assets"),
                         ),
                     )
@@ -931,62 +1104,68 @@ impl Workspace {
                         Button::new("workspace-asset-filters")
                             .ghost()
                             .label("Filters")
-                            .selected(self.desktop.favorites_only)
-                            .dropdown_menu(move |menu, _, _| {
-                                let mut menu = menu;
-                                for (label, favorites) in [
-                                    ("All assets", false),
-                                    ("Boards", false),
-                                    ("Favorites", true),
-                                ] {
-                                    let weak = filters.clone();
-                                    menu = menu.item(PopupMenuItem::new(label).on_click(
-                                        move |_, _, cx| {
-                                            _ = weak.update(cx, |view, cx| {
-                                                view.desktop.favorites_only = favorites;
-                                                cx.notify();
-                                            });
-                                        },
-                                    ));
-                                }
-                                menu.item(PopupMenuItem::new("Templates").disabled(true))
-                            }),
-                    ),
+                            .aria_expanded(self.desktop.filters_visible)
+                            .selected(self.desktop.filters_visible || filter != AssetFilter::All)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.desktop.filters_visible = !view.desktop.filters_visible;
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.desktop.filters_visible, |toolbar| {
+                        toolbar.child(
+                            div().w(px(135.)).child(
+                                Select::new(&self.desktop.filter)
+                                    .id("workspace-asset-filter")
+                                    .accessibility_label("Filter assets")
+                                    .small(),
+                            ),
+                        )
+                    }),
             )
             .child(
                 div()
                     .id("workspace-assets-scroll")
+                    .role(Role::Table)
+                    .aria_label("Workspace assets")
                     .border_1()
                     .border_color(border)
                     .rounded_lg()
                     .overflow_x_scroll()
-                    .child(
-                        div()
-                            .min_w(px(600.))
-                            .child(header)
-                            .children(boards.iter().map(|board| {
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .px_4()
-                                    .h(px(38.))
-                                    .border_b_1()
-                                    .border_color(border)
-                                    .child(
-                                        div().w(relative(0.32)).min_w_0().child(self.asset_button(
-                                            board,
-                                            "workspace-asset",
-                                            cx,
-                                        )),
-                                    )
-                                    .child(field("—"))
-                                    .child(field("—"))
-                                    .child(field("—"))
-                                    .child(field("—"))
-                            })),
-                    ),
+                    .child(div().min_w(px(780.)).text_sm().child(header).children(
+                        rows.into_iter().map(|(board, asset)| {
+                            table_row()
+                                .border_t_1()
+                                .border_color(border)
+                                .child(
+                                    field(columns[0].0)
+                                        .px_1()
+                                        .py_1()
+                                        .child(self.asset_button(board, "workspace-asset", cx))
+                                        .when(asset.is_template, |cell| {
+                                            cell.child(
+                                                div()
+                                                    .px_2()
+                                                    .text_xs()
+                                                    .text_color(muted)
+                                                    .child("Template"),
+                                            )
+                                        }),
+                                )
+                                .children(
+                                    [
+                                        asset.creator.as_deref().unwrap_or("—").to_owned(),
+                                        workspace_date(asset.created_at.as_deref(), date_format),
+                                        workspace_date(asset.modified_at.as_deref(), date_format),
+                                        asset.folder.as_deref().unwrap_or("—").to_owned(),
+                                    ]
+                                    .into_iter()
+                                    .zip(&columns[1..])
+                                    .map(|(text, (width, _))| field(*width).py_2().child(text)),
+                                )
+                        }),
+                    )),
             )
-            .children(boards.is_empty().then_some("No matching assets."))
+            .children(empty.then_some("No matching assets."))
             .into_any_element()
     }
 
@@ -1048,7 +1227,15 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn workspace_collaborators(&self, cx: &App) -> AnyElement {
+    fn workspace_collaborators(
+        &self,
+        collaborators: Option<&[WorkspaceCollaborator]>,
+        cx: &App,
+    ) -> AnyElement {
+        let collaborators = collaborators.unwrap_or_default();
+        let border = cx.theme().border;
+        let field = || div().flex_1().min_w_0().px_3().py_2();
+        let row = || div().flex().items_center().text_sm();
         div()
             .flex()
             .flex_col()
@@ -1056,18 +1243,53 @@ impl Workspace {
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Users"))
             .child(
                 div()
-                    .flex()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .children(
-                        ["Name & title", "Email", "Workspace role"]
-                            .map(|label| div().flex_1().child(label)),
+                    .id("workspace-collaborators-scroll")
+                    .role(Role::Table)
+                    .aria_label("Workspace collaborators")
+                    .test_support()
+                    .overflow_x_scroll()
+                    .child(
+                        div()
+                            .min_w(px(420.))
+                            .child(
+                                row().font_weight(FontWeight::SEMIBOLD).children(
+                                    ["Name & title", "Email", "Workspace role"]
+                                        .map(|label| field().child(label)),
+                                ),
+                            )
+                            .children(collaborators.iter().map(|person| {
+                                row()
+                                    .border_t_1()
+                                    .border_color(border)
+                                    .child(field().child(person.name.clone()).when_some(
+                                        person.title.clone(),
+                                        |cell, title| {
+                                            cell.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(title),
+                                            )
+                                        },
+                                    ))
+                                    .child(
+                                        field().child(
+                                            person.email.as_deref().unwrap_or("—").to_owned(),
+                                        ),
+                                    )
+                                    .child(field().child(if person.owner {
+                                        "Owner"
+                                    } else {
+                                        "Member"
+                                    }))
+                            })),
                     ),
             )
-            .child("Workspace collaborators are unavailable.")
+            .children(
+                collaborators
+                    .is_empty()
+                    .then_some("No workspace members yet."),
+            )
             .into_any_element()
     }
 
@@ -1086,6 +1308,7 @@ impl Workspace {
         let id = board.id;
         Button::new(SharedString::from(format!("{scope}-{id}")))
             .ghost()
+            .when(scope == "workspace-asset", |button| button.small())
             .w_full()
             .icon(IconName::PanelsTopLeft)
             .accessibility_label(board.name.clone())
@@ -1102,6 +1325,21 @@ impl Workspace {
                 }
                 view.navigate(Some(BoardDestination::board(id)), window, cx);
             }))
+    }
+}
+
+fn workspace_date(timestamp: Option<&str>, format: UserDateFormat) -> String {
+    let Some(date) = timestamp.and_then(|timestamp| timestamp.get(..10)) else {
+        return "—".into();
+    };
+    if format == UserDateFormat::DayFirst {
+        let (year, _) = date.split_once('-').unwrap_or((date, ""));
+        format!(
+            "{} {year}",
+            crate::groups::date_caption(date, false, format)
+        )
+    } else {
+        crate::groups::date_caption(date, true, format)
     }
 }
 

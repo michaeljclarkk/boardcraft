@@ -7,7 +7,8 @@ use boardcraft_account::Role;
 use boardcraft_board::{Board, BoardId, ItemId, store};
 use boardcraft_mobile_edit_client::{
     CreateMyWorkItem, EditClient, EditError, MyWorkBucketKind, MyWorkInput, QuickSearchKind,
-    SaveMyWorkPreferences, SaveProfileTitle,
+    SaveMyWorkPreferences, SaveProfileTitle, WorkspaceAsset, WorkspaceCollaborator,
+    WorkspaceDetails, gql,
 };
 use boardcraft_mobile_edit_host::Host;
 use serde_json::{Value, json};
@@ -22,6 +23,188 @@ struct Reply {
     status: u16,
     body: String,
     cookie: Option<String>,
+}
+
+#[test]
+fn workspace_details_apply_current_visibility_and_favorites_to_native_and_browser_reads() {
+    let schema = fixture::Schema::new();
+    Host::migrate(&schema.config).unwrap();
+    let mut db = schema.config.connect(postgres::NoTls).unwrap();
+    let owner = fixture::seed_account_on(&mut db, "zeta", "password", Role::Owner);
+    let viewer = fixture::seed_account_on(&mut db, "observer", "password", Role::Viewer);
+    let other = fixture::seed_account_on(&mut db, "outsider", "password", Role::Owner);
+    let workspace = Uuid::new_v4();
+    let closed = Uuid::new_v4();
+    let inactive = Uuid::new_v4();
+    for (id, name, active, open) in [
+        (workspace, "Review", true, true),
+        (closed, "Closed", true, false),
+        (inactive, "Inactive", false, true),
+    ] {
+        db.execute(
+            "INSERT INTO workspaces(id,creator_id,name,position,active,is_open)
+             VALUES($1,$2,$3,0,$4,$5)",
+            &[&id, &owner, &name, &active, &open],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO workspace_members(workspace_id,account_id) VALUES($1,$2),($1,$3)",
+        &[&workspace, &owner, &viewer],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO personal_profiles(account_id,title) VALUES($1,'Design lead')",
+        &[&owner],
+    )
+    .unwrap();
+
+    let template = Uuid::new_v4();
+    let legacy = Uuid::new_v4();
+    let private = Uuid::new_v4();
+    let archived = Uuid::new_v4();
+    for (id, name, position, kind, creator, active) in [
+        (legacy, "Zebra", 1, "main", viewer, true),
+        (template, "Able", 1, "main", owner, true),
+        (private, "Private details", 0, "private", other, true),
+        (archived, "Archived details", 0, "main", owner, false),
+    ] {
+        store::create_board(&mut db, &Board::new(BoardId::new(id).unwrap())).unwrap();
+        db.execute(
+            "INSERT INTO board_policies(board_id,workspace_id,name,position,kind,creator_id,active)
+             VALUES($1,$2,$3,$4,$5,$6,$7)",
+            &[&id, &workspace, &name, &position, &kind, &creator, &active],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "UPDATE board_policies SET created_at='2025-01-03 12:30:12.5+10',
+            modified_at='2025-02-05 20:10:00-05', folder='Design', is_template=true
+            WHERE board_id IN ($1,$2,$3)",
+        &[&template, &private, &archived],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_favorites(account_id,board_id) VALUES($1,$2),($3,$4)",
+        &[&owner, &template, &viewer, &legacy],
+    )
+    .unwrap();
+
+    let dist = tempfile::tempdir().unwrap();
+    std::fs::write(dist.path().join("index.html"), "<title>Review</title>").unwrap();
+    std::fs::write(dist.path().join("shell.js"), "").unwrap();
+    std::fs::write(dist.path().join("shell_bg.wasm"), b"\0asm\x01\0\0\0").unwrap();
+    let host = Host::start_application(
+        &schema.config,
+        BoardId::new(template).unwrap(),
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+        dist.path(),
+    )
+    .unwrap();
+    let sign_in = |name| {
+        let token = boardcraft_account::sign_in(&schema.config, name, "password").unwrap();
+        EditClient::with_bearer(host.port, token.encoded()).unwrap()
+    };
+    let native = sign_in("zeta");
+    let expected = WorkspaceDetails {
+        assets: vec![
+            WorkspaceAsset {
+                board_id: template,
+                creator: Some("zeta".into()),
+                created_at: Some("2025-01-03T02:30:12.500000Z".into()),
+                modified_at: Some("2025-02-06T01:10:00.000000Z".into()),
+                folder: Some("Design".into()),
+                is_template: true,
+                favorite: true,
+            },
+            WorkspaceAsset {
+                board_id: legacy,
+                creator: Some("observer".into()),
+                created_at: None,
+                modified_at: None,
+                folder: None,
+                is_template: false,
+                favorite: false,
+            },
+        ],
+        collaborators: Some(vec![
+            WorkspaceCollaborator {
+                name: "observer".into(),
+                title: None,
+                email: Some("observer@example.invalid".into()),
+                owner: false,
+            },
+            WorkspaceCollaborator {
+                name: "zeta".into(),
+                title: Some("Design lead".into()),
+                email: Some("zeta@example.invalid".into()),
+                owner: true,
+            },
+        ]),
+    };
+    assert_eq!(native.workspace_details(workspace).unwrap(), expected);
+    assert!(native.workspace_details(closed).unwrap().assets.is_empty());
+    assert_eq!(native.workspace_details(inactive), Err(EditError::Missing));
+    let outsider = sign_in("outsider");
+    assert_eq!(outsider.workspace_details(closed), Err(EditError::Missing));
+    assert_eq!(
+        outsider.workspace_details(Uuid::new_v4()),
+        Err(EditError::Missing)
+    );
+    assert_eq!(
+        outsider.workspace_details(workspace).unwrap().assets[0].board_id,
+        private
+    );
+
+    let origin = format!("http://127.0.0.1:{}", host.port);
+    let login = send(
+        host.port,
+        "POST",
+        "/web/api/session",
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"observer","password":"password"}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let web_read = || {
+        let call = gql::translate(
+            "GET",
+            &format!("/navigation/workspaces/{workspace}/details"),
+            None,
+        )
+        .unwrap();
+        let response = send(
+            host.port,
+            "POST",
+            "/web/api/graphql",
+            &[
+                ("Origin", &origin),
+                ("Boardcraft-Web", &binding),
+                ("Cookie", cookie),
+            ],
+            &json!({"query":call.document,"variables":call.variables}).to_string(),
+        );
+        assert_eq!(response.status, 200);
+        gql::decode::<WorkspaceDetails>(&call, &serde_json::from_str(&response.body).unwrap())
+            .map(|(details, _)| details)
+    };
+    let mut expected_viewer = expected;
+    expected_viewer.assets[0].favorite = false;
+    expected_viewer.assets[1].favorite = true;
+    assert_eq!(web_read().unwrap(), expected_viewer);
+    db.execute(
+        "UPDATE workspaces SET is_open=false WHERE id=$1",
+        &[&workspace],
+    )
+    .unwrap();
+    assert_eq!(web_read().unwrap(), expected_viewer);
+    db.execute(
+        "DELETE FROM workspace_members WHERE workspace_id=$1 AND account_id=$2",
+        &[&workspace, &viewer],
+    )
+    .unwrap();
+    assert_eq!(web_read(), Err(EditError::Missing));
 }
 
 #[test]

@@ -2,7 +2,7 @@
 id: ui
 name: UI components
 order: 12
-percent: 50
+percent: 51
 code: crates/boardcraft-ui, crates/desktop/src, crates/web/src, android/src
 ---
 # UI components
@@ -19,6 +19,8 @@ GPUI Kit controls, layout, theme, dialogs, keyboard and focus. The entire shared
 - [ ] Empty, loading and error states everywhere
 
 ## Notes
+
+2026-12-02 — UI 50→51% credits the authorized Content metadata, working asset filters and read-only Collaborators on Windows and in the integrated browser. The native and browser clients use the same shared desktop view. The phone presents its workspace board list. See the [workflow register](../docs/workflows.md) for observed data and remaining differences.
 
 2026-12-02 — UI 49→50% credits the shared My Work mobile and desktop presentations, the retained item navigation, and the visible loading, empty and conflict recovery paths. Desktop spacing, drawer features and Android detail editing have open gaps. See the [workflow register](../docs/workflows.md).
 

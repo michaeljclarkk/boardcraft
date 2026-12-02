@@ -18,6 +18,7 @@ mod theme;
 mod web_assets;
 mod web_session;
 mod wire;
+mod workspaces;
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
     sync::Arc,
@@ -541,6 +542,9 @@ fn operation(
         "/navigation/boards" if navigation => navigation_boards(db, req, actor())
             .map(|body| (body, None))
             .map_err(ApiError::from),
+        _ if navigation && path.starts_with("/navigation/workspaces/") => {
+            workspaces::route(db, req, &path, actor()).map_err(ApiError::from)
+        }
         _ if navigation && path.split('?').next() == Some("/navigation/users") => {
             directory::route(db, req, &path, actor())
                 .expect("directory route")
