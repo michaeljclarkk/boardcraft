@@ -35,6 +35,7 @@ mod status;
 mod table_command;
 mod table_contract;
 mod views;
+mod workspace;
 pub use activity::ActivityEntry;
 pub use archive::{ArchiveRead, ArchivedGroup, ArchivedItem};
 pub use automation::{
@@ -81,6 +82,7 @@ pub use status::{
 pub use table_command::{RootAction, SelectionAction, TableCommand};
 pub use table_contract::MainTableGroup;
 pub use views::{SavedView, ViewFilters};
+pub use workspace::{WorkspaceAsset, WorkspaceCollaborator, WorkspaceDetails};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedItem {
@@ -393,6 +395,15 @@ impl EditClient {
     pub fn list_boards(&self) -> Result<Vec<BoardSummary>, EditError> {
         let (boards, _): (Vec<BoardSummary>, _) = self.gql_as("GET", "/navigation/boards", None)?;
         Ok(boards)
+    }
+
+    pub fn workspace_details(&self, workspace: Uuid) -> Result<WorkspaceDetails, EditError> {
+        let (details, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/workspaces/{workspace}/details"),
+            None,
+        )?;
+        Ok(details)
     }
 
     /// Tuesday mobile's Home read: person, unread count, favorites, recents, workspaces.

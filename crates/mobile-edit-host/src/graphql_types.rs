@@ -173,6 +173,34 @@ pub(crate) struct GqlBoardNavigation {
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "WorkspaceDetails")]
+pub(crate) struct GqlWorkspaceDetails {
+    pub assets: Vec<GqlWorkspaceAsset>,
+    pub collaborators: Option<Vec<GqlWorkspaceCollaborator>>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "WorkspaceAsset")]
+pub(crate) struct GqlWorkspaceAsset {
+    pub board_id: Uuid,
+    pub creator: Option<String>,
+    pub created_at: Option<String>,
+    pub modified_at: Option<String>,
+    pub folder: Option<String>,
+    pub is_template: bool,
+    pub favorite: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "WorkspaceCollaborator")]
+pub(crate) struct GqlWorkspaceCollaborator {
+    pub name: String,
+    pub title: Option<String>,
+    pub email: Option<String>,
+    pub owner: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "HomeWorkspace")]
 pub(crate) struct GqlHomeWorkspace {
     pub id: Uuid,

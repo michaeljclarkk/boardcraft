@@ -2,7 +2,7 @@ use super::*;
 use crate::groups::OpenView;
 use boardcraft_mobile_edit_client::{
     HomeData, HomeDestination, HomeWorkspace, InboxNotification, MainTableRead, SavedView,
-    ThemePalette, ViewFilters,
+    ThemePalette, ViewFilters, WorkspaceAsset, WorkspaceCollaborator,
 };
 use gpui_kit::{
     AnyWindowHandle, Bounds, InputEvent, TestAppContext, TouchEvent, TouchId, TouchPhase,
@@ -75,9 +75,12 @@ struct AuxiliaryState {
     reject_notifications: Cell<bool>,
     home_calls: Cell<usize>,
     home_failures: Cell<usize>,
+    workspace_details_failure: Cell<Option<EditError>>,
+    include_workspace_template: bool,
     favorite_calls: Cell<usize>,
     favorite_failures: Cell<usize>,
     favorite: Cell<bool>,
+    multiple_workspaces: bool,
     conflicts: Cell<usize>,
 }
 
@@ -94,12 +97,63 @@ impl AuxiliaryServices {
 
 impl WorkspaceTransport for AuxiliaryServices {
     fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>> {
-        Box::pin(async {
-            Ok(vec![BoardSummary {
+        let multiple = self.state.multiple_workspaces;
+        let template = self.state.include_workspace_template;
+        Box::pin(async move {
+            let mut boards = vec![BoardSummary {
                 id: Uuid::from_u128(201),
                 workspace_id: Uuid::from_u128(1),
                 name: "Review".into(),
-            }])
+            }];
+            if multiple {
+                boards.push(BoardSummary {
+                    id: Uuid::from_u128(202),
+                    workspace_id: Uuid::from_u128(2),
+                    name: "Review".into(),
+                });
+            }
+            if template {
+                boards.push(BoardSummary {
+                    id: Uuid::from_u128(203),
+                    workspace_id: Uuid::from_u128(1),
+                    name: "Artwork template".into(),
+                });
+            }
+            Ok(boards)
+        })
+    }
+
+    fn workspace_details(&self, workspace: Uuid) -> WorkspaceFuture<WorkspaceDetails> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            if let Some(error) = state.workspace_details_failure.take() {
+                return Err(error);
+            }
+            let asset = |id, is_template| WorkspaceAsset {
+                board_id: Uuid::from_u128(id),
+                creator: Some("Alex".into()),
+                created_at: Some("2026-11-28T10:30:00Z".into()),
+                modified_at: None,
+                folder: Some("Project planning".into()),
+                is_template,
+                favorite: is_template,
+            };
+            Ok(if workspace == Uuid::from_u128(1) {
+                WorkspaceDetails {
+                    assets: vec![asset(201, false), asset(203, true), asset(205, false)],
+                    collaborators: Some(vec![WorkspaceCollaborator {
+                        name: "Alex".into(),
+                        title: Some("Designer".into()),
+                        email: None,
+                        owner: true,
+                    }]),
+                }
+            } else {
+                WorkspaceDetails {
+                    assets: vec![asset(202, false)],
+                    collaborators: None,
+                }
+            })
         })
     }
 
@@ -193,18 +247,30 @@ impl WorkspaceTransport for AuxiliaryServices {
             let review = HomeDestination {
                 board_id: Uuid::from_u128(202),
                 name: "Review".into(),
-                workspace_name: "rustday".into(),
+                workspace_name: if state.multiple_workspaces {
+                    "Projects"
+                } else {
+                    "rustday"
+                }
+                .into(),
                 favorite,
             };
+            let mut workspaces = vec![HomeWorkspace {
+                id: Uuid::from_u128(1),
+                name: "rustday".into(),
+            }];
+            if state.multiple_workspaces {
+                workspaces.push(HomeWorkspace {
+                    id: Uuid::from_u128(2),
+                    name: "Projects".into(),
+                });
+            }
             Ok(HomeData {
                 person_name: "Michael Clark".into(),
                 unread: 2,
                 favorites: favorite.then(|| review.clone()).into_iter().collect(),
                 recent: vec![review],
-                workspaces: vec![HomeWorkspace {
-                    id: Uuid::from_u128(1),
-                    name: "rustday".into(),
-                }],
+                workspaces,
                 theme: ThemePalette {
                     mode: "dark".into(),
                     background: "#181B22".into(),
@@ -705,6 +771,10 @@ fn desktop_workspace_switcher_opens_the_directory_and_board_content(cx: &mut Tes
         window.click("workspace-tab-Recents", cx);
         window.render_frame(cx);
         window.click("workspace-tab-Content", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.click(format!("workspace-asset-{}", Uuid::from_u128(201)), cx);
     })
@@ -716,6 +786,98 @@ fn desktop_workspace_switcher_opens_the_directory_and_board_content(cx: &mut Tes
             Some(Uuid::from_u128(201))
         )
     });
+}
+
+#[gpui_kit::test]
+fn desktop_workspace_details_retry_filter_and_hide_restricted_collaborators(
+    cx: &mut TestAppContext,
+) {
+    let state = Rc::new(AuxiliaryState {
+        workspace_details_failure: Cell::new(Some(EditError::PermissionDenied)),
+        multiple_workspaces: true,
+        include_workspace_template: true,
+        ..Default::default()
+    });
+    let (window, _) = visit_open(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        UiPresentation::Desktop,
+        None,
+        Rc::new(AuxiliaryServices::new(state)),
+    );
+    let review = format!("workspace-asset-{}", Uuid::from_u128(201));
+    let template = format!("workspace-asset-{}", Uuid::from_u128(203));
+    let shared = format!("workspace-asset-{}", Uuid::from_u128(202));
+    let unauthorized = format!("workspace-asset-{}", Uuid::from_u128(205));
+    let open_workspace = |cx: &mut TestAppContext, id| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("workspace-switcher-trigger", cx);
+            window.render_frame(cx);
+            window.click("browse-all-workspaces", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(format!("directory-workspace-{}", Uuid::from_u128(id)), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    open_workspace(cx, 1);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("workspace-tab-Collaborators").is_none());
+        assert!(window.try_find(review.clone()).is_none());
+        window.click("refresh-workspace-details", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("refresh-workspace-details").is_none());
+        let review_row = window.find(review.clone()).bounds();
+        let template_row = window.find(template.clone()).bounds();
+        assert!(review_row.origin.y < template_row.origin.y);
+        assert!(window.try_find(unauthorized).is_none());
+        window.click("workspace-tab-Collaborators", cx);
+        window.render_frame(cx);
+        assert!(window.find("workspace-collaborators-scroll").visible());
+        window.click("workspace-tab-Content", cx);
+        window.render_frame(cx);
+        window.click("workspace-asset-search", cx);
+        window.input("ArTwOrK", cx);
+        assert!(window.try_find(review.clone()).is_none());
+        assert!(window.find(template.clone()).visible());
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+        window.click("workspace-asset-filters", cx);
+        window.render_frame(cx);
+        window.click("workspace-asset-filter", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(review.clone()).is_none());
+        assert!(window.find(template.clone()).visible());
+    })
+    .unwrap();
+    open_workspace(cx, 2);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(review).is_none());
+        assert!(window.try_find(template).is_none());
+        assert!(window.find(shared).visible());
+        assert!(window.try_find("workspace-asset-filter").is_none());
+        assert!(window.try_find("workspace-tab-Collaborators").is_none());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

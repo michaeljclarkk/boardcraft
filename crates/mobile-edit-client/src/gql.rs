@@ -75,6 +75,13 @@ fn build(
     let method = method.to_ascii_uppercase();
     match (method.as_str(), segments) {
         ("GET", ["navigation", "boards"]) => call("navigation", "query", &[], &[], None),
+        ("GET", ["navigation", "workspaces", workspace, "details"]) => call(
+            "workspaceDetails",
+            "query",
+            &[("workspaceId", "UUID!")],
+            &[],
+            Some(json!({"workspaceId": workspace})),
+        ),
         ("GET", ["navigation", "home"]) => call("home", "query", &[], &[], None),
         ("GET", ["navigation", "my-work"]) => call(
             "myWork",
@@ -885,6 +892,10 @@ fn selection_for(field: &str) -> Option<&'static str> {
     const ITEM: &str = "{id title revision groupId}";
     const SNAPSHOT: &str = "{board{id workspaceId name position revision state} groups{id boardId revision state collapsed name position color} items{id boardId name groupId revision}}";
     const NAVIGATION: &str = "{me{id name role canAssign canMention canEditBoard profileLabel avatarDataUrl} people{id name role canAssign canMention canEditBoard profileLabel avatarDataUrl} workspaces{id name position revision state isClosed folders memberIds createdBy} boards{id workspaceId name position revision state} recentWorkspaceIds favoriteBoardIds}";
+    const WORKSPACE_DETAILS: &str = concat!(
+        "{assets{boardId creator createdAt modifiedAt folder isTemplate favorite} ",
+        "collaborators{name title email owner}}"
+    );
     const VIEW: &str =
         "{id name filter shared owner filters{statusValues includeEmptyStatus groupIds}}";
     const COLUMNS: &str = "{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text} ... on FilesCellValue{count} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}}";
@@ -923,6 +934,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
     const REORDER_RECEIPT: &str = "{operationId itemId boardId}";
     match field {
         "navigation" => Some(NAVIGATION),
+        "workspaceDetails" => Some(WORKSPACE_DETAILS),
         "home" => Some(HOME),
         "theme" | "setThemePreference" => Some(THEME_STATE),
         "personalProfile" | "saveProfileTitle" => Some(PROFILE),

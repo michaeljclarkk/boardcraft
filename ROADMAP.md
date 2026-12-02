@@ -22,6 +22,8 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+**2026-12-02 — Manage workspace asset metadata.** Windows and the integrated browser showed authorized creators, creation and modification dates, and collaborators in Main workspace and switched to the imported Sidekick mentions workspace. The browser matched Tuesday at 1280 × 720, showed all five columns after a width correction, and opened the Boardcraft Status board from its filtered row. UI 50→51%. GPT-6.2 Sol high agents `/root/workspace_content_ui` and `/root/workspace_content_transport` worked concurrently. [Workflow evidence and limits](docs/workflows.md).
+
 **2026-12-02 — Tuesday demo board import and My Work.** The persistent application imported all 20 active Tuesday boards visible to Alex, including their 62 groups and 447 items. All six My Work counts and 55 matching rows agreed with Tuesday. The shared view retained Android's bucket and draft through item Back and a competing filter save. Windows and browser opened the desktop drawer, and a lost-response creation produced one row that appeared in the open browser. UI `/root/my_work_ui` and cross-platform `/root/my_work_platform` ran concurrently with GPT-6.2 Sol high. Demo import `/root/demo_import` verified the imported data through the application. [Workflow evidence](docs/workflows.md) and [acceptance limits](docs/gaps.md).
 
 Android 36→39%, UI 49→50% and Realtime 10→11% credit the observed My Work behavior. The overall mean rounds to 28%.

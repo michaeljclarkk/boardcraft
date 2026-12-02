@@ -13,7 +13,7 @@ use boardcraft_mobile_edit_client::{
     PersonalProfile, QuickSearchKind, QuickSearchPage, RemoveColumnFile, ReorderColumns,
     SaveAutomationRule, SaveDropdownOptions, SaveMyWorkPreferences, SaveProfileTitle, SavedItem,
     SavedView, SetColumnState, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels,
-    StatusTable, TableCommand, TypedCell, UploadColumnFile, ViewFilters,
+    StatusTable, TableCommand, TypedCell, UploadColumnFile, ViewFilters, WorkspaceDetails,
 };
 use boardcraft_mobile_edit_client::{
     ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
@@ -483,6 +483,9 @@ impl WorkspaceTransport for NativeSessionTransport {
     }
     fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>> {
         self.request(|client| client.list_boards())
+    }
+    fn workspace_details(&self, workspace: Uuid) -> WorkspaceFuture<WorkspaceDetails> {
+        self.request(move |client| client.workspace_details(workspace))
     }
     fn quick_search(&self, query: String, offset: usize) -> WorkspaceFuture<QuickSearchPage> {
         self.request(move |client| client.quick_search(&query, offset))

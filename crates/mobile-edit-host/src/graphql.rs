@@ -365,6 +365,18 @@ impl Query {
         context.navigation(include_inactive)
     }
 
+    /// Read the visible assets and collaborators of one workspace.
+    fn workspace_details(
+        context: &GraphqlContext,
+        workspace_id: Uuid,
+    ) -> FieldResult<GqlWorkspaceDetails> {
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/workspaces/{workspace_id}/details"),
+            None,
+        )?)
+    }
+
     /// Tuesday mobile's Home read: person, unread, favorites, recents, workspaces.
     fn home(context: &GraphqlContext) -> FieldResult<GqlHome> {
         payload(context.call(Method::Get, "/navigation/home".into(), None)?)

@@ -376,6 +376,22 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
         let s = self.clone();
         Box::pin(async move { session::list(&s.binding, &s.executor).await })
     }
+    fn workspace_details(
+        &self,
+        workspace: Uuid,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<WorkspaceDetails> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(
+                &s.binding,
+                "GET",
+                &format!("/navigation/workspaces/{workspace}/details"),
+                None,
+                &s.executor,
+            )
+            .await
+        })
+    }
     fn quick_search(
         &self,
         query: String,
