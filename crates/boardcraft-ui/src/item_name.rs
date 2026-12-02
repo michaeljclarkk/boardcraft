@@ -95,6 +95,8 @@ impl RenderOnce for ItemNameEditor {
             Size::Small
         };
         let disabled = self.disabled;
+        // Read-only boards still open the item when the name is tapped on touch.
+        let display_disabled = self.disabled && !self.presentation.is_touch();
         let mut content = div()
             .flex()
             .flex_col()
@@ -153,7 +155,7 @@ impl RenderOnce for ItemNameEditor {
                         .max_w_full()
                         .track_focus(&self.focus)
                         .accessibility_label(self.label.clone())
-                        .disabled(self.disabled)
+                        .disabled(display_disabled)
                         .child(
                             div()
                                 .w_full()

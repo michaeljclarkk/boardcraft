@@ -5,12 +5,12 @@ use crate::{
         AutomationButtonLookupFailed, AutomationButtonLookupReady, AutomationClosed,
         AutomationItemOpened, AutomationPanel, AutomationSessionRejected,
     },
-    board_view::{NameRow, Rename},
+    board_view::{NameRow, OpenItemRequest, Rename},
     session,
 };
 use boardcraft_mobile_edit_client::{
     ArchiveRead, EditError, ItemReorder, MainTableRead, RootAction, SelectionAction, TableCommand,
-    ViewFilters,
+    UserDateFormat, ViewFilters,
 };
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -45,6 +45,11 @@ use editor::{Editor, Kind, Phase};
 use rename::FailedRename;
 use status_column::StatusColumn;
 
+/// Field-display date caption shared with [`crate::item_value`].
+pub(crate) fn date_caption(value: &str, year: bool, format: UserDateFormat) -> String {
+    text_cell::date_caption(value, year, format)
+}
+
 pub struct AccessLost(pub EditError);
 impl EventEmitter<AccessLost> for Table {}
 #[non_exhaustive]
@@ -57,6 +62,13 @@ impl EventEmitter<OpenActivity> for Table {}
 /// A board destination requested by a linked-item preview, not an item-details route.
 pub struct OpenBoard(pub Uuid);
 impl EventEmitter<OpenBoard> for Table {}
+/// The item screen requested by a row's primary action on touch.
+pub struct OpenItem {
+    pub board: Uuid,
+    pub item: Uuid,
+    pub title: String,
+}
+impl EventEmitter<OpenItem> for Table {}
 /// The saved view the user chose; the workspace carries it in the destination.
 pub struct OpenView(pub Uuid);
 impl EventEmitter<OpenView> for Table {}
@@ -758,6 +770,20 @@ impl Table {
                     &row,
                     w,
                     |t, _, intent: &Rename, w, cx| t.rename(intent.clone(), w, cx),
+                ));
+                self.subscriptions.push(cx.subscribe_in(
+                    &row,
+                    w,
+                    |t, _, request: &OpenItemRequest, _, cx| {
+                        let title = t.rows.get(&request.item).map_or_else(String::new, |row| {
+                            row.read(cx).accepted_title().to_owned()
+                        });
+                        cx.emit(OpenItem {
+                            board: t.board,
+                            item: request.item,
+                            title,
+                        });
+                    },
                 ));
                 self.subscriptions
                     .push(cx.observe(&row, |_, _, cx| cx.notify()));

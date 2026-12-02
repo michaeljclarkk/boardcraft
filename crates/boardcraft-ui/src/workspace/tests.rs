@@ -5,8 +5,9 @@ use boardcraft_mobile_edit_client::{
     ThemePalette, ViewFilters,
 };
 use gpui_kit::{
-    AnyWindowHandle, Bounds, TestAppContext, WindowBounds, WindowOptions, px, size,
-    test::TestWindowExt,
+    AnyWindowHandle, Bounds, InputEvent, TestAppContext, TouchEvent, TouchId, TouchPhase,
+    WindowBounds, WindowOptions, px, size,
+    test::{TestQueryExt, TestWindowExt},
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -259,6 +260,18 @@ impl Render for Visit {
 fn read() -> MainTableRead {
     let groups = serde_json::from_value(serde_json::json!([{
         "id":"work", "name":"Work", "colour":"#579bfc", "revision":1, "collapsed":true,
+        "items":[
+            {"id":Uuid::from_u128(59),"title":"Review","revision":1},
+            {"id":Uuid::from_u128(61),"title":"Review","revision":1}
+        ]
+    }]))
+    .unwrap();
+    MainTableRead::from_response(groups, 1, 1, true, true).unwrap()
+}
+
+fn read_open() -> MainTableRead {
+    let groups = serde_json::from_value(serde_json::json!([{
+        "id":"work", "name":"Work", "colour":"#579bfc", "revision":1, "collapsed":false,
         "items":[
             {"id":Uuid::from_u128(59),"title":"Review","revision":1},
             {"id":Uuid::from_u128(61),"title":"Review","revision":1}
@@ -928,6 +941,181 @@ fn name_submission_blocks_share_and_navigation_until_it_settles(cx: &mut TestApp
         window.render_frame(cx);
         assert!(!workspace.read(cx).is_busy(cx));
         assert_ne!(window.find("share").disabled(), Some(true));
+    })
+    .unwrap();
+}
+
+fn touch(phase: TouchPhase, position: gpui_kit::Point<gpui_kit::Pixels>) -> TouchEvent {
+    TouchEvent {
+        id: TouchId(1),
+        phase,
+        position,
+        predicted_position: None,
+        force: None,
+    }
+}
+
+#[gpui_kit::test]
+fn mobile_row_tap_opens_the_item_screen_and_back_keeps_the_same_table(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let services = Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default())));
+    let (window, visit) = visit_open(
+        cx,
+        Session::with_snapshot_for_tests(read_open()),
+        UiPresentation::Mobile,
+        None,
+        services,
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let board = Uuid::from_u128(201);
+    let item = Uuid::from_u128(59);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Home));
+        workspace.update(cx, |workspace, cx| {
+            workspace.navigate(Some(BoardDestination::board(board)), window, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let table = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(matches!(workspace.read(cx).page, Page::Board));
+            let table = workspace.read(cx).table.clone().unwrap();
+            window.render_frame(cx);
+            let menu_position = window.find(format!("item-menu-{item}")).bounds().center();
+            window.dispatch_event(
+                touch(TouchPhase::Started, menu_position).to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                touch(TouchPhase::Ended, menu_position).to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(
+                window.find_by_label("Activity").visible()
+                    && window.find_by_label("Edit name").visible(),
+                "touch row-menu click"
+            );
+            window.press("escape", cx);
+            table
+        })
+        .unwrap();
+    let opened = Rc::new(Cell::new(false));
+    let observed = opened.clone();
+    let _events =
+        cx.update(|cx| cx.subscribe(&table, move |_, _: &OpenItem, _| observed.set(true)));
+    cx.update_window(window, |_, window, cx| {
+        let position = window.find(format!("item-{item}")).bounds().center();
+        window.dispatch_event(touch(TouchPhase::Started, position).to_platform_input(), cx);
+        window.dispatch_event(touch(TouchPhase::Ended, position).to_platform_input(), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            matches!(workspace.read(cx).page, Page::Item),
+            "touch tap must open the item page"
+        );
+        assert!(opened.get(), "row tap must emit OpenItem");
+        assert!(workspace.read(cx).item_screen.is_some());
+        assert_eq!(
+            workspace.read(cx).table.as_ref().unwrap().entity_id(),
+            table.entity_id()
+        );
+        assert!(
+            window.try_find(format!("edit-name-{item}")).is_none(),
+            "a touch tap opens the item instead of starting rename"
+        );
+        assert!(window.try_find("mobile-item-name").is_some());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Item));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Board));
+        assert_eq!(
+            workspace.read(cx).table.as_ref().unwrap().entity_id(),
+            table.entity_id()
+        );
+        assert!(window.try_find("mobile-board-back").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn desktop_double_click_still_renames_and_never_opens_the_item(cx: &mut TestAppContext) {
+    let (window, visit) = visit_with(cx, Session::with_snapshot_for_tests(read_open()), None);
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let item = Uuid::from_u128(59);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.double_click(format!("item-{item}"), cx);
+        assert!(matches!(workspace.read(cx).page, Page::Board));
+        assert!(workspace.read(cx).item_screen.is_none());
+        assert!(window.try_find(format!("edit-name-{item}")).is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn item_activity_back_returns_to_the_item_before_the_board(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let services = Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default())));
+    let (window, visit) = visit_open(
+        cx,
+        Session::with_snapshot_for_tests(read_open()),
+        UiPresentation::Mobile,
+        None,
+        services,
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let board = Uuid::from_u128(201);
+    let item = Uuid::from_u128(59);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        workspace.update(cx, |workspace, cx| {
+            workspace.navigate(Some(BoardDestination::board(board)), window, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let table = workspace.read(cx).table.clone().unwrap();
+        table.update(cx, |table, cx| table.focus_item(item, window, cx));
+        window.render_frame(cx);
+        let position = window.find(format!("item-{item}")).bounds().center();
+        window.dispatch_event(touch(TouchPhase::Started, position).to_platform_input(), cx);
+        window.dispatch_event(touch(TouchPhase::Ended, position).to_platform_input(), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Item));
+        window.click("mobile-item-more", cx);
+        window.click("mobile-item-sheet-activity", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Activity));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Item));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Board));
     })
     .unwrap();
 }

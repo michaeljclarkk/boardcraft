@@ -1,6 +1,6 @@
 //! One retained linked-item preview; the picker owns its lifetime on every platform.
 use super::*;
-use boardcraft_mobile_edit_client::{ConnectionPreview, StatusChoice, UserDateFormat};
+use boardcraft_mobile_edit_client::ConnectionPreview;
 use gpui_kit::{
     Hsla,
     base::Link,
@@ -144,128 +144,6 @@ impl LinkedItemPreview {
             cx.emit(ConnectionEvent::OpenBoard(board));
             cx.notify();
         });
-    }
-}
-
-fn status<'a>(data: &'a ConnectionPreview, column: &BoardColumn) -> Option<&'a StatusChoice> {
-    let cell = data
-        .columns
-        .cells
-        .iter()
-        .find(|cell| cell.item_id == data.item_id && cell.column_id == column.id);
-    let key = match cell.map(|cell| &cell.value) {
-        Some(CellValue::Status(Some(value))) => value.as_str(),
-        _ => "empty",
-    };
-    data.status_labels
-        .iter()
-        .find(|labels| labels.column_id == column.id)
-        .and_then(|labels| labels.choices.iter().find(|choice| choice.key == key))
-}
-
-/// Reference previewValue semantics, applied to the current typed Rust contract.
-/// This deliberately formats display-only values, never creating scalar editors.
-fn preview_value(data: &ConnectionPreview, column: &BoardColumn, format: UserDateFormat) -> String {
-    let cell = data
-        .columns
-        .cells
-        .iter()
-        .find(|cell| cell.item_id == data.item_id && cell.column_id == column.id);
-    if column.kind == ColumnKind::Status {
-        return status(data, column).map_or_else(String::new, |choice| choice.label.clone());
-    }
-    let Some(cell) = cell else {
-        return String::new();
-    };
-    match &cell.value {
-        CellValue::Files(0) => String::new(),
-        CellValue::Files(1) => "1 file".into(),
-        CellValue::Files(count) => format!("{count} files"),
-        CellValue::Text(value)
-        | CellValue::LongText(value)
-        | CellValue::Status(value)
-        | CellValue::Number(value)
-        | CellValue::Rating(value)
-        | CellValue::Hour(value)
-        | CellValue::Week(value)
-        | CellValue::WorldClock(value) => value.clone().unwrap_or_default(),
-        CellValue::Checkbox(value) => match value {
-            Some(true) => "✓".into(),
-            Some(false) => "—".into(),
-            None => String::new(),
-        },
-        CellValue::Date(value) => value.as_ref().map_or_else(String::new, |value| {
-            super::super::text_cell::date_caption(&value.date, true, format)
-        }),
-        CellValue::Timeline(value) => value.as_ref().map_or_else(String::new, |value| {
-            [value.start(), value.end()]
-                .into_iter()
-                .filter(|date| !date.is_empty())
-                .map(|date| super::super::text_cell::date_caption(date, true, format))
-                .collect::<Vec<_>>()
-                .join(" – ")
-        }),
-        // previewValue deliberately does not fall back to specialised scalar fields.
-        CellValue::Link(_) | CellValue::ColorPicker(_) => String::new(),
-        CellValue::Email(value) => value.as_ref().map_or("", |value| value.address()).into(),
-        CellValue::Phone(value) => value.as_ref().map_or("", |value| value.number()).into(),
-        CellValue::Country(_) | CellValue::Location(_) => String::new(),
-        CellValue::Doc(value) => value.as_ref().map_or("", |value| value.title()).into(),
-        CellValue::Vote(value) => value
-            .as_ref()
-            .map_or_else(String::new, |value| value.voters().len().to_string()),
-        CellValue::ItemId(value)
-        | CellValue::CreationLog(value)
-        | CellValue::LastUpdated(value)
-        | CellValue::AutoNumber(value)
-        | CellValue::Button(value) => value.clone(),
-        CellValue::People(value) => value.as_ref().map_or_else(String::new, |value| {
-            value
-                .people()
-                .iter()
-                .map(|id| {
-                    data.people
-                        .iter()
-                        .find(|person| person.id.to_string() == *id)
-                        .map_or_else(|| id.clone(), |person| person.username.clone())
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        }),
-        CellValue::Dropdown(value) => value.as_ref().map_or_else(String::new, |value| {
-            value
-                .label_ids()
-                .iter()
-                .map(|id| {
-                    column
-                        .labels
-                        .iter()
-                        .find(|label| label.id == *id)
-                        .map_or_else(|| id.clone(), |label| label.name.clone())
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        }),
-        CellValue::Tags(value) => value.as_ref().map_or_else(String::new, |value| {
-            value
-                .tags()
-                .iter()
-                .map(|tag| format!("#{tag}"))
-                .collect::<Vec<_>>()
-                .join(" ")
-        }),
-        CellValue::ConnectBoards(value) => {
-            if value.links.is_empty() {
-                value.original_text.clone().unwrap_or_default()
-            } else {
-                value
-                    .links
-                    .iter()
-                    .map(|link| link.item_name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            }
-        }
     }
 }
 
@@ -462,8 +340,11 @@ impl Render for LinkedItemPreview {
                 cx,
             ));
             for column in &data.columns.columns {
-                let value =
-                    preview_value(data, column, self.binding.user_presentation().date_format);
+                let value = crate::item_value::display_value(
+                    data,
+                    column,
+                    self.binding.user_presentation().date_format,
+                );
                 let mut cell = value_box(
                     key(format!("connection-preview-value-{}", column.id)),
                     &value,
@@ -473,7 +354,9 @@ impl Render for LinkedItemPreview {
                     entry.column_id == column.id
                         && matches!(&entry.value, CellValue::Status(Some(_)))
                 });
-                if let Some(status) = explicit_status.then(|| status(data, column)).flatten()
+                if let Some(status) = explicit_status
+                    .then(|| crate::item_value::status(data, column))
+                    .flatten()
                     && let Ok(color) = Hsla::parse_hex(&status.color)
                 {
                     // This is the configured status palette, not a hard-coded UI color.
@@ -577,7 +460,8 @@ mod tests {
     use super::*;
     use boardcraft_mobile_edit_client::{
         DateValue, DirectoryUser, DocValue, DropdownOption, DropdownValue, EmailValue, LinkValue,
-        PeopleValue, PhoneValue, StatusLabels, TagsValue, TimelineValue,
+        PeopleValue, PhoneValue, StatusChoice, StatusLabels, TagsValue, TimelineValue,
+        UserDateFormat,
     };
     use gpui_kit::{TestAppContext, test::TestWindowExt};
 
@@ -632,27 +516,39 @@ mod tests {
     fn formatted(data: &mut ConnectionPreview, value: CellValue) -> String {
         data.columns.columns[1].kind = value.kind();
         data.columns.cells[1].value = value;
-        preview_value(data, &data.columns.columns[1], UserDateFormat::DayFirst)
+        crate::item_value::display_value(data, &data.columns.columns[1], UserDateFormat::DayFirst)
     }
 
     #[test]
     fn connections_preview_formats_typed_fields_like_reference_not_grid_summary() {
         let mut data = snapshot();
         assert_eq!(
-            preview_value(&data, &data.columns.columns[0], UserDateFormat::DayFirst),
+            crate::item_value::display_value(
+                &data,
+                &data.columns.columns[0],
+                UserDateFormat::DayFirst
+            ),
             "Not started"
         );
         assert_eq!(
-            status(&data, &data.columns.columns[0]).unwrap().color,
+            crate::item_value::status(&data, &data.columns.columns[0])
+                .unwrap()
+                .color,
             "#c4c4c4"
         );
         data.columns.cells[0].value = CellValue::Status(Some("done".into()));
         assert_eq!(
-            preview_value(&data, &data.columns.columns[0], UserDateFormat::DayFirst),
+            crate::item_value::display_value(
+                &data,
+                &data.columns.columns[0],
+                UserDateFormat::DayFirst
+            ),
             "Done"
         );
         assert_eq!(
-            status(&data, &data.columns.columns[0]).unwrap().color,
+            crate::item_value::status(&data, &data.columns.columns[0])
+                .unwrap()
+                .color,
             "#00c875"
         );
         assert_eq!(formatted(&mut data, CellValue::Checkbox(Some(true))), "✓");
@@ -711,7 +607,11 @@ mod tests {
             "22 Nov, 2026"
         );
         assert_eq!(
-            preview_value(&data, &data.columns.columns[1], UserDateFormat::MonthFirst),
+            crate::item_value::display_value(
+                &data,
+                &data.columns.columns[1],
+                UserDateFormat::MonthFirst
+            ),
             "Nov 22, 2026"
         );
         assert_eq!(
