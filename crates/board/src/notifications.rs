@@ -20,6 +20,9 @@ pub struct Notification {
     pub item_name: String,
     pub automation_name: Option<String>,
     pub created_at: String,
+    /// The same instant with its UTC offset, so the phone can show the source's
+    /// relative time and date sections without guessing the server's zone.
+    pub created_at_iso: String,
     pub read_at: Option<String>,
     pub seen_at: Option<String>,
 }
@@ -176,6 +179,7 @@ fn fetch(
 const SELECT: &str = "SELECT n.id, n.board_id, n.item_id, n.automation_id, n.kind,
         n.title, n.message, coalesce(i.title, ''), a.name,
         to_char(n.created_at, 'YYYY-MM-DD HH24:MI'),
+        to_char(n.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
         to_char(n.read_at, 'YYYY-MM-DD HH24:MI'),
         to_char(n.seen_at, 'YYYY-MM-DD HH24:MI')
  FROM inbox_notifications n
@@ -194,7 +198,8 @@ fn read_row(row: postgres::Row) -> Result<Notification, postgres::Error> {
         item_name: row.try_get(7)?,
         automation_name: row.try_get(8)?,
         created_at: row.try_get(9)?,
-        read_at: row.try_get(10)?,
-        seen_at: row.try_get(11)?,
+        created_at_iso: row.try_get(10)?,
+        read_at: row.try_get(11)?,
+        seen_at: row.try_get(12)?,
     })
 }

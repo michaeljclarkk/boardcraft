@@ -39,6 +39,7 @@ impl WorkspaceTransport for Services {
                     item_name: "Review".into(),
                     automation_name: None,
                     created_at: "2026-11-28T11:00:00Z".into(),
+                    created_at_iso: "2026-11-28T11:00:00Z".into(),
                     read_at: None,
                     seen_at: None,
                 }],
@@ -128,6 +129,7 @@ impl WorkspaceTransport for AuxiliaryServices {
                     item_name: "Review".into(),
                     automation_name: None,
                     created_at: "2026-11-28T11:00:00Z".into(),
+                    created_at_iso: "2026-11-28T11:00:00Z".into(),
                     read_at: None,
                     seen_at: None,
                 }]
@@ -697,6 +699,154 @@ fn mobile_board_chrome_keeps_back_title_overflow_and_omits_desktop_tools(cx: &mu
             window.find("mobile-quick-find").placeholder(),
             Some("Quick find")
         );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn mobile_notifications_filters_searches_and_keeps_the_desktop_inbox(cx: &mut TestAppContext) {
+    let services = Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState {
+        include_unseen_notifications: Cell::new(true),
+        ..Default::default()
+    })));
+    let (window, visit) = visit_open(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        UiPresentation::Mobile,
+        None,
+        services,
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("mobile-tab-notifications", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Inbox));
+        assert!(workspace.read(cx).inbox.is_some());
+        assert_eq!(
+            workspace
+                .read(cx)
+                .inbox
+                .as_ref()
+                .unwrap()
+                .notifications
+                .len(),
+            1
+        );
+        assert_eq!(workspace.read(cx).inbox_filter, NotificationFilter::All);
+        assert!(window.try_find("mobile-notifications-header").is_some());
+        assert!(window.try_find("mobile-notifications-chip-all").is_some());
+        assert!(
+            window
+                .try_find("mobile-notifications-chip-unread")
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find("mobile-notifications-chip-mentions")
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find("mobile-notifications-chip-assignments")
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find("mobile-notification-open-00000000-0000-0000-0000-000000000385")
+                .is_some()
+        );
+        // The desktop inbox keeps its own controls off the phone page.
+        assert!(window.try_find("notification-read-all").is_none());
+        assert!(window.try_find("notification-read-900").is_none());
+
+        window.click("mobile-notifications-chip-mentions", cx);
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("mobile-notification-open-00000000-0000-0000-0000-000000000385")
+                .is_none()
+        );
+        assert!(window.try_find("mobile-notifications-empty").is_some());
+        window.click("mobile-notifications-chip-all", cx);
+        window.click("mobile-notifications-start-search", cx);
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("mobile-notifications-search").is_some());
+        window.input("Sketch", cx);
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("mobile-notification-open-00000000-0000-0000-0000-000000000385")
+                .is_none()
+        );
+        assert!(window.try_find("mobile-notifications-empty").is_some());
+        window.click("mobile-notifications-clear-search", cx);
+        window.input("Review", cx);
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("mobile-notification-open-00000000-0000-0000-0000-000000000385")
+                .is_some()
+        );
+        window.click("mobile-notifications-cancel-search", cx);
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("mobile-notifications-search").is_none());
+        assert!(window.try_find("mobile-notifications-header").is_some());
+        assert!(
+            window
+                .try_find("mobile-notification-open-00000000-0000-0000-0000-000000000385")
+                .is_some()
+        );
+        window.click(
+            "mobile-notification-open-00000000-0000-0000-0000-000000000385",
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Item));
+        assert!(workspace.read(cx).item_screen.is_some());
+        window.click("mobile-item-back", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Inbox));
+        assert!(
+            window
+                .try_find("mobile-notification-open-00000000-0000-0000-0000-000000000385")
+                .is_some()
+        );
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Home));
+        assert!(window.try_find("mobile-tab-notifications").is_some());
     })
     .unwrap();
 }

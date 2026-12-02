@@ -32,6 +32,12 @@ fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
     ))
 }
 
+fn local_offset() -> Option<i32> {
+    // JavaScript reports minutes west of UTC; the shared UI wants minutes east.
+    let offset = web_sys::js_sys::Date::new_0().get_timezone_offset();
+    Some(-(offset as i32))
+}
+
 fn open_external_url(url: &str, target: ExternalUrlTarget) {
     if let Some(window) = web_sys::window() {
         match target {
@@ -278,6 +284,7 @@ impl Shell {
         let session = Session::new(adapter.clone())
             .with_file_picker(crate::file_picker::pick)
             .with_local_clock(local_clock)
+            .with_local_offset(local_offset)
             .with_external_url_opener(open_external_url);
         let session = if has_screen_color_picker() {
             session.with_screen_color_picker(pick_screen_color)

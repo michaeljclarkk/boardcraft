@@ -1,6 +1,7 @@
 //! The signed-in application. Every host mounts this same retained view.
 use crate::{
-    ActivityContent, BoardHeader, BoardTabs, InboxContent, NotificationAction, UiPresentation,
+    ActivityContent, BoardHeader, BoardTabs, InboxContent, InboxEvent, InboxSwipe,
+    NotificationAction, NotificationFilter, UiPresentation,
     board_chrome::BoardViewRow,
     groups::{AccessLost, OpenActivity, OpenBoard, OpenItem, OpenView, Table, TableHome},
     home::{self, HomeAction, HomeContent},
@@ -159,6 +160,11 @@ pub struct Workspace {
     link: Entity<InputState>,
     share: bool,
     inbox: Option<NotificationInbox>,
+    inbox_filter: NotificationFilter,
+    inbox_search: Entity<InputState>,
+    inbox_search_open: bool,
+    inbox_swipe: Rc<std::cell::RefCell<InboxSwipe>>,
+    return_to_inbox: Option<(Uuid, Uuid)>,
     home: Option<HomeData>,
     home_loading: bool,
     home_progress: bool,
@@ -201,9 +207,16 @@ impl Workspace {
         let people_query = cx.new(|cx| InputState::new(window, cx).placeholder("Search people"));
         let activity_query =
             cx.new(|cx| InputState::new(window, cx).placeholder("Person, change or value"));
+        let inbox_search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let search = cx.subscribe(&activity_query, |view, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 view.activity_offset = 0;
+                cx.notify();
+            }
+        });
+        let inbox_search = cx.subscribe(&inbox_search_input, |view, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                view.inbox_swipe.borrow_mut().collapse();
                 cx.notify();
             }
         });
@@ -225,6 +238,11 @@ impl Workspace {
             link,
             share: false,
             inbox: None,
+            inbox_filter: NotificationFilter::All,
+            inbox_search: inbox_search_input,
+            inbox_search_open: false,
+            inbox_swipe: Rc::new(std::cell::RefCell::new(InboxSwipe::default())),
+            return_to_inbox: None,
             home: None,
             home_loading: false,
             home_progress: false,
@@ -242,7 +260,7 @@ impl Workspace {
             item_events: Vec::new(),
             auxiliary_scroll: gpui_kit::ScrollHandle::new(),
             requests: Vec::new(),
-            events: vec![events, search],
+            events: vec![events, search, inbox_search],
         };
         // Replacing SignIn must release its retained password field's focus.
         view.focus.focus(window, cx);
@@ -407,8 +425,18 @@ impl Workspace {
             |view, _, event: &ItemScreenEvent, window, cx| match event {
                 ItemScreenEvent::Close => {
                     if matches!(view.page, Page::Item) {
-                        view.page = Page::Board;
-                        cx.notify();
+                        let opened_item = view
+                            .item_screen
+                            .as_ref()
+                            .map(|screen| (screen.read(cx).board(), screen.read(cx).item()));
+                        if opened_item.is_some() && opened_item == view.return_to_inbox {
+                            view.return_to_inbox = None;
+                            view.open_inbox(window, cx);
+                        } else {
+                            view.return_to_inbox = None;
+                            view.page = Page::Board;
+                            cx.notify();
+                        }
                     }
                 }
                 ItemScreenEvent::OpenActivity { board, item, title } => {
@@ -554,11 +582,19 @@ impl Workspace {
                                 }
                             }
                             view.attach_table(&table, w, cx);
-                            if let Some(item) = view.pending_item.take() {
-                                table.update(cx, |table, cx| table.focus_item(item, w, cx));
-                            }
-                            view.table = Some(table);
+                            view.table = Some(table.clone());
                             view.page = Page::Board;
+                            if let Some(item) = view.pending_item.take() {
+                                if view.presentation.is_touch() {
+                                    // A notification card opens the phone's item
+                                    // screen, not the desktop inline row focus.
+                                    let title =
+                                        table.read(cx).item_title(item, cx).unwrap_or_default();
+                                    view.open_item(board, item, title, w, cx);
+                                } else {
+                                    table.update(cx, |table, cx| table.focus_item(item, w, cx));
+                                }
+                            }
                         }
                         Some(Err(error)) => view.fail(error, cx),
                         None => {
@@ -739,6 +775,17 @@ impl Workspace {
             return false;
         }
         if matches!(self.page, Page::Item) {
+            let opened_item = self
+                .item_screen
+                .as_ref()
+                .map(|screen| (screen.read(cx).board(), screen.read(cx).item()));
+            if opened_item.is_some() && opened_item == self.return_to_inbox {
+                // Tuesday's notification card returns to the inbox it came from.
+                self.return_to_inbox = None;
+                self.open_inbox(window, cx);
+                return true;
+            }
+            self.return_to_inbox = None;
             self.page = Page::Board;
             cx.notify();
             return true;
@@ -754,6 +801,23 @@ impl Workspace {
             self.share = false;
             cx.notify();
             return true;
+        }
+        if matches!(self.page, Page::Inbox) {
+            // Tuesday's `CloseTransient`: search, then the swipe tray, then
+            // leave the page.
+            if self.inbox_search_open {
+                self.inbox_search_open = false;
+                self.inbox_search
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                window.blur(cx);
+                cx.notify();
+                return true;
+            }
+            if self.inbox_swipe.borrow().is_dragging() || self.inbox_swipe.borrow().has_revealed() {
+                self.inbox_swipe.borrow_mut().collapse();
+                cx.notify();
+                return true;
+            }
         }
         if matches!(self.page, Page::Inbox | Page::People | Page::Activity) {
             let returns_to_item = matches!(self.page, Page::Activity)
@@ -773,6 +837,11 @@ impl Workspace {
             self.message.clear();
             if returns_to_item {
                 self.page = Page::Item;
+            } else if self.presentation.is_touch() && matches!(self.page, Page::Inbox) {
+                // Notifications is a tab, so Back returns to Home rather than
+                // the last board the reader happened to open.
+                self.open_home(cx);
+                return true;
             } else if self.table.is_some() {
                 self.page = Page::Board;
             } else if self.presentation.is_touch() {
@@ -828,6 +897,7 @@ impl Workspace {
         if self.is_busy(cx) {
             return;
         }
+        self.inbox_swipe.borrow_mut().collapse();
         let generation = self.begin_auxiliary(Page::Inbox, window, cx);
         let services = self.services.clone();
         self.requests
@@ -853,7 +923,14 @@ impl Workspace {
                     }
                     view.finish_auxiliary(cx);
                     match result {
-                        Ok(inbox) => view.inbox = Some(inbox),
+                        Ok(inbox) => {
+                            // Catch Up and the tab badge are the same unread
+                            // count as the inbox the reader just saw.
+                            if let Some(home) = &mut view.home {
+                                home.unread = inbox.unread;
+                            }
+                            view.inbox = Some(inbox);
+                        }
                         Err(error) => {
                             if matches!(error, EditError::SessionRejected) {
                                 cx.emit(WorkspaceEvent::SessionRejected);
@@ -895,6 +972,7 @@ impl Workspace {
                     match result {
                         Ok(()) => {
                             if let NotificationAction::Open { board, item, .. } = action {
+                                view.return_to_inbox = Some((board, item));
                                 view.navigate(Some(BoardDestination::board(board)), w, cx);
                                 view.pending_item = Some(item);
                             } else {
@@ -1208,18 +1286,63 @@ impl Render for Workspace {
                     notifications: Vec::new(),
                 });
                 let weak = cx.weak_entity();
-                body = body.child(
-                    InboxContent::new(inbox.notifications, inbox.unread)
-                        .loaded(self.inbox.is_some())
-                        .loading(self.pending)
-                        .disabled(self.pending)
-                        .touch(touch)
-                        .message(self.message.clone())
-                        .on_action(move |action, w, cx| {
-                            _ = weak.update(cx, |v, cx| v.notification_action(*action, w, cx));
-                        }),
-                );
-                if !self.message.is_empty() {
+                let mut content = InboxContent::new(inbox.notifications, inbox.unread)
+                    .loaded(self.inbox.is_some())
+                    .loading(self.pending)
+                    .disabled(self.pending)
+                    .touch(touch)
+                    .filter(self.inbox_filter)
+                    .presentation(self.session.user_presentation())
+                    .utc_offset_minutes(self.session.utc_offset_minutes())
+                    .message(self.message.clone())
+                    .on_action(move |action, w, cx| {
+                        _ = weak.update(cx, |v, cx| v.notification_action(*action, w, cx));
+                    });
+                if touch {
+                    // The phone page owns its fixed header, scrolling list and
+                    // swipe trays; the workspace only supplies loaded state.
+                    body_owns_scroll = true;
+                    body = body.flex_1().min_h_0();
+                    let weak = cx.weak_entity();
+                    let search = self.inbox_search.clone();
+                    content = content
+                        .top_inset(safe_top)
+                        .palette(palette)
+                        .search(search, self.inbox_search_open)
+                        .swipe(self.inbox_swipe.clone())
+                        .on_event(move |event, w, cx| {
+                            _ = weak.update(cx, |v, cx| match event {
+                                InboxEvent::Filter(filter) => {
+                                    v.inbox_filter = *filter;
+                                    v.inbox_swipe.borrow_mut().collapse();
+                                    cx.notify();
+                                }
+                                InboxEvent::StartSearch => {
+                                    v.inbox_search_open = true;
+                                    v.inbox_search.update(cx, |input, cx| input.focus(w, cx));
+                                    cx.notify();
+                                }
+                                InboxEvent::CancelSearch => {
+                                    v.inbox_search_open = false;
+                                    v.inbox_search
+                                        .update(cx, |input, cx| input.set_value("", w, cx));
+                                    w.blur(cx);
+                                    cx.notify();
+                                }
+                                InboxEvent::ClearSearch => {
+                                    v.inbox_search.update(cx, |input, cx| {
+                                        input.set_value("", w, cx);
+                                        input.focus(w, cx);
+                                    });
+                                    cx.notify();
+                                }
+                                InboxEvent::Retry | InboxEvent::Refresh => v.open_inbox(w, cx),
+                                InboxEvent::SwipeChanged => cx.notify(),
+                            });
+                        });
+                }
+                body = body.child(content);
+                if !touch && !self.message.is_empty() {
                     body = body.child(
                         self.button("notifications-retry", "Retry notifications", cx)
                             .on_click(cx.listener(|v, _, w, cx| v.open_inbox(w, cx))),

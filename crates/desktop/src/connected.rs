@@ -82,6 +82,47 @@ fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
 }
 
 #[cfg(windows)]
+fn local_offset() -> Option<i32> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTime {
+        _year: u16,
+        _month: u16,
+        _day_of_week: u16,
+        _day: u16,
+        _hour: u16,
+        _minute: u16,
+        _second: u16,
+        _millisecond: u16,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct TimeZoneInformation {
+        bias: i32,
+        _standard_name: [u16; 32],
+        _standard_date: SystemTime,
+        _standard_bias: i32,
+        _daylight_name: [u16; 32],
+        _daylight_date: SystemTime,
+        daylight_bias: i32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        #[link_name = "GetTimeZoneInformation"]
+        fn get_time_zone_information(info: *mut TimeZoneInformation) -> u32;
+    }
+    let mut info = TimeZoneInformation::default();
+    // TIME_ZONE_ID_DAYLIGHT; every other result uses the standard bias.
+    let daylight = unsafe { get_time_zone_information(&mut info) } == 2;
+    Some(-(info.bias + if daylight { info.daylight_bias } else { 0 }))
+}
+
+#[cfg(not(windows))]
+fn local_offset() -> Option<i32> {
+    None
+}
+
+#[cfg(windows)]
 fn try_open_external_url(url: &str) -> Result<bool, ()> {
     use std::{ffi::c_void, ptr};
     #[repr(C)]
@@ -308,7 +349,8 @@ impl Connected {
         let transport = Rc::new(transport);
         let session = Session::new(transport.clone())
             .with_file_picker(boardcraft_ui::session::native_file_picker)
-            .with_local_clock(local_clock);
+            .with_local_clock(local_clock)
+            .with_local_offset(local_offset);
         #[cfg(windows)]
         let session = {
             let executor = cx.background_executor().clone();

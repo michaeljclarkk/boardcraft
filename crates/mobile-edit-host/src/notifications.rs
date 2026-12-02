@@ -109,6 +109,7 @@ fn wire(row: notifications::Notification, board_name: &str) -> serde_json::Value
         "item_name": row.item_name,
         "automation_name": row.automation_name,
         "created_at": row.created_at,
+        "created_at_iso": row.created_at_iso,
         "read_at": row.read_at,
         "seen_at": row.seen_at,
     })

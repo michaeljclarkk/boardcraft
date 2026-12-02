@@ -213,6 +213,7 @@ pub struct Session {
     edits: Rc<RefCell<HashMap<Uuid, BoardEdits>>>,
     user_presentation: Rc<RefCell<Option<(Uuid, UserPresentation)>>>,
     local_clock: Option<Rc<LocalClock>>,
+    local_offset: Option<Rc<LocalOffset>>,
     screen_color_picker: Option<Rc<ScreenColorPicker>>,
     external_url_opener: Option<Rc<ExternalUrlOpener>>,
     external_url_launcher: Option<Rc<ExternalUrlLauncher>>,
@@ -220,6 +221,8 @@ pub struct Session {
 }
 
 type LocalClock = dyn Fn() -> Option<(u8, u8, UserTimeFormat)>;
+/// Minutes east of UTC for the device's current zone.
+type LocalOffset = dyn Fn() -> Option<i32>;
 type ScreenColorPicker = dyn Fn() -> LocalBoxFuture<'static, Option<String>>;
 type ExternalUrlOpener = dyn Fn(&str, ExternalUrlTarget);
 type ExternalUrlLauncher = dyn Fn(String) -> LocalBoxFuture<'static, Result<bool, ()>>;
@@ -355,6 +358,7 @@ impl Session {
             edits: Rc::new(RefCell::new(HashMap::new())),
             user_presentation: Rc::new(RefCell::new(None)),
             local_clock: None,
+            local_offset: None,
             screen_color_picker: None,
             external_url_opener: None,
             external_url_launcher: None,
@@ -370,6 +374,18 @@ impl Session {
     ) -> Self {
         self.local_clock = Some(Rc::new(read));
         self
+    }
+
+    /// Supplies the device zone's offset from UTC. The native reference reads
+    /// date sections in the person's zone; boardcraft has no server-side zone
+    /// preference, so the shell reports the device's current offset.
+    pub fn with_local_offset(mut self, read: impl Fn() -> Option<i32> + 'static) -> Self {
+        self.local_offset = Some(Rc::new(read));
+        self
+    }
+
+    pub(crate) fn utc_offset_minutes(&self) -> Option<i32> {
+        (self.local_offset.as_ref()?)().filter(|minutes| (-14 * 60..=14 * 60).contains(minutes))
     }
 
     pub fn with_file_picker(
@@ -1117,6 +1133,25 @@ mod write_tests {
             assert_eq!(same_session.local_clock(), None);
         }
         assert!(same_session.has_local_clock());
+    }
+
+    #[test]
+    fn local_offset_is_fresh_across_session_clones_and_rejects_out_of_range_readings() {
+        let session = Session::unavailable();
+        assert_eq!(session.utc_offset_minutes(), None);
+        let reading = Rc::new(Cell::new(Some(600)));
+        let offset = reading.clone();
+        let session = session.with_local_offset(move || offset.get());
+        let same_session = session.clone();
+        assert_eq!(same_session.utc_offset_minutes(), Some(600));
+        reading.set(Some(-330));
+        assert_eq!(same_session.utc_offset_minutes(), Some(-330));
+        reading.set(Some(14 * 60 + 1));
+        assert_eq!(same_session.utc_offset_minutes(), None);
+        reading.set(Some(-14 * 60 - 1));
+        assert_eq!(same_session.utc_offset_minutes(), None);
+        reading.set(None);
+        assert_eq!(same_session.utc_offset_minutes(), None);
     }
 
     #[test]

@@ -27,7 +27,7 @@ pub use board_chrome::{
 };
 pub use developer_board::{DeveloperBoard, NameFailureNotice};
 pub use heading_drag::{HeadingDrag, SectionBounds};
-pub use inbox::{InboxContent, NotificationAction};
+pub use inbox::{InboxContent, InboxEvent, InboxSwipe, NotificationAction, NotificationFilter};
 pub use item_name::{ItemNameAction, ItemNameEditor};
 pub use login::{LoginForm, SignIn, SignInFailure, SignInSubmitted};
 pub use presentation::UiPresentation;

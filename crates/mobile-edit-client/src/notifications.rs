@@ -17,6 +17,9 @@ pub struct InboxNotification {
     pub item_name: String,
     pub automation_name: Option<String>,
     pub created_at: String,
+    /// RFC 3339 UTC. `created_at` is the older zone-free display value.
+    #[serde(default)]
+    pub created_at_iso: String,
     pub read_at: Option<String>,
     pub seen_at: Option<String>,
 }

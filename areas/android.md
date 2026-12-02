@@ -2,7 +2,7 @@
 id: android
 name: Android
 order: 16
-percent: 31
+percent: 33
 code: crates/boardcraft-ui/src, android/src
 ---
 # Android
@@ -16,7 +16,7 @@ Tuesday mobile's phone screens: native Home (Rise and shine), Chats (Sidekick), 
 - [~] Home: greeting, Catch Up, favorites, recently visited, workspaces
 - [ ] Chats (Sidekick)
 - [ ] My Work: filters, buckets, item rows, create item
-- [ ] Notifications: filters, search, read/delete, settings
+- [~] Notifications: filters, search, read/delete, settings
 - [ ] App Settings replacing More
 - [x] Board native top controls: back, title, search, more, view picker, add view
 - [~] Item screen: native header, Columns/Updates/Files/Item Card tabs, write-update dock
@@ -27,6 +27,8 @@ Tuesday mobile's phone screens: native Home (Rise and shine), Chats (Sidekick), 
 - [ ] Touch, keyboard dismissal and system Back
 
 ## Notes
+
+2026-12-02 mobile Notifications: the Notifications tab is now Tuesday's phone screen in the shared `InboxContent`, not the desktop inbox. The fixed header (title, search, overflow), the swiped All / Unread / I was mentioned / Assigned to me chips, the loaded-row search with Clear/Cancel, Today/Yesterday/Last 7 days/Older headings, unread fill, the sender plate/badge, relative time and item context, the row `…` menu, both swipe trays, Mark all as read/Refresh, the empty and no-match copy, retry and the 96px tab-bar clearance all render from the same file; desktop keeps its existing title/count/Mark all/rows/Back layout. The host's inbox DTO gained `created_at_iso` (UTC RFC 3339) because the old `created_at` value had no zone and could not produce the reference's relative time or local date sections; the three shells now report the device UTC offset through `Session::with_local_offset`. Rows open the shared item screen and Back returns to Notifications (and Back again to Home), and the inbox reload now updates Home's Catch Up/tab unread count. Verified on `emulator-5556` against Tuesday Notifications on `emulator-5554` with two real automation notifications created by the Luna Button Notify action: section/relative time, All/Unread/Mentions/Assignments, search `Sketch`/`zzz` and Cancel, row Mark as read, Mark all as read, swipe right Mark as unread and swipe left Delete, item open and Back, system Back to Home, and cold-launch persistence. Windows and Chrome still render the desktop Review/Notifications layout. Subagents (both `deepseek/deepseek-flash`): UI `ses_dcb4d2191ffejELowYyrrTPUax`; cross-platform `ses_dcb4d218fffeCWZg3Zl4Da3NP3`. Open: notification settings/preferences and Copy inbox link are not rendered because boardcraft has no server-backed notification preference or personal inbox route; there is no paging/Load more because the read has no offset/hasMore; boardcraft only produces automation notifications, so Mentions/Assignments correctly show the empty state; sender photos/brand mark are approximated by initials and a dark `T`; search-match highlighting, pull-to-refresh, visible-only mark-seen, push/email/OS alerts and the reference's 242px anchored menu geometry remain. Checks: UI 289, rustfmt, desktop build/check, Android x86_64 build + signed APK `boardcraft-notifications-20261202d.apk`, Trunk release bundle and Chrome re-sign-in.
 
 2026-12-02 mobile item screen and sliding drawer: tapping an item's name on the phone now opens the shared `ItemScreen` (the row's "…" menu keeps `Edit name`). The screen uses the existing authorized single-item snapshot (`Session::connection_preview`) and shows the native back/overflow bar, the 26px item name, `Up to date`, the workspace › board › group breadcrumb, and Columns/Updates/Files/Item Card tabs. Columns renders the item's real typed values (Status, Files, Luna Button on Review) through the one `item_value::display_value` rule shared with the linked-item preview; Updates and Files use the reference empty copy (no update or file models), and Item Card uses the reference's unavailable message. No write-update dock is rendered because no update-post operation exists. The overflow uses the Kit sliding sheet at the bottom (Activity, Reload item, Close); Activity returns to the item first, then the board. The board's saved views are now the same sliding Views sheet on the phone (desktop keeps its dialog), with the reference's rounded top, title, × and the existing list/save content; overlay and system Back close it. Android Back closed the sheet before the item, then the item before the board, and the desktop double-click still opened the inline rename editor unchanged. Subagents (both `deepseek/deepseek-flash`): UI `ses_dcba6fc06ffeqw955QqHqYUfy2`; cross-platform `ses_dcba6fc04ffepDQOzI4WBN0gWd` (no adapter change). Open: no write-update/post timeline, field editing, file preview/download/upload, rename in the item sheet, views search/selected-state content, and the phone sheet's close glyph was visible on this build although inline SVG assets are generally blank.
 

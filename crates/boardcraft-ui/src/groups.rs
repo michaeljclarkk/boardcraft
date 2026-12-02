@@ -267,6 +267,14 @@ impl Table {
         cx.notify();
     }
 
+    /// The accepted title for a mounted row, used when a notification opens
+    /// the phone item screen before that row has been tapped.
+    pub(crate) fn item_title(&self, item: Uuid, cx: &App) -> Option<String> {
+        self.rows
+            .get(&item)
+            .map(|row| row.read(cx).accepted_title().to_owned())
+    }
+
     pub(crate) fn focus_item(&mut self, item: Uuid, w: &mut Window, cx: &mut Context<Self>) {
         self.automation_panel = None;
         self._automation_subscription = None;
