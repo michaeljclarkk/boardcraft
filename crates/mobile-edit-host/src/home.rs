@@ -168,7 +168,7 @@ fn home(tx: &mut Transaction<'_>, account: Uuid, appearance: &str) -> Result<Hom
         .query(
             &format!(
                 "SELECT w.id,w.name FROM workspaces w WHERE {}
-                 ORDER BY w.position,w.name,w.id LIMIT 20",
+                 ORDER BY w.position,w.name,w.id LIMIT 2000",
                 access::workspace_visible("")
             ),
             &[&account],

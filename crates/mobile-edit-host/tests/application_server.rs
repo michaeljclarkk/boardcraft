@@ -26,6 +26,40 @@ struct Reply {
 }
 
 #[test]
+fn home_workspace_search_reads_past_the_preview_and_keeps_visibility() {
+    let schema = fixture::Schema::new();
+    Host::migrate(&schema.config).unwrap();
+    let mut db = schema.config.connect(postgres::NoTls).unwrap();
+    let owner = fixture::seed_account_on(&mut db, "workspace-owner", "password", Role::Owner);
+    fixture::seed_account_on(&mut db, "workspace-reader", "password", Role::Member);
+    let workspaces: Vec<_> = (0..21).map(|_| Uuid::new_v4()).collect();
+    let closed = Uuid::new_v4();
+    let inactive = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open)
+         SELECT id,$1::uuid,'Workspace '||ordinal,ordinal::int,true,true
+         FROM unnest($2::uuid[]) WITH ORDINALITY AS entry(id,ordinal)
+         UNION ALL VALUES($3::uuid,$1,'Closed',0,true,false),($4::uuid,$1,'Inactive',0,false,true)",
+        &[&owner, &workspaces, &closed, &inactive],
+    )
+    .unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    store::create_board(&mut db, &Board::new(board)).unwrap();
+    let host = Host::start_with_navigation(&schema.config, board).unwrap();
+    let token =
+        boardcraft_account::sign_in(&schema.config, "workspace-reader", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let visible: Vec<_> = client
+        .home()
+        .unwrap()
+        .workspaces
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(visible, workspaces);
+}
+
+#[test]
 fn workspace_details_apply_current_visibility_and_favorites_to_native_and_browser_reads() {
     let schema = fixture::Schema::new();
     Host::migrate(&schema.config).unwrap();

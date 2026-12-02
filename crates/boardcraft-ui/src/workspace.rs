@@ -44,6 +44,7 @@ use std::{future::Future, pin::Pin, rc::Rc};
 use uuid::Uuid;
 
 pub(crate) mod desktop;
+mod mobile_browse;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests;
 
@@ -206,6 +207,7 @@ enum Page {
     Board,
     Home,
     QuickSearch,
+    MobileBrowse,
     Inbox,
     People,
     Activity,
@@ -255,10 +257,12 @@ pub struct Workspace {
     home_message: String,
     home_failed_favorite: Option<(Uuid, bool)>,
     home_saving_favorite: bool,
+    home_scroll: gpui_kit::ScrollHandle,
     quick_search: Option<Entity<QuickSearch>>,
     quick_search_return: bool,
-    quick_search_workspace: Option<(Uuid, String)>,
+    mobile_browse: Option<mobile_browse::MobileBrowse>,
     safe_top: gpui_kit::Pixels,
+    safe_bottom: gpui_kit::Pixels,
     settings: Settings,
     settings_email: Entity<InputState>,
     settings_title: Entity<InputState>,
@@ -417,10 +421,12 @@ impl Workspace {
             home_message: String::new(),
             home_failed_favorite: None,
             home_saving_favorite: false,
+            home_scroll: gpui_kit::ScrollHandle::new(),
             quick_search,
             quick_search_return: false,
-            quick_search_workspace: None,
+            mobile_browse: None,
             safe_top: px(0.),
+            safe_bottom: px(0.),
             settings: Settings::default(),
             settings_email: settings_email_input,
             settings_title: settings_title_input,
@@ -496,6 +502,7 @@ impl Workspace {
     /// shell reads it from the system; desktop and the browser leave it zero.
     pub fn set_safe_area(&mut self, top: f32, bottom: f32, cx: &mut Context<Self>) {
         self.safe_top = gpui_kit::px(top.max(0.));
+        self.safe_bottom = gpui_kit::px(bottom.max(0.));
         let safe_top = self.safe_top;
         if let Some(screen) = &self.item_screen {
             screen.update(cx, |screen, cx| screen.set_safe_area(safe_top, cx));
@@ -562,7 +569,13 @@ impl Workspace {
         );
         self.events
             .push(cx.subscribe_in(table, w, |view, _, _: &TableHome, w, cx| {
-                view.navigate(None, w, cx)
+                if view.presentation.is_touch() {
+                    if !view.is_busy(cx) {
+                        view.open_home(cx);
+                    }
+                } else {
+                    view.navigate(None, w, cx);
+                }
             }));
         self.events.push(
             cx.subscribe_in(table, w, |view, _, event: &OpenActivity, w, cx| {
@@ -690,7 +703,9 @@ impl Workspace {
         self.navigation
             .update(cx, |nav, cx| nav.set_my_work_active(false, cx));
         if destination.is_none() && self.presentation.is_touch() {
-            // Mobile has no desktop board list: Home is the destination and the way back.
+            if self.return_to_mobile_browse(window, cx) {
+                return;
+            }
             if self.quick_search_return {
                 self.open_quick_search(window, cx);
                 return;
@@ -844,7 +859,7 @@ impl Workspace {
         self.generation += 1;
         self.quick_search_return = false;
         self.return_to_my_work = false;
-        self.quick_search_workspace = None;
+        self.mobile_browse = None;
         self.pending = false;
         self.destination = None;
         self.table = None;
@@ -876,6 +891,7 @@ impl Workspace {
         self.pending_item = None;
         self.share = false;
         self.quick_search_return = false;
+        self.mobile_browse = None;
         self.return_to_inbox = None;
         self.return_to_my_work = false;
         self.navigation
@@ -987,7 +1003,7 @@ impl Workspace {
         self.requests.clear();
         self.pending = false;
         self.quick_search_return = false;
-        self.quick_search_workspace = None;
+        self.mobile_browse = None;
         self.destination = None;
         self.table = None;
         self.item_screen = None;
@@ -1032,17 +1048,25 @@ impl Workspace {
         })
         .detach();
         search.update(cx, |search, cx| search.deactivate(window, cx));
-        self.quick_search_return = true;
         match row.kind {
-            QuickSearchKind::Board => self.navigate(Some(BoardDestination::board(id)), window, cx),
+            QuickSearchKind::Board => {
+                self.quick_search_return = true;
+                self.navigate(Some(BoardDestination::board(id)), window, cx);
+            }
             QuickSearchKind::Item => {
                 if let Some(board) = row.board_id {
+                    self.quick_search_return = true;
                     self.navigate_to(Some(BoardDestination::board(board)), Some(id), window, cx);
                 }
             }
             QuickSearchKind::Workspace => {
-                self.quick_search_workspace = Some((id, row.title.clone()));
-                self.manage_workspace(id, window, cx);
+                self.open_mobile_workspace(
+                    id,
+                    Some(row.title.clone()),
+                    mobile_browse::Origin::QuickSearch,
+                    window,
+                    cx,
+                );
             }
         }
     }
@@ -1118,14 +1142,10 @@ impl Workspace {
         self.home_saving_favorite = true;
         self.home_failed_favorite = None;
         self.home_message = "Updating favorites…".into();
-        let generation = self.generation;
         let services = self.services.clone();
         cx.spawn(async move |view, cx| {
             let result = services.set_board_favorite(board, favorite).await;
             _ = view.update(cx, |view, cx| {
-                if view.presentation.is_touch() && view.generation != generation {
-                    return;
-                }
                 view.home_saving_favorite = false;
                 match result {
                     Ok(()) => {
@@ -1156,7 +1176,9 @@ impl Workspace {
                         view.home_message.clear();
                         if matches!(view.page, Page::Home) {
                             view.load_home(false, cx);
-                        } else {
+                        } else if view.is_browsing_favorites() {
+                            view.load_mobile_catalogue(cx);
+                        } else if !view.presentation.is_touch() {
                             view.load_workspace_catalogue(cx);
                         }
                     }
@@ -1805,6 +1827,8 @@ impl Workspace {
             if let Some(search) = &self.quick_search {
                 search.update(cx, |search, cx| search.retry(cx));
             }
+        } else if matches!(self.page, Page::MobileBrowse) {
+            self.load_mobile_catalogue(cx);
         } else if matches!(self.page, Page::AppSettings) {
             self.load_settings(cx);
         } else if matches!(self.page, Page::ManageWorkspace | Page::WorkspaceDirectory) {
@@ -1879,6 +1903,10 @@ impl Workspace {
             self.open_home(cx);
             return true;
         }
+        if matches!(self.page, Page::MobileBrowse) {
+            self.close_mobile_browse(window, cx);
+            return true;
+        }
         if matches!(self.page, Page::MyWork) {
             if self
                 .my_work
@@ -1928,11 +1956,13 @@ impl Workspace {
             cx.notify();
             return true;
         }
+        if matches!(self.page, Page::Board | Page::Loading | Page::Failed)
+            && self.return_to_mobile_browse(window, cx)
+        {
+            return true;
+        }
         if self.quick_search_return
-            && matches!(
-                self.page,
-                Page::Board | Page::ManageWorkspace | Page::Failed
-            )
+            && matches!(self.page, Page::Board | Page::Loading | Page::Failed)
         {
             self.open_quick_search(window, cx);
             return true;
@@ -2378,12 +2408,34 @@ impl Render for Workspace {
                     .message(self.home_message.clone())
                     .retry_favorite(self.home_failed_favorite.is_some())
                     .saving_favorite(self.home_saving_favorite)
-                    .scroll(self.auxiliary_scroll.clone())
+                    .scroll(self.home_scroll.clone())
                     .on_action(move |action, w, cx| {
                         _ = weak.update(cx, |view, cx| match action {
                             HomeAction::OpenBoard(board) => {
                                 view.navigate(Some(BoardDestination::board(*board)), w, cx)
                             }
+                            HomeAction::OpenWorkspace(workspace) => view.open_mobile_workspace(
+                                *workspace,
+                                None,
+                                mobile_browse::Origin::Home,
+                                w,
+                                cx,
+                            ),
+                            HomeAction::BrowseWorkspaces | HomeAction::SearchWorkspaces => view
+                                .open_mobile_browse(
+                                    mobile_browse::Section::Workspaces,
+                                    mobile_browse::Origin::Home,
+                                    matches!(action, HomeAction::SearchWorkspaces),
+                                    w,
+                                    cx,
+                                ),
+                            HomeAction::BrowseFavorites => view.open_mobile_browse(
+                                mobile_browse::Section::Favorites,
+                                mobile_browse::Origin::Home,
+                                false,
+                                w,
+                                cx,
+                            ),
                             HomeAction::OpenSettings => view.open_settings(w, cx),
                             HomeAction::QuickSearch => view.open_quick_search(w, cx),
                             HomeAction::ToggleFavorite { board, favorite } => {
@@ -2401,6 +2453,10 @@ impl Render for Workspace {
                     .min_h_0()
                     .pt(safe_top)
                     .children(self.quick_search.clone());
+            }
+            Page::MobileBrowse => {
+                body_owns_scroll = true;
+                body = body.flex_1().min_h_0().child(self.render_mobile_browse(cx));
             }
             Page::AppSettings => {
                 let palette = self
@@ -2448,27 +2504,6 @@ impl Render for Workspace {
             }
             Page::ManageWorkspace => {
                 body_owns_scroll = true;
-                if touch && let Some((_, title)) = &self.quick_search_workspace {
-                    body = body.pt(safe_top).child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_2()
-                            .h(px(64.))
-                            .child(
-                                Button::new("search-workspace-back")
-                                    .ghost()
-                                    .icon(gpui_kit::assets::IconName::ArrowLeft)
-                                    .accessibility_label("Back")
-                                    .size(px(44.))
-                                    .on_click(cx.listener(|view, _, window, cx| {
-                                        view.back(window, cx);
-                                    })),
-                            )
-                            .child(div().min_w_0().truncate().text_xl().child(title.clone())),
-                    );
-                }
                 body = body
                     .flex_1()
                     .min_h_0()
@@ -2693,6 +2728,7 @@ impl Render for Workspace {
             Page::Board
                 | Page::Home
                 | Page::QuickSearch
+                | Page::MobileBrowse
                 | Page::Item
                 | Page::AppSettings
                 | Page::ManageWorkspace
