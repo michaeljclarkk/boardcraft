@@ -647,6 +647,7 @@ impl Table {
         self.result_search = view.filter.trim().to_lowercase();
         self.search_invalid = false;
         self.view_filters = view.filters.clone();
+        self.view_name = Some(view.name.clone());
         self.drag.borrow_mut().cancel();
         for drag in self.row_drags.values() {
             drag.borrow_mut().cancel();
@@ -755,7 +756,7 @@ impl Table {
         dialog.update(cx, |dialog, cx| dialog.reload(w, cx));
     }
 
-    pub(super) fn open_views(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_views(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.view_actions_blocked(cx) || self.read.is_name_only() {
             return;
         }
@@ -781,6 +782,49 @@ impl Table {
                     });
                 })
         });
+        cx.notify();
+    }
+
+    /// The phone's add-view button: create the default Table view, show it,
+    /// and raise the same destination event a picked saved view uses.
+    pub(crate) fn add_view(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.pending || self.busy() || !self.read.is_editable() || self.read.is_name_only() {
+            return;
+        }
+        self.pending = true;
+        self.message = "Creating view…";
+        let (binding, board, executor) = (
+            self.binding.clone(),
+            self.board,
+            cx.background_executor().clone(),
+        );
+        self.request = Some(cx.spawn_in(w, async move |table, cx| {
+            let filters = ViewFilters::default();
+            let result = session::save_view(
+                &binding,
+                board,
+                Uuid::new_v4(),
+                "Table",
+                "",
+                &filters,
+                &executor,
+            )
+            .await;
+            let _ = table.update_in(cx, |table, w, cx| {
+                table.pending = false;
+                match result {
+                    Ok(view) => {
+                        table.message = "";
+                        table.show_saved_view(&view, w, cx);
+                        cx.emit(OpenView(view.id));
+                    }
+                    Err(_) => {
+                        table.message = "The view could not be created. Try again.";
+                    }
+                }
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 }
