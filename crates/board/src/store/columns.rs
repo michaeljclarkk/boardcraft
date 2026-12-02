@@ -683,21 +683,55 @@ pub fn read_columns(
     db: &mut impl GenericClient,
     board: BoardId,
 ) -> Result<ColumnTable, ColumnError> {
+    read_column_table(db, board, None)
+}
+
+/// Project active columns for the search page's already authorized item identities.
+pub fn read_search_columns(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    item_ids: &[Uuid],
+) -> Result<ColumnTable, ColumnError> {
+    read_column_table(db, board, Some(item_ids))
+}
+
+fn read_column_table(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    item_ids: Option<&[Uuid]>,
+) -> Result<ColumnTable, ColumnError> {
+    let row_scope = if item_ids.is_some() {
+        "i.id=ANY($2) AND i.state IN (0,1) AND NOT g.deleted"
+    } else {
+        "i.state=0 AND g.active"
+    };
+    let board_id = board.as_uuid();
+    let grid_params: &[&(dyn postgres::types::ToSql + Sync)] = &[&board_id];
+    let search_params: &[&(dyn postgres::types::ToSql + Sync)] = &[&board_id, &item_ids];
+    let row_params = if item_ids.is_some() {
+        search_params
+    } else {
+        grid_params
+    };
     let board_revision = board_revision(db, board)?;
     let columns = read_column_definitions(db, board, 0)?;
-    let hidden_columns = read_column_definitions(db, board, 1)?;
+    let hidden_columns = if item_ids.is_some() {
+        Vec::new()
+    } else {
+        read_column_definitions(db, board, 1)?
+    };
     let cells = db
         .query(
-            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value,
+            &format!("SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value,
             to_char(v.date_value,'YYYY-MM-DD'),to_char(v.time_value,'HH24:MI:SS'),v.link_url,v.link_text,
             v.location_address,v.location_latitude,v.location_longitude,
             to_char(v.timeline_start,'YYYY-MM-DD'),to_char(v.timeline_end,'YYYY-MM-DD'),v.people,v.label_ids
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
-        WHERE c.board_id=$1 AND c.state=0 AND c.kind NOT IN ('connect_boards','files','item_id','creation_log','last_updated','auto_number','button') AND i.state=0 AND g.active
-        ORDER BY c.position,c.id,g.position,g.id,i.position,i.id",
-            &[&board.as_uuid()],
+        WHERE c.board_id=$1 AND c.state=0 AND c.kind NOT IN ('connect_boards','files','item_id','creation_log','last_updated','auto_number','button') AND {row_scope}
+        ORDER BY c.position,c.id,g.position,g.id,i.position,i.id"),
+            row_params,
         )?
         .into_iter()
         .map(typed_cell)
@@ -707,7 +741,10 @@ pub fn read_columns(
         .iter()
         .any(|column| column.kind == ColumnKind::ConnectBoards)
     {
-        for (column_id, item_id, value) in super::connections::grid_connection_cells(db, board)? {
+        let link_limit = if item_ids.is_some() { 100 } else { 5 };
+        for (column_id, item_id, value) in
+            super::connections::grid_connection_cells(db, row_scope, row_params, link_limit)?
+        {
             cells.push(TypedCell {
                 column_id,
                 item_id,
@@ -723,13 +760,15 @@ pub fn read_columns(
         .any(|column| column.kind == ColumnKind::Files)
     {
         for row in db.query(
-            "SELECT c.id,i.id,i.revision,count(f.id) FROM board_columns c
+            &format!(
+                "SELECT c.id,i.id,i.revision,count(f.id) FROM board_columns c
              JOIN board_items i ON i.board_id=c.board_id
              JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
              LEFT JOIN column_files f ON f.item_id=i.id AND f.column_id=c.id AND NOT f.deleted
-             WHERE c.board_id=$1 AND c.state=0 AND c.kind='files' AND i.state=0 AND g.active
-             GROUP BY c.id,i.id ORDER BY c.id,i.id",
-            &[&board.as_uuid()],
+             WHERE c.board_id=$1 AND c.state=0 AND c.kind='files' AND {row_scope}
+             GROUP BY c.id,i.id ORDER BY c.id,i.id"
+            ),
+            row_params,
         )? {
             cells.push(TypedCell {
                 column_id: row.get(0),
@@ -747,10 +786,12 @@ pub fn read_columns(
     {
         let items: Vec<(Uuid, i64)> = db
             .query(
-                "SELECT i.id,i.revision FROM board_items i JOIN board_groups g
+                &format!(
+                    "SELECT i.id,i.revision FROM board_items i JOIN board_groups g
                  ON (g.board_id,g.id)=(i.board_id,i.group_id)
-                 WHERE i.board_id=$1 AND i.state=0 AND g.active",
-                &[&board.as_uuid()],
+                 WHERE i.board_id=$1 AND {row_scope}"
+                ),
+                row_params,
             )?
             .into_iter()
             .map(|row| (row.get(0), row.get(1)))
@@ -779,7 +820,7 @@ pub fn read_columns(
     }) {
         let items: Vec<(Uuid, i64, String, String)> = db
             .query(
-                "SELECT i.id,i.revision,
+                &format!("SELECT i.id,i.revision,
                         COALESCE(i.created_by::text,'') || ' · ' || COALESCE(to_char(i.created_at,'YYYY-MM-DD HH24:MI'),''),
                         COALESCE((SELECT l.actor_name || ' · ' || to_char(l.occurred_at,'YYYY-MM-DD HH24:MI')
                                   FROM item_activity l
@@ -787,8 +828,8 @@ pub fn read_columns(
                                   ORDER BY l.revision DESC, l.occurred_at DESC LIMIT 1), '')
                  FROM board_items i
                  JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
-                 WHERE i.board_id=$1 AND i.state=0 AND g.active",
-                &[&board.as_uuid()],
+                 WHERE i.board_id=$1 AND {row_scope}"),
+                row_params,
             )?
             .into_iter()
             .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
@@ -825,17 +866,22 @@ pub fn read_columns(
             .into_iter()
             .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
             .collect();
+        let ranked_scope = if item_ids.is_some() {
+            "WHERE id=ANY($2)"
+        } else {
+            ""
+        };
         let ranked: Vec<(Uuid, i64, i64, i64, i64, i64)> = db
             .query(
-                "SELECT i.id,i.revision,
+                &format!("SELECT * FROM (SELECT i.id,i.revision,
                         row_number() over (partition by i.group_id order by i.position, i.created_at, i.id),
                         count(*) over (partition by i.group_id),
                         row_number() over (order by g.position, g.id, i.position, i.created_at, i.id),
                         count(*) over ()
                  FROM board_items i
                  JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
-                 WHERE i.board_id=$1 AND i.state=0 AND g.active",
-                &[&board.as_uuid()],
+                 WHERE i.board_id=$1 AND i.state=0 AND g.active) ranked {ranked_scope}"),
+                row_params,
             )?
             .into_iter()
             .map(|row| {
@@ -888,10 +934,12 @@ pub fn read_columns(
             .collect();
         let items: Vec<(Uuid, i64)> = db
             .query(
-                "SELECT i.id,i.revision FROM board_items i JOIN board_groups g
+                &format!(
+                    "SELECT i.id,i.revision FROM board_items i JOIN board_groups g
                  ON (g.board_id,g.id)=(i.board_id,i.group_id)
-                 WHERE i.board_id=$1 AND i.state=0 AND g.active",
-                &[&board.as_uuid()],
+                 WHERE i.board_id=$1 AND {row_scope}"
+                ),
+                row_params,
             )?
             .into_iter()
             .map(|row| (row.get(0), row.get(1)))

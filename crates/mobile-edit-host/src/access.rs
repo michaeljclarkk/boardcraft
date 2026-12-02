@@ -34,6 +34,7 @@ pub(super) fn migrate(db: &mut Client) -> Result<(), postgres::Error> {
     tx.batch_execute(include_str!("../migrations/0006_personal_settings.sql"))?;
     tx.batch_execute(include_str!("../migrations/0007_my_work.sql"))?;
     tx.batch_execute(include_str!("../migrations/0008_workspace_details.sql"))?;
+    tx.batch_execute(include_str!("../migrations/0009_global_search.sql"))?;
     tx.commit()
 }
 

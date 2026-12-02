@@ -489,18 +489,20 @@ pub fn save_board_connections(
 /// One bounded projection for the whole grid, including empty cells; no per-cell network or store reads.
 pub(super) fn grid_connection_cells(
     db: &mut impl GenericClient,
-    board: BoardId,
+    row_scope: &str,
+    row_params: &[&(dyn postgres::types::ToSql + Sync)],
+    link_limit: usize,
 ) -> Result<Vec<(Uuid, Uuid, ConnectionCell)>, postgres::Error> {
-    let rows = db.query("SELECT c.id,i.id,i.revision,c.revision,t.id,t.board_id,t.title,(t.state=0 AND tg.active),e.total,v.text_value
+    let rows = db.query(&format!("SELECT c.id,i.id,i.revision,c.revision,t.id,t.board_id,t.title,(t.state=0 AND tg.active),e.total,v.text_value
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON (v.column_id,v.item_id)=(c.id,i.id)
         LEFT JOIN LATERAL (SELECT target_item_id,count(*) OVER() AS total FROM item_connections
-            WHERE column_id=c.id AND item_id=i.id ORDER BY target_item_id LIMIT 5) e ON true
+            WHERE column_id=c.id AND item_id=i.id ORDER BY target_item_id LIMIT {link_limit}) e ON true
         LEFT JOIN board_items t ON t.id=e.target_item_id
         LEFT JOIN board_groups tg ON (tg.board_id,tg.id)=(t.board_id,t.group_id)
-        WHERE c.board_id=$1 AND c.kind='connect_boards' AND c.state=0 AND i.state=0 AND g.active
-        ORDER BY c.id,i.id,t.id", &[&board.as_uuid()])?;
+        WHERE c.board_id=$1 AND c.kind='connect_boards' AND c.state=0 AND {row_scope}
+        ORDER BY c.id,i.id,t.id"), row_params)?;
     let mut cells: Vec<(Uuid, Uuid, ConnectionCell)> = Vec::new();
     for row in rows {
         let id = (row.get::<_, Uuid>(0), row.get::<_, Uuid>(1));
@@ -512,8 +514,14 @@ pub(super) fn grid_connection_cells(
             cells.push((
                 id.0,
                 id.1,
-                ConnectionCell::new(row.get(2), row.get(3), Vec::new(), total, total > 5)
-                    .with_original_text(row.get(9)),
+                ConnectionCell::new(
+                    row.get(2),
+                    row.get(3),
+                    Vec::new(),
+                    total,
+                    total > link_limit as u64,
+                )
+                .with_original_text(row.get(9)),
             ));
         }
         if let Some(target) = row.get::<_, Option<Uuid>>(4) {

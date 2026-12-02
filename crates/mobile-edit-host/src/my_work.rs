@@ -125,9 +125,9 @@ fn visible_boards() -> String {
     )
 }
 
-fn visible_people() -> String {
+pub(super) fn visible_people() -> String {
     format!(
-        "SELECT a.id,a.username AS name FROM accounts a
+        "SELECT a.id,a.username AS name,a.role FROM accounts a
          WHERE a.active AND (a.id=$1 OR EXISTS (
              SELECT 1 FROM visible_boards visible
              JOIN board_policies b ON b.board_id=visible.board_id

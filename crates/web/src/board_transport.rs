@@ -392,6 +392,153 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
             .await
         })
     }
+    fn global_search(
+        &self,
+        input: GlobalSearchInput,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<GlobalSearchPage> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(
+                &s.binding,
+                "POST",
+                "/navigation/search",
+                Some(serde_json::json!(input).to_string()),
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn search_home(&self) -> boardcraft_ui::workspace::WorkspaceFuture<SearchHome> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(
+                &s.binding,
+                "GET",
+                "/navigation/search/home",
+                None,
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn save_global_search(
+        &self,
+        id: Uuid,
+        name: String,
+        input: GlobalSearchInput,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<SavedGlobalSearch> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(
+                &s.binding,
+                "PUT",
+                "/navigation/search/saved",
+                Some(serde_json::json!({ "id": id, "name": name, "input": input }).to_string()),
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn delete_global_search(&self, id: Uuid) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request::<bool>(
+                &s.binding,
+                "DELETE",
+                &format!("/navigation/search/saved/{id}"),
+                None,
+                &s.executor,
+            )
+            .await?
+            .then_some(())
+            .ok_or(EditError::HostFault)
+        })
+    }
+    fn remember_global_search(
+        &self,
+        input: GlobalSearchInput,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request::<bool>(
+                &s.binding,
+                "PUT",
+                "/navigation/search/recent",
+                Some(serde_json::json!(input).to_string()),
+                &s.executor,
+            )
+            .await?
+            .then_some(())
+            .ok_or(EditError::HostFault)
+        })
+    }
+    fn clear_recent_searches(&self) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request::<bool>(
+                &s.binding,
+                "DELETE",
+                "/navigation/search/recent",
+                None,
+                &s.executor,
+            )
+            .await?
+            .then_some(())
+            .ok_or(EditError::HostFault)
+        })
+    }
+    fn set_quick_search_for_toolbar(
+        &self,
+        value: bool,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request::<bool>(
+                &s.binding,
+                "PUT",
+                "/navigation/search/preference",
+                Some(serde_json::json!(value).to_string()),
+                &s.executor,
+            )
+            .await?
+            .then_some(())
+            .ok_or(EditError::HostFault)
+        })
+    }
+    fn search_suggestions(
+        &self,
+        query: String,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<String>> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(
+                &s.binding,
+                "GET",
+                &search_choices_path("suggestions", &query, 0),
+                None,
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn search_workspace_choices(
+        &self,
+        query: String,
+        offset: usize,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<SearchScopeChoicePage> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(
+                &s.binding,
+                "GET",
+                &search_choices_path("workspaces", &query, offset),
+                None,
+                &s.executor,
+            )
+            .await
+        })
+    }
+
     fn quick_search(
         &self,
         query: String,

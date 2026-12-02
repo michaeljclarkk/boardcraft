@@ -2,7 +2,7 @@
 use super::*;
 use boardcraft_mobile_edit_client::{UserDateFormat, WorkspaceAsset, WorkspaceCollaborator};
 use gpui_kit::{
-    Anchor, AnyElement, Focusable, ScrollHandle, TestSupportExt,
+    Anchor, AnyElement, ScrollHandle, TestSupportExt,
     assets::IconName,
     base::Selectable,
     component::{
@@ -71,14 +71,12 @@ pub(super) struct Desktop {
     account_open: bool,
     account_focus: FocusHandle,
     theme_menu_open: bool,
-    pub(super) search_open: bool,
     pub(super) theme_loading: bool,
     pub(super) theme_saving: bool,
     pub(super) theme_message: String,
     catalogue_loading: bool,
     catalogue_message: String,
     query: Entity<InputState>,
-    global_query: Entity<InputState>,
     tab: WorkspaceTab,
     management: Option<WorkspaceManagement>,
     filter: Entity<SelectState<Vec<AssetFilter>>>,
@@ -89,8 +87,6 @@ pub(super) struct Desktop {
 impl Desktop {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
-        let global_query =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search for anything…"));
         let filter = cx.new(|cx| {
             SelectState::new(
                 vec![
@@ -106,27 +102,23 @@ impl Desktop {
         });
         cx.subscribe(&filter, |_, _, _: &SelectEvent<_>, cx| cx.notify())
             .detach();
-        for input in [&query, &global_query] {
-            cx.subscribe(input, |_, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            })
-            .detach();
-        }
+        cx.subscribe(&query, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             settings_open: false,
             account_open: false,
             account_focus: cx.focus_handle().tab_stop(true),
             theme_menu_open: false,
-            search_open: false,
             theme_loading: false,
             theme_saving: false,
             theme_message: String::new(),
             catalogue_loading: false,
             catalogue_message: String::new(),
             query,
-            global_query,
             tab: WorkspaceTab::default(),
             management: None,
             filter,
@@ -528,98 +520,34 @@ impl Workspace {
     }
 
     fn desktop_search(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let weak = cx.weak_entity();
-        let state = weak.clone();
-        Popover::new("desktop-search")
-            .anchor(Anchor::TopLeft)
-            .open(self.desktop.search_open)
-            .track_focus(&self.desktop.global_query.read(cx).focus_handle(cx))
-            .on_open_change(move |open, _, cx| {
-                _ = state.update(cx, |view, cx| {
-                    view.desktop.search_open = *open;
-                    cx.notify();
-                });
-            })
-            .trigger(
-                Button::new("desktop-search-trigger")
-                    .ghost()
-                    .icon(IconName::Search)
-                    .justify_start()
-                    .w(px(if narrow { 155. } else { 400. }))
-                    .rounded_full()
-                    .bg(cx.theme().accent)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child("Search for anything…"),
-                    )
-                    .children((!narrow).then(|| {
-                        div()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .px_1()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Ctrl K")
-                    })),
+        Button::new("desktop-search-trigger")
+            .ghost()
+            .icon(IconName::Search)
+            .justify_start()
+            .w(px(if narrow { 155. } else { 400. }))
+            .rounded_full()
+            .bg(cx.theme().accent)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child("Search for anything…"),
             )
-            .content(move |_, window, cx| {
-                let Some(view) = weak.upgrade() else {
-                    return div().into_any_element();
-                };
-                view.update(cx, |view, cx| {
-                    view.search_results(window, cx).into_any_element()
-                })
-            })
-    }
-
-    fn search_results(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let value = self.desktop.global_query.read(cx).value();
-        let query = value.trim().to_lowercase();
-        let mut panel = div()
-            .w(px(400.).min((window.viewport_size().width - px(24.)).max(px(0.))))
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(Input::new(&self.desktop.global_query).aria_label("Search boards"));
-        if query.is_empty() || "people".contains(&query) {
-            panel = panel.child(Button::new("people").ghost().label("People").on_click(
-                cx.listener(|view, _, window, cx| {
-                    view.desktop.search_open = false;
-                    view.open_people(window, cx);
-                }),
-            ));
-        }
-        if !query.is_empty() {
-            if let Some(board) = self.services.parse_board_link(value.trim()) {
-                panel = panel.child(
-                    Button::new("open-board-link")
-                        .ghost()
-                        .label("Open board link")
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.desktop.search_open = false;
-                            view.navigate(Some(BoardDestination::board(board)), window, cx);
-                        })),
-                );
-            }
-            let mut matches = self
-                .boards
-                .iter()
-                .filter(|board| board.name.to_lowercase().contains(&query))
-                .peekable();
-            if matches.peek().is_none() {
-                panel = panel.child(div().p_2().child("No matching boards."));
-            }
-            panel = panel.children(
-                matches
-                    .take(12)
-                    .map(|board| self.asset_button(board, "search-board", cx)),
-            );
-        }
-        panel
+            .children((!narrow).then(|| {
+                div()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .px_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Ctrl K")
+            }))
+            .on_click(cx.listener(|view, _, window, cx| {
+                let mode = view.global_search.read(cx).toolbar_mode();
+                view.open_global_search(mode, None, window, cx);
+            }))
     }
 
     pub(super) fn load_workspace_catalogue(&mut self, cx: &mut Context<Self>) {
@@ -1320,9 +1248,6 @@ impl Workspace {
                     .child(board.name.clone()),
             )
             .on_click(cx.listener(move |view, _, window, cx| {
-                if scope == "search-board" {
-                    view.desktop.search_open = false;
-                }
                 view.navigate(Some(BoardDestination::board(id)), window, cx);
             }))
     }

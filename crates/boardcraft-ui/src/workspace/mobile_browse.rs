@@ -12,6 +12,7 @@ use gpui_kit::{
 pub(super) enum Origin {
     Home,
     QuickSearch,
+    GlobalSearch,
 }
 
 pub(super) enum Section {
@@ -257,6 +258,7 @@ impl Workspace {
             .focus(window, cx);
         match browse.map(|browse| browse.origin) {
             Some(Origin::QuickSearch) => self.open_quick_search(window, cx),
+            Some(Origin::GlobalSearch) => self.resume_global_search(window, cx),
             _ => self.open_home(cx),
         }
     }

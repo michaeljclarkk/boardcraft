@@ -432,6 +432,40 @@ impl Query {
         payload(context.call(Method::Get, "/navigation/profile".into(), None)?)
     }
 
+    fn global_search(context: &GraphqlContext, input: String) -> FieldResult<String> {
+        context.call_text(Method::Post, "/navigation/search".into(), &input)
+    }
+
+    fn search_home(context: &GraphqlContext) -> FieldResult<String> {
+        context.call(Method::Get, "/navigation/search/home".into(), None)
+    }
+
+    fn search_suggestions(context: &GraphqlContext, query: String) -> FieldResult<String> {
+        context.call(
+            Method::Get,
+            format!(
+                "/navigation/search/suggestions?query={}",
+                encode_segment(&query)
+            ),
+            None,
+        )
+    }
+
+    fn search_workspace_choices(
+        context: &GraphqlContext,
+        query: String,
+        offset: i32,
+    ) -> FieldResult<String> {
+        context.call(
+            Method::Get,
+            format!(
+                "/navigation/search/workspaces?query={}&offset={offset}",
+                encode_segment(&query)
+            ),
+            None,
+        )
+    }
+
     fn quick_search(
         context: &GraphqlContext,
         query: String,
@@ -1168,6 +1202,30 @@ impl Mutation {
             "/navigation/my-work/items".into(),
             Some(&body),
         )?)
+    }
+
+    fn save_global_search(context: &GraphqlContext, input: String) -> FieldResult<String> {
+        context.call_text(Method::Put, "/navigation/search/saved".into(), &input)
+    }
+
+    fn delete_global_search(context: &GraphqlContext, id: Uuid) -> FieldResult<bool> {
+        payload(context.call(
+            Method::Delete,
+            format!("/navigation/search/saved/{id}"),
+            None,
+        )?)
+    }
+
+    fn remember_global_search(context: &GraphqlContext, input: String) -> FieldResult<bool> {
+        payload(context.call_text(Method::Put, "/navigation/search/recent".into(), &input)?)
+    }
+
+    fn clear_recent_searches(context: &GraphqlContext) -> FieldResult<bool> {
+        payload(context.call(Method::Delete, "/navigation/search/recent".into(), None)?)
+    }
+
+    fn set_quick_search_for_toolbar(context: &GraphqlContext, input: String) -> FieldResult<bool> {
+        payload(context.call_text(Method::Put, "/navigation/search/preference".into(), &input)?)
     }
 
     fn record_quick_search_visit(context: &GraphqlContext, input: String) -> FieldResult<bool> {

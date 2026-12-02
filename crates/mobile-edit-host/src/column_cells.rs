@@ -334,6 +334,26 @@ pub(super) fn read_table(
             }
         }
     }
+    project_table(tx, actor_id, can_manage, read, false)
+}
+
+pub(super) fn read_search_table(
+    tx: &mut postgres::Transaction<'_>,
+    board: BoardId,
+    actor_id: Uuid,
+    items: &[Uuid],
+) -> Result<ColumnTable, ApiError> {
+    let table = store::read_search_columns(tx, board, items).map_err(error)?;
+    project_table(tx, actor_id, false, table, true)
+}
+
+fn project_table(
+    tx: &mut postgres::Transaction<'_>,
+    actor_id: Uuid,
+    can_manage: bool,
+    mut read: store::ColumnTable,
+    limit_to_visible_targets: bool,
+) -> Result<ColumnTable, ApiError> {
     let mut target_ids: Vec<_> = read
         .columns
         .iter()
@@ -354,10 +374,25 @@ pub(super) fn read_table(
     target_ids.sort_unstable();
     target_ids.dedup();
     let visible = access::visible_connection_boards(tx, actor_id, &target_ids)?;
+    let is_visible = |id: Uuid| visible.iter().any(|board| board.id == id);
+    if limit_to_visible_targets {
+        for column in &mut read.columns {
+            if let Some(config) = &mut column.connection_config {
+                config.board_ids.retain(|id| is_visible(*id));
+            }
+        }
+    }
     for cell in &mut read.cells {
         if let store::CellValue::ConnectBoards(value) = &mut cell.value {
+            if limit_to_visible_targets {
+                value
+                    .links
+                    .retain(|link| link.available && is_visible(link.board_id));
+                value.total_count = value.links.len() as u64;
+                value.has_more = false;
+            }
             for link in &mut value.links {
-                if !visible.iter().any(|board| board.id == link.board_id) {
+                if !is_visible(link.board_id) {
                     link.available = false;
                     link.item_name = "Unavailable item".into();
                 }
