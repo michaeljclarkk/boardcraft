@@ -20,6 +20,7 @@ pub use files::{
     FILE_PAGE_SIZE, FileEntry, FilePage, MAXIMUM_FILE_BYTES, RemoveColumnFile, UploadColumnFile,
 };
 mod connections;
+mod global_search;
 mod group_fields;
 #[cfg(not(target_family = "wasm"))]
 mod group_order;
@@ -58,6 +59,7 @@ pub use connections::{
     SaveBoardConnections,
 };
 pub use directory::{DirectoryUser, encode_query};
+pub use global_search::*;
 pub use group_fields::GroupFields;
 pub use home::{HomeData, HomeDestination, HomeWorkspace, ThemePalette};
 pub use item_placement::ItemReorder;

@@ -167,8 +167,10 @@ impl Shell {
                     if let Some(view) = &shell.workspace {
                         view.update(cx, |view, cx| match browser_address() {
                             BrowserAddress::MyWork => view.open_my_work(w, cx),
-                            BrowserAddress::Board(board) => view.navigate(Some(board), w, cx),
-                            BrowserAddress::Home => view.navigate(None, w, cx),
+                            BrowserAddress::Board(board) => {
+                                view.navigate_history(Some(board), w, cx)
+                            }
+                            BrowserAddress::Home => view.navigate_history(None, w, cx),
                         });
                     }
                 });

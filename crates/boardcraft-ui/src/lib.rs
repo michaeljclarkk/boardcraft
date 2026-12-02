@@ -6,6 +6,7 @@ mod board_chrome;
 mod board_search;
 mod board_view;
 mod developer_board;
+mod global_search;
 pub mod groups;
 mod heading_drag;
 mod home;

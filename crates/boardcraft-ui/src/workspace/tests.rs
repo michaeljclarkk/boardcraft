@@ -2,14 +2,17 @@ use super::*;
 use crate::groups::OpenView;
 use boardcraft_mobile_edit_client::{
     HomeData, HomeDestination, HomeWorkspace, InboxNotification, MainTableRead, SavedView,
-    ThemePalette, ViewFilters, WorkspaceAsset, WorkspaceCollaborator,
+    SearchScopeChoice, ThemePalette, ViewFilters, WorkspaceAsset, WorkspaceCollaborator,
 };
 use gpui_kit::{
     AnyWindowHandle, Bounds, InputEvent, TestAppContext, TouchEvent, TouchId, TouchPhase,
     WindowBounds, WindowOptions, px, size,
-    test::{TestQueryExt, TestWindowExt},
+    test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 struct Services;
 
@@ -70,8 +73,9 @@ struct AuxiliaryState {
     mark_seen_calls: Cell<usize>,
     mark_seen_failures: Cell<usize>,
     include_unseen_notifications: Cell<bool>,
-    people_calls: Cell<usize>,
-    people_failures: Cell<usize>,
+    search_calls: Cell<usize>,
+    search_failures: Cell<usize>,
+    last_search: RefCell<GlobalSearchInput>,
     reject_notifications: Cell<bool>,
     home_calls: Cell<usize>,
     home_failures: Cell<usize>,
@@ -230,15 +234,55 @@ impl WorkspaceTransport for AuxiliaryServices {
     }
 
     fn people(&self, _: String) -> WorkspaceFuture<Vec<DirectoryUser>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn search_home(&self) -> WorkspaceFuture<SearchHome> {
+        Box::pin(async {
+            let board = Uuid::from_u128(201);
+            Ok(SearchHome {
+                boards: vec![SearchScopeChoice {
+                    id: board.to_string(),
+                    name: "Review".into(),
+                    board_id: Some(board),
+                    workspace_id: Some(Uuid::from_u128(1)),
+                }],
+                ..SearchHome::default()
+            })
+        })
+    }
+
+    fn global_search(&self, input: GlobalSearchInput) -> WorkspaceFuture<GlobalSearchPage> {
         let state = self.state.clone();
         Box::pin(async move {
-            state.people_calls.set(state.people_calls.get() + 1);
-            let failures = state.people_failures.get();
+            state.search_calls.set(state.search_calls.get() + 1);
+            *state.last_search.borrow_mut() = input.clone();
+            let failures = state.search_failures.get();
             if failures > 0 {
-                state.people_failures.set(failures - 1);
+                state.search_failures.set(failures - 1);
                 Err(EditError::Transport)
             } else {
-                Ok(Vec::new())
+                let quick = input.mode == SearchMode::Quick;
+                let results = (!input.query.is_empty())
+                    .then(|| GlobalSearchResult {
+                        key: "review".into(),
+                        kind: if quick {
+                            SearchResultKind::Board
+                        } else {
+                            SearchResultKind::Item
+                        },
+                        board_id: Some(Uuid::from_u128(201)),
+                        item_id: (!quick).then(|| Uuid::from_u128(61)),
+                        title: "Review".into(),
+                        ..Default::default()
+                    })
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                Ok(GlobalSearchPage {
+                    total_count: results.len(),
+                    results,
+                    ..Default::default()
+                })
             }
         })
     }
@@ -1141,9 +1185,9 @@ fn mark_seen_failure_is_visible_in_inbox_and_retry_reloads_notifications(cx: &mu
 }
 
 #[gpui_kit::test]
-fn people_transport_failure_stays_in_people_and_retry_repeats_the_search(cx: &mut TestAppContext) {
+fn desktop_search_retries_and_ctrl_k_opens_quick_search(cx: &mut TestAppContext) {
     let state = Rc::new(AuxiliaryState {
-        people_failures: Cell::new(1),
+        search_failures: Cell::new(1),
         ..Default::default()
     });
     let services = Rc::new(AuxiliaryServices::new(state.clone()));
@@ -1155,31 +1199,164 @@ fn people_transport_failure_stays_in_people_and_retry_repeats_the_search(cx: &mu
         window.render_frame(cx);
         window.click("desktop-search-trigger", cx);
         window.render_frame(cx);
-        window.click("people", cx);
-        assert!(matches!(workspace.read(cx).page, Page::People));
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(matches!(workspace.read(cx).page, Page::People));
+        assert!(workspace.read(cx).global_search_open);
         assert_eq!(
-            workspace.read(cx).message,
-            "Could not load people. Try again."
+            workspace.read(cx).global_search.read(cx).mode(),
+            SearchMode::Classic
         );
-        assert!(window.try_find("people-retry").is_some());
-        window.click("people-retry", cx);
-        assert!(workspace.read(cx).pending);
+        window.click("search-tab-People", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(workspace.read(cx).global_search_open);
+        assert!(window.try_find("global-search-retry").is_some());
+        window.click("global-search-retry", cx);
     })
     .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert!(matches!(workspace.read(cx).page, Page::People));
-        assert!(!workspace.read(cx).pending);
-        assert!(workspace.read(cx).message.is_empty());
-        assert_eq!(state.people_calls.get(), 2);
-        assert!(window.try_find("people-retry").is_none());
+        assert!(workspace.read(cx).global_search_open);
+        assert_eq!(state.search_calls.get(), 2);
+        assert!(window.try_find("global-search-retry").is_none());
+        window.click("add-global-search-filter", cx);
+        window.render_frame(cx);
+        window.click("choose-search-Board", cx);
+        window.render_frame(cx);
+        let board = Uuid::from_u128(201);
+        window.click(
+            gpui_kit::SharedString::from(format!("search-scope-Board-{board}")),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(state.last_search.borrow().board_ids, [Uuid::from_u128(201)]);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(workspace.read(cx).global_search_open);
+        window.click("finish-global-search-filter", cx);
+        window.render_frame(cx);
+        window.click("close-search-everything", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!workspace.read(cx).global_search_open);
+        window.key_down("ctrl-k", false, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            workspace.read(cx).global_search.read(cx).mode(),
+            SearchMode::Quick
+        );
+        assert!(window.try_find("open-search-everything").is_some());
+        window.click("quick-search-Board", cx);
+        window.input("Review", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-search-result-review", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            workspace.read(cx).displayed_board(),
+            Some(Uuid::from_u128(201))
+        );
+        assert!(!workspace.read(cx).global_search_open);
+        assert!(workspace.update(cx, |view, cx| view.back(window, cx)));
+        window.render_frame(cx);
+        assert!(workspace.read(cx).global_search_open);
+        assert_eq!(window.find("global-search-query").value(), Some("Review"));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(state.last_search.borrow().query, "Review");
+    assert_eq!(state.last_search.borrow().types, [SearchResultKind::Board]);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.key_down("escape", false, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| workspace.read(cx).global_search_open));
+}
+
+#[gpui_kit::test]
+fn mobile_search_everything_opens_exact_item_and_returns_through_quick_search(
+    cx: &mut TestAppContext,
+) {
+    let services = Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default())));
+    let (window, visit) = visit_home(cx, services);
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        tap_home_control(window, "mobile-home-recent-browse", cx);
+        window.render_frame(cx);
+        window.click("mobile-search-input", cx);
+        window.input("Review", cx);
+        window.render_frame(cx);
+        window.click("mobile-search-everything", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(workspace.read(cx).global_search_open);
+        assert_eq!(window.find("global-search-query").value(), Some("Review"));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-search-result-review", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Item));
+        assert_eq!(
+            workspace
+                .read(cx)
+                .item_screen
+                .as_ref()
+                .map(|item| item.read(cx).item()),
+            Some(Uuid::from_u128(61))
+        );
+        assert!(workspace.update(cx, |view, cx| view.back(window, cx)));
+        window.render_frame(cx);
+        assert!(workspace.read(cx).global_search_open);
+        assert_eq!(window.find("global-search-query").value(), Some("Review"));
+        window.click("search-mobile-back", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!workspace.read(cx).global_search_open);
+        assert!(matches!(workspace.read(cx).page, Page::QuickSearch));
+        assert_eq!(window.find("mobile-search-input").value(), Some("Review"));
     })
     .unwrap();
 }

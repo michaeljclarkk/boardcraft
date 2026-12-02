@@ -1,0 +1,1023 @@
+//! Search result layout and previews for the records returned by the search operation.
+use super::*;
+use boardcraft_mobile_edit_client::{
+    BoardColumn, CellValue, ColumnKind, SearchBoardTable, TypedCell,
+};
+use gpui_kit::{Hsla, Image, ImageFormat, ObjectFit, StyledImage, img};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+pub(super) enum FilePreview {
+    Loading,
+    Image(Arc<Image>),
+    Text(String),
+    Unavailable(&'static str),
+    Failed(SharedString),
+}
+
+impl GlobalSearch {
+    pub(super) fn render_results(
+        &self,
+        rows: &[&GlobalSearchResult],
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if !self.quick()
+            && self.criteria.types == [SearchResultKind::Item]
+            && let Some(page) = &self.page
+            && !page.board_tables.is_empty()
+        {
+            return self
+                .cross_boards(rows, &page.board_tables, cx)
+                .into_any_element();
+        }
+        let files = !self.quick()
+            && rows
+                .iter()
+                .all(|result| result.kind == SearchResultKind::File);
+        div()
+            .id("global-search-results")
+            .role(Role::ListBox)
+            .aria_label("Search results")
+            .flex()
+            .when(self.quick(), |list| {
+                list.flex_1()
+                    .min_h_0()
+                    .track_scroll(&self.scroll)
+                    .overflow_y_scroll()
+            })
+            .when(files, |list| list.flex_wrap().gap_3())
+            .when(!files, |list| list.flex_col().gap_1())
+            .children(rows.iter().enumerate().map(|(index, result)| {
+                match (self.quick(), result.kind) {
+                    (
+                        false,
+                        SearchResultKind::Update
+                        | SearchResultKind::File
+                        | SearchResultKind::Person,
+                    ) => self.result_card(result, index, cx).into_any_element(),
+                    _ => self.result_row(result, index, cx).into_any_element(),
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn result_row(
+        &self,
+        result: &GlobalSearchResult,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let quick = self.quick();
+        let active = index == self.active_result;
+        let context = result_context(result);
+        let destination = result.clone();
+        div()
+            .id(SharedString::from(format!(
+                "global-search-result-{}",
+                result.key
+            )))
+            .on_hover(cx.listener(move |view, hovered, _, cx| {
+                if *hovered && view.active_result != index {
+                    view.active_result = index;
+                    cx.notify();
+                }
+            }))
+            .child(
+                Button::new(SharedString::from(format!(
+                    "open-search-result-{}",
+                    result.key
+                )))
+                .ghost()
+                .w_full()
+                .h_auto()
+                .py_2()
+                .justify_start()
+                .selected(active)
+                .accessibility_label(result.title.clone())
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(35.))
+                        .rounded_md()
+                        .bg(cx.theme().accent)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(kind_icon(result.kind)).with_size(px(19.))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .w_full()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(highlight(&result.title, &self.criteria.query, cx)),
+                                )
+                                .children(result.archived.then(|| archived_badge(cx))),
+                        )
+                        .children((!context.is_empty()).then(|| {
+                            div()
+                                .max_w_full()
+                                .truncate()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(context)
+                        }))
+                        .children((!quick && !result.snippet.is_empty()).then(|| {
+                            div()
+                                .max_w_full()
+                                .truncate()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(highlight(&result.snippet, &self.criteria.query, cx))
+                        }))
+                        .children(
+                            (!quick)
+                                .then(|| {
+                                    result.created_at.as_ref().map(|date| {
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(date_label(date, self.date_format))
+                                    })
+                                })
+                                .flatten(),
+                        ),
+                )
+                .children((!quick).then(|| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(kind_name(result.kind))
+                }))
+                .children((quick && active).then(|| keycap("↵", cx)))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.activate(destination.clone(), window, cx)
+                })),
+            )
+    }
+
+    fn cross_boards(
+        &self,
+        rows: &[&GlobalSearchResult],
+        tables: &[SearchBoardTable],
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let by_item: HashMap<_, _> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, result)| result.item_id.map(|item| (item, (index, *result))))
+            .collect();
+        div()
+            .id("cross-board-search-results")
+            .role(Role::ListBox)
+            .aria_label("Cross-board search results")
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .py_1()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Items grouped by board and group"),
+            )
+            .children(
+                tables
+                    .iter()
+                    .map(|table| self.board_table(table, &by_item, cx)),
+            )
+    }
+
+    fn board_table(
+        &self,
+        table: &SearchBoardTable,
+        by_item: &HashMap<Uuid, (usize, &GlobalSearchResult)>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let first = table
+            .items
+            .iter()
+            .find_map(|item| by_item.get(&item.id).map(|(_, row)| *row));
+        let board = table.board_id;
+        let archived = first.is_some_and(|result| result.archived);
+        let workspace = first.and_then(|result| result.workspace_name.clone());
+        let cells: HashMap<_, _> = table
+            .cells
+            .iter()
+            .map(|cell| ((cell.item_id, cell.column_id), cell))
+            .collect();
+        let groups = table.groups.iter().filter_map(|group| {
+            let items = table
+                .items
+                .iter()
+                .filter_map(|item| by_item.get(&item.id))
+                .filter(|(_, result)| result.group_id.as_deref() == Some(group.id.as_str()))
+                .copied()
+                .collect::<Vec<_>>();
+            if items.is_empty() {
+                return None;
+            }
+            let color = Hsla::parse_hex(&group.color).unwrap_or(cx.theme().primary);
+            let column_width = |column: &BoardColumn| px(column.width.clamp(100, 320) as f32);
+            let table_width = table
+                .columns
+                .iter()
+                .fold(px(280.), |width, column| width + column_width(column));
+            Some(
+                div()
+                    .id(SharedString::from(format!(
+                        "search-group-{board}-{}",
+                        group.id
+                    )))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .border_l(px(5.))
+                    .border_color(color)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .py_1()
+                            .child(
+                                div()
+                                    .text_color(color)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(group.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!("{} loaded items", items.len())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "search-group-scroll-{board}-{}",
+                                group.id
+                            )))
+                            .overflow_x_scroll()
+                            .max_w_full()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .w(table_width)
+                                    .min_w_full()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_stretch()
+                                            .child(table_cell(px(280.), "Item".to_owned(), cx))
+                                            .children(table.columns.iter().map(|column| {
+                                                table_cell(
+                                                    column_width(column),
+                                                    column.title.clone(),
+                                                    cx,
+                                                )
+                                            })),
+                                    )
+                                    .children(items.into_iter().map(|(index, result)| {
+                                        let id = result.item_id.unwrap_or_default();
+                                        let destination = result.clone();
+                                        let title = if result.is_subitem {
+                                            format!("↳  {}", result.title)
+                                        } else {
+                                            result.title.clone()
+                                        };
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "search-item-row-{}",
+                                                result.key
+                                            )))
+                                            .flex()
+                                            .when(index == self.active_result, |row| {
+                                                row.bg(cx.theme().selection)
+                                            })
+                                            .on_hover(cx.listener(move |view, hovered, _, cx| {
+                                                if *hovered && view.active_result != index {
+                                                    view.active_result = index;
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .child(
+                                                div()
+                                                    .w(px(280.))
+                                                    .flex_none()
+                                                    .border_r_1()
+                                                    .border_b_1()
+                                                    .border_color(cx.theme().border)
+                                                    .child(
+                                                        Button::new(SharedString::from(format!(
+                                                            "open-cross-board-item-{id}"
+                                                        )))
+                                                        .ghost()
+                                                        .w_full()
+                                                        .small()
+                                                        .justify_start()
+                                                        .child(div().truncate().child(title))
+                                                        .on_click(cx.listener(
+                                                            move |view, _, window, cx| {
+                                                                view.activate(
+                                                                    destination.clone(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                    ),
+                                            )
+                                            .children(table.columns.iter().map(|column| {
+                                                let value = cells.get(&(id, column.id)).copied();
+                                                self.table_value(
+                                                    table,
+                                                    column,
+                                                    value,
+                                                    column_width(column),
+                                                    cx,
+                                                )
+                                            }))
+                                    })),
+                            ),
+                    ),
+            )
+        });
+        let destination = first
+            .map(|row| to_board(row))
+            .unwrap_or_else(|| GlobalSearchResult {
+                board_id: Some(board),
+                kind: SearchResultKind::Board,
+                title: table.board_name.clone(),
+                ..Default::default()
+            });
+        div()
+            .id(SharedString::from(format!("search-board-{board}")))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_w_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new(SharedString::from(format!("open-search-board-{board}")))
+                            .ghost()
+                            .label(table.board_name.clone())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.activate(destination.clone(), window, cx)
+                            })),
+                    )
+                    .children(archived.then(|| archived_badge(cx)))
+                    .children(
+                        workspace
+                            .map(|name| div().text_color(cx.theme().muted_foreground).child(name)),
+                    ),
+            )
+            .children(groups)
+    }
+
+    fn table_value(
+        &self,
+        table: &SearchBoardTable,
+        column: &BoardColumn,
+        cell: Option<&TypedCell>,
+        width: Pixels,
+        cx: &App,
+    ) -> impl IntoElement {
+        let value = cell.map(|cell| &cell.value);
+        let choice = (column.kind == ColumnKind::Status)
+            .then(|| {
+                let key = match value {
+                    Some(CellValue::Status(Some(key))) => key,
+                    _ => "empty",
+                };
+                table
+                    .labels
+                    .iter()
+                    .find(|labels| labels.column_id == column.id)
+                    .and_then(|labels| labels.choices.iter().find(|choice| choice.key == key))
+            })
+            .flatten();
+        let caption = if let Some(choice) = choice {
+            choice.label.clone()
+        } else {
+            value.map_or_else(String::new, |value| {
+                crate::item_value::display_cell(value, column, self.date_format, |id| {
+                    table
+                        .people
+                        .iter()
+                        .find(|person| person.id == id)
+                        .map_or_else(|| id.to_owned(), |person| person.name.clone())
+                })
+            })
+        };
+        table_cell(width, caption, cx).when_some(
+            choice.and_then(|choice| Hsla::parse_hex(&choice.color).ok()),
+            |cell, color| cell.bg(color).text_color(cx.theme().primary_foreground),
+        )
+    }
+
+    fn result_card(
+        &self,
+        result: &GlobalSearchResult,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let id = result.key.clone();
+        let person = result.kind == SearchResultKind::Person;
+        let file = result.kind == SearchResultKind::File;
+        let name = if person || file {
+            result.title.clone()
+        } else {
+            result
+                .author_name
+                .as_deref()
+                .unwrap_or("Unknown author")
+                .to_owned()
+        };
+        let caption = if person {
+            [
+                result.person_role.as_deref(),
+                result.person_source.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
+        } else if file {
+            file_details(result)
+        } else {
+            result
+                .created_at
+                .as_ref()
+                .map_or_else(String::new, |date| date_label(date, self.date_format))
+        };
+        let preview = result.clone();
+        let preview_action = if person {
+            "View profile".to_owned()
+        } else if file {
+            format!("Preview {}", result.title)
+        } else {
+            "Preview update".to_owned()
+        };
+        div()
+            .id(SharedString::from(format!("search-card-{id}")))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .mb_2()
+            .when(file || person, |card| card.w(px(265.)).max_w_full())
+            .border_1()
+            .rounded_md()
+            .border_color(if index == self.active_result {
+                cx.theme().primary
+            } else {
+                cx.theme().border
+            })
+            .on_hover(cx.listener(move |view, hovered, _, cx| {
+                if *hovered && view.active_result != index {
+                    view.active_result = index;
+                    cx.notify();
+                }
+            }))
+            .children(file.then(|| {
+                let preview = preview.clone();
+                Button::new(SharedString::from(format!("search-file-preview-{id}")))
+                    .ghost()
+                    .w_full()
+                    .h(px(120.))
+                    .bg(cx.theme().muted)
+                    .accessibility_label(preview_action.clone())
+                    .child(Icon::new(IconName::File).with_size(px(42.)))
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| view.open_preview(preview.clone(), cx)),
+                    )
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .children((!file).then(|| avatar(&name, cx)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(name),
+                            )
+                            .children((!caption.is_empty()).then(|| {
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(caption)
+                            })),
+                    )
+                    .children(result.post_is_reply.then(|| div().text_xs().child("Reply")))
+                    .children(result.archived.then(|| archived_badge(cx)))
+                    .children((!file).then(|| {
+                        let preview = preview.clone();
+                        Button::new(SharedString::from(format!("search-result-preview-{id}")))
+                            .ghost()
+                            .small()
+                            .label(preview_action)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.open_preview(preview.clone(), cx)
+                            }))
+                    })),
+            )
+            .children((!person && !file).then(|| {
+                let destination = result.clone();
+                Button::new(SharedString::from(format!("search-update-context-{id}")))
+                    .ghost()
+                    .small()
+                    .justify_start()
+                    .label(
+                        result
+                            .item_name
+                            .clone()
+                            .unwrap_or_else(|| result.title.clone()),
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(GlobalSearchEvent::Open(destination.clone()))
+                    }))
+            }))
+            .children((!person).then(|| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(result_context(result))
+            }))
+            .children((!person && !file).then(|| {
+                let preview = preview.clone();
+                Button::new(SharedString::from(format!("search-update-snippet-{id}")))
+                    .ghost()
+                    .w_full()
+                    .h_auto()
+                    .justify_start()
+                    .py_2()
+                    .child(
+                        div()
+                            .whitespace_normal()
+                            .child(if result.snippet.is_empty() {
+                                "Preview this update".to_owned()
+                            } else {
+                                result.snippet.clone()
+                            }),
+                    )
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| view.open_preview(preview.clone(), cx)),
+                    )
+            }))
+            .children((!result.attachments.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(result.attachments.iter().map(|file| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .rounded_md()
+                            .bg(cx.theme().muted)
+                            .p_2()
+                            .gap_1()
+                            .child(Icon::new(IconName::File).with_size(px(18.)))
+                            .child(file.name.clone())
+                    }))
+            }))
+            .children((!person).then(|| self.destinations(result, cx)))
+    }
+
+    fn destinations(&self, result: &GlobalSearchResult, cx: &Context<Self>) -> impl IntoElement {
+        let links = if result.archived {
+            vec![("Open archived item", result.clone())]
+        } else {
+            [
+                (result.post_id.is_some(), "Go to update", result.clone()),
+                (result.item_id.is_some(), "Go to item", to_item(result)),
+                (result.board_id.is_some(), "Go to board", to_board(result)),
+            ]
+            .into_iter()
+            .filter(|(visible, _, _)| *visible)
+            .map(|(_, label, destination)| (label, destination))
+            .collect()
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap_2()
+            .children((result.attachment_count > 0).then(|| {
+                div()
+                    .flex_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!(
+                        "{} attachment{}",
+                        result.attachment_count,
+                        if result.attachment_count == 1 {
+                            ""
+                        } else {
+                            "s"
+                        }
+                    ))
+            }))
+            .children(links.into_iter().map(|(label, destination)| {
+                Button::new(SharedString::from(format!(
+                    "search-destination-{}-{label}",
+                    result.key
+                )))
+                .ghost()
+                .small()
+                .label(label)
+                .text_color(cx.theme().link)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(GlobalSearchEvent::Open(destination.clone()))
+                }))
+            }))
+    }
+
+    pub(super) fn open_preview(&mut self, result: GlobalSearchResult, cx: &mut Context<Self>) {
+        if result.archived {
+            cx.emit(GlobalSearchEvent::Open(result));
+        } else {
+            if result.kind == SearchResultKind::File {
+                self.load_file_preview(&result, cx);
+            }
+            self.preview = Some(result);
+            cx.notify();
+        }
+    }
+
+    fn load_file_preview(&mut self, result: &GlobalSearchResult, cx: &mut Context<Self>) {
+        self.file_request = None;
+        let identity = || {
+            let mut path = result.href.strip_prefix("/navigation/files/")?.split('/');
+            let board = Uuid::parse_str(path.next()?).ok()?;
+            let column = Uuid::parse_str(path.next()?).ok()?;
+            let item = Uuid::parse_str(path.next()?).ok()?;
+            let file = Uuid::parse_str(path.next()?).ok()?;
+            (path.next().is_none()
+                && result.board_id == Some(board)
+                && result.item_id == Some(item)
+                && result.file_id == Some(file))
+            .then_some((board, column, item, file))
+        };
+        let Some((board, column, item, file)) = identity() else {
+            self.file_preview = Some(FilePreview::Unavailable(
+                "This file preview is unavailable.",
+            ));
+            return;
+        };
+        let content_type = result.content_type.clone().unwrap_or_default();
+        let format = ImageFormat::from_mime_type(&content_type);
+        let is_text = content_type.starts_with("text/")
+            || [".txt", ".md", ".csv", ".json", ".log", ".rs"]
+                .iter()
+                .any(|extension| result.title.to_ascii_lowercase().ends_with(extension));
+        if !is_text && format.is_none() {
+            self.file_preview = Some(FilePreview::Unavailable(
+                "Preview is unavailable for this file type.",
+            ));
+            return;
+        }
+        self.file_preview = Some(FilePreview::Loading);
+        let session = self.session.clone();
+        let executor = cx.background_executor().clone();
+        self.file_request = Some(cx.spawn(async move |view, cx| {
+            let result =
+                crate::session::read_file(&session, board, column, item, file, &executor).await;
+            _ = view.update(cx, |view, cx| {
+                view.file_request = None;
+                view.file_preview = match result {
+                    Ok(bytes) => Some(if let Some(format) = format {
+                        FilePreview::Image(Arc::new(Image::from_bytes(format, bytes)))
+                    } else if bytes.len() > 1024 * 1024 {
+                        FilePreview::Unavailable("Text preview is limited to 1 MiB.")
+                    } else {
+                        match String::from_utf8(bytes) {
+                            Ok(text) => FilePreview::Text(text),
+                            Err(_) => FilePreview::Unavailable("This file is not UTF-8 text."),
+                        }
+                    }),
+                    Err(EditError::SessionRejected) => {
+                        cx.emit(GlobalSearchEvent::SessionRejected);
+                        None
+                    }
+                    Err(error) => Some(FilePreview::Failed(crate::home::reason(&error).into())),
+                };
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn preview_panel(
+        &self,
+        result: &GlobalSearchResult,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let person = result.kind == SearchResultKind::Person;
+        let file = result.kind == SearchResultKind::File;
+        let related = result.person_id.clone();
+        div()
+            .id("search-preview-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_4()
+            .bg(gpui_kit::black().opacity(0.55))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _, window, cx| {
+                    view.dismiss(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                div()
+                    .id("search-result-preview")
+                    .role(Role::Dialog)
+                    .aria_label(if person {
+                        "Person profile"
+                    } else if file {
+                        "File preview"
+                    } else {
+                        "Update preview"
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .w(px(620.))
+                    .max_w_full()
+                    .max_h_full()
+                    .overflow_y_scroll()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded_lg()
+                    .p_4()
+                    .bg(cx.theme().popover)
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .children(person.then(|| avatar(&result.title, cx)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(result.title.clone()),
+                            )
+                            .child(
+                                Button::new("close-search-preview")
+                                    .ghost()
+                                    .icon(IconName::Close)
+                                    .accessibility_label("Close preview")
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.dismiss(window, cx);
+                                    })),
+                            ),
+                    )
+                    .children(person.then(|| {
+                        div().flex().flex_col().gap_2().children(
+                            [
+                                &result.person_kind,
+                                &result.person_role,
+                                &result.person_source,
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .map(|value| div().child(value.clone())),
+                        )
+                    }))
+                    .children(file.then(|| {
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(file_details(result))
+                    }))
+                    .children(file.then(|| self.file_preview_content(cx)))
+                    .children(
+                        (!person && !file)
+                            .then(|| div().whitespace_normal().child(result.snippet.clone())),
+                    )
+                    .children((!person).then(|| self.destinations(result, cx)))
+                    .children(related.map(|id| {
+                        Button::new("search-preview-related-items")
+                            .primary()
+                            .label("Find related items")
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.preview = None;
+                                view.apply(
+                                    GlobalSearchInput {
+                                        types: vec![SearchResultKind::Item],
+                                        person_ids: vec![id.clone()],
+                                        ..Default::default()
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }))
+                    })),
+            )
+    }
+
+    fn file_preview_content(&self, cx: &Context<Self>) -> AnyElement {
+        match &self.file_preview {
+            Some(FilePreview::Loading) => div()
+                .p_3()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(Spinner::new())
+                .child("Loading file…")
+                .into_any_element(),
+            Some(FilePreview::Image(image)) => img(image.clone())
+                .w_full()
+                .h(px(320.))
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            Some(FilePreview::Text(text)) => div()
+                .whitespace_normal()
+                .child(text.clone())
+                .into_any_element(),
+            Some(FilePreview::Unavailable(message)) => div()
+                .text_color(cx.theme().muted_foreground)
+                .child(*message)
+                .into_any_element(),
+            Some(FilePreview::Failed(message)) => self
+                .problem(
+                    "retry-file-preview",
+                    message.clone(),
+                    cx.listener(|view, _, _, cx| {
+                        if let Some(result) = view.preview.clone() {
+                            view.load_file_preview(&result, cx);
+                        }
+                    }),
+                    cx,
+                )
+                .into_any_element(),
+            None => div().into_any_element(),
+        }
+    }
+}
+
+fn table_cell(width: Pixels, caption: String, cx: &App) -> gpui_kit::Div {
+    div()
+        .w(width)
+        .flex_none()
+        .min_h(px(29.))
+        .border_r_1()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .py_1()
+        .px_2()
+        .text_sm()
+        .truncate()
+        .child(caption)
+}
+
+fn result_context(result: &GlobalSearchResult) -> String {
+    [
+        result.workspace_name.as_deref(),
+        result.board_name.as_deref(),
+        result.group_name.as_deref(),
+        result.is_subitem.then_some("Subitem"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|text| !text.is_empty())
+    .collect::<Vec<_>>()
+    .join(" › ")
+}
+
+fn highlight(text: &str, query: &str, cx: &App) -> AnyElement {
+    let query = query.trim();
+    if query.is_empty() {
+        return div().truncate().child(text.to_owned()).into_any_element();
+    }
+    let lower = text.to_lowercase();
+    if let Some(index) = lower.find(&query.to_lowercase())
+        && let (Some(before), Some(matched), Some(after)) = (
+            text.get(..index),
+            text.get(index..index + query.len()),
+            text.get(index + query.len()..),
+        )
+    {
+        div()
+            .flex()
+            .min_w_0()
+            .truncate()
+            .child(div().truncate().child(before.to_owned()))
+            .child(
+                div()
+                    .flex_none()
+                    .bg(cx.theme().selection)
+                    .child(matched.to_owned()),
+            )
+            .child(div().truncate().child(after.to_owned()))
+            .into_any_element()
+    } else {
+        div().truncate().child(text.to_owned()).into_any_element()
+    }
+}
+
+fn to_item(result: &GlobalSearchResult) -> GlobalSearchResult {
+    GlobalSearchResult {
+        kind: SearchResultKind::Item,
+        file_id: None,
+        post_id: None,
+        title: result
+            .item_name
+            .clone()
+            .unwrap_or_else(|| result.title.clone()),
+        ..result.clone()
+    }
+}
+
+fn to_board(result: &GlobalSearchResult) -> GlobalSearchResult {
+    GlobalSearchResult {
+        kind: SearchResultKind::Board,
+        file_id: None,
+        post_id: None,
+        item_id: None,
+        title: result
+            .board_name
+            .clone()
+            .unwrap_or_else(|| result.title.clone()),
+        ..result.clone()
+    }
+}
+
+fn avatar(name: &str, cx: &App) -> impl IntoElement {
+    div()
+        .flex_none()
+        .size(px(34.))
+        .rounded_full()
+        .bg(cx.theme().selection)
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(initials(name))
+}
+
+fn archived_badge(cx: &App) -> impl IntoElement {
+    div()
+        .text_xs()
+        .px_1()
+        .rounded_sm()
+        .bg(cx.theme().muted)
+        .text_color(cx.theme().muted_foreground)
+        .child("Archived")
+}
+
+fn date_label(value: &str, format: boardcraft_mobile_edit_client::UserDateFormat) -> String {
+    crate::groups::date_caption(value.get(..10).unwrap_or(value), true, format)
+}
+
+fn file_details(result: &GlobalSearchResult) -> String {
+    let size = result.file_size.map(|size| {
+        if size < 1024 {
+            format!("{size} B")
+        } else if size < 1024 * 1024 {
+            format!("{:.1} KB", size as f64 / 1024.)
+        } else {
+            format!("{:.1} MB", size as f64 / (1024. * 1024.))
+        }
+    });
+    [result.content_type.as_deref(), size.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}

@@ -16,8 +16,8 @@ use boardcraft_mobile_edit_client::{
     StatusTable, TableCommand, TypedCell, UploadColumnFile, ViewFilters, WorkspaceDetails,
 };
 use boardcraft_mobile_edit_client::{
-    ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
-    SaveBoardConnections,
+    ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview, GlobalSearchInput,
+    GlobalSearchPage, SaveBoardConnections, SavedGlobalSearch, SearchHome, SearchScopeChoicePage,
 };
 use gpui_kit::BackgroundExecutor;
 use std::{
@@ -478,6 +478,43 @@ impl BoardTransport for NativeSessionTransport {
 }
 
 impl WorkspaceTransport for NativeSessionTransport {
+    fn global_search(&self, input: GlobalSearchInput) -> WorkspaceFuture<GlobalSearchPage> {
+        self.request(move |client| client.global_search(&input))
+    }
+    fn search_home(&self) -> WorkspaceFuture<SearchHome> {
+        self.request(|client| client.search_home())
+    }
+    fn save_global_search(
+        &self,
+        id: Uuid,
+        name: String,
+        input: GlobalSearchInput,
+    ) -> WorkspaceFuture<SavedGlobalSearch> {
+        self.request(move |client| client.save_global_search(id, &name, &input))
+    }
+    fn delete_global_search(&self, id: Uuid) -> WorkspaceFuture<()> {
+        self.request(move |client| client.delete_global_search(id))
+    }
+    fn remember_global_search(&self, input: GlobalSearchInput) -> WorkspaceFuture<()> {
+        self.request(move |client| client.remember_global_search(&input))
+    }
+    fn clear_recent_searches(&self) -> WorkspaceFuture<()> {
+        self.request(|client| client.clear_recent_searches())
+    }
+    fn set_quick_search_for_toolbar(&self, value: bool) -> WorkspaceFuture<()> {
+        self.request(move |client| client.set_quick_search_for_toolbar(value))
+    }
+    fn search_suggestions(&self, query: String) -> WorkspaceFuture<Vec<String>> {
+        self.request(move |client| client.search_suggestions(&query))
+    }
+    fn search_workspace_choices(
+        &self,
+        query: String,
+        offset: usize,
+    ) -> WorkspaceFuture<SearchScopeChoicePage> {
+        self.request(move |client| client.search_workspace_choices(&query, offset))
+    }
+
     fn has_secondary_windows(&self) -> bool {
         !cfg!(target_os = "android")
     }

@@ -5352,6 +5352,179 @@ fn list_visible_boards_in_navigation_order() {
 }
 
 #[test]
+fn global_search_preserves_exact_destinations_across_pages_and_permissions() {
+    use boardcraft_mobile_edit_client::{GlobalSearchInput, SearchResultKind, SearchSort};
+    use uuid::Uuid;
+
+    let f = Fixture::start();
+    let catalog = navigation::Catalog::seed(&f);
+    let host = catalog.host(&f);
+    let viewer = catalog.viewer.client(host.port);
+    let member = catalog.member.client(host.port);
+    let duplicate = Uuid::from_u128(720);
+    let prefix = Uuid::from_u128(721);
+    let mut db = f.connect();
+    db.execute(
+        "INSERT INTO board_groups(board_id,id,name,position,active)
+         VALUES ($1,'search-work','Work',0,true)",
+        &[&catalog.quartz.id],
+    )
+    .unwrap();
+    for (id, title, created) in [
+        (duplicate, "Review", "2026-11-01T00:00:00Z"),
+        (prefix, "Review notes", "2026-11-02T00:00:00Z"),
+    ] {
+        db.execute(
+            "INSERT INTO board_items(id,board_id,group_id,title,position,created_at)
+             VALUES ($1,$2,'search-work',$3,0,$4::text::timestamptz)",
+            &[&id, &catalog.quartz.id, &title, &created],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "UPDATE board_items SET created_at='2026-10-31T00:00:00Z' WHERE board_id=$1",
+        &[&catalog.ash.id],
+    )
+    .unwrap();
+
+    let mut input = GlobalSearchInput {
+        query: "review".into(),
+        types: vec![SearchResultKind::Item],
+        limit: 2,
+        ..GlobalSearchInput::default()
+    };
+    let first = viewer.global_search(&input).unwrap();
+    assert_eq!(first.total_count, 4);
+    assert!(first.has_more);
+    assert_eq!(first.results[0].item_id, Some(duplicate));
+    assert_eq!(first.results[0].board_id, Some(catalog.quartz.id));
+    assert_eq!(
+        first.results[0].workspace_id,
+        Some(catalog.quartz.workspace_id)
+    );
+    assert_eq!(first.results[0].group_name.as_deref(), Some("Work"));
+    assert_eq!(first.results[1].board_id, Some(catalog.ash.id));
+    assert_eq!(first.results[1].title, first.results[0].title);
+
+    input.offset = first.results.len();
+    let second = viewer.global_search(&input).unwrap();
+    assert_eq!(second.total_count, 4);
+    assert!(!second.has_more);
+    assert_ne!(first.results[1].item_id, second.results[0].item_id);
+    assert_eq!(second.results[0].board_id, Some(catalog.ash.id));
+    assert_eq!(second.results[1].item_id, Some(prefix));
+    assert_eq!(
+        viewer
+            .read(catalog.quartz.id)
+            .unwrap()
+            .into_iter()
+            .find(|item| Some(item.id) == first.results[0].item_id)
+            .unwrap()
+            .title,
+        "Review"
+    );
+
+    input.offset = 0;
+    input.sort = SearchSort::Time;
+    let latest = viewer.global_search(&input).unwrap();
+    assert_eq!(latest.results[0].item_id, Some(prefix));
+
+    let limited = member.global_search(&input).unwrap();
+    assert_eq!(limited.total_count, 2);
+    assert!(
+        limited
+            .results
+            .iter()
+            .all(|row| row.board_id == Some(catalog.quartz.id))
+    );
+    let member_home = member.search_home().unwrap();
+    assert!(
+        !member_home
+            .workspaces
+            .iter()
+            .any(|row| row.id == catalog.ash.workspace_id.to_string())
+    );
+    assert!(
+        !member_home
+            .boards
+            .iter()
+            .any(|row| row.id == catalog.ash.id.to_string())
+    );
+
+    input.workspace_ids = vec![catalog.ash.workspace_id];
+    assert_eq!(viewer.global_search(&input).unwrap().total_count, 2);
+    let restricted = member.global_search(&input).unwrap();
+    assert_eq!(restricted.total_count, 0);
+    assert!(restricted.results.is_empty());
+    assert!(restricted.board_tables.is_empty());
+    assert!(!restricted.has_more);
+    assert_eq!(
+        EditClient::new(host.port).global_search(&input),
+        Err(EditError::SessionRejected)
+    );
+
+    // The viewer can see Grove, but Birch is private with no grant.
+    let private_board = viewer
+        .global_search(&GlobalSearchInput {
+            query: "Birch".into(),
+            types: vec![SearchResultKind::Board],
+            workspace_ids: vec![catalog.ash.workspace_id],
+            ..GlobalSearchInput::default()
+        })
+        .unwrap();
+    assert_eq!(private_board.total_count, 0);
+    assert!(private_board.results.is_empty());
+}
+
+#[test]
+fn global_search_history_keeps_personal_filters_with_their_reader() {
+    use boardcraft_mobile_edit_client::{GlobalSearchInput, SearchResultKind, SearchSort};
+    use uuid::Uuid;
+
+    let f = Fixture::start();
+    let catalog = navigation::Catalog::seed(&f);
+    let host = catalog.host(&f);
+    let viewer = catalog.viewer.client(host.port);
+    let member = catalog.member.client(host.port);
+    let input = GlobalSearchInput {
+        query: "Review".into(),
+        types: vec![SearchResultKind::Item],
+        workspace_ids: vec![catalog.ash.workspace_id],
+        board_ids: vec![catalog.ash.id],
+        group_ids: vec!["main".into()],
+        sort: SearchSort::Time,
+        date_from: Some("2026-11-01".into()),
+        ..GlobalSearchInput::default()
+    };
+    let id = Uuid::new_v4();
+    let saved = viewer
+        .save_global_search(id, "November review", &input)
+        .unwrap();
+    viewer.remember_global_search(&input).unwrap();
+    viewer.set_quick_search_for_toolbar(true).unwrap();
+
+    let home = viewer.search_home().unwrap();
+    assert_eq!(home.saved_searches, [saved.clone()]);
+    assert_eq!(home.saved_searches[0].input, input);
+    assert_eq!(home.recent_searches[0].input, input);
+    assert!(home.use_quick_search_for_toolbar);
+
+    let other_home = member.search_home().unwrap();
+    assert!(other_home.saved_searches.is_empty());
+    assert!(other_home.recent_searches.is_empty());
+    assert!(!other_home.use_quick_search_for_toolbar);
+    let _ = member.delete_global_search(id);
+    assert_eq!(viewer.search_home().unwrap().saved_searches, [saved]);
+
+    viewer.clear_recent_searches().unwrap();
+    let cleared = viewer.search_home().unwrap();
+    assert!(cleared.recent_searches.is_empty());
+    assert_eq!(cleared.saved_searches[0].id, id);
+    viewer.delete_global_search(id).unwrap();
+    assert!(viewer.search_home().unwrap().saved_searches.is_empty());
+}
+
+#[test]
 fn superseded_json_routes_are_gone_and_graphql_keeps_web_binding() {
     use boardcraft_board::BoardId;
     use boardcraft_mobile_edit_host::Host;

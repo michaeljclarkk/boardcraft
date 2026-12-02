@@ -3,6 +3,7 @@ use crate::{
     ActivityContent, BoardHeader, BoardTabs, InboxContent, InboxEvent, InboxSwipe,
     NotificationAction, NotificationFilter, UiPresentation,
     board_chrome::BoardViewRow,
+    global_search::{GlobalSearch, GlobalSearchEvent, MobileSearchCommand},
     groups::{AccessLost, OpenActivity, OpenBoard, OpenItem, OpenView, Table, TableHome},
     home::{self, HomeAction, HomeContent},
     item::{ItemScreen, ItemScreenEvent},
@@ -19,10 +20,11 @@ use crate::{
 };
 use boardcraft_mobile_edit_client::{
     ActivityEntry, BoardSummary, ChangeEvent, ChangeKind, CreateMyWorkItem, CreatedMyWorkItem,
-    DirectoryUser, EditError, HomeData, HomeDestination, MyWorkData, MyWorkGroup, MyWorkInput,
-    MyWorkPreferences, NotificationInbox, NotificationSettings, PersonalProfile, QuickSearchKind,
-    QuickSearchPage, QuickSearchRow, SaveMyWorkPreferences, SaveNotificationSettings,
-    SaveProfileTitle, ThemeState, WorkspaceDetails,
+    DirectoryUser, EditError, GlobalSearchInput, GlobalSearchPage, GlobalSearchResult, HomeData,
+    HomeDestination, MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences, NotificationInbox,
+    NotificationSettings, PersonalProfile, QuickSearchKind, QuickSearchPage, QuickSearchRow,
+    SaveMyWorkPreferences, SaveNotificationSettings, SaveProfileTitle, SavedGlobalSearch,
+    SearchHome, SearchMode, SearchResultKind, SearchScopeChoicePage, ThemeState, WorkspaceDetails,
 };
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -140,6 +142,42 @@ pub trait WorkspaceTransport {
     fn quick_search(&self, _: String, _: usize) -> WorkspaceFuture<QuickSearchPage> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn global_search(&self, _: GlobalSearchInput) -> WorkspaceFuture<GlobalSearchPage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn search_home(&self) -> WorkspaceFuture<SearchHome> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn save_global_search(
+        &self,
+        _: Uuid,
+        _: String,
+        _: GlobalSearchInput,
+    ) -> WorkspaceFuture<SavedGlobalSearch> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn delete_global_search(&self, _: Uuid) -> WorkspaceFuture<()> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn remember_global_search(&self, _: GlobalSearchInput) -> WorkspaceFuture<()> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn clear_recent_searches(&self) -> WorkspaceFuture<()> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn set_quick_search_for_toolbar(&self, _: bool) -> WorkspaceFuture<()> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn search_suggestions(&self, _: String) -> WorkspaceFuture<Vec<String>> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn search_workspace_choices(
+        &self,
+        _: String,
+        _: usize,
+    ) -> WorkspaceFuture<SearchScopeChoicePage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn record_quick_search_visit(
         &self,
         _: QuickSearchKind,
@@ -209,7 +247,6 @@ enum Page {
     QuickSearch,
     MobileBrowse,
     Inbox,
-    People,
     Activity,
     Item,
     AppSettings,
@@ -260,6 +297,10 @@ pub struct Workspace {
     home_scroll: gpui_kit::ScrollHandle,
     quick_search: Option<Entity<QuickSearch>>,
     quick_search_return: bool,
+    global_search: Entity<GlobalSearch>,
+    global_search_open: bool,
+    global_search_return: bool,
+    global_search_origin: Option<BoardDestination>,
     mobile_browse: Option<mobile_browse::MobileBrowse>,
     safe_top: gpui_kit::Pixels,
     safe_bottom: gpui_kit::Pixels,
@@ -271,8 +312,6 @@ pub struct Workspace {
     settings_focus: FocusHandle,
     settings_scroll: gpui_kit::ScrollHandle,
     desktop: desktop::Desktop,
-    people_query: Entity<InputState>,
-    people: Vec<DirectoryUser>,
     activity_query: Entity<InputState>,
     activity: Vec<ActivityEntry>,
     activity_target: Option<(Uuid, Uuid, String)>,
@@ -305,7 +344,6 @@ impl Workspace {
             NavigationEvent::BrowseWorkspaces => view.browse_workspaces(w, cx),
             NavigationEvent::MyWork => view.open_my_work(w, cx),
         });
-        let people_query = cx.new(|cx| InputState::new(window, cx).placeholder("Search people"));
         let activity_query =
             cx.new(|cx| InputState::new(window, cx).placeholder("Person, change or value"));
         let inbox_search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
@@ -358,12 +396,47 @@ impl Workspace {
                     }
                     QuickSearchEvent::Open(row) => view.open_search_result(row, w, cx),
                     QuickSearchEvent::Everything(query) => {
-                        view.unavailable_search_everything(query, w, cx)
+                        view.open_global_search(SearchMode::Classic, Some(query.clone()), w, cx)
                     }
                     QuickSearchEvent::SessionRejected => cx.emit(WorkspaceEvent::SessionRejected),
                 },
             )
         });
+        let global_search = cx.new(|cx| {
+            GlobalSearch::new(
+                session.clone(),
+                services.clone(),
+                presentation.is_touch(),
+                window,
+                cx,
+            )
+        });
+        let global_search_events = cx.subscribe_in(
+            &global_search,
+            window,
+            |view, _, event, w, cx| match event {
+                GlobalSearchEvent::Close => view.close_global_search(w, cx),
+                GlobalSearchEvent::Open(result) => view.open_global_search_result(result, w, cx),
+                GlobalSearchEvent::SessionRejected => cx.emit(WorkspaceEvent::SessionRejected),
+                GlobalSearchEvent::MobileCommand(command) => {
+                    view.close_global_search(w, cx);
+                    if let Some(search) = &view.quick_search {
+                        search.update(cx, |search, cx| search.deactivate(w, cx));
+                    }
+                    match command {
+                        MobileSearchCommand::Home => view.open_home(cx),
+                        MobileSearchCommand::Workspaces => view.open_mobile_browse(
+                            mobile_browse::Section::Workspaces,
+                            mobile_browse::Origin::Home,
+                            false,
+                            w,
+                            cx,
+                        ),
+                        MobileSearchCommand::Settings => view.open_settings(w, cx),
+                    }
+                }
+            },
+        );
         let my_work = cx.new(|cx| {
             let mut work = MyWork::new(services.clone(), presentation, window, cx);
             work.set_user_presentation(session.user_presentation(), cx);
@@ -424,6 +497,10 @@ impl Workspace {
             home_scroll: gpui_kit::ScrollHandle::new(),
             quick_search,
             quick_search_return: false,
+            global_search,
+            global_search_open: false,
+            global_search_return: false,
+            global_search_origin: None,
             mobile_browse: None,
             safe_top: px(0.),
             safe_bottom: px(0.),
@@ -435,8 +512,6 @@ impl Workspace {
             settings_focus: cx.focus_handle(),
             settings_scroll: gpui_kit::ScrollHandle::new(),
             desktop: desktop::Desktop::new(window, cx),
-            people_query,
-            people: Vec::new(),
             activity_query,
             activity: Vec::new(),
             activity_target: None,
@@ -452,6 +527,7 @@ impl Workspace {
                 Some(settings_email),
                 Some(settings_title),
                 search_events,
+                Some(global_search_events),
                 Some(my_work_events),
             ]
             .into_iter()
@@ -463,6 +539,8 @@ impl Workspace {
         if !presentation.is_touch() {
             view.load_desktop_theme(cx);
             view.load_workspace_catalogue(cx);
+            view.global_search
+                .update(cx, |search, cx| search.prepare_toolbar(cx));
         }
         view.navigate(destination, window, cx);
         view
@@ -512,6 +590,9 @@ impl Workspace {
                 search.set_bottom_inset(px(bottom.max(0.)), cx)
             });
         }
+        self.global_search.update(cx, |search, cx| {
+            search.set_insets(self.safe_top, self.safe_bottom, cx);
+        });
         cx.notify();
     }
     pub fn receive_change(&mut self, event: ChangeEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -652,7 +733,8 @@ impl Workspace {
             |view, _, event: &ItemScreenEvent, window, cx| match event {
                 ItemScreenEvent::Close => {
                     if matches!(view.page, Page::Item)
-                        || view.return_to_my_work && matches!(view.page, Page::Board)
+                        || (view.return_to_my_work || view.global_search_return)
+                            && matches!(view.page, Page::Board)
                     {
                         view.back(window, cx);
                     }
@@ -686,8 +768,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if destination.is_none() && self.presentation.is_touch() && self.global_search_return {
+            self.resume_global_search(window, cx);
+            return;
+        }
         self.return_to_my_work = false;
+        self.global_search_return = false;
         self.navigate_to(destination, None, window, cx);
+    }
+
+    /// Browser history returns through the same retained search as native Back.
+    pub fn navigate_history(
+        &mut self,
+        destination: Option<BoardDestination>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let return_to_search =
+            self.global_search_return && destination == self.global_search_origin;
+        self.navigate(destination, window, cx);
+        if return_to_search {
+            self.resume_global_search(window, cx);
+        }
     }
 
     fn navigate_to(
@@ -828,7 +930,7 @@ impl Workspace {
                                     let title =
                                         table.read(cx).item_title(item, cx).unwrap_or_default();
                                     view.open_item(board, item, title, w, cx);
-                                } else if view.return_to_my_work {
+                                } else if view.return_to_my_work || view.global_search_return {
                                     let title =
                                         table.read(cx).item_title(item, cx).unwrap_or_default();
                                     view.mount_item_screen(board, item, title, w, cx);
@@ -1071,27 +1173,123 @@ impl Workspace {
         }
     }
 
-    fn unavailable_search_everything(
-        &self,
-        query: &str,
+    fn open_global_search(
+        &mut self,
+        mode: SearchMode,
+        mobile_query: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let message = if query.trim().is_empty() {
-            "Search Everything filters and previews are unavailable.".to_string()
-        } else {
-            format!("Search Everything filters and previews are unavailable for “{query}”.")
-        };
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title("Search Everything")
-                .child(message.clone())
-                .child(
-                    Button::new("close-search-everything")
-                        .label("Back")
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                )
+        self.global_search_open = true;
+        self.global_search_return = false;
+        let date_format = self.session.user_presentation().date_format;
+        self.global_search.update(cx, |search, cx| {
+            search.set_date_format(date_format);
+            search.open(mode, mobile_query, window, cx);
         });
+        cx.notify();
+    }
+
+    fn close_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.global_search_open = false;
+        self.global_search
+            .update(cx, |search, cx| search.close(window, cx));
+        cx.notify();
+    }
+
+    fn resume_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.presentation.is_touch() {
+            self.open_quick_search(window, cx);
+        } else if self.destination != self.global_search_origin && !self.is_busy(cx) {
+            self.navigate_to(self.global_search_origin, None, window, cx);
+        }
+        self.item_screen = None;
+        self.item_events.clear();
+        self.global_search_open = true;
+        self.global_search_return = false;
+        self.global_search
+            .update(cx, |search, cx| search.reopen(window, cx));
+        cx.notify();
+    }
+
+    fn open_global_search_result(
+        &mut self,
+        result: &GlobalSearchResult,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_busy(cx) {
+            self.global_search.update(cx, |search, cx| {
+                search.destination_error(
+                    "Wait for the current change before opening this result.",
+                    cx,
+                );
+            });
+            return;
+        }
+        let unsupported = match result.kind {
+            _ if result.archived => Some("This archived destination is unavailable."),
+            SearchResultKind::Document => Some("This document destination is unavailable."),
+            SearchResultKind::Agent | SearchResultKind::Dashboard => {
+                Some("This destination is unavailable.")
+            }
+            SearchResultKind::Update | SearchResultKind::File => {
+                Some("This destination is unavailable. Use Go to item or Go to board.")
+            }
+            SearchResultKind::Workspace if result.workspace_id.is_none() => {
+                Some("This workspace is unavailable.")
+            }
+            _ if result.kind != SearchResultKind::Workspace && result.board_id.is_none() => {
+                Some("This result is unavailable.")
+            }
+            _ => None,
+        };
+        if let Some(message) = unsupported {
+            self.global_search
+                .update(cx, |search, cx| search.destination_error(message, cx));
+            return;
+        }
+
+        self.close_global_search(window, cx);
+        self.return_to_my_work = false;
+        self.quick_search_return = false;
+        self.global_search_origin = self.destination;
+        self.global_search_return = true;
+        if result.kind == SearchResultKind::Workspace {
+            let workspace = result.workspace_id.expect("workspace destination checked");
+            self.record_global_search_visit(QuickSearchKind::Workspace, workspace, cx);
+            if self.presentation.is_touch() {
+                self.open_mobile_workspace(
+                    workspace,
+                    Some(result.title.clone()),
+                    mobile_browse::Origin::GlobalSearch,
+                    window,
+                    cx,
+                );
+            } else {
+                self.manage_workspace(workspace, window, cx);
+            }
+        } else if let Some(board) = result.board_id {
+            if let Some(item) = result.item_id {
+                self.record_global_search_visit(QuickSearchKind::Item, item, cx);
+            }
+            self.navigate_to(
+                Some(BoardDestination::board(board)),
+                result.item_id,
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn record_global_search_visit(&self, kind: QuickSearchKind, id: Uuid, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        cx.spawn(async move |_, _| {
+            let _ = services
+                .record_quick_search_visit(kind, id, String::new())
+                .await;
+        })
+        .detach();
     }
 
     fn load_home(&mut self, show_progress: bool, cx: &mut Context<Self>) {
@@ -1885,6 +2083,15 @@ impl Workspace {
     }
 
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.global_search_open {
+            if !self
+                .global_search
+                .update(cx, |search, cx| search.dismiss(window, cx))
+            {
+                self.close_global_search(window, cx);
+            }
+            return true;
+        }
         if self.desktop.settings_open {
             self.settings_back(window, cx);
             return true;
@@ -1905,6 +2112,15 @@ impl Workspace {
         }
         if matches!(self.page, Page::MobileBrowse) {
             self.close_mobile_browse(window, cx);
+            return true;
+        }
+        if self.global_search_return
+            && matches!(
+                self.page,
+                Page::Item | Page::Board | Page::Loading | Page::Failed | Page::ManageWorkspace
+            )
+        {
+            self.resume_global_search(window, cx);
             return true;
         }
         if matches!(self.page, Page::MyWork) {
@@ -1984,7 +2200,7 @@ impl Workspace {
                 return true;
             }
         }
-        if matches!(self.page, Page::Inbox | Page::People | Page::Activity) {
+        if matches!(self.page, Page::Inbox | Page::Activity) {
             let returns_to_item = matches!(self.page, Page::Activity)
                 && self.item_screen.as_ref().is_some_and(|screen| {
                     let screen = screen.read(cx);
@@ -2156,39 +2372,6 @@ impl Workspace {
                                 cx.emit(WorkspaceEvent::SessionRejected);
                             }
                             view.message = "Could not update notifications. Try again.".into();
-                        }
-                    }
-                    cx.notify();
-                });
-            }));
-        cx.notify();
-    }
-
-    fn open_people(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_busy(cx) {
-            return;
-        }
-        let generation = self.begin_auxiliary(Page::People, window, cx);
-        let work = self
-            .services
-            .people(self.people_query.read(cx).value().to_string());
-        self.requests
-            .push(cx.spawn_in(window, async move |view, cx| {
-                let result = work.await;
-                _ = view.update(cx, |view, cx| {
-                    if view.generation != generation || !matches!(view.page, Page::People) {
-                        return;
-                    }
-                    view.finish_auxiliary(cx);
-                    match result {
-                        Ok(people) => view.people = people,
-                        Err(error) => {
-                            if matches!(error, EditError::SessionRejected) {
-                                cx.emit(WorkspaceEvent::SessionRejected);
-                            }
-                            // Keep the search surface and its query/draft
-                            // available while the transport is retried.
-                            view.message = "Could not load people. Try again.".into();
                         }
                     }
                     cx.notify();
@@ -2593,41 +2776,6 @@ impl Render for Workspace {
                     );
                 }
             }
-            Page::People => {
-                body = body.child(Label::new("People")).child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(Input::new(&self.people_query).id("people-search"))
-                        .child(
-                            self.button("people-search-go", "Search", cx)
-                                .on_click(cx.listener(|v, _, w, cx| v.open_people(w, cx))),
-                        ),
-                );
-                if self.pending {
-                    body = body.child(Label::new("Loading people…"));
-                }
-                if !self.message.is_empty() {
-                    body = body.child(
-                        self.button("people-retry", "Retry people", cx)
-                            .on_click(cx.listener(|v, _, w, cx| v.open_people(w, cx))),
-                    );
-                }
-                for user in &self.people {
-                    body = body.child(Label::new(format!(
-                        "{} · {} · {}{}{}",
-                        user.username,
-                        user.email,
-                        user.role,
-                        if user.active { "" } else { " · Inactive" },
-                        if user.teams.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" · {}", user.teams.join(", "))
-                        }
-                    )));
-                }
-            }
             Page::Activity => {
                 let mut activity = ActivityContent::new(&self.activity_query)
                     .touch(touch)
@@ -2787,10 +2935,10 @@ impl Render for Workspace {
                     if chrome
                         && !v.settings_visible()
                         && event.keystroke.key == "k"
+                        && !event.keystroke.modifiers.alt
                         && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
                     {
-                        v.desktop.search_open = true;
-                        cx.notify();
+                        v.open_global_search(SearchMode::Quick, None, w, cx);
                         cx.stop_propagation();
                     } else if event.keystroke.key == "escape" && v.back(w, cx) {
                         cx.stop_propagation();
@@ -2819,6 +2967,10 @@ impl Render for Workspace {
                     }),
             )
             .children(tab_bar)
+            .children(
+                self.global_search_open
+                    .then(|| gpui_kit::deferred(self.global_search.clone()).with_priority(3)),
+            )
             .children(
                 self.desktop
                     .settings_open

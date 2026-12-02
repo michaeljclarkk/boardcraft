@@ -1,4 +1,4 @@
-//! One field-display rule for the linked-item preview and the mobile item screen.
+//! One field-display rule for linked items, the item screen and search results.
 use boardcraft_mobile_edit_client::{
     BoardColumn, CellValue, ColumnKind, ConnectionPreview, StatusChoice, UserDateFormat,
 };
@@ -40,7 +40,21 @@ pub(crate) fn display_value(
     let Some(cell) = cell else {
         return String::new();
     };
-    match &cell.value {
+    display_cell(&cell.value, column, format, |id| {
+        data.people
+            .iter()
+            .find(|person| person.id.to_string() == id)
+            .map_or_else(|| id.to_owned(), |person| person.username.clone())
+    })
+}
+
+pub(crate) fn display_cell(
+    value: &CellValue,
+    column: &BoardColumn,
+    format: UserDateFormat,
+    person_name: impl Fn(&str) -> String,
+) -> String {
+    match value {
         CellValue::Files(0) => String::new(),
         CellValue::Files(1) => "1 file".into(),
         CellValue::Files(count) => format!("{count} files"),
@@ -86,12 +100,7 @@ pub(crate) fn display_value(
             value
                 .people()
                 .iter()
-                .map(|id| {
-                    data.people
-                        .iter()
-                        .find(|person| person.id.to_string() == *id)
-                        .map_or_else(|| id.clone(), |person| person.username.clone())
-                })
+                .map(|id| person_name(id))
                 .collect::<Vec<_>>()
                 .join(", ")
         }),

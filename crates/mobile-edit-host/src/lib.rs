@@ -7,6 +7,7 @@ mod columns;
 mod connections;
 mod directory;
 mod files;
+mod global_search;
 mod graphql;
 mod home;
 mod my_work;
@@ -587,6 +588,11 @@ fn operation(
                 .is_some_and(|path| path.starts_with("/navigation/notifications")) =>
         {
             notifications::route(db, req, &path, actor()).map_err(ApiError::from)
+        }
+        _ if navigation
+            && (path == "/navigation/search" || path.starts_with("/navigation/search/")) =>
+        {
+            global_search::route(db, req, &path, actor()).map_err(ApiError::from)
         }
         _ if navigation
             && matches!(
