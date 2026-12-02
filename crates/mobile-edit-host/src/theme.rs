@@ -93,11 +93,33 @@ const NIGHT: ThemePalette = ThemePalette {
     art_red: "#F55B7D",
 };
 
-pub(crate) fn resolve(preference: &str) -> ThemePalette {
+/// Resolve one stored preference against the platform's current appearance.
+///
+/// `system` is the phone's default and follows the device light/dark setting;
+/// `night` is an explicit choice and never follows the platform.
+pub(crate) fn resolve(preference: &str, appearance: &str) -> ThemePalette {
     match preference {
         "light" => LIGHT,
         "night" => NIGHT,
+        "system" => {
+            if appearance == "light" {
+                LIGHT
+            } else {
+                DARK
+            }
+        }
         _ => DARK,
+    }
+}
+
+/// The stored preference plus the palette it resolves to.
+pub(crate) fn state(
+    preference: &str,
+    appearance: &str,
+) -> boardcraft_mobile_edit_client::ThemeState {
+    boardcraft_mobile_edit_client::ThemeState {
+        preference: preference.into(),
+        palette: resolve(preference, appearance).into(),
     }
 }
 
@@ -127,9 +149,9 @@ impl From<ThemePalette> for boardcraft_mobile_edit_client::ThemePalette {
     }
 }
 
-/// The app surface's preference. An explicit web/app split follows Tuesday's
-/// separate surfaces; `system` resolves to the phone's dark palette until a
-/// shell reports its platform appearance.
+/// The app surface's preference. The app and web surfaces are separate;
+/// `system` is the phone's default and is resolved by the caller against the
+/// platform's current appearance.
 pub(crate) fn preference(
     tx: &mut Transaction<'_>,
     account: Uuid,
@@ -143,7 +165,13 @@ pub(crate) fn preference(
         )
         .map_err(unavailable)?
         .map(|row| row.get(0));
-    Ok(preference.unwrap_or_else(|| if surface == "web" { "night" } else { "dark" }.into()))
+    Ok(preference.unwrap_or_else(|| {
+        if surface == "web" {
+            "night".into()
+        } else {
+            "system".into()
+        }
+    }))
 }
 
 /// One typed preference, validated against the same set Tuesday offers.

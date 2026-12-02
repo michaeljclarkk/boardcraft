@@ -8,11 +8,16 @@ use crate::{
     item::{ItemScreen, ItemScreenEvent},
     navigation::{Navigation, NavigationEvent},
     session::{self, Session},
+    settings::{
+        NotificationDraft, NotificationsPage, Settings, SettingsContent, SettingsEvent,
+        SettingsSection,
+    },
     tab_bar::{ShellTab, ShellTabBar},
 };
 use boardcraft_mobile_edit_client::{
     ActivityEntry, BoardSummary, ChangeEvent, DirectoryUser, EditError, HomeData, HomeDestination,
-    MyWorkData, NotificationInbox,
+    MyWorkData, NotificationInbox, NotificationSettings, PersonalProfile, SaveNotificationSettings,
+    ThemeState,
 };
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -20,7 +25,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window,
     base::Disableable,
     component::{
-        ActiveTheme, Sizable,
+        ActiveTheme, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
         label::Label,
@@ -98,7 +103,8 @@ pub trait WorkspaceTransport {
         true
     }
     fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>>;
-    fn home(&self) -> WorkspaceFuture<HomeData> {
+    fn home(&self, appearance: &str) -> WorkspaceFuture<HomeData> {
+        let _ = appearance;
         Box::pin(async { Err(EditError::Transport) })
     }
     fn my_work(&self) -> WorkspaceFuture<MyWorkData> {
@@ -109,6 +115,29 @@ pub trait WorkspaceTransport {
     }
     fn record_board_visit(&self, _: Uuid) -> WorkspaceFuture<()> {
         Box::pin(async { Ok(()) })
+    }
+    /// The server this session is connected to, for the App Settings connection
+    /// card. Empty means the shell did not report one.
+    fn server_label(&self) -> String {
+        String::new()
+    }
+    fn theme(&self, _: &str, _: &str) -> WorkspaceFuture<ThemeState> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn set_theme_preference(&self, _: &str, _: &str, _: &str) -> WorkspaceFuture<ThemeState> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn personal_profile(&self) -> WorkspaceFuture<PersonalProfile> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn notification_settings(&self) -> WorkspaceFuture<NotificationSettings> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn save_notification_settings(
+        &self,
+        _: SaveNotificationSettings,
+    ) -> WorkspaceFuture<NotificationSettings> {
+        Box::pin(async { Err(EditError::Transport) })
     }
     fn notifications(&self) -> WorkspaceFuture<NotificationInbox>;
     fn notification_action(&self, action: NotificationAction) -> WorkspaceFuture<()>;
@@ -139,6 +168,7 @@ enum Page {
     People,
     Activity,
     Item,
+    AppSettings,
     Failed,
 }
 
@@ -172,6 +202,9 @@ pub struct Workspace {
     home_failed_favorite: Option<(Uuid, bool)>,
     home_saving_favorite: bool,
     safe_top: gpui_kit::Pixels,
+    settings: Settings,
+    settings_email: Entity<InputState>,
+    settings_generation: u64,
     people_query: Entity<InputState>,
     people: Vec<DirectoryUser>,
     activity_query: Entity<InputState>,
@@ -220,6 +253,17 @@ impl Workspace {
                 cx.notify();
             }
         });
+        let settings_email_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Email address"));
+        let settings_email = cx.subscribe(&settings_email_input, |view, _, event, cx| {
+            if matches!(event, InputEvent::Change)
+                && matches!(view.page, Page::AppSettings)
+                && view.settings.section == SettingsSection::Notifications
+            {
+                view.settings.draft.email = view.settings_email.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
         let mut view = Self {
             session,
             services,
@@ -250,6 +294,9 @@ impl Workspace {
             home_failed_favorite: None,
             home_saving_favorite: false,
             safe_top: px(0.),
+            settings: Settings::default(),
+            settings_email: settings_email_input,
+            settings_generation: 0,
             people_query,
             people: Vec::new(),
             activity_query,
@@ -260,9 +307,8 @@ impl Workspace {
             item_events: Vec::new(),
             auxiliary_scroll: gpui_kit::ScrollHandle::new(),
             requests: Vec::new(),
-            events: vec![events, search, inbox_search],
-        };
-        // Replacing SignIn must release its retained password field's focus.
+            events: vec![events, search, inbox_search, settings_email],
+        }; // Replacing SignIn must release its retained password field's focus.
         view.focus.focus(window, cx);
         view.navigate(destination, window, cx);
         view
@@ -641,8 +687,9 @@ impl Workspace {
         self.home_failed_favorite = None;
         self.home_message.clear();
         let services = self.services.clone();
+        let appearance = self.session.platform_appearance().to_owned();
         self.requests.push(cx.spawn(async move |view, cx| {
-            let result = services.home().await;
+            let result = services.home(&appearance).await;
             _ = view.update(cx, |view, cx| {
                 if view.generation != generation || !matches!(view.page, Page::Home) {
                     return;
@@ -741,6 +788,421 @@ impl Workspace {
         }
     }
 
+    /// Tuesday mobile's App Settings, opened from Home's profile icon.
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.presentation.is_touch() {
+            return;
+        }
+        self.generation += 1;
+        self.pending = false;
+        self.destination = None;
+        self.table = None;
+        self.item_screen = None;
+        self.item_events.clear();
+        self.write_pending = false;
+        self.pending_item = None;
+        self.share = false;
+        self.message.clear();
+        self.return_to_inbox = None;
+        self.settings.section = SettingsSection::Main;
+        self.settings.page = NotificationsPage::Root;
+        self.page = Page::AppSettings;
+        self.navigation
+            .update(cx, |nav, cx| nav.set_busy(false, cx));
+        cx.emit(WorkspaceEvent::BoardChanged(None));
+        cx.notify();
+        let _ = window;
+        self.load_settings(cx);
+    }
+
+    /// Load the three reads the screen needs in one generation. A failed read
+    /// keeps whatever the reader already had on screen.
+    fn load_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_generation += 1;
+        let generation = self.settings_generation;
+        let services = self.services.clone();
+        let appearance = self.session.platform_appearance().to_owned();
+        self.settings.profile_loading = self.settings.profile.is_none();
+        self.settings.notifications_loading = self.settings.accepted.is_none();
+        if self.settings.profile.is_none() {
+            self.settings.profile_message = "Loading your profile…".into();
+        }
+        cx.spawn(async move |view, cx| {
+            let theme = services.theme("app", &appearance).await;
+            let profile = services.personal_profile().await;
+            let notifications = services.notification_settings().await;
+            _ = view.update_in(cx, |view, window, cx| {
+                if view.settings_generation != generation || !matches!(view.page, Page::AppSettings)
+                {
+                    return;
+                }
+                view.settings.profile_loading = false;
+                view.settings.notifications_loading = false;
+                if let Some(error) = theme.as_ref().err() {
+                    if matches!(error, EditError::SessionRejected) {
+                        cx.emit(WorkspaceEvent::SessionRejected);
+                    }
+                }
+                if let Ok(state) = theme {
+                    view.apply_theme(state, cx);
+                }
+                match profile {
+                    Ok(profile) => {
+                        view.settings.profile = Some(profile);
+                        view.settings.profile_message.clear();
+                    }
+                    Err(error) => {
+                        if matches!(error, EditError::SessionRejected) {
+                            cx.emit(WorkspaceEvent::SessionRejected);
+                        }
+                        view.settings.profile_message =
+                            format!("Your profile could not load. {}", home::reason(&error));
+                    }
+                }
+                match notifications {
+                    Ok(accepted) => view.accept_notification_settings(accepted, window, cx),
+                    Err(error) => {
+                        if matches!(error, EditError::SessionRejected) {
+                            cx.emit(WorkspaceEvent::SessionRejected);
+                        }
+                        view.settings.notifications_message = format!(
+                            "Preferences could not load. Your previous values are kept. {}",
+                            settings_reason(&error)
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn accept_notification_settings(
+        &mut self,
+        accepted: NotificationSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let email = accepted.email.clone().unwrap_or_default();
+        self.settings.accept_notifications(accepted);
+        self.settings_email
+            .update(cx, |input, cx| input.set_value(email, window, cx));
+    }
+
+    fn apply_theme(&mut self, state: ThemeState, cx: &mut Context<Self>) {
+        let mode = match state.palette.mode.as_str() {
+            "light" => gpui_kit::component::ThemeMode::Light,
+            _ => gpui_kit::component::ThemeMode::Dark,
+        };
+        if let Some(home) = self.home.as_mut() {
+            home.theme = state.palette.clone();
+        }
+        self.settings.theme = Some(state);
+        // Every screen that draws with the Kit theme follows the same choice.
+        gpui_kit::component::Theme::change(mode, None, cx);
+        cx.notify();
+    }
+
+    fn select_theme(&mut self, preference: String, cx: &mut Context<Self>) {
+        let generation = self.settings_generation;
+        let services = self.services.clone();
+        let appearance = self.session.platform_appearance().to_owned();
+        cx.spawn(async move |view, cx| {
+            let result = services
+                .set_theme_preference("app", &preference, &appearance)
+                .await;
+            _ = view.update(cx, |view, cx| {
+                if view.settings_generation != generation || !matches!(view.page, Page::AppSettings)
+                {
+                    return;
+                }
+                match result {
+                    Ok(state) => view.apply_theme(state, cx),
+                    Err(error) => {
+                        if matches!(error, EditError::SessionRejected) {
+                            cx.emit(WorkspaceEvent::SessionRejected);
+                        }
+                        view.settings.profile_message =
+                            format!("Theme could not be saved. {}", home::reason(&error));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn save_notification_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings.saving {
+            return;
+        }
+        let Some(accepted) = self.settings.accepted.clone() else {
+            return;
+        };
+        let edit = self.settings.draft.save(&accepted);
+        self.settings.saving = true;
+        self.settings.notifications_message = "Saving preferences…".into();
+        let generation = self.settings_generation;
+        let services = self.services.clone();
+        cx.spawn(async move |view, cx| {
+            let result = services.save_notification_settings(edit).await;
+            _ = view.update_in(cx, |view, window, cx| {
+                if view.settings_generation != generation
+                    || !matches!(view.page, Page::AppSettings)
+                {
+                    return;
+                }
+                view.settings.saving = false;
+                match result {
+                    Ok(accepted) => {
+                        view.accept_notification_settings(accepted, window, cx);
+                        view.settings.notifications_message = "Preferences saved".into();
+                    }
+                    Err(error) => {
+                        if matches!(error, EditError::SessionRejected) {
+                            cx.emit(WorkspaceEvent::SessionRejected);
+                        }
+                        // The draft is kept exactly as edited; retrying sends the
+                        // same values at the same accepted revision.
+                        view.settings.notifications_message = format!(
+                            "Not saved. Your edits are kept. Tap SAVE to retry. If preferences changed elsewhere, use Advanced to discard edits and reload. {}",
+                            settings_reason(&error)
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn reload_notification_settings(
+        &mut self,
+        discard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.notifications_loading {
+            return;
+        }
+        self.settings.notifications_loading = true;
+        self.settings.notifications_message = "Loading preferences…".into();
+        let generation = self.settings_generation;
+        let services = self.services.clone();
+        cx.spawn(async move |view, cx| {
+            let result = services.notification_settings().await;
+            _ = view.update_in(cx, |view, window, cx| {
+                if view.settings_generation != generation || !matches!(view.page, Page::AppSettings)
+                {
+                    return;
+                }
+                view.settings.notifications_loading = false;
+                match result {
+                    Ok(accepted) => {
+                        if discard || !view.settings.notifications_dirty() {
+                            view.accept_notification_settings(accepted, window, cx);
+                            view.settings.notifications_message.clear();
+                        }
+                    }
+                    Err(error) => {
+                        if matches!(error, EditError::SessionRejected) {
+                            cx.emit(WorkspaceEvent::SessionRejected);
+                        }
+                        view.settings.notifications_message = format!(
+                            "Preferences could not load. Your previous values are kept. {}",
+                            settings_reason(&error)
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        let _ = window;
+        cx.notify();
+    }
+
+    /// The screen's one dispatch point. Dialogs that need a decision are opened
+    /// here, not inside the renderer.
+    fn settings_event(
+        &mut self,
+        event: &SettingsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SettingsEvent::Back => self.settings_back(window, cx),
+            SettingsEvent::OpenProfile => {
+                if self.settings.profile.is_some() {
+                    self.settings.section = SettingsSection::Profile;
+                    cx.notify();
+                }
+            }
+            SettingsEvent::OpenAccount => {
+                self.settings.section = SettingsSection::Account;
+                cx.notify();
+            }
+            SettingsEvent::OpenLanguage => {
+                self.settings.section = SettingsSection::Language;
+                cx.notify();
+            }
+            SettingsEvent::OpenNotifications => {
+                self.settings.section = SettingsSection::Notifications;
+                self.settings.page = NotificationsPage::Root;
+                if self.settings.accepted.is_none() && !self.settings.notifications_loading {
+                    self.reload_notification_settings(false, window, cx);
+                }
+                cx.notify();
+            }
+            SettingsEvent::RetryProfile => self.load_settings(cx),
+            SettingsEvent::RetryNotifications | SettingsEvent::ReloadNotifications => {
+                if self.settings.notifications_dirty() {
+                    self.discard_and_reload(window, cx);
+                } else {
+                    self.reload_notification_settings(true, window, cx);
+                }
+            }
+            SettingsEvent::SaveNotifications => self.save_notification_settings(cx),
+            SettingsEvent::ToggleAdvanced => {
+                self.settings.advanced = !self.settings.advanced;
+                cx.notify();
+            }
+            SettingsEvent::OpenCategories => {
+                self.settings.page = NotificationsPage::Categories;
+                cx.notify();
+            }
+            SettingsEvent::PageRoot => {
+                self.settings.page = NotificationsPage::Root;
+                cx.notify();
+            }
+            SettingsEvent::Draft(draft) => {
+                self.settings.draft = draft.clone();
+                cx.notify();
+            }
+            SettingsEvent::SelectTheme(preference) => self.select_theme(preference.clone(), cx),
+            SettingsEvent::Unavailable => self.unavailable_destination(window, cx),
+        }
+    }
+
+    /// Leaving App Settings. A subpage returns to the main page, Notifications
+    /// asks about unsaved edits first, and the main page returns to Home.
+    fn settings_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.settings.section {
+            SettingsSection::Main => self.open_home(cx),
+            SettingsSection::Notifications
+                if self.settings.page == NotificationsPage::Categories =>
+            {
+                self.settings.page = NotificationsPage::Root;
+                cx.notify();
+            }
+            SettingsSection::Notifications if self.settings.notifications_dirty() => {
+                self.unsaved_preferences(window, cx);
+            }
+            _ => {
+                self.settings.section = SettingsSection::Main;
+                cx.notify();
+            }
+        }
+    }
+
+    fn unsaved_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let keep = weak.clone();
+            let discard = weak.clone();
+            dialog
+                .title("Unsaved notification preferences")
+                .child(Label::new(
+                    "Your edits are kept in this app until you save or discard them.",
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Button::new("settings-keep-draft")
+                                .label("Keep draft and close")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    _ = keep.update(cx, |view, cx| {
+                                        view.settings.section = SettingsSection::Main;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("settings-discard-draft")
+                                .label("Discard changes and close")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    _ = discard.update(cx, |view, cx| {
+                                        if let Some(accepted) = view.settings.accepted.clone() {
+                                            view.settings.accept_notifications(accepted);
+                                        }
+                                        view.settings.section = SettingsSection::Main;
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
+                )
+        });
+    }
+
+    fn discard_and_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let reload = weak.clone();
+            dialog
+                .title("Discard unsaved preferences?")
+                .child(Label::new(
+                    "Reloading replaces your edits with the preferences saved on the server.",
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Button::new("settings-discard-reload")
+                                .label("Discard edits and reload")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    _ = reload.update(cx, |view, cx| {
+                                        view.settings.draft = view
+                                            .settings
+                                            .accepted
+                                            .as_ref()
+                                            .map(NotificationDraft::from_accepted)
+                                            .unwrap_or_default();
+                                        view.reload_notification_settings(true, window, cx);
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("settings-cancel-reload")
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        ),
+                )
+        });
+    }
+
+    fn unavailable_destination(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.open_dialog(cx, |dialog, _, _| {
+            dialog
+                .title("Not configured")
+                .child(Label::new(
+                    "Tuesday is a private development build. This source destination is not configured, so no external page will be opened.",
+                ))
+                .child(
+                    Button::new("settings-unavailable-ok")
+                        .label("OK")
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+        });
+    }
+
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.page, Page::Board) {
             if let Some(table) = &self.table {
@@ -752,6 +1214,8 @@ impl Workspace {
             }
         } else if matches!(self.page, Page::Home) {
             self.load_home(false, cx);
+        } else if matches!(self.page, Page::AppSettings) {
+            self.load_settings(cx);
         } else {
             self.navigate(self.destination, window, cx);
         }
@@ -773,6 +1237,10 @@ impl Workspace {
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.write_pending {
             return false;
+        }
+        if matches!(self.page, Page::AppSettings) {
+            self.settings_back(window, cx);
+            return true;
         }
         if matches!(self.page, Page::Item) {
             let opened_item = self
@@ -1252,11 +1720,36 @@ impl Render for Workspace {
                             HomeAction::OpenBoard(board) => {
                                 view.navigate(Some(BoardDestination::board(*board)), w, cx)
                             }
+                            HomeAction::OpenSettings => view.open_settings(w, cx),
                             HomeAction::ToggleFavorite { board, favorite } => {
                                 view.toggle_home_favorite(*board, *favorite, cx)
                             }
                             HomeAction::Retry => view.retry_home(cx),
                         });
+                    }),
+                );
+            }
+            Page::AppSettings => {
+                let palette = self
+                    .settings
+                    .theme
+                    .as_ref()
+                    .map(|theme| home::Palette::from_server(&theme.palette))
+                    .unwrap_or(palette);
+                let weak = cx.weak_entity();
+                body_owns_scroll = true;
+                body = body.flex_1().min_h_0().child(
+                    SettingsContent::new(
+                        self.settings.clone(),
+                        palette,
+                        safe_top,
+                        self.services.server_label(),
+                        self.settings_email.clone(),
+                        self.auxiliary_scroll.clone(),
+                        self.session.user_presentation(),
+                    )
+                    .on_event(move |event, window, cx| {
+                        _ = weak.update(cx, |view, cx| view.settings_event(event, window, cx));
                     }),
                 );
             }
@@ -1474,13 +1967,15 @@ impl Render for Workspace {
         if !self.message.is_empty()
             && !matches!(
                 self.page,
-                Page::Inbox | Page::Activity | Page::Item | Page::Failed
+                Page::Inbox | Page::Activity | Page::Item | Page::AppSettings | Page::Failed
             )
         {
             content = content.child(Label::new(self.message.clone()));
         }
-        if !matches!(self.page, Page::Board | Page::Home | Page::Item)
-            && !(touch && matches!(self.page, Page::Inbox))
+        if !matches!(
+            self.page,
+            Page::Board | Page::Home | Page::Item | Page::AppSettings
+        ) && !(touch && matches!(self.page, Page::Inbox))
         {
             content = content.child(self.button("back-to-board", "Back", cx).on_click(
                 cx.listener(|v, _, w, cx| {
@@ -1559,5 +2054,14 @@ impl Render for Workspace {
             .children((!touch && !name_only).then(|| self.navigation.clone()))
             .child(content)
             .children(tab_bar)
+    }
+}
+
+/// A conflict while saving personal settings names the real cause; the shared
+/// Home wording (a connection retry) would be misleading here.
+fn settings_reason(error: &EditError) -> &'static str {
+    match error {
+        EditError::Conflict => "Your personal settings changed elsewhere. Reload before saving.",
+        other => home::reason(other),
     }
 }

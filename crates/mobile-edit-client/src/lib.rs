@@ -28,6 +28,7 @@ mod item_placement;
 mod main_table;
 mod notifications;
 mod realtime;
+mod settings;
 mod status;
 mod table_command;
 mod table_contract;
@@ -62,6 +63,7 @@ pub use notifications::{InboxNotification, NotificationInbox};
 #[cfg(not(target_family = "wasm"))]
 pub use realtime::ChangeFeed;
 pub use realtime::{ChangeEvent, ChangeKind};
+pub use settings::{NotificationSettings, PersonalProfile, SaveNotificationSettings, ThemeState};
 pub use status::{
     StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable,
 };
@@ -384,7 +386,17 @@ impl EditClient {
 
     /// Tuesday mobile's Home read: person, unread count, favorites, recents, workspaces.
     pub fn home(&self) -> Result<HomeData, EditError> {
-        let (home, _): (HomeData, _) = self.gql_as("GET", "/navigation/home", None)?;
+        self.home_with_appearance("dark")
+    }
+
+    /// The same read with the platform's appearance so a `system` theme choice
+    /// resolves the way the device is set on the first frame.
+    pub fn home_with_appearance(&self, appearance: &str) -> Result<HomeData, EditError> {
+        let (home, _): (HomeData, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/home?appearance={appearance}"),
+            None,
+        )?;
         Ok(home)
     }
 
@@ -392,6 +404,65 @@ impl EditClient {
     pub fn my_work(&self) -> Result<MyWorkData, EditError> {
         let (work, _): (MyWorkData, _) = self.gql_as("GET", "/navigation/my-work", None)?;
         Ok(work)
+    }
+
+    /// One surface's stored appearance preference and its resolved palette.
+    ///
+    /// `appearance` is the platform's `light`/`dark` reading so a `system`
+    /// preference resolves the way the device is set, not a server default.
+    pub fn theme(&self, surface: &str, appearance: &str) -> Result<ThemeState, EditError> {
+        let (state, _): (ThemeState, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/theme?surface={surface}&appearance={appearance}"),
+            None,
+        )?;
+        Ok(state)
+    }
+
+    /// Store one surface's preference and return the palette it resolves to.
+    pub fn set_theme_preference(
+        &self,
+        surface: &str,
+        preference: &str,
+        appearance: &str,
+    ) -> Result<ThemeState, EditError> {
+        let (state, _): (ThemeState, _) = self.gql_as(
+            "PUT",
+            "/navigation/theme",
+            Some(serde_json::json!({
+                "surface": surface,
+                "preference": preference,
+                "appearance": appearance,
+            })),
+        )?;
+        Ok(state)
+    }
+
+    /// The reader's own profile. Read-only in this port.
+    pub fn personal_profile(&self) -> Result<PersonalProfile, EditError> {
+        let (profile, _): (PersonalProfile, _) = self.gql_as("GET", "/navigation/profile", None)?;
+        Ok(profile)
+    }
+
+    /// The reader's saved notification preferences.
+    pub fn notification_settings(&self) -> Result<NotificationSettings, EditError> {
+        let (settings, _): (NotificationSettings, _) =
+            self.gql_as("GET", "/navigation/notification-settings", None)?;
+        Ok(settings)
+    }
+
+    /// Save notification preferences at the accepted revision. A stale revision
+    /// is rejected as a conflict and leaves the stored preferences unchanged.
+    pub fn save_notification_settings(
+        &self,
+        edit: &SaveNotificationSettings,
+    ) -> Result<NotificationSettings, EditError> {
+        let (settings, _): (NotificationSettings, _) = self.gql_as(
+            "PUT",
+            "/navigation/notification-settings",
+            Some(serde_json::to_value(edit).map_err(|_| EditError::InvalidDraft)?),
+        )?;
+        Ok(settings)
     }
 
     pub fn set_board_favorite(&self, board: Uuid, favorite: bool) -> Result<(), EditError> {

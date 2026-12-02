@@ -347,10 +347,15 @@ impl Connected {
                 ));
         }
         let transport = Rc::new(transport);
+        let light = matches!(
+            w.appearance(),
+            gpui_kit::WindowAppearance::Light | gpui_kit::WindowAppearance::VibrantLight
+        );
         let session = Session::new(transport.clone())
             .with_file_picker(boardcraft_ui::session::native_file_picker)
             .with_local_clock(local_clock)
-            .with_local_offset(local_offset);
+            .with_local_offset(local_offset)
+            .with_platform_appearance(move || Some(light));
         #[cfg(windows)]
         let session = {
             let executor = cx.background_executor().clone();

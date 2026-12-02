@@ -77,11 +77,24 @@ fn build(
         ("GET", ["navigation", "boards"]) => call("navigation", "query", &[], &[], None),
         ("GET", ["navigation", "home"]) => call("home", "query", &[], &[], None),
         ("GET", ["navigation", "my-work"]) => call("myWork", "query", &[], &[], None),
-        ("GET", ["navigation", "theme"]) => call("theme", "query", &[], &[], None),
+        ("GET", ["navigation", "theme"]) => call(
+            "theme",
+            "query",
+            &[("surface", "String"), ("appearance", "String")],
+            &[],
+            Some(json!({
+                "surface": query.get("surface"),
+                "appearance": query.get("appearance"),
+            })),
+        ),
         ("PUT", ["navigation", "theme"]) => call(
             "setThemePreference",
             "mutation",
-            &[("surface", "String!"), ("preference", "String!")],
+            &[
+                ("surface", "String!"),
+                ("preference", "String!"),
+                ("appearance", "String!"),
+            ],
             &[],
             Some(json!({
                 "surface": body
@@ -92,6 +105,23 @@ fn build(
                     .and_then(|body| body.get("preference"))
                     .and_then(Value::as_str)
                     .ok_or(EditError::InvalidDraft)?,
+                "appearance": body
+                    .and_then(|body| body.get("appearance"))
+                    .and_then(Value::as_str)
+                    .ok_or(EditError::InvalidDraft)?,
+            })),
+        ),
+        ("GET", ["navigation", "profile"]) => call("personalProfile", "query", &[], &[], None),
+        ("GET", ["navigation", "notification-settings"]) => {
+            call("notificationSettings", "query", &[], &[], None)
+        }
+        ("PUT", ["navigation", "notification-settings"]) => call(
+            "saveNotificationSettings",
+            "mutation",
+            &[("input", "String!")],
+            &[],
+            Some(json!({
+                "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
             })),
         ),
         ("PUT", ["navigation", "boards", board, "favorite"]) => call(
@@ -789,7 +819,9 @@ fn selection_for(field: &str) -> Option<&'static str> {
     const NOTIFICATION: &str = "{id boardId itemId automationId kind title message boardName itemName automationName createdAt createdAtIso readAt seenAt}";
     const INBOX: &str = "{unread notifications{id boardId itemId automationId kind title message boardName itemName automationName createdAt createdAtIso readAt seenAt}}";
     const HOME: &str = "{personName unread favorites{boardId name workspaceName favorite} recent{boardId name workspaceName favorite} workspaces{id name} theme{mode background homeBackground surface raised foreground secondary accent selected outline link favorites favoriteStar art artPanel artRow artGreen artAmber artRed}}";
-    const THEME: &str = "{mode background homeBackground surface raised foreground secondary accent selected outline link favorites favoriteStar art artPanel artRow artGreen artAmber artRed}";
+    const THEME_STATE: &str = "{preference palette{mode background homeBackground surface raised foreground secondary accent selected outline link favorites favoriteStar art artPanel artRow artGreen artAmber artRed}}";
+    const PROFILE: &str = "{id name email role title phone mobilePhone location birthday workAnniversary avatarDataUrl}";
+    const NOTIFICATION_SETTINGS: &str = "{revision email pushEnabled emailEnabled mentions assignments replies reactions automations deliveryStatus}";
     const MY_WORK: &str = "{items{boardId boardName groupName itemId itemName status done}}";
     const ACTIVITY: &str =
         "{id boardId itemId actorId actorName occurredAt field before after revision}";
@@ -803,7 +835,9 @@ fn selection_for(field: &str) -> Option<&'static str> {
     match field {
         "navigation" => Some(NAVIGATION),
         "home" => Some(HOME),
-        "theme" => Some(THEME),
+        "theme" | "setThemePreference" => Some(THEME_STATE),
+        "personalProfile" => Some(PROFILE),
+        "notificationSettings" | "saveNotificationSettings" => Some(NOTIFICATION_SETTINGS),
         "myWork" => Some(MY_WORK),
         "setBoardFavorite" | "recordBoardVisit" => None,
         "board" => Some(SNAPSHOT),

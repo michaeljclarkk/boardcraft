@@ -11,6 +11,7 @@ mod graphql;
 mod home;
 mod notifications;
 mod realtime;
+mod settings;
 mod theme;
 mod web_assets;
 mod web_session;
@@ -582,6 +583,8 @@ fn operation(
                 path == "/navigation/home"
                     || path == "/navigation/my-work"
                     || path == "/navigation/theme"
+                    || path == "/navigation/profile"
+                    || path == "/navigation/notification-settings"
                     || path.starts_with("/navigation/boards/")
                         && (path.ends_with("/favorite") || path.ends_with("/visit"))
             }) =>

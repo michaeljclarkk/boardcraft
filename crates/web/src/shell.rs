@@ -38,6 +38,14 @@ fn local_offset() -> Option<i32> {
     Some(-(offset as i32))
 }
 
+/// `prefers-color-scheme`, so an account's `system` theme follows the browser.
+fn platform_appearance() -> Option<bool> {
+    let query = web_sys::window()?
+        .match_media("(prefers-color-scheme: light)")
+        .ok()??;
+    Some(query.matches())
+}
+
 fn open_external_url(url: &str, target: ExternalUrlTarget) {
     if let Some(window) = web_sys::window() {
         match target {
@@ -285,6 +293,7 @@ impl Shell {
             .with_file_picker(crate::file_picker::pick)
             .with_local_clock(local_clock)
             .with_local_offset(local_offset)
+            .with_platform_appearance(platform_appearance)
             .with_external_url_opener(open_external_url);
         let session = if has_screen_color_picker() {
             session.with_screen_color_picker(pick_screen_color)

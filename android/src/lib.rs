@@ -51,7 +51,18 @@ gpui_kit::assets::icon_assets!(
         FileText,
         House,
         Bell,
-        Loader
+        Loader,
+        AppWindow,
+        ArrowLeft,
+        Shield,
+        Sparkles,
+        BookOpen,
+        MessageCircle,
+        Flag,
+        CircleQuestionMark,
+        Play,
+        Languages,
+        CircleUser
     ]
 );
 
@@ -137,6 +148,7 @@ impl BoardView {
                     .with_file_picker(boardcraft_ui::session::native_file_picker)
                     .with_local_clock(local_clock)
                     .with_local_offset(local_offset)
+                    .with_platform_appearance(platform_appearance)
                     .with_external_url_launcher(|url| {
                         Box::pin(async move { try_open_external_url(&url) })
                     }),
@@ -442,8 +454,51 @@ fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
     .ok()
 }
 
-fn local_offset() -> Option<i32> {
-    use ::jni::{JValue, jni_sig, jni_str};
+/// `Configuration.uiMode`'s night bit: `Some(true)` is light, `Some(false)` is
+/// dark, and `None` when the platform reports no mode.
+fn platform_appearance() -> Option<bool> {
+    use ::jni::{jni_sig, jni_str};
+    jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        let result: ::jni::errors::Result<Option<bool>> = env.with_local_frame(16, |env| {
+            let resources = env
+                .call_method(
+                    &activity,
+                    jni_str!("getResources"),
+                    jni_sig!("()Landroid/content/res/Resources;"),
+                    &[],
+                )?
+                .l()?;
+            let configuration = env
+                .call_method(
+                    &resources,
+                    jni_str!("getConfiguration"),
+                    jni_sig!("()Landroid/content/res/Configuration;"),
+                    &[],
+                )?
+                .l()?;
+            // UI_MODE_NIGHT_MASK = 0x30, UI_MODE_NIGHT_NO = 0x10,
+            // UI_MODE_NIGHT_YES = 0x20, UI_MODE_NIGHT_UNDEFINED = 0.
+            let mode = env
+                .get_field(&configuration, jni_str!("uiMode"), jni_sig!("I"))?
+                .i()?
+                & 0x30;
+            Ok(match mode {
+                0x10 => Some(true),
+                0x20 => Some(false),
+                _ => None,
+            })
+        });
+        if result.is_err() {
+            env.exception_clear();
+        }
+        result.map_err(|error| error.to_string())
+    })
+    .ok()
+    .flatten()
+}
+
+fn local_offset() -> Option<i32> {    use ::jni::{JValue, jni_sig, jni_str};
     jni::with_env(|env| {
         let result: ::jni::errors::Result<_> = env.with_local_frame(8, |env| {
             let zone = env

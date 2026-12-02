@@ -378,11 +378,98 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     }
     fn home(
         &self,
+        appearance: &str,
     ) -> boardcraft_ui::workspace::WorkspaceFuture<boardcraft_mobile_edit_client::HomeData> {
         let s = self.clone();
+        let appearance = appearance.to_owned();
         Box::pin(async move {
-            session::navigation_request(&s.binding, "GET", "/navigation/home", None, &s.executor)
+            session::navigation_request(
+                &s.binding,
+                "GET",
+                &format!("/navigation/home?appearance={appearance}"),
+                None,
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn server_label(&self) -> String {
+        web_sys::window()
+            .and_then(|window| window.location().host().ok())
+            .unwrap_or_default()
+    }
+    fn theme(
+        &self,
+        surface: &str,
+        appearance: &str,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<ThemeState> {
+        let s = self.clone();
+        let path = format!("/navigation/theme?surface={surface}&appearance={appearance}");
+        Box::pin(async move {
+            session::navigation_request(&s.binding, "GET", &path, None, &s.executor).await
+        })
+    }
+    fn set_theme_preference(
+        &self,
+        surface: &str,
+        preference: &str,
+        appearance: &str,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<ThemeState> {
+        let s = self.clone();
+        let body = serde_json::json!({
+            "surface": surface,
+            "preference": preference,
+            "appearance": appearance,
+        })
+        .to_string();
+        Box::pin(async move {
+            session::navigation_request(
+                &s.binding,
+                "PUT",
+                "/navigation/theme",
+                Some(body),
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn personal_profile(&self) -> boardcraft_ui::workspace::WorkspaceFuture<PersonalProfile> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(&s.binding, "GET", "/navigation/profile", None, &s.executor)
                 .await
+        })
+    }
+    fn notification_settings(
+        &self,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<NotificationSettings> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(
+                &s.binding,
+                "GET",
+                "/navigation/notification-settings",
+                None,
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn save_notification_settings(
+        &self,
+        edit: SaveNotificationSettings,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<NotificationSettings> {
+        let s = self.clone();
+        let body = serde_json::to_string(&edit).unwrap_or_else(|_| "null".into());
+        Box::pin(async move {
+            session::navigation_request(
+                &s.binding,
+                "PUT",
+                "/navigation/notification-settings",
+                Some(body),
+                &s.executor,
+            )
+            .await
         })
     }
     fn my_work(

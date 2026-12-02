@@ -2,7 +2,7 @@
 id: ui
 name: UI components
 order: 12
-percent: 48
+percent: 49
 code: crates/boardcraft-ui, crates/desktop/src, crates/web/src, android/src
 ---
 # UI components
@@ -19,6 +19,8 @@ GPUI Kit controls, layout, theme, dialogs, keyboard and focus. The entire shared
 - [ ] Empty, loading and error states everywhere
 
 ## Notes
+
+2026-12-02: the one shared App Settings screen (`crates/boardcraft-ui/src/settings.rs`) landed with real subpages and a retained notification-preference draft: profile, connection card, Account, Language, Notification Settings (root/categories/Advanced), the theme bottom sheet, the reference `Unavailable`/`Private build` policy rows with the `Not configured` notice, and the Support & Feedback block. Theme state now carries the stored preference plus the resolved palette; the platform appearance reaches the host so `system` follows the device, and applying a choice updates the shared palette and the Kit theme for every screen that draws with it. Controls are Kit Button/Input/Switch/Sheet with Lucide `IconName` icons (the Android shell's selected asset list was extended). The screen is presented only by the Mobile shell; Windows and Chrome keep the desktop layout. UI 48→49% credits the verified screen and its states, not the deferred Sidekick/Trash/Archive/support/deep-link destinations.
 
 2026-12-01: persistent full-application entry consolidation is live-verified. Bare UUID/connect/browse mount the same Workspace; Workbench/Row/direct-store recovery/seed/legacy-only tests are deleted, with no fallback. Current Windows/Trunk browser/signed Android ran on existing Review `9556925d-ab54-4ad5-b093-a1356a437836`, loopback5085/public schema, without a fixture seed. Windows ordinary Files creation/Status Done, Chrome Artwork view save/reload, fresh Windows saved-view/activity reads and Android full-table/automation/auxiliary/Files surfaces were observed. Server restart retained accepted data; Windows Notifications/Android People errors stayed on-screen and explicit Retry recovered. Workspace13/native-session3/CLI2/host6/packager2 and builds/checks/formatting pass. One existing private Android signer produced two APKs; second `install -r` preserved sign-in. UI remains48%: empty automation/inbox, every typed editor/action, uploads/lifecycle, realtime, mobile pan/clipping/theme/keyboard and full reference parity remain incomplete. Agent IDs and precise evidence/limits are in the progress log and workflow register.
 

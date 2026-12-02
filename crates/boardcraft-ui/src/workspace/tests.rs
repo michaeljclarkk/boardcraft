@@ -179,7 +179,7 @@ impl WorkspaceTransport for AuxiliaryServices {
         })
     }
 
-    fn home(&self) -> WorkspaceFuture<HomeData> {
+    fn home(&self, _appearance: &str) -> WorkspaceFuture<HomeData> {
         let state = self.state.clone();
         Box::pin(async move {
             state.home_calls.set(state.home_calls.get() + 1);
@@ -245,6 +245,89 @@ impl WorkspaceTransport for AuxiliaryServices {
 
     fn board_link(&self, board: Uuid) -> String {
         format!("http://127.0.0.1:4321/web/boards/{board}")
+    }
+
+    fn server_label(&self) -> String {
+        "127.0.0.1:5085".into()
+    }
+
+    fn theme(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::ThemeState> {
+        Box::pin(async {
+            Ok(boardcraft_mobile_edit_client::ThemeState {
+                preference: "dark".into(),
+                palette: ThemePalette::default(),
+            })
+        })
+    }
+
+    fn set_theme_preference(
+        &self,
+        _: &str,
+        preference: &str,
+        _: &str,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::ThemeState> {
+        let preference = preference.to_owned();
+        Box::pin(async move {
+            Ok(boardcraft_mobile_edit_client::ThemeState {
+                preference,
+                palette: ThemePalette::default(),
+            })
+        })
+    }
+
+    fn personal_profile(&self) -> WorkspaceFuture<boardcraft_mobile_edit_client::PersonalProfile> {
+        Box::pin(async {
+            Ok(boardcraft_mobile_edit_client::PersonalProfile {
+                id: "0b3d8b5e-8f5f-4b6c-9c0f-2f1b7a6d4c11".into(),
+                name: "Michael Clark".into(),
+                email: Some("michael@example.test".into()),
+                role: "owner".into(),
+                title: None,
+                phone: None,
+                mobile_phone: None,
+                location: None,
+                birthday: None,
+                work_anniversary: None,
+                avatar_data_url: None,
+            })
+        })
+    }
+
+    fn notification_settings(
+        &self,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::NotificationSettings> {
+        Box::pin(async {
+            Ok(boardcraft_mobile_edit_client::NotificationSettings {
+                revision: 0,
+                email: Some("michael@example.test".into()),
+                delivery_status: "Notification delivery is not configured in this build.".into(),
+                ..Default::default()
+            })
+        })
+    }
+
+    fn save_notification_settings(
+        &self,
+        edit: boardcraft_mobile_edit_client::SaveNotificationSettings,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::NotificationSettings> {
+        Box::pin(async move {
+            Ok(boardcraft_mobile_edit_client::NotificationSettings {
+                revision: edit.expected_revision + 1,
+                email: edit.email,
+                push_enabled: edit.push_enabled,
+                email_enabled: edit.email_enabled,
+                mentions: edit.mentions,
+                assignments: edit.assignments,
+                replies: edit.replies,
+                reactions: edit.reactions,
+                automations: edit.automations,
+                delivery_status: "Notification delivery is not configured in this build.".into(),
+            })
+        })
     }
 }
 
@@ -324,13 +407,24 @@ fn visit_open(
     destination: Option<BoardDestination>,
     services: Rc<dyn WorkspaceTransport>,
 ) -> (AnyWindowHandle, Entity<Visit>) {
+    visit_open_sized(cx, session, presentation, destination, services, 1000.)
+}
+
+fn visit_open_sized(
+    cx: &mut TestAppContext,
+    session: Session,
+    presentation: UiPresentation,
+    destination: Option<BoardDestination>,
+    services: Rc<dyn WorkspaceTransport>,
+    height: f32,
+) -> (AnyWindowHandle, Entity<Visit>) {
     cx.update(gpui_kit::init);
     let pair = cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     Default::default(),
-                    size(px(1000.), px(1000.)),
+                    size(px(1000.), px(height)),
                 ))),
                 ..Default::default()
             },
@@ -421,6 +515,137 @@ fn mobile_launch_without_a_destination_opens_home_and_its_tab_bar(cx: &mut TestA
         let workspace = workspace.read(cx);
         assert!(matches!(workspace.page, Page::Home));
         assert!(workspace.destination.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn home_profile_opens_app_settings_and_its_real_pages(cx: &mut TestAppContext) {
+    let services = Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default())));
+    let (window, visit) = visit_open_sized(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        UiPresentation::Mobile,
+        None,
+        services,
+        1600.,
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("mobile-home-profile", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let view = workspace.read(cx);
+        assert!(matches!(view.page, Page::AppSettings));
+        assert_eq!(view.settings.section, SettingsSection::Main);
+        assert!(window.try_find("mobile-app-settings").is_some());
+        assert!(
+            window
+                .try_find("mobile-app-settings-connection-label")
+                .is_some()
+        );
+        assert!(window.try_find("mobile-app-account").is_some());
+        assert!(window.try_find("mobile-app-notifications").is_some());
+        assert!(window.try_find("mobile-app-language").is_some());
+        assert!(window.try_find("mobile-app-theme").is_some());
+        assert!(window.try_find("mobile-app-privacy").is_some());
+        assert!(window.try_find("mobile-tab-bar").is_none());
+        // The account page is the reference's display-only page.
+        window.click("mobile-app-account", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            workspace.read(cx).settings.section,
+            SettingsSection::Account
+        );
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(workspace.read(cx).settings.section, SettingsSection::Main);
+    });
+    // Theme opens the reference's bottom sheet and the choice is persisted.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("mobile-app-theme", cx);
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.has_active_sheet(cx));
+        window.click("mobile-theme-light", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!window.has_active_sheet(cx));
+        let view = workspace.read(cx);
+        assert_eq!(
+            view.settings
+                .theme
+                .as_ref()
+                .map(|theme| theme.preference.as_str()),
+            Some("light")
+        );
+        window.click("mobile-app-notifications", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let view = workspace.read(cx);
+        assert_eq!(view.settings.section, SettingsSection::Notifications);
+        assert!(view.settings.accepted.is_some());
+        assert!(
+            window
+                .try_find("mobile-notification-email-enabled")
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find("mobile-notification-push-enabled")
+                .is_some()
+        );
+        window.click("mobile-notification-settings-save", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let view = workspace.read(cx);
+        assert_eq!(
+            view.settings.notifications_message.as_str(),
+            "Preferences saved"
+        );
+        assert_eq!(
+            view.settings
+                .accepted
+                .as_ref()
+                .map(|accepted| accepted.revision),
+            Some(1)
+        );
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(workspace.read(cx).settings.section, SettingsSection::Main);
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(matches!(workspace.read(cx).page, Page::Home));
     });
 }
 
