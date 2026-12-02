@@ -8,7 +8,7 @@ use gpui_kit::{
     App, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
     component::{
-        ActiveTheme,
+        ActiveTheme, Disableable,
         button::{Button, ButtonVariants},
         spinner::Spinner,
     },
@@ -16,6 +16,8 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 use uuid::Uuid;
+
+const WORKSPACE_PREVIEW_LIMIT: usize = 10;
 
 /// The colors this screen draws with. They are the account's server-side theme
 /// preference resolved by the host; the fallback reads the shared Kit theme so
@@ -109,6 +111,10 @@ impl Palette {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HomeAction {
     OpenBoard(Uuid),
+    OpenWorkspace(Uuid),
+    BrowseWorkspaces,
+    SearchWorkspaces,
+    BrowseFavorites,
     OpenSettings,
     QuickSearch,
     ToggleFavorite { board: Uuid, favorite: bool },
@@ -274,28 +280,60 @@ impl RenderOnce for HomeContent {
             p,
             "mobile-home-favorites",
             "My favorites",
-            "Browse boards",
             p.favorites,
             16.,
+            [section_arrow(
+                p,
+                "mobile-home-favorites",
+                "Browse favorites",
+                HomeAction::BrowseFavorites,
+                &self.action,
+            )],
             favorites_body(p, self.data.as_ref(), self.saving_favorite, &self.action),
         ));
         column = column.child(section_card(
             p,
             "mobile-home-recent",
             "Recently visited",
-            "Show recent destinations",
             p.raised,
             8.,
+            [section_arrow(
+                p,
+                "mobile-home-recent",
+                "Show recent destinations",
+                HomeAction::QuickSearch,
+                &self.action,
+            )],
             recent_body(p, self.data.as_ref(), self.saving_favorite, &self.action),
         ));
         column = column.child(section_card(
             p,
             "mobile-home-workspaces",
             "Workspaces",
-            "Browse all workspaces",
             p.raised,
             8.,
-            workspaces_body(p, self.data.as_ref()),
+            [
+                home_button(
+                    "mobile-home-workspaces-search".into(),
+                    "Search workspaces",
+                    HomeAction::SearchWorkspaces,
+                    &self.action,
+                )
+                .size(px(44.))
+                .flex_shrink_0()
+                .rounded(px(16.))
+                .bg(p.surface)
+                .text_color(p.foreground)
+                .icon(gpui_kit::assets::IconName::Search),
+                section_arrow(
+                    p,
+                    "mobile-home-workspaces",
+                    "Browse all workspaces",
+                    HomeAction::BrowseWorkspaces,
+                    &self.action,
+                ),
+            ],
+            workspaces_body(p, self.data.as_ref(), &self.action),
         ));
 
         div()
@@ -488,9 +526,9 @@ fn section_card(
     p: Palette,
     id: &'static str,
     heading: &'static str,
-    action_label: &'static str,
     background: Hsla,
     spacing: f32,
+    controls: impl IntoIterator<Item = Button>,
     body: impl IntoElement,
 ) -> impl IntoElement {
     div()
@@ -515,24 +553,43 @@ fn section_card(
                         .text_color(p.foreground)
                         .child(heading),
                 )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("{id}-browse")))
-                        .role(Role::Button)
-                        .aria_label(action_label)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(44.))
-                        .flex_shrink_0()
-                        .rounded(px(16.))
-                        .bg(p.surface)
-                        .text_size(px(28.))
-                        .text_color(p.foreground)
-                        .child("→"),
-                ),
+                .children(controls),
         )
         .child(body)
+}
+
+fn section_arrow(
+    p: Palette,
+    section: &'static str,
+    label: &'static str,
+    event: HomeAction,
+    action: &Option<HomeActionFn>,
+) -> Button {
+    home_button(format!("{section}-browse"), label, event, action)
+        .size(px(44.))
+        .flex_shrink_0()
+        .rounded(px(16.))
+        .bg(p.surface)
+        .text_color(p.foreground)
+        .child(div().text_size(px(28.)).child("→"))
+}
+
+fn home_button(
+    id: String,
+    label: impl Into<SharedString>,
+    event: HomeAction,
+    action: &Option<HomeActionFn>,
+) -> Button {
+    let id = SharedString::from(id);
+    let button = Button::new(id.clone())
+        .ghost()
+        .accessibility_id(id)
+        .accessibility_label(label)
+        .p_0();
+    match action.clone() {
+        Some(run) => button.on_click(move |_, window, cx| run(&event, window, cx)),
+        None => button.disabled(true),
+    }
 }
 
 fn empty_text(p: Palette, text: &'static str, primary: bool) -> impl IntoElement {
@@ -606,63 +663,54 @@ fn favorite_card(
                 .child(div().w(px(36.)).bg(accent)),
         );
     }
-    let open = action.clone();
     let board = row.board_id;
-    let name = row.name.clone();
-    let graphic = div()
-        .id(SharedString::from(format!("home-art-{board}")))
-        .role(Role::Button)
-        .aria_label(SharedString::from(format!("Open {name}")))
-        .h(px(56.))
-        .px(px(16.))
-        .py(px(6.))
-        .bg(p.art)
-        .child(art_rows)
-        .on_click(move |_, window, cx| {
-            if let Some(run) = &open {
-                run(&HomeAction::OpenBoard(board), window, cx);
-            }
-        });
-    let open = action.clone();
+    let label = format!("Open {}", row.name);
+    let graphic = home_button(
+        format!("home-art-{board}"),
+        label.clone(),
+        HomeAction::OpenBoard(board),
+        action,
+    )
+    .h(px(56.))
+    .w_full()
+    .rounded(px(0.))
+    .bg(p.art)
+    .child(div().w_full().px(px(16.)).child(art_rows));
     let title = row.name.clone();
     let subtitle = subtitle(row);
-    let details = div()
-        .id(SharedString::from(format!("home-open-{board}")))
-        .role(Role::Button)
-        .aria_label(SharedString::from(format!("Open {}", row.name)))
-        .flex()
-        .flex_1()
-        .min_w_0()
-        .items_center()
-        .gap(px(4.))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(18.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(p.foreground)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(13.))
-                        .text_color(p.secondary)
-                        .child(subtitle),
-                ),
-        )
-        .on_click(move |_, window, cx| {
-            if let Some(run) = &open {
-                run(&HomeAction::OpenBoard(board), window, cx);
-            }
-        });
+    let details = home_button(
+        format!("home-card-open-{board}"),
+        label,
+        HomeAction::OpenBoard(board),
+        action,
+    )
+    .flex_1()
+    .min_w_0()
+    .h(px(64.))
+    .pl(px(12.))
+    .child(
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(px(4.))
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(18.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(p.foreground)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(13.))
+                    .text_color(p.secondary)
+                    .child(subtitle),
+            ),
+    );
     div()
         .id(SharedString::from(format!("home-favorite-{board}")))
         .test_support()
@@ -679,11 +727,11 @@ fn favorite_card(
             div()
                 .flex()
                 .items_center()
-                .px(px(12.))
-                .py(px(6.))
+                .pr(px(12.))
                 .child(details)
                 .child(star_button(
                     p,
+                    "home-card-star",
                     row.board_id,
                     &row.name,
                     true,
@@ -717,21 +765,42 @@ fn recent_body(
         Some(data) => {
             let mut rows = div().flex().flex_col();
             for row in data.recent.iter().take(3) {
-                rows = rows.child(destination_row(
-                    p,
-                    row,
-                    BoardSymbol::Board,
-                    Some(row.favorite),
-                    !saving,
-                    action,
-                ));
+                let board = row.board_id;
+                rows = rows.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(destination_button(
+                            p,
+                            format!("home-open-{board}"),
+                            BoardSymbol::Board,
+                            &row.name,
+                            &subtitle(row),
+                            HomeAction::OpenBoard(board),
+                            action,
+                        ))
+                        .child(star_button(
+                            p,
+                            "home-star",
+                            board,
+                            &row.name,
+                            row.favorite,
+                            !saving,
+                            action,
+                        )),
+                );
             }
             rows.into_any_element()
         }
     }
 }
 
-fn workspaces_body(p: Palette, data: Option<&HomeData>) -> impl IntoElement {
+fn workspaces_body(
+    p: Palette,
+    data: Option<&HomeData>,
+    action: &Option<HomeActionFn>,
+) -> impl IntoElement {
     match data {
         None => div()
             .child(empty_text(p, "Connect to load your workspaces.", false))
@@ -745,12 +814,15 @@ fn workspaces_body(p: Palette, data: Option<&HomeData>) -> impl IntoElement {
             .into_any_element(),
         Some(data) => {
             let mut rows = div().flex().flex_col();
-            for workspace in &data.workspaces {
-                rows = rows.child(non_interactive_row(
+            for workspace in data.workspaces.iter().take(WORKSPACE_PREVIEW_LIMIT) {
+                rows = rows.child(destination_button(
                     p,
+                    format!("home-workspace-{}", workspace.id),
                     BoardSymbol::Workspace,
                     &workspace.name,
                     "Workspace",
+                    HomeAction::OpenWorkspace(workspace.id),
+                    action,
                 ));
             }
             rows.into_any_element()
@@ -799,6 +871,7 @@ fn details(p: Palette, title: &str, subtitle: &str) -> impl IntoElement {
                 .text_size(px(17.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(p.foreground)
+                .whitespace_normal()
                 .line_height(px(22.))
                 .max_h(px(44.))
                 .overflow_hidden()
@@ -813,79 +886,29 @@ fn details(p: Palette, title: &str, subtitle: &str) -> impl IntoElement {
         )
 }
 
-fn destination_row(
+fn destination_button(
     p: Palette,
-    row: &HomeDestination,
-    symbol: BoardSymbol,
-    favorite: Option<bool>,
-    enabled: bool,
-    action: &Option<HomeActionFn>,
-) -> impl IntoElement {
-    let board = row.board_id;
-    let name = row.name.clone();
-    let row_subtitle = subtitle(row);
-    let open = action.clone();
-    let open_name = name.clone();
-    let tile_box = div()
-        .id(SharedString::from(format!("home-tile-{board}")))
-        .role(Role::Button)
-        .aria_label(SharedString::from(format!("Open {name}")))
-        .flex_shrink_0()
-        .on_click(move |_, window, cx| {
-            if let Some(run) = &open {
-                run(&HomeAction::OpenBoard(board), window, cx);
-            }
-        })
-        .child(destination_tile(p, symbol.symbol()));
-    let open = action.clone();
-    let body = div()
-        .id(SharedString::from(format!("home-open-{board}")))
-        .role(Role::Button)
-        .aria_label(SharedString::from(format!("Open {open_name}")))
-        .flex()
-        .flex_1()
-        .min_w_0()
-        .on_click(move |_, window, cx| {
-            if let Some(run) = &open {
-                run(&HomeAction::OpenBoard(board), window, cx);
-            }
-        })
-        .child(details(p, &row.name, &row_subtitle));
-    let mut result = div()
-        .id(SharedString::from(format!("home-row-{board}")))
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .px(px(0.))
-        .py(px(4.))
-        .min_h(px(56.))
-        .child(tile_box)
-        .child(body);
-    if let Some(favorite) = favorite {
-        result = result.child(star_button(p, board, &row.name, favorite, enabled, action));
-    }
-    result
-}
-
-fn non_interactive_row(
-    p: Palette,
+    id: String,
     symbol: BoardSymbol,
     title: &str,
     subtitle: &str,
+    event: HomeAction,
+    action: &Option<HomeActionFn>,
 ) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
+    home_button(id, format!("Open {title}"), event, action)
+        .flex_1()
+        .min_w_0()
         .gap(px(10.))
-        .px(px(0.))
         .py(px(4.))
         .min_h(px(56.))
+        .h_auto()
         .child(destination_tile(p, symbol.symbol()))
         .child(details(p, title, subtitle))
 }
 
 fn star_button(
     p: Palette,
+    section: &'static str,
     board: Uuid,
     name: &str,
     favorite: bool,
@@ -901,36 +924,21 @@ fn star_button(
     } else {
         (format!("Add {name} to favorites"), "☆", p.secondary)
     };
-    let star = div()
-        .id(SharedString::from(format!("home-star-{board}")))
-        .test_support()
-        .role(Role::Button)
-        .aria_label(label)
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(44.))
-        .h(px(48.))
-        .flex_shrink_0()
-        .text_size(px(26.))
-        .text_color(tint)
-        .child(glyph);
-    if !enabled {
-        return star;
-    }
-    let run = action.clone();
-    star.on_click(move |_, window, cx| {
-        if let Some(run) = &run {
-            run(
-                &HomeAction::ToggleFavorite {
-                    board,
-                    favorite: !favorite,
-                },
-                window,
-                cx,
-            );
-        }
-    })
+    home_button(
+        format!("{section}-{board}"),
+        label,
+        HomeAction::ToggleFavorite {
+            board,
+            favorite: !favorite,
+        },
+        action,
+    )
+    .disabled(!enabled || action.is_none())
+    .w(px(44.))
+    .h(px(48.))
+    .flex_shrink_0()
+    .text_color(tint)
+    .child(div().text_size(px(26.)).child(glyph))
 }
 
 fn subtitle(row: &HomeDestination) -> String {

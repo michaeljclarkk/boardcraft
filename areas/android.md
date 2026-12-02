@@ -2,7 +2,7 @@
 id: android
 name: Android
 order: 16
-percent: 39
+percent: 41
 code: crates/boardcraft-ui/src, android/src
 ---
 # Android
@@ -27,6 +27,8 @@ Tuesday mobile's phone screens: native Home (Rise and shine), Chats (Sidekick), 
 - [ ] Touch, keyboard dismissal and system Back
 
 ## Notes
+
+2026-12-02 — Android 39→41% credits Home board taps, the 10-workspace preview and focused directory search, opening boards from multiple workspaces, and Back through the workspace and retained search. The phone uses full-width lists for workspaces, boards and favorites. See the [workflow register](../docs/workflows.md).
 
 2026-12-02 — Android 36→39% credits the native My Work tab, observed bucket and filter interactions, compact and detailed rows, item open and retained Back, recovery after a failed read, and recovery of a stale Following draft. The comparison dataset is the actual Tuesday demo boards imported into the persistent application. Undated bucket selection, live phone creation submission and detail editors remain open. See the [workflow register](../docs/workflows.md) and [open gaps](../docs/gaps.md).
 

@@ -81,6 +81,7 @@ struct AuxiliaryState {
     favorite_failures: Cell<usize>,
     favorite: Cell<bool>,
     multiple_workspaces: bool,
+    extra_workspaces: bool,
     conflicts: Cell<usize>,
 }
 
@@ -98,6 +99,7 @@ impl AuxiliaryServices {
 impl WorkspaceTransport for AuxiliaryServices {
     fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>> {
         let multiple = self.state.multiple_workspaces;
+        let extra = self.state.extra_workspaces;
         let template = self.state.include_workspace_template;
         Box::pin(async move {
             let mut boards = vec![BoardSummary {
@@ -117,6 +119,13 @@ impl WorkspaceTransport for AuxiliaryServices {
                     id: Uuid::from_u128(203),
                     workspace_id: Uuid::from_u128(1),
                     name: "Artwork template".into(),
+                });
+            }
+            if extra {
+                boards.push(BoardSummary {
+                    id: Uuid::from_u128(211),
+                    workspace_id: Uuid::from_u128(11),
+                    name: "Review".into(),
                 });
             }
             Ok(boards)
@@ -263,6 +272,16 @@ impl WorkspaceTransport for AuxiliaryServices {
                 workspaces.push(HomeWorkspace {
                     id: Uuid::from_u128(2),
                     name: "Projects".into(),
+                });
+            }
+            if state.extra_workspaces {
+                workspaces.extend((3..=10).map(|id| HomeWorkspace {
+                    id: Uuid::from_u128(id),
+                    name: format!("Workspace {id}"),
+                }));
+                workspaces.push(HomeWorkspace {
+                    id: Uuid::from_u128(11),
+                    name: "Remote Research".into(),
                 });
             }
             Ok(HomeData {
@@ -1635,6 +1654,293 @@ fn touch(phase: TouchPhase, position: gpui_kit::Point<gpui_kit::Pixels>) -> Touc
         predicted_position: None,
         force: None,
     }
+}
+
+fn tap_home_control(window: &mut Window, id: impl Into<gpui_kit::ElementId>, cx: &mut App) {
+    let target = window.find(id);
+    assert!(target.visible());
+    let position = target.bounds().center();
+    window.dispatch_event(touch(TouchPhase::Started, position).to_platform_input(), cx);
+    window.dispatch_event(touch(TouchPhase::Ended, position).to_platform_input(), cx);
+}
+
+#[gpui_kit::test]
+fn mobile_home_taps_open_the_board_and_stars_are_separate(cx: &mut TestAppContext) {
+    let state = Rc::new(AuxiliaryState {
+        favorite: Cell::new(true),
+        multiple_workspaces: true,
+        ..Default::default()
+    });
+    let (window, visit) = visit_home(cx, Rc::new(AuxiliaryServices::new(state.clone())));
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let board = Uuid::from_u128(202);
+    for control in ["home-art", "home-card-open", "home-open"] {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(matches!(workspace.read(cx).page, Page::Home));
+            tap_home_control(window, format!("{control}-{board}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(workspace.read(cx).displayed_board(), Some(board));
+            tap_home_control(window, "mobile-board-back", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        tap_home_control(window, "mobile-home-favorites-browse", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("mobile-browse-title").label(),
+            Some("My favorites")
+        );
+        tap_home_control(window, format!("mobile-browse-board-{board}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(workspace.read(cx).displayed_board(), Some(board));
+        tap_home_control(window, "mobile-board-back", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("mobile-browse-title").label(),
+            Some("My favorites")
+        );
+        tap_home_control(window, "mobile-browse-back", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        tap_home_control(window, format!("home-card-star-{board}"), cx);
+        assert!(matches!(workspace.read(cx).page, Page::Home));
+        assert!(workspace.read(cx).home_saving_favorite);
+        tap_home_control(window, "mobile-home-favorites-browse", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::MobileBrowse));
+        assert!(!workspace.read(cx).home_saving_favorite);
+        assert!(!state.favorite.get());
+        assert!(
+            window
+                .try_find(format!("mobile-browse-board-{board}"))
+                .is_none()
+        );
+        tap_home_control(window, "mobile-browse-back", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(format!("home-card-star-{board}")).is_none());
+        tap_home_control(window, format!("home-star-{board}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(state.favorite.get());
+    assert_eq!(state.favorite_calls.get(), 2);
+}
+
+#[gpui_kit::test]
+fn mobile_home_workspace_search_finds_the_eleventh_workspace_and_retains_back(
+    cx: &mut TestAppContext,
+) {
+    let state = Rc::new(AuxiliaryState {
+        multiple_workspaces: true,
+        extra_workspaces: true,
+        ..Default::default()
+    });
+    let (window, visit) = visit_home(cx, Rc::new(AuxiliaryServices::new(state.clone())));
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let first_workspace = Uuid::from_u128(1);
+    let second_workspace = Uuid::from_u128(2);
+    let remote_workspace = Uuid::from_u128(11);
+    let first_board = Uuid::from_u128(201);
+    let second_board = Uuid::from_u128(202);
+    let remote_board = Uuid::from_u128(211);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        tap_home_control(window, "mobile-home-recent-browse", cx);
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::QuickSearch));
+        tap_home_control(window, "mobile-search-back", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Home));
+        assert!(
+            window
+                .try_find(format!("home-workspace-{}", Uuid::from_u128(10)))
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find(format!("home-workspace-{remote_workspace}"))
+                .is_none()
+        );
+        state.home_failures.set(1);
+        tap_home_control(window, "mobile-home-workspaces-browse", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::MobileBrowse));
+        assert!(
+            window
+                .try_find(format!("mobile-browse-workspace-{first_workspace}"))
+                .is_none()
+        );
+        tap_home_control(window, "mobile-browse-retry", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("mobile-browse-title").label(),
+            Some("Workspaces")
+        );
+        assert!(window.try_find("workspace-switcher-trigger").is_none());
+        assert!(window.try_find("workspace-my-work").is_none());
+        assert!(window.try_find("manage-workspace").is_none());
+        tap_home_control(window, "mobile-browse-search", cx);
+        window.input("REMOTE", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(format!("mobile-browse-workspace-{first_workspace}"))
+                .is_none()
+        );
+        tap_home_control(
+            window,
+            format!("mobile-browse-workspace-{remote_workspace}"),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("mobile-browse-title").label(),
+            Some("Remote Research")
+        );
+        assert!(
+            window
+                .try_find(format!("mobile-browse-board-{first_board}"))
+                .is_none()
+        );
+        assert!(
+            window
+                .try_find(format!("mobile-browse-board-{second_board}"))
+                .is_none()
+        );
+        tap_home_control(window, format!("mobile-browse-board-{remote_board}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(workspace.read(cx).displayed_board(), Some(remote_board));
+        tap_home_control(window, "mobile-board-back", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::MobileBrowse));
+        assert_eq!(
+            window.find("mobile-browse-title").label(),
+            Some("Remote Research")
+        );
+        assert!(
+            window
+                .try_find(format!("mobile-browse-board-{remote_board}"))
+                .is_some()
+        );
+        tap_home_control(window, "mobile-browse-back", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("mobile-browse-title").label(),
+            Some("Workspaces")
+        );
+        assert_eq!(window.find("mobile-browse-query").value(), Some("REMOTE"));
+        assert!(
+            window
+                .try_find(format!("mobile-browse-workspace-{first_workspace}"))
+                .is_none()
+        );
+        assert!(
+            window
+                .try_find(format!("mobile-browse-workspace-{remote_workspace}"))
+                .is_some()
+        );
+        tap_home_control(window, "mobile-browse-back", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        tap_home_control(window, format!("home-workspace-{second_workspace}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("mobile-browse-title").label(), Some("Projects"));
+        assert!(
+            window
+                .try_find(format!("mobile-browse-board-{first_board}"))
+                .is_none()
+        );
+        assert!(
+            window
+                .try_find(format!("mobile-browse-board-{second_board}"))
+                .is_some()
+        );
+        tap_home_control(window, "mobile-browse-back", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Home));
+        tap_home_control(window, "mobile-home-workspaces-search", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("mobile-browse-title").label(),
+            Some("Workspaces")
+        );
+        assert_eq!(window.find("mobile-browse-query").focused(), Some(true));
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

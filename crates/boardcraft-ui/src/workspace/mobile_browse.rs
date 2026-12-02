@@ -1,0 +1,572 @@
+//! Full-width phone lists for workspaces and favorite boards.
+
+use super::*;
+use crate::{board_search::filter_workspace_boards, home::Palette};
+use gpui_kit::{
+    ScrollHandle, TestSupportExt,
+    assets::IconName,
+    component::{Icon, spinner::Spinner},
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum Origin {
+    Home,
+    QuickSearch,
+}
+
+pub(super) enum Section {
+    Workspaces,
+    Favorites,
+    Workspace { id: Uuid, name: String },
+}
+
+impl Section {
+    fn title(&self) -> &str {
+        match self {
+            Self::Workspaces => "Workspaces",
+            Self::Favorites => "My favorites",
+            Self::Workspace { name, .. } => name,
+        }
+    }
+
+    fn placeholder(&self) -> &'static str {
+        match self {
+            Self::Workspaces => "Search for a workspace",
+            _ => "Search boards",
+        }
+    }
+}
+
+struct ListDraft {
+    search_open: bool,
+    search: Entity<InputState>,
+    _search_events: Subscription,
+    scroll: ScrollHandle,
+}
+
+impl ListDraft {
+    fn new(
+        placeholder: &'static str,
+        search_open: bool,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let scroll = ScrollHandle::new();
+        let search_scroll = scroll.clone();
+        let search_events = cx.subscribe(&search, move |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                search_scroll.set_offset(Default::default());
+                cx.notify();
+            }
+        });
+        Self {
+            search_open,
+            search,
+            _search_events: search_events,
+            scroll,
+        }
+    }
+}
+
+enum Catalogue {
+    Loading,
+    Ready {
+        home: HomeData,
+        boards: Vec<BoardSummary>,
+    },
+    Failed(&'static str),
+}
+
+pub(super) struct MobileBrowse {
+    section: Section,
+    origin: Origin,
+    return_focus: Option<FocusHandle>,
+    draft: ListDraft,
+    parent: Option<ListDraft>,
+    catalogue: Catalogue,
+}
+
+impl Workspace {
+    pub(super) fn is_browsing_favorites(&self) -> bool {
+        matches!(self.page, Page::MobileBrowse)
+            && self
+                .mobile_browse
+                .as_ref()
+                .is_some_and(|browse| matches!(browse.section, Section::Favorites))
+    }
+
+    pub(super) fn open_mobile_browse(
+        &mut self,
+        section: Section,
+        origin: Origin,
+        show_search: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.presentation.is_touch() || self.is_busy(cx) {
+            return;
+        }
+        let draft = ListDraft::new(section.placeholder(), show_search, window, cx);
+        self.mobile_browse = Some(MobileBrowse {
+            section,
+            origin,
+            return_focus: window.focused(cx),
+            draft,
+            parent: None,
+            catalogue: Catalogue::Loading,
+        });
+        self.show_mobile_browse(window, cx);
+        if show_search {
+            self.focus_mobile_browse_search(window, cx);
+        }
+    }
+
+    pub(super) fn open_mobile_workspace(
+        &mut self,
+        id: Uuid,
+        name: Option<String>,
+        origin: Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = name
+            .or_else(|| {
+                self.home
+                    .as_ref()?
+                    .workspaces
+                    .iter()
+                    .find(|workspace| workspace.id == id)
+                    .map(|workspace| workspace.name.clone())
+            })
+            .unwrap_or_else(|| "Workspace".into());
+        self.open_mobile_browse(Section::Workspace { id, name }, origin, false, window, cx);
+    }
+
+    fn select_mobile_workspace(
+        &mut self,
+        id: Uuid,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(browse) = &mut self.mobile_browse else {
+            return;
+        };
+        if !matches!(browse.section, Section::Workspaces) {
+            return;
+        }
+        browse.section = Section::Workspace { id, name };
+        let draft = ListDraft::new(browse.section.placeholder(), false, window, cx);
+        browse.parent = Some(std::mem::replace(&mut browse.draft, draft));
+        self.show_mobile_browse(window, cx);
+    }
+
+    pub(super) fn return_to_mobile_browse(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.mobile_browse.is_none() {
+            return false;
+        }
+        self.show_mobile_browse(window, cx);
+        true
+    }
+
+    fn show_mobile_browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.destination = None;
+        self.table = None;
+        self.item_screen = None;
+        self.item_events.clear();
+        self.pending_item = None;
+        self.pending = false;
+        self.share = false;
+        self.message.clear();
+        self.page = Page::MobileBrowse;
+        self.focus.focus(window, cx);
+        cx.emit(WorkspaceEvent::BoardChanged(None));
+        self.load_mobile_catalogue(cx);
+    }
+
+    pub(super) fn load_mobile_catalogue(&mut self, cx: &mut Context<Self>) {
+        let Some(browse) = &mut self.mobile_browse else {
+            return;
+        };
+        let needs_boards = matches!(browse.section, Section::Workspace { .. });
+        browse.catalogue = Catalogue::Loading;
+        self.generation += 1;
+        let generation = self.generation;
+        self.requests.clear();
+        let services = self.services.clone();
+        let appearance = self.session.platform_appearance().to_owned();
+        self.requests.push(cx.spawn(async move |view, cx| {
+            let result = async {
+                let home = services.home(&appearance).await?;
+                let boards = if needs_boards {
+                    services.list_boards().await?
+                } else {
+                    Vec::new()
+                };
+                Ok::<_, EditError>((home, boards))
+            }
+            .await;
+            _ = view.update(cx, |view, cx| {
+                if view.generation != generation || !matches!(view.page, Page::MobileBrowse) {
+                    return;
+                }
+                let Some(browse) = &mut view.mobile_browse else {
+                    return;
+                };
+                browse.catalogue = match result {
+                    Ok((home, boards)) => {
+                        if let Section::Workspace { id, name } = &mut browse.section
+                            && let Some(workspace) =
+                                home.workspaces.iter().find(|workspace| workspace.id == *id)
+                        {
+                            name.clone_from(&workspace.name);
+                        }
+                        Catalogue::Ready { home, boards }
+                    }
+                    Err(EditError::SessionRejected) => {
+                        cx.emit(WorkspaceEvent::SessionRejected);
+                        return;
+                    }
+                    Err(error) => Catalogue::Failed(home::reason(&error)),
+                };
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn close_mobile_browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(browse) = &mut self.mobile_browse
+            && let Some(draft) = browse.parent.take()
+        {
+            browse.section = Section::Workspaces;
+            browse.draft = draft;
+            self.show_mobile_browse(window, cx);
+            return;
+        }
+        let browse = self.mobile_browse.take();
+        browse
+            .as_ref()
+            .and_then(|browse| browse.return_focus.as_ref())
+            .unwrap_or(&self.focus)
+            .focus(window, cx);
+        match browse.map(|browse| browse.origin) {
+            Some(Origin::QuickSearch) => self.open_quick_search(window, cx),
+            _ => self.open_home(cx),
+        }
+    }
+
+    fn focus_mobile_browse_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(browse) = &self.mobile_browse {
+            browse
+                .draft
+                .search
+                .update(cx, |input, cx| input.focus(window, cx));
+        }
+    }
+
+    fn toggle_mobile_browse_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(browse) = &mut self.mobile_browse else {
+            return;
+        };
+        browse.draft.search_open = !browse.draft.search_open;
+        if browse.draft.search_open {
+            self.focus_mobile_browse_search(window, cx);
+        } else {
+            browse
+                .draft
+                .search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn render_mobile_browse(&self, cx: &Context<Self>) -> impl IntoElement {
+        let mut screen = div()
+            .id("mobile-browse")
+            .test_support()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0();
+        if let Some(browse) = &self.mobile_browse {
+            let data = match &browse.catalogue {
+                Catalogue::Ready { home, .. } => Some(home),
+                _ => self.home.as_ref(),
+            };
+            let palette = data
+                .map(|home| Palette::from_server_screen(&home.theme))
+                .unwrap_or_else(|| Palette::from_theme(cx));
+            let title = browse.section.title();
+            screen = screen
+                .pt(self.safe_top)
+                .bg(palette.background)
+                .text_color(palette.foreground)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(px(64.))
+                        .flex_shrink_0()
+                        .px_2()
+                        .gap_2()
+                        .child(
+                            Button::new("mobile-browse-back")
+                                .ghost()
+                                .size(px(44.))
+                                .text_color(palette.foreground)
+                                .icon(IconName::ArrowLeft)
+                                .accessibility_label("Back")
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.close_mobile_browse(window, cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("mobile-browse-title")
+                                .test_support()
+                                .aria_label(title.to_owned())
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xl()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title.to_owned()),
+                        )
+                        .child(
+                            Button::new("mobile-browse-search")
+                                .ghost()
+                                .size(px(44.))
+                                .text_color(palette.foreground)
+                                .icon(if browse.draft.search_open {
+                                    IconName::Close
+                                } else {
+                                    IconName::Search
+                                })
+                                .accessibility_label(if browse.draft.search_open {
+                                    "Close search"
+                                } else {
+                                    "Search"
+                                })
+                                .aria_expanded(browse.draft.search_open)
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.toggle_mobile_browse_search(window, cx)
+                                })),
+                        ),
+                )
+                .children(browse.draft.search_open.then(|| {
+                    div().px_4().pb_2().child(
+                        Input::new(&browse.draft.search)
+                            .id("mobile-browse-query")
+                            .role(Role::SearchInput)
+                            .aria_label(browse.section.placeholder())
+                            .w_full()
+                            .h(px(44.))
+                            .rounded_lg()
+                            .bg(palette.surface)
+                            .text_color(palette.foreground)
+                            .prefix(Icon::new(IconName::Search).text_color(palette.secondary)),
+                    )
+                }))
+                .child(browse.render_list(self.safe_bottom, palette, cx));
+        }
+        screen
+    }
+}
+
+impl MobileBrowse {
+    fn render_list(
+        &self,
+        bottom: gpui_kit::Pixels,
+        palette: Palette,
+        cx: &Context<Workspace>,
+    ) -> impl IntoElement {
+        let list = div()
+            .id("mobile-browse-list")
+            .flex_1()
+            .min_h_0()
+            .px_4()
+            .pb(bottom + px(16.))
+            .overflow_y_scroll();
+        let (home, boards) = match &self.catalogue {
+            Catalogue::Loading => {
+                return list.child(div().p_3().child(Spinner::new().color(palette.accent)));
+            }
+            Catalogue::Failed(message) => {
+                return list.child(
+                    div().p_3().flex().flex_col().gap_2().child(*message).child(
+                        Button::new("mobile-browse-retry")
+                            .label("Retry")
+                            .on_click(cx.listener(|view, _, _, cx| view.load_mobile_catalogue(cx))),
+                    ),
+                );
+            }
+            Catalogue::Ready { home, boards } => (home, boards),
+        };
+        let query = self.draft.search.read(cx).value();
+        let query = query.trim().to_lowercase();
+        let mut rows = Vec::new();
+        let empty_message = match &self.section {
+            Section::Workspaces => {
+                for workspace in home
+                    .workspaces
+                    .iter()
+                    .filter(|workspace| workspace.name.to_lowercase().contains(&query))
+                {
+                    let id = workspace.id;
+                    let name = workspace.name.clone();
+                    rows.push(
+                        browse_row(
+                            format!("mobile-browse-workspace-{id}"),
+                            &name,
+                            None,
+                            "▦",
+                            palette,
+                        )
+                        .on_click(cx.listener(
+                            move |view, _, window, cx| {
+                                view.select_mobile_workspace(id, name.clone(), window, cx)
+                            },
+                        )),
+                    );
+                }
+                if home.workspaces.is_empty() {
+                    "No workspaces available"
+                } else {
+                    "No matching workspaces"
+                }
+            }
+            Section::Favorites => {
+                for board in home
+                    .favorites
+                    .iter()
+                    .filter(|board| board.name.to_lowercase().contains(&query))
+                {
+                    rows.push(board_row(
+                        board.board_id,
+                        &board.name,
+                        Some(&board.workspace_name),
+                        palette,
+                        cx,
+                    ));
+                }
+                if home.favorites.is_empty() {
+                    "No favorite boards"
+                } else {
+                    "No matching boards"
+                }
+            }
+            Section::Workspace { id, .. } => {
+                if !home.workspaces.iter().any(|workspace| workspace.id == *id)
+                    && !boards.iter().any(|board| board.workspace_id == *id)
+                {
+                    return list.child(
+                        div()
+                            .p_3()
+                            .text_color(palette.secondary)
+                            .child("Destination unavailable"),
+                    );
+                }
+                for board in filter_workspace_boards(boards, Some(*id), &query) {
+                    rows.push(board_row(board.id, &board.name, None, palette, cx));
+                }
+                if query.is_empty() {
+                    "No boards"
+                } else {
+                    "No matching boards"
+                }
+            }
+        };
+        if rows.is_empty() {
+            return list.child(
+                div()
+                    .p_3()
+                    .text_color(palette.secondary)
+                    .child(empty_message),
+            );
+        }
+        list.track_scroll(&self.draft.scroll).children(rows)
+    }
+}
+
+fn board_row(
+    id: Uuid,
+    name: &str,
+    subtitle: Option<&str>,
+    palette: Palette,
+    cx: &Context<Workspace>,
+) -> Button {
+    browse_row(
+        format!("mobile-browse-board-{id}"),
+        name,
+        subtitle,
+        "▤",
+        palette,
+    )
+    .on_click(cx.listener(move |view, _, window, cx| {
+        view.navigate(Some(BoardDestination::board(id)), window, cx)
+    }))
+}
+
+fn browse_row(
+    id: String,
+    name: &str,
+    subtitle: Option<&str>,
+    symbol: &'static str,
+    palette: Palette,
+) -> Button {
+    Button::new(SharedString::from(id))
+        .ghost()
+        .w_full()
+        .h_auto()
+        .min_h(px(56.))
+        .px_2()
+        .py_2()
+        .gap_3()
+        .accessibility_label(name.to_owned())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(36.))
+                .flex_shrink_0()
+                .rounded_lg()
+                .bg(palette.surface)
+                .text_lg()
+                .text_color(palette.accent)
+                .child(symbol),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .whitespace_normal()
+                        .line_height(px(21.))
+                        .max_h(px(42.))
+                        .overflow_hidden()
+                        .text_base()
+                        .text_color(palette.foreground)
+                        .child(name.to_owned()),
+                )
+                .children(subtitle.map(|subtitle| {
+                    div()
+                        .truncate()
+                        .text_sm()
+                        .text_color(palette.secondary)
+                        .child(subtitle.to_owned())
+                })),
+        )
+        .child(Icon::new(IconName::ChevronRight).text_color(palette.secondary))
+}
