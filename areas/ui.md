@@ -2,7 +2,7 @@
 id: ui
 name: UI components
 order: 12
-percent: 49
+percent: 50
 code: crates/boardcraft-ui, crates/desktop/src, crates/web/src, android/src
 ---
 # UI components
@@ -19,6 +19,8 @@ GPUI Kit controls, layout, theme, dialogs, keyboard and focus. The entire shared
 - [ ] Empty, loading and error states everywhere
 
 ## Notes
+
+2026-12-02 — UI 49→50% credits the shared My Work mobile and desktop presentations, the retained item navigation, and the visible loading, empty and conflict recovery paths. Desktop spacing, drawer features and Android detail editing have open gaps. See the [workflow register](../docs/workflows.md).
 
 2026-12-02: the shared settings screen now presents the desktop Profile modal on Windows and browser. The top-right account menu follows Tuesday's desktop placement, with working Profile, Notification settings, Change theme and Log out actions and the requested inactive links. Desktop Manage workspace reuses the authorized board catalogue, workspaces, recents and favorites. Read-only profile and region details, workspace metadata and collaborator gaps, and the reference comparison are recorded in the workflow register. UI remains 49%.
 

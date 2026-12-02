@@ -174,8 +174,9 @@ impl BoardView {
                 match event {
                     WorkspaceEvent::LogOut => view.logout(window, cx),
                     WorkspaceEvent::SessionRejected => view.reject_session(window, cx),
-                    WorkspaceEvent::BoardChanged(_) => {}
-                    WorkspaceEvent::OpenWindow(_) => {}
+                    WorkspaceEvent::BoardChanged(_)
+                    | WorkspaceEvent::MyWorkOpened
+                    | WorkspaceEvent::OpenWindow(_) => {}
                 }
             },
         );

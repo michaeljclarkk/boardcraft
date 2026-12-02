@@ -74,6 +74,7 @@ pub(crate) struct Navigation {
     switch_query: Entity<InputState>,
     switch_open: bool,
     managing: bool,
+    my_work_active: bool,
     authenticated: bool,
     busy: bool,
 }
@@ -130,6 +131,7 @@ impl Navigation {
             switch_query,
             switch_open: false,
             managing: false,
+            my_work_active: false,
             authenticated: false,
             busy: false,
         }
@@ -201,6 +203,15 @@ impl Navigation {
         if busy {
             self.transition = None;
         }
+        cx.notify();
+    }
+
+    pub(crate) fn set_my_work_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if active {
+            self.managing = false;
+            self.selected = None;
+        }
+        self.my_work_active = active;
         cx.notify();
     }
 
@@ -721,6 +732,7 @@ impl Navigation {
             .child(
                 Button::new("workspace-my-work")
                     .ghost()
+                    .selected(self.my_work_active)
                     .accessibility_label("My Work")
                     .child(div().flex_1().child("My Work"))
                     .disabled(disabled)

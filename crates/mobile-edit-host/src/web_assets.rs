@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+use boardcraft_mobile_edit_client::MY_WORK_WEB_PATH;
 use tiny_http::{Header, Method, Request, Response};
 
 const MAX_BUNDLE: u64 = 256 * 1024 * 1024;
@@ -140,9 +141,12 @@ impl Assets {
     }
 }
 
-/// Tuesday's board route, including an explicit saved view, is served the app
-/// shell so a reload or cold link does not 404 before the wasm client parses it.
+/// Shared destinations are served the app shell so a reload or cold link can
+/// reach the wasm client.
 fn is_app_route(path: &str) -> bool {
+    if path == MY_WORK_WEB_PATH {
+        return true;
+    }
     let Some(rest) = path.strip_prefix("/web/boards/") else {
         return false;
     };
@@ -166,11 +170,13 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
-    fn board_and_view_routes_are_served_the_app_shell() {
+    fn board_view_and_my_work_routes_are_served_the_app_shell() {
         let board = Uuid::from_u128(201);
         let view = Uuid::from_u128(301);
         assert!(is_app_route(&format!("/web/boards/{board}")));
         assert!(is_app_route(&format!("/web/boards/{board}/views/{view}")));
+        assert!(is_app_route("/web/my-work"));
+        assert!(!is_app_route("/web/my-work/extra"));
         assert!(!is_app_route("/web/boards/not-a-uuid"));
         assert!(!is_app_route(&format!(
             "/web/boards/{board}/views/not-a-uuid"

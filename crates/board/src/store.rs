@@ -624,6 +624,7 @@ pub enum CreateError {
 }
 
 pub struct GroupItem {
+    pub created: bool,
     pub group_id: String,
     pub item: StoredItem,
 }
@@ -635,8 +636,9 @@ fn lock_structure_writer(tx: &mut postgres::Transaction<'_>, board: BoardId) -> 
     Ok(())
 }
 
-fn group_item(row: postgres::Row, id: ItemId) -> GroupItem {
+fn group_item(row: postgres::Row, id: ItemId, created: bool) -> GroupItem {
     GroupItem {
+        created,
         group_id: row.get("group_id"),
         item: StoredItem {
             id,
@@ -672,12 +674,13 @@ pub fn create_group_item(
     let inserted = tx.query_opt("INSERT INTO board_items(id,board_id,group_id,creation_group_id,created_by,title,creation_title,position)
         SELECT $1,$2,$3,$3,$4,$5,$5,COALESCE(max(position)+1,0) FROM board_items WHERE board_id=$2 AND group_id=$3
         ON CONFLICT (id) DO NOTHING RETURNING group_id,title,revision", &[&item.0,&board.0,&group,&creator,&title]).map_err(Database)?;
+    let created = inserted.is_some();
     let row = match inserted {
         Some(row) => row,
         None => tx.query_opt("SELECT i.group_id,i.title,i.revision FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.id=$1 AND i.board_id=$2 AND creation_group_id=$3 AND created_by=$4 AND creation_title=$5 AND g.active AND i.state=0 FOR SHARE",
             &[&item.0,&board.0,&group,&creator,&title]).map_err(Database)?.ok_or(Collision)?,
     };
-    Ok(group_item(row, item))
+    Ok(group_item(row, item, created))
 }
 
 pub enum MoveError {
@@ -724,7 +727,7 @@ pub fn move_group_item_with_previous(
     if previous != destination {
         row = tx.query_one("UPDATE board_items SET group_id=$3,revision=revision+1,group_revision=revision+1 WHERE board_id=$1 AND id=$2 RETURNING group_id,title,revision", &[&board.0,&item.0,&destination]).map_err(Database)?;
     }
-    Ok((group_item(row, item), previous))
+    Ok((group_item(row, item, false), previous))
 }
 
 pub fn load_items(

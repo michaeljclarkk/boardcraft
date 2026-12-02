@@ -1,7 +1,7 @@
 //! Typed GraphQL output objects for the mobile-edit host.
 
-use juniper::{GraphQLEnum, GraphQLObject, GraphQLUnion};
-use serde::{Deserialize, Deserializer, de, de::DeserializeOwned};
+use juniper::{GraphQLEnum, GraphQLInputObject, GraphQLObject, GraphQLUnion};
+use serde::{Deserialize, Deserializer, Serialize, de, de::DeserializeOwned};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -284,19 +284,135 @@ pub(crate) struct GqlHome {
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "MyWorkItem")]
 pub(crate) struct GqlMyWorkItem {
+    pub id: Uuid,
+    pub name: String,
     pub board_id: Uuid,
     pub board_name: String,
+    pub group_id: String,
     pub group_name: String,
-    pub item_id: Uuid,
-    pub item_name: String,
-    pub status: Option<String>,
-    pub done: bool,
+    pub parent_item_id: Option<Uuid>,
+    pub due: Option<String>,
+    pub status: Option<GqlMyWorkStatus>,
+    pub date_column: Option<GqlMyWorkColumn>,
+    pub status_column: Option<GqlMyWorkColumn>,
+    pub people: Vec<GqlMyWorkPerson>,
+    pub is_done: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "MyWorkStatus")]
+pub(crate) struct GqlMyWorkStatus {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "MyWorkColumn")]
+pub(crate) struct GqlMyWorkColumn {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "MyWorkBoard")]
+pub(crate) struct GqlMyWorkBoard {
+    pub id: Uuid,
+    pub name: String,
+    pub workspace_name: String,
+    pub can_create: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "MyWorkPerson")]
+pub(crate) struct GqlMyWorkPerson {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "MyWorkGroup")]
+pub(crate) struct GqlMyWorkGroup {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, GraphQLEnum)]
+#[graphql(name = "MyWorkBucketKind")]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum GqlMyWorkBucketKind {
+    PastDates,
+    Today,
+    ThisWeek,
+    NextWeek,
+    Later,
+    NoDate,
+}
+
+#[derive(Clone, Debug, Serialize, GraphQLInputObject)]
+#[graphql(name = "MyWorkInput")]
+pub(crate) struct GqlMyWorkInput {
+    bucket: Option<GqlMyWorkBucketKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offset: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_size: Option<i32>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "MyWorkBucket")]
+pub(crate) struct GqlMyWorkBucket {
+    pub kind: GqlMyWorkBucketKind,
+    pub total_count: i32,
+    pub next_offset: Option<i32>,
+    pub items: Vec<GqlMyWorkItem>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "MyWorkPreferences")]
+pub(crate) struct GqlMyWorkPreferences {
+    pub revision: i32,
+    pub board_ids: Vec<Uuid>,
+    pub person_ids: Vec<String>,
+    pub hide_done: bool,
+}
+
+#[derive(Clone, Debug, Serialize, GraphQLInputObject)]
+#[graphql(name = "SaveMyWorkPreferencesInput")]
+pub(crate) struct GqlSaveMyWorkPreferences {
+    expected_revision: i32,
+    board_ids: Vec<Uuid>,
+    person_ids: Vec<String>,
+    hide_done: bool,
+}
+
+#[derive(Clone, Debug, Serialize, GraphQLInputObject)]
+#[graphql(name = "CreateMyWorkItemInput")]
+pub(crate) struct GqlCreateMyWorkItem {
+    id: Uuid,
+    board_id: Uuid,
+    group_id: String,
+    name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "CreatedMyWorkItem")]
+pub(crate) struct GqlCreatedMyWorkItem {
+    pub id: Uuid,
+    pub board_id: Uuid,
+    pub group_id: String,
+    pub name: String,
+    pub revision: i32,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "MyWork")]
 pub(crate) struct GqlMyWork {
-    pub items: Vec<GqlMyWorkItem>,
+    pub preferences: GqlMyWorkPreferences,
+    pub boards: Vec<GqlMyWorkBoard>,
+    pub people: Vec<GqlMyWorkPerson>,
+    pub can_create: bool,
+    pub buckets: Vec<GqlMyWorkBucket>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

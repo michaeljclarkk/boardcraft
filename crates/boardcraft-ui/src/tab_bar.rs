@@ -1,5 +1,4 @@
-//! Tuesday mobile's floating tab bar. Shown only on the mobile Home and
-//! Notifications pages; this slice wires exactly those two tabs.
+//! Tuesday mobile's floating tab bar for the shared phone destinations.
 use crate::home::Palette;
 use gpui_kit::{
     App, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString,
@@ -7,10 +6,10 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
-/// The tabs this slice presents. Chats, My Work and More land in later slices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShellTab {
     Home,
+    MyWork,
     Notifications,
 }
 
@@ -65,6 +64,16 @@ impl RenderOnce for ShellTabBar {
                 "mobile-tab-home",
                 "Home",
                 gpui_kit::assets::IconName::House,
+                None,
+                self.on_selected.clone(),
+            ))
+            .child(slot(
+                p,
+                ShellTab::MyWork,
+                self.selected,
+                "mobile-tab-my-work",
+                "My Work",
+                gpui_kit::assets::IconName::Calendar,
                 None,
                 self.on_selected.clone(),
             ))

@@ -1,4 +1,4 @@
-//! Tuesday mobile's Home and My Work reads. One shape serves every client.
+//! Tuesday mobile's Home read. One shape serves every client.
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -56,26 +56,6 @@ pub struct HomeData {
     pub recent: Vec<HomeDestination>,
     pub workspaces: Vec<HomeWorkspace>,
     pub theme: ThemePalette,
-}
-
-/// My Work's assigned rows, in the reference's board/group order.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MyWorkData {
-    pub items: Vec<MyWorkItem>,
-}
-
-/// One assigned item in My Work. The identity is the item, never its name.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MyWorkItem {
-    pub board_id: Uuid,
-    pub board_name: String,
-    pub group_name: String,
-    pub item_id: Uuid,
-    pub item_name: String,
-    pub status: Option<String>,
-    pub done: bool,
 }
 
 #[cfg(test)]

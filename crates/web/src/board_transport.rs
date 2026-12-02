@@ -529,13 +529,68 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
             .await
         })
     }
-    fn my_work(
-        &self,
-    ) -> boardcraft_ui::workspace::WorkspaceFuture<boardcraft_mobile_edit_client::MyWorkData> {
+    fn my_work(&self, input: MyWorkInput) -> boardcraft_ui::workspace::WorkspaceFuture<MyWorkData> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(&s.binding, "GET", "/navigation/my-work", None, &s.executor)
-                .await
+            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
+            session::navigation_request(
+                &s.binding,
+                "GET",
+                "/navigation/my-work",
+                Some(body),
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn save_my_work_preferences(
+        &self,
+        input: SaveMyWorkPreferences,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<MyWorkPreferences> {
+        let s = self.clone();
+        Box::pin(async move {
+            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
+            session::navigation_request(
+                &s.binding,
+                "PUT",
+                "/navigation/my-work/preferences",
+                Some(body),
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn my_work_create_groups(
+        &self,
+        board: Uuid,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<MyWorkGroup>> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(
+                &s.binding,
+                "GET",
+                &format!("/navigation/my-work/boards/{board}/groups"),
+                None,
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn create_my_work_item(
+        &self,
+        input: CreateMyWorkItem,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<CreatedMyWorkItem> {
+        let s = self.clone();
+        Box::pin(async move {
+            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
+            session::navigation_request(
+                &s.binding,
+                "POST",
+                "/navigation/my-work/items",
+                Some(body),
+                &s.executor,
+            )
+            .await
         })
     }
     fn set_board_favorite(
@@ -692,5 +747,11 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
             .and_then(|w| w.location().origin().ok())
             .unwrap_or_default();
         format!("{origin}/web/boards/{board}")
+    }
+    fn my_work_link(&self) -> String {
+        let origin = web_sys::window()
+            .and_then(|w| w.location().origin().ok())
+            .unwrap_or_default();
+        format!("{origin}{MY_WORK_WEB_PATH}")
     }
 }

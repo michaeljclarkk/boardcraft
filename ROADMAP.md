@@ -22,6 +22,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+**2026-12-02 — Tuesday demo board import and My Work.** The persistent application imported all 20 active Tuesday boards visible to Alex, including their 62 groups and 447 items. All six My Work counts and 55 matching rows agreed with Tuesday. The shared view retained Android's bucket and draft through item Back and a competing filter save. Windows and browser opened the desktop drawer, and a lost-response creation produced one row that appeared in the open browser. UI `/root/my_work_ui` and cross-platform `/root/my_work_platform` ran concurrently with GPT-6.2 Sol high. Demo import `/root/demo_import` verified the imported data through the application. [Workflow evidence](docs/workflows.md) and [acceptance limits](docs/gaps.md).
+
+Android 36→39%, UI 49→50% and Realtime 10→11% credit the observed My Work behavior. The overall mean rounds to 28%.
+
 **2026-12-02 — Mobile Home → Quick Search.** The Home magnifier on Boardcraft's Pixel opened its retained search. The existing Review records appeared in expected relevance order after Retry, the item opened, and Back restored the search. Both Pixels stayed running. Tuesday used different data and the Search Everything and phone workspace destination comparisons remain open. UI `/root/quick_search_ui` and cross-platform `/root/platform_transport` worked concurrently with GPT-6.2 Sol high. [Workflow evidence and limits](docs/workflows.md).
 
 **2026-12-02 — Desktop Profile Title and concurrency.** A Windows save reached the already-open Android Profile. The browser kept the stale draft through reload, reviewed both values, and explicitly saved at the reviewed revision. The browser save appeared in the open Windows and Android Profiles. The original Title was restored. Tuesday Windows and browser confirmed the edit and conflict flow. The Profile comparison and credit remain open as recorded. UI `/root/profile_title_ui` and cross-platform `/root/platform_transport` worked concurrently with GPT-6.2 Sol high. [Workflow evidence and limits](docs/workflows.md).

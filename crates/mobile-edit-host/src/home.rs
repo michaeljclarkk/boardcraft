@@ -1,12 +1,10 @@
-//! Home and My Work reads plus Home's per-account star and visit.
+//! Home reads plus its per-account star and visit.
 //!
 //! The recipient is always the resolved session. Every query joins the same
 //! workspace/board visibility predicates the navigation list uses, so Home can
 //! never advertise a destination the account cannot open.
 use crate::{ApiResult, access, read_json};
-use boardcraft_mobile_edit_client::{
-    HomeData, HomeDestination, HomeWorkspace, MyWorkData, MyWorkItem,
-};
+use boardcraft_mobile_edit_client::{HomeData, HomeDestination, HomeWorkspace};
 use postgres::{Client, Transaction};
 use tiny_http::Method;
 use uuid::Uuid;
@@ -36,7 +34,6 @@ pub(super) fn route(
     };
     let action = match (req.method(), segments.as_slice()) {
         (&Method::Get, ["navigation", "home"]) => Action::Home(appearance.clone()),
-        (&Method::Get, ["navigation", "my-work"]) => Action::MyWork,
         (&Method::Get, ["navigation", "theme"]) => {
             Action::Theme(surface.into(), appearance.clone())
         }
@@ -69,10 +66,6 @@ pub(super) fn route(
         Action::Home(appearance) => {
             let data = home(&mut tx, account.id, &appearance)?;
             serde_json::to_vec(&data).expect("serializable home")
-        }
-        Action::MyWork => {
-            let data = my_work(&mut tx, account.id)?;
-            serde_json::to_vec(&data).expect("serializable my work")
         }
         Action::Theme(surface, appearance) => {
             let preference = crate::theme::preference(&mut tx, account.id, &surface)?;
@@ -119,7 +112,6 @@ pub(super) fn route(
 
 enum Action {
     Home(String),
-    MyWork,
     Theme(String, String),
     SetTheme(String, String, String),
     Profile,
@@ -244,55 +236,6 @@ fn home(tx: &mut Transaction<'_>, account: Uuid, appearance: &str) -> Result<Hom
         theme: crate::theme::resolve(&crate::theme::preference(tx, account, "app")?, appearance)
             .into(),
     })
-}
-
-fn my_work(tx: &mut Transaction<'_>, account: Uuid) -> Result<MyWorkData, u16> {
-    let items = tx
-        .query(
-            &format!(
-                "SELECT b.board_id,b.name,g.name,i.id,i.title,st.label
-                 FROM item_cells c
-                 JOIN board_columns col ON col.board_id=c.board_id AND col.id=c.column_id
-                      AND col.kind='people'
-                 JOIN board_policies b ON b.board_id=c.board_id
-                 JOIN workspaces w ON w.id=b.workspace_id
-                 JOIN board_items i ON i.board_id=c.board_id AND i.id=c.item_id AND i.state=0
-                 JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) AND g.active
-                 LEFT JOIN LATERAL (
-                     SELECT ch.label FROM item_cells sc
-                     JOIN status_choices ch ON ch.key=sc.value
-                     WHERE sc.board_id=i.board_id AND sc.item_id=i.id AND sc.kind='status'
-                     LIMIT 1
-                 ) st ON true
-                 WHERE $2 = ANY(c.people) AND {} AND {}
-                 ORDER BY b.name,g.position,i.position LIMIT 200",
-                access::board_visible(""),
-                access::workspace_visible("")
-            ),
-            &[&account, &account.to_string()],
-        )
-        .map_err(unavailable)?
-        .into_iter()
-        .map(|row| {
-            let status: Option<String> = row.get(5);
-            let done = status.as_deref().is_some_and(|label| {
-                matches!(
-                    label.to_lowercase().as_str(),
-                    "done" | "complete" | "completed"
-                )
-            });
-            MyWorkItem {
-                board_id: row.get(0),
-                board_name: row.get(1),
-                group_name: row.get(2),
-                item_id: row.get(3),
-                item_name: row.get(4),
-                status,
-                done,
-            }
-        })
-        .collect();
-    Ok(MyWorkData { items })
 }
 
 fn set_favorite(

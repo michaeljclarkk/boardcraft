@@ -26,6 +26,7 @@ mod group_order;
 mod home;
 mod item_placement;
 mod main_table;
+mod my_work;
 mod notifications;
 mod quick_search;
 mod realtime;
@@ -57,9 +58,14 @@ pub use connections::{
 };
 pub use directory::{DirectoryUser, encode_query};
 pub use group_fields::GroupFields;
-pub use home::{HomeData, HomeDestination, HomeWorkspace, MyWorkData, MyWorkItem, ThemePalette};
+pub use home::{HomeData, HomeDestination, HomeWorkspace, ThemePalette};
 pub use item_placement::ItemReorder;
 pub use main_table::MainTableRead;
+pub use my_work::{
+    CreateMyWorkItem, CreatedMyWorkItem, MY_WORK_WEB_PATH, MyWorkBoard, MyWorkBucket,
+    MyWorkBucketKind, MyWorkColumn, MyWorkData, MyWorkGroup, MyWorkInput, MyWorkItem, MyWorkPerson,
+    MyWorkPreferences, MyWorkStatus, SaveMyWorkPreferences,
+};
 pub use notifications::{InboxNotification, NotificationInbox};
 pub use quick_search::{QuickSearchKind, QuickSearchPage, QuickSearchRow, quick_search_path};
 #[cfg(not(target_family = "wasm"))]
@@ -403,12 +409,6 @@ impl EditClient {
             None,
         )?;
         Ok(home)
-    }
-
-    /// Items assigned to the acting account through a People column.
-    pub fn my_work(&self) -> Result<MyWorkData, EditError> {
-        let (work, _): (MyWorkData, _) = self.gql_as("GET", "/navigation/my-work", None)?;
-        Ok(work)
     }
 
     /// One surface's stored appearance preference and its resolved palette.

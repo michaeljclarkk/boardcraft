@@ -5,7 +5,10 @@ mod fixture;
 
 use boardcraft_account::Role;
 use boardcraft_board::{Board, BoardId, ItemId, store};
-use boardcraft_mobile_edit_client::{EditClient, EditError, QuickSearchKind, SaveProfileTitle};
+use boardcraft_mobile_edit_client::{
+    CreateMyWorkItem, EditClient, EditError, MyWorkBucketKind, MyWorkInput, QuickSearchKind,
+    SaveMyWorkPreferences, SaveProfileTitle,
+};
 use boardcraft_mobile_edit_host::Host;
 use serde_json::{Value, json};
 use std::{
@@ -19,6 +22,223 @@ struct Reply {
     status: u16,
     body: String,
     cookie: Option<String>,
+}
+
+#[test]
+fn my_work_pages_and_writes_use_the_current_account_and_accepted_revision() {
+    let schema = fixture::Schema::new();
+    Host::migrate(&schema.config).unwrap();
+    let mut db = schema.config.connect(postgres::NoTls).unwrap();
+    let owner = fixture::seed_account_on(&mut db, "alex", "password", Role::Owner);
+    let viewer = fixture::seed_account_on(&mut db, "observer", "password", Role::Viewer);
+    let board = Uuid::new_v4();
+    let fallback = Uuid::new_v4();
+    let workspace = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open)
+         VALUES($1,$2,'Demo',0,true,true)",
+        &[&workspace, &owner],
+    )
+    .unwrap();
+    let people = Uuid::new_v4();
+    let date = Uuid::new_v4();
+    let status = Uuid::new_v4();
+    let fallback_people = Uuid::new_v4();
+    for (id, name, people_column) in [
+        (board, "Limited demo", people),
+        (fallback, "Open demo", fallback_people),
+    ] {
+        store::create_board(&mut db, &Board::new(BoardId::new(id).unwrap())).unwrap();
+        db.execute(
+            "INSERT INTO board_policies(board_id,workspace_id,name,position,kind,creator_id,active)
+             VALUES($1,$2,$3,0,$4,$5,true)",
+            &[
+                &id,
+                &workspace,
+                &name,
+                &if id == board { "private" } else { "main" },
+                &owner,
+            ],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO board_columns(board_id,id,title,kind,position) VALUES($1,$2,'People','people',1)",
+            &[&id, &people_column]
+        ).unwrap();
+    }
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position,my_work_field)
+         VALUES($1,$2,'Due','date',2,'due'),($1,$3,'Status','status',3,'status')",
+        &[&board, &date, &status],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2)",
+        &[&board, &viewer],
+    )
+    .unwrap();
+    let dist = tempfile::tempdir().unwrap();
+    std::fs::write(dist.path().join("index.html"), "<title>Demo</title>").unwrap();
+    std::fs::write(dist.path().join("shell.js"), "").unwrap();
+    std::fs::write(dist.path().join("shell_bg.wasm"), b"\0asm\x01\0\0\0").unwrap();
+    let host = Host::start_application(
+        &schema.config,
+        BoardId::new(board).unwrap(),
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+        dist.path(),
+    )
+    .unwrap();
+    let sign_in = |name| {
+        let token = boardcraft_account::sign_in(&schema.config, name, "password").unwrap();
+        EditClient::with_bearer(host.port, token.encoded()).unwrap()
+    };
+    let alex = sign_in("alex");
+    let another = sign_in("alex");
+    let observer = sign_in("observer");
+    let group = alex.my_work_create_groups(board).unwrap().remove(0).id;
+    assert!(observer.my_work_create_groups(board).is_err());
+    let create = |name: &str| CreateMyWorkItem {
+        id: Uuid::new_v4(),
+        board_id: board,
+        group_id: group.clone(),
+        name: name.into(),
+    };
+    let first = create("First demo item");
+    let second = create("Second demo item");
+    assert!(observer.create_my_work_item(&first).is_err());
+    // The creator loses the acknowledgement and retries on a second connection.
+    drop(alex.create_my_work_item(&first));
+    let accepted = another.create_my_work_item(&first).unwrap();
+    assert_eq!(accepted.id, first.id);
+    assert_eq!(accepted.revision, 2);
+    alex.create_my_work_item(&second).unwrap();
+    let today = "((CURRENT_TIMESTAMP AT TIME ZONE 'Australia/Brisbane')::date)";
+    db.execute(
+        &format!(
+            "INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,date_value)
+             VALUES($1,$2,$3,'date',2,{today}),($1,$2,$4,'date',2,{today})"
+        ),
+        &[&board, &date, &first.id, &second.id],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,value)
+         VALUES($1,$2,$3,'status',2,'done')",
+        &[&board, &status, &first.id],
+    )
+    .unwrap();
+    let read = MyWorkInput {
+        bucket: Some(MyWorkBucketKind::Today),
+        offset: 0,
+        page_size: 1,
+    };
+    let page = alex.my_work(&read).unwrap();
+    assert_eq!(page.buckets[0].total_count, 2);
+    assert_eq!(page.buckets[0].next_offset, Some(1));
+    let last = alex
+        .my_work(&MyWorkInput {
+            offset: 1,
+            ..read.clone()
+        })
+        .unwrap();
+    assert_eq!(last.buckets[0].items.len(), 1);
+    assert!(page.buckets[0].items[0].id < last.buckets[0].items[0].id);
+    assert_eq!(last.buckets[0].next_offset, None);
+    let beyond = alex
+        .my_work(&MyWorkInput {
+            offset: 99,
+            ..read.clone()
+        })
+        .unwrap();
+    assert_eq!(beyond.buckets[0].total_count, 2);
+    assert!(beyond.buckets[0].items.is_empty());
+    let change = SaveMyWorkPreferences {
+        expected_revision: page.preferences.revision,
+        board_ids: vec![],
+        person_ids: vec![],
+        hide_done: true,
+    };
+    let saved = alex.save_my_work_preferences(&change).unwrap();
+    assert_eq!(another.my_work(&read).unwrap().buckets[0].total_count, 1);
+    assert_eq!(another.save_my_work_preferences(&change).unwrap(), saved);
+    assert_eq!(
+        another.save_my_work_preferences(&SaveMyWorkPreferences {
+            hide_done: false,
+            ..change
+        }),
+        Err(EditError::Conflict),
+    );
+    let fallback_item = alex
+        .create_my_work_item(&CreateMyWorkItem {
+            id: Uuid::new_v4(),
+            board_id: fallback,
+            group_id: alex.my_work_create_groups(fallback).unwrap().remove(0).id,
+            name: "Still visible on another board".into(),
+        })
+        .unwrap();
+    let fallback_date = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position) VALUES($1,$2,'Due','date',2)",
+        &[&fallback, &fallback_date],
+    )
+    .unwrap();
+    db.execute(
+        &format!(
+            "INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,date_value)
+            VALUES($1,$2,$3,'date',2,{today})"
+        ),
+        &[&fallback, &fallback_date, &fallback_item.id],
+    )
+    .unwrap();
+    let watch = SaveMyWorkPreferences {
+        expected_revision: 0,
+        board_ids: vec![board],
+        person_ids: vec![owner.to_string()],
+        hide_done: false,
+    };
+    assert_eq!(
+        observer.save_my_work_preferences(&watch).unwrap().revision,
+        1
+    );
+    assert_eq!(observer.my_work(&read).unwrap().buckets[0].total_count, 2);
+    db.execute(
+        "DELETE FROM board_subscribers WHERE board_id=$1 AND account_id=$2",
+        &[&board, &viewer],
+    )
+    .unwrap();
+    let restricted = observer.my_work(&read).unwrap();
+    assert_eq!(restricted.preferences.board_ids, vec![board]);
+    assert!(restricted.boards.iter().all(|choice| choice.id != board));
+    assert_eq!(restricted.buckets[0].total_count, 0);
+    assert!(
+        observer
+            .save_my_work_preferences(&SaveMyWorkPreferences {
+                expected_revision: 1,
+                hide_done: true,
+                ..watch
+            })
+            .is_ok()
+    );
+    observer
+        .save_my_work_preferences(&SaveMyWorkPreferences {
+            expected_revision: 2,
+            board_ids: vec![],
+            person_ids: vec![owner.to_string()],
+            hide_done: true,
+        })
+        .unwrap();
+    let cleared = observer.my_work(&read).unwrap();
+    assert_eq!(cleared.buckets[0].total_count, 1);
+    assert_eq!(cleared.buckets[0].items[0].id, fallback_item.id);
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM item_cells WHERE column_id=$1 AND item_id=$2 AND people=$3",
+            &[&people, &first.id, &vec![owner.to_string()]]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        1
+    );
 }
 
 fn send(port: u16, method: &str, path: &str, fields: &[(&str, &str)], body: &str) -> Reply {

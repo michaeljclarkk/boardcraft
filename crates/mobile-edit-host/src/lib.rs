@@ -9,6 +9,7 @@ mod directory;
 mod files;
 mod graphql;
 mod home;
+mod my_work;
 mod notifications;
 mod quick_search;
 mod realtime;
@@ -594,7 +595,6 @@ fn operation(
         _ if navigation
             && path.split('?').next().is_some_and(|path| {
                 path == "/navigation/home"
-                    || path == "/navigation/my-work"
                     || path == "/navigation/theme"
                     || path == "/navigation/profile"
                     || path == "/navigation/profile/title"
@@ -604,6 +604,11 @@ fn operation(
             }) =>
         {
             home::route(db, req, &path, actor(), hub).map_err(ApiError::from)
+        }
+        _ if navigation
+            && (path == "/navigation/my-work" || path.starts_with("/navigation/my-work/")) =>
+        {
+            my_work::route(db, req, &path, actor(), hub).map_err(ApiError::from)
         }
         _ => {
             let shape = if mode == Mode::Web {
@@ -1221,7 +1226,7 @@ fn handle(
                     500
                 }
             })?;
-            if saved.item.revision == 1 {
+            if saved.created {
                 automation::apply(
                     &mut tx,
                     board,

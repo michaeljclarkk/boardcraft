@@ -33,7 +33,6 @@ pub(super) struct Desktop {
     tab: WorkspaceTab,
     favorites_only: bool,
     scroll: ScrollHandle,
-    my_work: Option<MyWorkData>,
 }
 
 impl Desktop {
@@ -65,7 +64,6 @@ impl Desktop {
             tab: WorkspaceTab::default(),
             favorites_only: false,
             scroll: ScrollHandle::new(),
-            my_work: None,
         }
     }
 }
@@ -1104,65 +1102,6 @@ impl Workspace {
                 }
                 view.navigate(Some(BoardDestination::board(id)), window, cx);
             }))
-    }
-
-    pub(super) fn open_desktop_my_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_busy(cx) {
-            return;
-        }
-        let generation = self.begin_auxiliary(Page::MyWork, window, cx);
-        let request = self.services.my_work();
-        self.requests.push(cx.spawn(async move |view, cx| {
-            let result = request.await;
-            _ = view.update(cx, |view, cx| {
-                if generation != view.generation || !matches!(view.page, Page::MyWork) {
-                    return;
-                }
-                view.finish_auxiliary(cx);
-                match result {
-                    Ok(data) => view.desktop.my_work = Some(data),
-                    Err(EditError::SessionRejected) => cx.emit(WorkspaceEvent::SessionRejected),
-                    Err(error) => view.message = home::reason(&error).to_owned(),
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
-    pub(super) fn render_desktop_my_work(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(BoardHeader::new("My Work"));
-        if self.pending {
-            body = body.child("Loading My Work…");
-        } else if !self.message.is_empty() {
-            body = body.child(Button::new("retry-my-work").label("Retry").on_click(
-                cx.listener(|view, _, window, cx| view.open_desktop_my_work(window, cx)),
-            ));
-        } else if let Some(data) = &self.desktop.my_work {
-            if data.items.is_empty() {
-                body = body.child("No assigned items.");
-            }
-            for item in &data.items {
-                let id = item.item_id;
-                let board = item.board_id;
-                body = body.child(
-                    Button::new(SharedString::from(format!("my-work-item-{id}")))
-                        .ghost()
-                        .justify_start()
-                        .label(item.item_name.clone())
-                        .child(item.board_name.clone())
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.navigate(Some(BoardDestination::board(board)), window, cx);
-                            view.pending_item = Some(id);
-                        })),
-                );
-            }
-        }
-        body
     }
 }
 

@@ -2,7 +2,7 @@
 id: android
 name: Android
 order: 16
-percent: 36
+percent: 39
 code: crates/boardcraft-ui/src, android/src
 ---
 # Android
@@ -15,18 +15,20 @@ Tuesday mobile's phone screens: native Home (Rise and shine), Chats (Sidekick), 
 - [x] Open a visible board from the picker
 - [~] Home: greeting, Catch Up, favorites, recently visited, workspaces
 - [ ] Chats (Sidekick)
-- [ ] My Work: filters, buckets, item rows, create item
+- [~] My Work: filters, buckets, item rows, create item
 - [~] Notifications: filters, search, read/delete, settings
 - [~] App Settings: profile, account, language, notification preferences, theme
 - [x] Board native top controls: back, title, search, more, view picker, add view
 - [~] Item screen: native header, Columns/Updates/Files/Item Card tabs, write-update dock
-- [~] Floating tab bar on native phone pages (Home + Notifications only so far)
+- [~] Floating tab bar on Home, My Work and Notifications
 - [ ] Dock follows the current screen: board quick find/filters/home, item write update
 - [ ] Main table, groups and item editing
 - [ ] Archive, trash and recovery
 - [ ] Touch, keyboard dismissal and system Back
 
 ## Notes
+
+2026-12-02 — Android 36→39% credits the native My Work tab, observed bucket and filter interactions, compact and detailed rows, item open and retained Back, recovery after a failed read, and recovery of a stale Following draft. The comparison dataset is the actual Tuesday demo boards imported into the persistent application. Undated bucket selection, live phone creation submission and detail editors remain open. See the [workflow register](../docs/workflows.md) and [open gaps](../docs/gaps.md).
 
 2026-12-02 mobile App Settings: Home's profile avatar now opens the one shared `SettingsContent` on the phone. The main page renders the 64px initials avatar, the `admin` name, `View profile`, the `Tuesday` connection card with `127.0.0.1:5085`, and the Settings card; rows exist only where a destination works: Account settings (display-only, administrator-reset copy), Notification Settings, Language (English, disabled checked radio), Theme, and the viewer's profile. Privacy policy, Terms Of Service and Join Beta keep the reference `Unavailable`/`Private build` details and open the `Not configured` notice; the Support & Feedback targets and note are the reference's disabled state. My Sidekick, Trash, Archive, change-server and Copy app settings link are not rendered. Server additions: migration 53 `personal_profiles` + revision-checked `account_notification_preferences`; GraphQL `personalProfile`, `notificationSettings`, `saveNotificationSettings`, and appearance-aware theme reads/writes so `system` follows the device. Notification Settings has the root email/mobile switches, the gear's categories with the two unsupported rows, and Advanced email/status/Reload; the retained draft survives leaving, a stale revision reports `Your personal settings changed elsewhere. Reload before saving.` with the edits kept, and Discard edits and reload restores the server values. Theme is the reference bottom sheet (Light/Dark/System Default) and repaints Home, Settings, Notifications and the tab bar. Verified on `emulator-5556` against Tuesday on `emulator-5554` with a real preference save, a cross-client conflict, reload/discard, the unsaved prompt, Light repaint, System following `cmd uimode night` on cold launch, Dark restored, cold persistence and the Not configured notice. Windows and Chrome still render the desktop layout. Checks: UI 295, client 66, host settings 4, rustfmt, desktop build, Android x86_64 build + signed APK `boardcraft-app-settings-20261202f.apk`, Trunk release. No subagents were used. Open: the deferred rows/links above, the avatar image (initials only), reference row wobble motion, live OS appearance watching, the Account detail showing the real role rather than `Development`, the reference's `My Sidekick`/`Trash`/`Archive`, and notification/email delivery (still absent by design).
 
