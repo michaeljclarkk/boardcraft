@@ -16,6 +16,7 @@ pub(super) fn route(
     req: &mut dyn crate::wire::WireRequest,
     path: &str,
     actor: Result<access::Actor, u16>,
+    hub: &crate::realtime::Hub,
 ) -> ApiResult {
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
     let segments: Vec<&str> = path
@@ -44,6 +45,9 @@ pub(super) fn route(
             Action::SetTheme(draft.surface, draft.preference, draft.appearance)
         }
         (&Method::Get, ["navigation", "profile"]) => Action::Profile,
+        (&Method::Put, ["navigation", "profile", "title"]) if query.is_empty() => {
+            Action::SaveProfileTitle(read_json(req)?)
+        }
         (&Method::Get, ["navigation", "notification-settings"]) => Action::NotificationSettings,
         (&Method::Put, ["navigation", "notification-settings"]) => {
             Action::SaveNotificationSettings(read_json(req)?)
@@ -60,6 +64,7 @@ pub(super) fn route(
     let actor = actor?;
     let mut tx = db.transaction().map_err(unavailable)?;
     let account = actor.resolve(&mut tx)?;
+    let profile_changed = matches!(&action, Action::SaveProfileTitle(_));
     let body = match action {
         Action::Home(appearance) => {
             let data = home(&mut tx, account.id, &appearance)?;
@@ -84,6 +89,10 @@ pub(super) fn route(
             let data = crate::settings::profile(&mut tx, account.id)?;
             serde_json::to_vec(&data).expect("serializable profile")
         }
+        Action::SaveProfileTitle(input) => {
+            let data = crate::settings::save_profile_title(&mut tx, account.id, input)?;
+            serde_json::to_vec(&data).expect("serializable profile")
+        }
         Action::NotificationSettings => {
             let data = crate::settings::notification_settings(&mut tx, account.id)?;
             serde_json::to_vec(&data).expect("serializable notification settings")
@@ -102,6 +111,9 @@ pub(super) fn route(
         }
     };
     tx.commit().map_err(unavailable)?;
+    if profile_changed {
+        hub.publish_profile_title(account.id);
+    }
     Ok((body, None))
 }
 
@@ -111,6 +123,7 @@ enum Action {
     Theme(String, String),
     SetTheme(String, String, String),
     Profile,
+    SaveProfileTitle(boardcraft_mobile_edit_client::SaveProfileTitle),
     NotificationSettings,
     SaveNotificationSettings(crate::settings::NotificationSettingsDraft),
     Favorite(Uuid, bool),

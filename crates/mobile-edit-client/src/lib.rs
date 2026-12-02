@@ -27,6 +27,7 @@ mod home;
 mod item_placement;
 mod main_table;
 mod notifications;
+mod quick_search;
 mod realtime;
 mod settings;
 mod status;
@@ -60,10 +61,14 @@ pub use home::{HomeData, HomeDestination, HomeWorkspace, MyWorkData, MyWorkItem,
 pub use item_placement::ItemReorder;
 pub use main_table::MainTableRead;
 pub use notifications::{InboxNotification, NotificationInbox};
+pub use quick_search::{QuickSearchKind, QuickSearchPage, QuickSearchRow, quick_search_path};
 #[cfg(not(target_family = "wasm"))]
 pub use realtime::ChangeFeed;
-pub use realtime::{ChangeEvent, ChangeKind};
-pub use settings::{NotificationSettings, PersonalProfile, SaveNotificationSettings, ThemeState};
+pub use realtime::{ChangeDecoder, ChangeEvent, ChangeKind};
+pub use settings::{
+    NotificationSettings, PROFILE_TITLE_LIMIT, PersonalProfile, SaveNotificationSettings,
+    SaveProfileTitle, ThemeState, profile_title_value,
+};
 pub use status::{
     StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable,
 };
@@ -438,9 +443,22 @@ impl EditClient {
         Ok(state)
     }
 
-    /// The reader's own profile. Read-only in this port.
+    /// The reader's own profile.
     pub fn personal_profile(&self) -> Result<PersonalProfile, EditError> {
         let (profile, _): (PersonalProfile, _) = self.gql_as("GET", "/navigation/profile", None)?;
+        Ok(profile)
+    }
+
+    /// Save the reader's title at the accepted profile revision.
+    pub fn save_profile_title(
+        &self,
+        edit: &SaveProfileTitle,
+    ) -> Result<PersonalProfile, EditError> {
+        let (profile, _) = self.gql_as(
+            "PUT",
+            "/navigation/profile/title",
+            Some(serde_json::to_value(edit).map_err(|_| EditError::InvalidDraft)?),
+        )?;
         Ok(profile)
     }
 

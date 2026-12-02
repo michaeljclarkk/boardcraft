@@ -147,6 +147,7 @@ impl Workspace {
     }
 
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.profile_title.dismiss();
         self.settings.section = SettingsSection::Main;
         if self.desktop.settings_open {
             self.desktop.settings_open = false;
@@ -167,6 +168,7 @@ impl Workspace {
             self.session.user_presentation(),
         )
         .desktop(self.settings_focus.clone())
+        .profile_title_input(self.settings_title.clone())
         .on_event(move |event, window, cx| {
             _ = weak.update(cx, |view, cx| {
                 view.settings_event(event, window, cx);
@@ -561,8 +563,15 @@ impl Workspace {
         self.desktop.catalogue_loading = true;
         self.desktop.catalogue_message.clear();
         let request = self.services.home(self.session.platform_appearance());
+        let workspace = self.quick_search_workspace.as_ref().map(|(id, _)| *id);
+        let services = self.services.clone();
         cx.spawn(async move |view, cx| {
             let result = request.await;
+            let boards = if workspace.is_some() {
+                Some(services.list_boards().await)
+            } else {
+                None
+            };
             _ = view.update(cx, |view, cx| {
                 view.desktop.catalogue_loading = false;
                 match result {
@@ -576,6 +585,18 @@ impl Workspace {
                     Err(error) => {
                         view.desktop.catalogue_message =
                             format!("Could not load workspaces. {}", home::reason(&error));
+                    }
+                }
+                if let Some(boards) = boards
+                    && view.quick_search_workspace.as_ref().map(|(id, _)| *id) == workspace
+                {
+                    match boards {
+                        Ok(boards) => view.boards = boards,
+                        Err(EditError::SessionRejected) => cx.emit(WorkspaceEvent::SessionRejected),
+                        Err(error) => {
+                            view.desktop.catalogue_message =
+                                format!("Could not load workspace boards. {}", home::reason(&error))
+                        }
                     }
                 }
                 cx.notify();
@@ -716,16 +737,23 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
-        let workspace = self.navigation.read(cx).current_workspace();
-        let title = workspace
-            .and_then(|workspace| {
-                self.home
-                    .as_ref()?
-                    .workspaces
-                    .iter()
-                    .find(|entry| entry.id == workspace)
-            })
-            .map_or("Workspace", |entry| entry.name.as_str());
+        let selected = self.quick_search_workspace.as_ref();
+        let workspace = selected
+            .map(|(id, _)| *id)
+            .or_else(|| self.navigation.read(cx).current_workspace());
+        let title = selected
+            .map(|(_, title)| title.as_str())
+            .unwrap_or_else(|| {
+                workspace
+                    .and_then(|workspace| {
+                        self.home
+                            .as_ref()?
+                            .workspaces
+                            .iter()
+                            .find(|entry| entry.id == workspace)
+                    })
+                    .map_or("Workspace", |entry| entry.name.as_str())
+            });
         let cover = (window.viewport_size().height * 0.18).clamp(px(124.), px(205.));
         let inset = (window.viewport_size().width * 0.04).clamp(px(20.), px(64.));
         let title_size = (window.viewport_size().width * 0.021).clamp(px(21.), px(34.));

@@ -10,6 +10,7 @@ mod files;
 mod graphql;
 mod home;
 mod notifications;
+mod quick_search;
 mod realtime;
 mod settings;
 mod theme;
@@ -244,6 +245,10 @@ impl Host {
                 let mut cookie = None;
                 let result = if wrong_host {
                     Err(ApiError::Status(403))
+                } else if mode == Mode::Web && path == "/web/api/navigation/events" {
+                    let actor = sessions.event_actor(&req);
+                    realtime::route(&mut db, req, "/navigation/events", actor, &hub, false);
+                    continue;
                 } else if let Some(route) = path
                     .strip_prefix(web_session::PREFIX)
                     .filter(|route| route.is_empty() || route.starts_with('/'))
@@ -270,7 +275,7 @@ impl Host {
                     Err(ApiError::Status(403))
                 } else if navigation && path.split('?').next() == Some("/navigation/events") {
                     let actor = access::bearer(&req).map(access::Actor::Session);
-                    realtime::route(&mut db, req, &path, actor, &hub);
+                    realtime::route(&mut db, req, &path, actor, &hub, true);
                     continue;
                 } else {
                     dispatch(&config, &mut db, board, mode, &mut req, &hub, None)
@@ -579,17 +584,26 @@ fn operation(
             notifications::route(db, req, &path, actor()).map_err(ApiError::from)
         }
         _ if navigation
+            && matches!(
+                path.split('?').next(),
+                Some("/navigation/quick-search" | "/navigation/quick-search/visit")
+            ) =>
+        {
+            quick_search::route(db, req, &path, actor()).map_err(ApiError::from)
+        }
+        _ if navigation
             && path.split('?').next().is_some_and(|path| {
                 path == "/navigation/home"
                     || path == "/navigation/my-work"
                     || path == "/navigation/theme"
                     || path == "/navigation/profile"
+                    || path == "/navigation/profile/title"
                     || path == "/navigation/notification-settings"
                     || path.starts_with("/navigation/boards/")
                         && (path.ends_with("/favorite") || path.ends_with("/visit"))
             }) =>
         {
-            home::route(db, req, &path, actor()).map_err(ApiError::from)
+            home::route(db, req, &path, actor(), hub).map_err(ApiError::from)
         }
         _ => {
             let shape = if mode == Mode::Web {

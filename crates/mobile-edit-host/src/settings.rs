@@ -1,10 +1,10 @@
 //! App Settings' server destinations: the reader's profile and their
 //! notification preferences.
 //!
-//! The profile is read-only. Notification preferences are a real saved choice
-//! with a revision baseline; this build still has no email or push delivery, and
-//! the payload says so rather than implying one.
-use boardcraft_mobile_edit_client::{NotificationSettings, PersonalProfile};
+//! Profile and notification saves compare against the accepted revision.
+use boardcraft_mobile_edit_client::{
+    NotificationSettings, PersonalProfile, SaveProfileTitle, profile_title_value,
+};
 use postgres::Transaction;
 use uuid::Uuid;
 
@@ -31,7 +31,8 @@ pub(crate) fn profile(tx: &mut Transaction<'_>, account: Uuid) -> Result<Persona
         .query_opt(
             "SELECT a.username, a.email, a.role,
                     p.title, p.phone, p.mobile_phone, p.location,
-                    p.birthday::text, p.work_anniversary::text, p.avatar_data_url
+                    p.birthday::text, p.work_anniversary::text, p.avatar_data_url,
+                    COALESCE(p.revision, 0)
              FROM accounts a
              LEFT JOIN personal_profiles p ON p.account_id = a.id
              WHERE a.id = $1",
@@ -51,7 +52,38 @@ pub(crate) fn profile(tx: &mut Transaction<'_>, account: Uuid) -> Result<Persona
         birthday: row.get(7),
         work_anniversary: row.get(8),
         avatar_data_url: row.get(9),
+        revision: row.get(10),
     })
+}
+
+pub(crate) fn save_profile_title(
+    tx: &mut Transaction<'_>,
+    account: Uuid,
+    input: SaveProfileTitle,
+) -> Result<PersonalProfile, u16> {
+    if !(0..i32::MAX as i64).contains(&input.expected_revision) {
+        return Err(422);
+    }
+    let title = profile_title_value(&input.title).map_err(|_| 422u16)?;
+    // Materialize the default baseline under the unique account key. Both an
+    // absent row and an existing row go through the same revision comparison.
+    tx.execute(
+        "INSERT INTO personal_profiles (account_id) VALUES ($1)
+         ON CONFLICT (account_id) DO NOTHING",
+        &[&account],
+    )
+    .map_err(unavailable)?;
+    let changed = tx
+        .execute(
+            "UPDATE personal_profiles SET title=$3, revision=revision+1, updated_at=now()
+             WHERE account_id=$1 AND revision=$2",
+            &[&account, &input.expected_revision, &title],
+        )
+        .map_err(unavailable)?;
+    if changed == 0 {
+        return Err(409);
+    }
+    profile(tx, account)
 }
 
 pub(crate) fn notification_settings(

@@ -16,6 +16,7 @@ mod item_value;
 mod login;
 mod navigation;
 mod presentation;
+mod quick_search;
 pub mod session;
 mod settings;
 mod status_labels;

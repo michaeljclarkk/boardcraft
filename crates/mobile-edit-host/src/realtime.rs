@@ -23,8 +23,18 @@ const FLUSH: usize = 9000;
 
 struct State {
     seq: u64,
-    history: VecDeque<ChangeEvent>,
-    subscribers: Vec<Sender<ChangeEvent>>,
+    history: VecDeque<(Option<Uuid>, ChangeEvent)>,
+    subscribers: Vec<Subscriber>,
+}
+
+struct Subscriber {
+    account: Uuid,
+    board_changes: bool,
+    sender: Sender<ChangeEvent>,
+}
+
+fn receives(account: Uuid, board_changes: bool, recipient: Option<Uuid>) -> bool {
+    recipient.map_or(board_changes, |recipient| recipient == account)
 }
 
 #[derive(Clone)]
@@ -46,28 +56,57 @@ impl Hub {
     /// Publish only after the transaction committed. A subscriber can never
     /// observe a change that the store rolled back.
     pub(super) fn publish_rename(&self, board: Uuid, item: Uuid) {
+        self.publish(None, ChangeKind::ItemRenamed, board, item);
+    }
+
+    pub(super) fn publish_profile_title(&self, account: Uuid) {
+        self.publish(
+            Some(account),
+            ChangeKind::ProfileTitleChanged,
+            Uuid::nil(),
+            Uuid::nil(),
+        );
+    }
+
+    fn publish(&self, recipient: Option<Uuid>, kind: ChangeKind, board_id: Uuid, item_id: Uuid) {
         let mut state = self.state.lock().expect("event hub");
         state.seq += 1;
         let event = ChangeEvent {
             seq: state.seq,
-            board_id: board,
-            item_id: item,
-            kind: ChangeKind::ItemRenamed,
+            board_id,
+            item_id,
+            kind,
         };
-        state.history.push_back(event.clone());
+        state.history.push_back((recipient, event.clone()));
         while state.history.len() > HISTORY {
             state.history.pop_front();
         }
-        state
-            .subscribers
-            .retain(|subscriber| subscriber.send(event.clone()).is_ok());
+        state.subscribers.retain(|subscriber| {
+            !receives(subscriber.account, subscriber.board_changes, recipient)
+                || subscriber.sender.send(event.clone()).is_ok()
+        });
     }
 
-    fn subscribe(&self) -> (VecDeque<ChangeEvent>, Receiver<ChangeEvent>) {
+    fn subscribe(
+        &self,
+        account: Uuid,
+        board_changes: bool,
+    ) -> (VecDeque<ChangeEvent>, Receiver<ChangeEvent>) {
         let (sender, receiver) = mpsc::channel();
         let mut state = self.state.lock().expect("event hub");
-        state.subscribers.push(sender);
-        (state.history.clone(), receiver)
+        state.subscribers.push(Subscriber {
+            account,
+            board_changes,
+            sender,
+        });
+        let history = state
+            .history
+            .iter()
+            .filter_map(|(recipient, event)| {
+                receives(account, board_changes, *recipient).then(|| event.clone())
+            })
+            .collect();
+        (history, receiver)
     }
 }
 
@@ -79,15 +118,16 @@ pub(super) fn route(
     path: &str,
     actor: Result<access::Actor, u16>,
     hub: &Hub,
+    board_changes: bool,
 ) {
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
-    let status = match subscribe(db, path, query, actor) {
-        Ok(()) => {
-            let (history, changes) = hub.subscribe();
+    let status = match subscribe(db, req.method(), path, query, actor) {
+        Ok(account) => {
+            let (history, changes) = hub.subscribe(account, board_changes);
             let stream = EventStream {
                 changes,
                 history,
-                buffer: Vec::new(),
+                buffer: comment_frame("connected"),
                 position: 0,
             };
             let response = Response::new(
@@ -112,17 +152,19 @@ pub(super) fn route(
 
 fn subscribe(
     db: &mut Client,
+    method: &Method,
     path: &str,
     query: &str,
     actor: Result<access::Actor, u16>,
-) -> Result<(), u16> {
-    if path != "/navigation/events" || !query.is_empty() {
+) -> Result<Uuid, u16> {
+    if method != &Method::Get || path != "/navigation/events" || !query.is_empty() {
         return Err(404);
     }
     let actor = actor?;
     let mut tx = db.transaction().map_err(unavailable)?;
-    actor.resolve(&mut tx)?;
-    tx.commit().map_err(unavailable)
+    let account = actor.resolve(&mut tx)?.id;
+    tx.commit().map_err(unavailable)?;
+    Ok(account)
 }
 
 pub(super) fn item_body(
@@ -248,10 +290,29 @@ mod tests {
         for n in 0..(HISTORY + 3) {
             hub.publish_rename(Uuid::nil(), Uuid::from_u128(n as u128));
         }
-        let (history, _receiver) = hub.subscribe();
+        let (history, _receiver) = hub.subscribe(Uuid::nil(), true);
         assert_eq!(history.len(), HISTORY);
         assert_eq!(history.front().expect("oldest").item_id, Uuid::from_u128(3));
         assert_eq!(history.back().expect("newest").seq, (HISTORY + 3) as u64);
+    }
+
+    #[test]
+    fn profile_changes_are_only_delivered_to_the_owning_account() {
+        let hub = Hub::new();
+        let owner = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+        hub.publish_profile_title(owner);
+        let (owner_history, owner_live) = hub.subscribe(owner, false);
+        let (other_history, other_live) = hub.subscribe(other, true);
+        assert_eq!(owner_history.len(), 1);
+        assert!(other_history.is_empty());
+        hub.publish_rename(Uuid::from_u128(3), Uuid::from_u128(4));
+        hub.publish_profile_title(owner);
+        let event = owner_live.try_recv().unwrap();
+        assert_eq!(event.kind, ChangeKind::ProfileTitleChanged);
+        assert!(event.board_id.is_nil() && event.item_id.is_nil());
+        assert_eq!(other_live.try_recv().unwrap().kind, ChangeKind::ItemRenamed);
+        assert!(other_live.try_recv().is_err());
     }
 
     #[test]

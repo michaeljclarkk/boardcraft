@@ -8,10 +8,11 @@ use crate::{
 use boardcraft_mobile_edit_client::{
     ActivityEntry, ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardSummary,
     ButtonOutcome, CellEdit, ColumnTable, CreateColumn, DirectoryUser, EditClient, EditError,
-    FileEntry, FilePage, MainTableRead, NameEdit, NotificationInbox, RemoveColumnFile,
-    ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView, SetColumnState,
-    StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
-    TypedCell, UploadColumnFile, ViewFilters,
+    FileEntry, FilePage, MainTableRead, NameEdit, NotificationInbox, PersonalProfile,
+    QuickSearchKind, QuickSearchPage, RemoveColumnFile, ReorderColumns, SaveAutomationRule,
+    SaveDropdownOptions, SaveProfileTitle, SavedItem, SavedView, SetColumnState, StatusCell,
+    StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TypedCell,
+    UploadColumnFile, ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
     ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
@@ -134,6 +135,12 @@ impl NativeSessionTransport {
             (suffix, 4)
         } else if let Some(suffix) = key.strip_prefix("column-files:") {
             (suffix, 4)
+        } else if let Some(actor) = key.strip_prefix("profile-title:") {
+            let id = Uuid::parse_str(actor).map_err(|_| EditError::InvalidDraft)?;
+            if id.is_nil() || actor != id.to_string() {
+                return Err(EditError::InvalidDraft);
+            }
+            (actor, 1)
         } else {
             return Err(EditError::InvalidDraft);
         };
@@ -476,6 +483,17 @@ impl WorkspaceTransport for NativeSessionTransport {
     fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>> {
         self.request(|client| client.list_boards())
     }
+    fn quick_search(&self, query: String, offset: usize) -> WorkspaceFuture<QuickSearchPage> {
+        self.request(move |client| client.quick_search(&query, offset))
+    }
+    fn record_quick_search_visit(
+        &self,
+        kind: QuickSearchKind,
+        id: Uuid,
+        query: String,
+    ) -> WorkspaceFuture<()> {
+        self.request(move |client| client.record_quick_search_visit(kind, id, &query))
+    }
     fn home(&self, appearance: &str) -> WorkspaceFuture<boardcraft_mobile_edit_client::HomeData> {
         let appearance = appearance.to_owned();
         self.request(move |client| client.home_with_appearance(&appearance))
@@ -517,8 +535,11 @@ impl WorkspaceTransport for NativeSessionTransport {
         let appearance = appearance.to_owned();
         self.request(move |client| client.set_theme_preference(&surface, &preference, &appearance))
     }
-    fn personal_profile(&self) -> WorkspaceFuture<boardcraft_mobile_edit_client::PersonalProfile> {
+    fn personal_profile(&self) -> WorkspaceFuture<PersonalProfile> {
         self.request(|client| client.personal_profile())
+    }
+    fn save_profile_title(&self, input: SaveProfileTitle) -> WorkspaceFuture<PersonalProfile> {
+        self.request(move |client| client.save_profile_title(&input))
     }
     fn notification_settings(
         &self,

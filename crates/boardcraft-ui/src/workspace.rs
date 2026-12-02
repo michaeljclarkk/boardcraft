@@ -7,16 +7,19 @@ use crate::{
     home::{self, HomeAction, HomeContent},
     item::{ItemScreen, ItemScreenEvent},
     navigation::{Navigation, NavigationEvent},
+    quick_search::{QuickSearch, QuickSearchEvent},
     session::{self, Session},
     settings::{
-        NotificationDraft, NotificationsPage, Settings, SettingsContent, SettingsEvent,
-        SettingsSection,
+        NotificationDraft, NotificationsPage, ProfileTitleEvent, ProfileTitleRequest, Settings,
+        SettingsContent, SettingsEvent, SettingsSection, profile_title_input,
+        profile_title_input_event,
     },
     tab_bar::{ShellTab, ShellTabBar},
 };
 use boardcraft_mobile_edit_client::{
-    ActivityEntry, BoardSummary, ChangeEvent, DirectoryUser, EditError, HomeData, HomeDestination,
-    MyWorkData, NotificationInbox, NotificationSettings, PersonalProfile, SaveNotificationSettings,
+    ActivityEntry, BoardSummary, ChangeEvent, ChangeKind, DirectoryUser, EditError, HomeData,
+    HomeDestination, MyWorkData, NotificationInbox, NotificationSettings, PersonalProfile,
+    QuickSearchKind, QuickSearchPage, QuickSearchRow, SaveNotificationSettings, SaveProfileTitle,
     ThemeState,
 };
 use gpui_kit::{
@@ -111,6 +114,17 @@ pub trait WorkspaceTransport {
     fn my_work(&self) -> WorkspaceFuture<MyWorkData> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn quick_search(&self, _: String, _: usize) -> WorkspaceFuture<QuickSearchPage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn record_quick_search_visit(
+        &self,
+        _: QuickSearchKind,
+        _: Uuid,
+        _: String,
+    ) -> WorkspaceFuture<()> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn set_board_favorite(&self, _: Uuid, _: bool) -> WorkspaceFuture<()> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -129,6 +143,9 @@ pub trait WorkspaceTransport {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn personal_profile(&self) -> WorkspaceFuture<PersonalProfile> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn save_profile_title(&self, _: SaveProfileTitle) -> WorkspaceFuture<PersonalProfile> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn notification_settings(&self) -> WorkspaceFuture<NotificationSettings> {
@@ -165,6 +182,7 @@ enum Page {
     List,
     Board,
     Home,
+    QuickSearch,
     Inbox,
     People,
     Activity,
@@ -174,6 +192,13 @@ enum Page {
     WorkspaceDirectory,
     MyWork,
     Failed,
+}
+
+struct ProfileTitleStorage {
+    key: String,
+    saved: Option<String>,
+    loading: bool,
+    writing: bool,
 }
 
 pub struct Workspace {
@@ -204,9 +229,14 @@ pub struct Workspace {
     home_message: String,
     home_failed_favorite: Option<(Uuid, bool)>,
     home_saving_favorite: bool,
+    quick_search: Option<Entity<QuickSearch>>,
+    quick_search_return: bool,
+    quick_search_workspace: Option<(Uuid, String)>,
     safe_top: gpui_kit::Pixels,
     settings: Settings,
     settings_email: Entity<InputState>,
+    settings_title: Entity<InputState>,
+    settings_title_storage: Option<ProfileTitleStorage>,
     settings_generation: u64,
     settings_focus: FocusHandle,
     settings_scroll: gpui_kit::ScrollHandle,
@@ -272,6 +302,38 @@ impl Workspace {
                 cx.notify();
             }
         });
+        let settings_title_input = cx.new(|cx| profile_title_input(window, cx));
+        let settings_title = cx.subscribe_in(
+            &settings_title_input,
+            window,
+            |view, input, event, w, cx| {
+                if view.desktop.settings_open
+                    && view.settings.section == SettingsSection::Profile
+                    && let Some(event) = profile_title_input_event(&input, event, cx)
+                {
+                    view.settings_event(&event, w, cx);
+                }
+            },
+        );
+        let quick_search = presentation
+            .is_touch()
+            .then(|| cx.new(|cx| QuickSearch::new(window, cx)));
+        let search_events = quick_search.as_ref().map(|search| {
+            cx.subscribe_in(
+                search,
+                window,
+                |view, _, event: &QuickSearchEvent, w, cx| match event {
+                    QuickSearchEvent::Back => {
+                        view.back(w, cx);
+                    }
+                    QuickSearchEvent::Open(row) => view.open_search_result(row, w, cx),
+                    QuickSearchEvent::Everything(query) => {
+                        view.unavailable_search_everything(query, w, cx)
+                    }
+                    QuickSearchEvent::SessionRejected => cx.emit(WorkspaceEvent::SessionRejected),
+                },
+            )
+        });
         let mut view = Self {
             session,
             services,
@@ -300,9 +362,14 @@ impl Workspace {
             home_message: String::new(),
             home_failed_favorite: None,
             home_saving_favorite: false,
+            quick_search,
+            quick_search_return: false,
+            quick_search_workspace: None,
             safe_top: px(0.),
             settings: Settings::default(),
             settings_email: settings_email_input,
+            settings_title: settings_title_input,
+            settings_title_storage: None,
             settings_generation: 0,
             settings_focus: cx.focus_handle(),
             settings_scroll: gpui_kit::ScrollHandle::new(),
@@ -317,7 +384,17 @@ impl Workspace {
             item_events: Vec::new(),
             auxiliary_scroll: gpui_kit::ScrollHandle::new(),
             requests: Vec::new(),
-            _workspace_events: vec![events, search, inbox_search, settings_email],
+            _workspace_events: [
+                Some(events),
+                Some(search),
+                Some(inbox_search),
+                Some(settings_email),
+                Some(settings_title),
+                search_events,
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             events: Vec::new(),
         }; // Replacing SignIn must release its retained password field's focus.
         view.focus.focus(window, cx);
@@ -361,11 +438,16 @@ impl Workspace {
     }
     /// The phone's status bar / cutout height in logical pixels. The Android
     /// shell reads it from the system; desktop and the browser leave it zero.
-    pub fn set_safe_area(&mut self, top: f32, cx: &mut Context<Self>) {
+    pub fn set_safe_area(&mut self, top: f32, bottom: f32, cx: &mut Context<Self>) {
         self.safe_top = gpui_kit::px(top.max(0.));
         let safe_top = self.safe_top;
         if let Some(screen) = &self.item_screen {
             screen.update(cx, |screen, cx| screen.set_safe_area(safe_top, cx));
+        }
+        if let Some(search) = &self.quick_search {
+            search.update(cx, |search, cx| {
+                search.set_bottom_inset(px(bottom.max(0.)), cx)
+            });
         }
         cx.notify();
     }
@@ -529,11 +611,25 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.navigate_to(destination, None, window, cx);
+    }
+
+    fn navigate_to(
+        &mut self,
+        destination: Option<BoardDestination>,
+        item: Option<Uuid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_busy(cx) {
             return;
         }
         if destination.is_none() && self.presentation.is_touch() {
             // Mobile has no desktop board list: Home is the destination and the way back.
+            if self.quick_search_return {
+                self.open_quick_search(window, cx);
+                return;
+            }
             self.open_home(cx);
             return;
         }
@@ -543,7 +639,7 @@ impl Workspace {
         let generation = self.generation;
         let board = destination.map(|destination| destination.board_id);
         let view_id = destination.and_then(|destination| destination.view_id);
-        if let Some(board) = board {
+        if let Some(board) = board.filter(|_| item.is_none()) {
             // Every presentation records the visit; Home reflects it next time it opens.
             let services = self.services.clone();
             cx.spawn(async move |_, _| {
@@ -552,7 +648,7 @@ impl Workspace {
             .detach();
         }
         self.destination = destination;
-        self.pending_item = None;
+        self.pending_item = item;
         self.page = Page::Loading;
         self.pending = true;
         self.share = false;
@@ -677,6 +773,8 @@ impl Workspace {
             return;
         }
         self.generation += 1;
+        self.quick_search_return = false;
+        self.quick_search_workspace = None;
         self.pending = false;
         self.destination = None;
         self.table = None;
@@ -691,6 +789,97 @@ impl Workspace {
             .update(cx, |nav, cx| nav.set_busy(false, cx));
         cx.emit(WorkspaceEvent::BoardChanged(None));
         self.load_home(false, cx);
+    }
+
+    fn open_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(search) = self.quick_search.clone() else {
+            return;
+        };
+        self.generation += 1;
+        self.requests.clear();
+        self.pending = false;
+        self.quick_search_return = false;
+        self.quick_search_workspace = None;
+        self.destination = None;
+        self.table = None;
+        self.item_screen = None;
+        self.item_events.clear();
+        self.message.clear();
+        self.share = false;
+        self.page = Page::QuickSearch;
+        let palette = self
+            .settings
+            .theme
+            .as_ref()
+            .map(|theme| &theme.palette)
+            .or_else(|| self.home.as_ref().map(|home| &home.theme));
+        search.update(cx, |search, cx| {
+            if let Some(palette) = palette {
+                search.set_theme(palette, cx);
+            }
+            search.activate(self.services.clone(), window, cx);
+        });
+        cx.emit(WorkspaceEvent::BoardChanged(None));
+        cx.notify();
+    }
+
+    fn open_search_result(
+        &mut self,
+        row: &QuickSearchRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.page, Page::QuickSearch) || self.is_busy(cx) {
+            return;
+        }
+        let Some(search) = self.quick_search.clone() else {
+            return;
+        };
+        let query = search.read(cx).query(cx);
+        let services = self.services.clone();
+        let id = row.id;
+        let kind = row.kind;
+        cx.spawn(async move |_, _| {
+            let _ = services.record_quick_search_visit(kind, id, query).await;
+        })
+        .detach();
+        search.update(cx, |search, cx| search.deactivate(window, cx));
+        self.quick_search_return = true;
+        match row.kind {
+            QuickSearchKind::Board => self.navigate(Some(BoardDestination::board(id)), window, cx),
+            QuickSearchKind::Item => {
+                if let Some(board) = row.board_id {
+                    self.navigate_to(Some(BoardDestination::board(board)), Some(id), window, cx);
+                }
+            }
+            QuickSearchKind::Workspace => {
+                self.quick_search_workspace = Some((id, row.title.clone()));
+                self.manage_workspace(id, window, cx);
+            }
+        }
+    }
+
+    fn unavailable_search_everything(
+        &self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let message = if query.trim().is_empty() {
+            "Search Everything filters and previews are unavailable.".to_string()
+        } else {
+            format!("Search Everything filters and previews are unavailable for “{query}”.")
+        };
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title("Search Everything")
+                .child(message.clone())
+                .child(
+                    Button::new("close-search-everything")
+                        .label("Back")
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+        });
     }
 
     fn load_home(&mut self, show_progress: bool, cx: &mut Context<Self>) {
@@ -872,8 +1061,9 @@ impl Workspace {
                 }
                 match profile {
                     Ok(profile) => {
-                        view.settings.profile = Some(profile);
+                        view.settings.accept_profile(profile);
                         view.settings.profile_message.clear();
+                        view.load_profile_title_draft(cx);
                     }
                     Err(error) => {
                         if matches!(error, EditError::SessionRejected) {
@@ -1083,6 +1273,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(
+            event,
+            SettingsEvent::OpenAccount
+                | SettingsEvent::OpenLanguage
+                | SettingsEvent::OpenPassword
+                | SettingsEvent::OpenNotifications
+        ) {
+            self.settings.profile_title.dismiss();
+        }
         match event {
             SettingsEvent::Back => self.settings_back(window, cx),
             SettingsEvent::OpenProfile => {
@@ -1112,6 +1311,7 @@ impl Workspace {
                 cx.notify();
             }
             SettingsEvent::RetryProfile => self.load_settings(cx),
+            SettingsEvent::ProfileTitle(event) => self.update_profile_title(event, window, cx),
             SettingsEvent::RetryNotifications | SettingsEvent::ReloadNotifications => {
                 if self.settings.notifications_dirty() {
                     self.discard_and_reload(window, cx);
@@ -1139,6 +1339,139 @@ impl Workspace {
             SettingsEvent::SelectTheme(preference) => self.select_theme(preference.clone(), cx),
             SettingsEvent::Unavailable => self.unavailable_destination(window, cx),
         }
+    }
+
+    fn update_profile_title(
+        &mut self,
+        event: &ProfileTitleEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let request = self
+            .settings
+            .profile_title_event(event, &self.settings_title, window, cx);
+        self.persist_profile_title_draft(cx);
+        cx.notify();
+        let Some(request) = request else {
+            return;
+        };
+        let services = self.services.clone();
+        cx.spawn(async move |view, cx| {
+            let (saving, result) = match request {
+                ProfileTitleRequest::Save(input) => {
+                    (true, services.save_profile_title(input).await)
+                }
+                ProfileTitleRequest::Review => (false, services.personal_profile().await),
+            };
+            _ = view.update(cx, |view, cx| {
+                if matches!(&result, Err(EditError::SessionRejected)) {
+                    cx.emit(WorkspaceEvent::SessionRejected);
+                }
+                let result = result.map_err(|error| match error {
+                    EditError::InvalidDraft => {
+                        "Title supports up to 160 characters without control characters.".into()
+                    }
+                    error => settings_reason(&error).to_owned(),
+                });
+                if saving {
+                    view.settings.finish_profile_title_save(result);
+                } else {
+                    view.settings.finish_profile_title_review(result);
+                }
+                view.persist_profile_title_draft(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_profile_title_draft(&mut self, cx: &mut Context<Self>) {
+        if self.presentation.is_touch() {
+            return;
+        }
+        let Some(profile) = &self.settings.profile else {
+            return;
+        };
+        let Ok(account) = Uuid::parse_str(&profile.id) else {
+            return;
+        };
+        let key = format!("profile-title:{account}");
+        if self
+            .settings_title_storage
+            .as_ref()
+            .is_some_and(|storage| storage.key == key)
+        {
+            return;
+        }
+        self.settings_title_storage = Some(ProfileTitleStorage {
+            key: key.clone(),
+            saved: None,
+            loading: true,
+            writing: false,
+        });
+        self.settings.profile_title.set_storage_loading(true);
+        let session = self.session.clone();
+        cx.spawn(async move |view, cx| {
+            let result = session.read_label_draft(key.clone()).await;
+            _ = view.update(cx, |view, cx| {
+                let Some(storage) = &mut view.settings_title_storage else {
+                    return;
+                };
+                if storage.key != key {
+                    return;
+                }
+                storage.loading = false;
+                view.settings.profile_title.set_storage_loading(false);
+                match result {
+                    Ok(raw) => {
+                        if let Some(raw) = &raw {
+                            view.settings.profile_title.restore_draft(raw);
+                        }
+                        storage.saved = raw;
+                    }
+                    Err(()) => view.settings.profile_title.set_storage_error(true),
+                }
+                view.persist_profile_title_draft(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn persist_profile_title_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(storage) = &mut self.settings_title_storage else {
+            return;
+        };
+        let wanted = self.settings.profile_title.stored_draft();
+        if storage.loading || storage.writing || storage.saved == wanted {
+            return;
+        }
+        storage.writing = true;
+        let session = self.session.clone();
+        let key = storage.key.clone();
+        let expected = storage.saved.clone();
+        cx.spawn(async move |view, cx| {
+            let written = session
+                .update_label_draft(key.clone(), expected, wanted.clone())
+                .await
+                == Ok(true);
+            _ = view.update(cx, |view, cx| {
+                let Some(storage) = &mut view.settings_title_storage else {
+                    return;
+                };
+                if storage.key != key {
+                    return;
+                }
+                storage.writing = false;
+                view.settings.profile_title.set_storage_error(!written);
+                if written {
+                    storage.saved = wanted;
+                    view.persist_profile_title_draft(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Leaving App Settings. A subpage returns to the main page, Notifications
@@ -1278,6 +1611,10 @@ impl Workspace {
             }
         } else if matches!(self.page, Page::Home) {
             self.load_home(false, cx);
+        } else if matches!(self.page, Page::QuickSearch) {
+            if let Some(search) = &self.quick_search {
+                search.update(cx, |search, cx| search.retry(cx));
+            }
         } else if matches!(self.page, Page::AppSettings) {
             self.load_settings(cx);
         } else if matches!(self.page, Page::ManageWorkspace | Page::WorkspaceDirectory) {
@@ -1288,6 +1625,25 @@ impl Workspace {
     }
 
     pub fn changed(&mut self, event: &ChangeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.kind == ChangeKind::ProfileTitleChanged {
+            if self.settings_visible() || self.settings.profile.is_some() {
+                let services = self.services.clone();
+                cx.spawn(async move |view, cx| {
+                    let profile = services.personal_profile().await;
+                    _ = view.update(cx, |view, cx| match profile {
+                        Ok(profile) => {
+                            view.settings.accept_profile(profile);
+                            view.settings.profile_message.clear();
+                            cx.notify();
+                        }
+                        Err(EditError::SessionRejected) => cx.emit(WorkspaceEvent::SessionRejected),
+                        Err(_) => {}
+                    });
+                })
+                .detach();
+            }
+            return;
+        }
         if self
             .destination
             .is_some_and(|destination| destination.board_id == event.board_id)
@@ -1310,6 +1666,13 @@ impl Workspace {
         }
         if matches!(self.page, Page::AppSettings) {
             self.settings_back(window, cx);
+            return true;
+        }
+        if matches!(self.page, Page::QuickSearch) {
+            if let Some(search) = &self.quick_search {
+                search.update(cx, |search, cx| search.deactivate(window, cx));
+            }
+            self.open_home(cx);
             return true;
         }
         if matches!(self.page, Page::Item) {
@@ -1338,6 +1701,15 @@ impl Workspace {
         if self.share {
             self.share = false;
             cx.notify();
+            return true;
+        }
+        if self.quick_search_return
+            && matches!(
+                self.page,
+                Page::Board | Page::ManageWorkspace | Page::Failed
+            )
+        {
+            self.open_quick_search(window, cx);
             return true;
         }
         if matches!(self.page, Page::Inbox) {
@@ -1769,6 +2141,7 @@ impl Render for Workspace {
                                 view.navigate(Some(BoardDestination::board(*board)), w, cx)
                             }
                             HomeAction::OpenSettings => view.open_settings(w, cx),
+                            HomeAction::QuickSearch => view.open_quick_search(w, cx),
                             HomeAction::ToggleFavorite { board, favorite } => {
                                 view.toggle_home_favorite(*board, *favorite, cx)
                             }
@@ -1776,6 +2149,14 @@ impl Render for Workspace {
                         });
                     }),
                 );
+            }
+            Page::QuickSearch => {
+                body_owns_scroll = true;
+                body = body
+                    .flex_1()
+                    .min_h_0()
+                    .pt(safe_top)
+                    .children(self.quick_search.clone());
             }
             Page::AppSettings => {
                 let palette = self
@@ -1823,6 +2204,27 @@ impl Render for Workspace {
             }
             Page::ManageWorkspace => {
                 body_owns_scroll = true;
+                if touch && let Some((_, title)) = &self.quick_search_workspace {
+                    body = body.pt(safe_top).child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .h(px(64.))
+                            .child(
+                                Button::new("search-workspace-back")
+                                    .ghost()
+                                    .icon(gpui_kit::assets::IconName::ArrowLeft)
+                                    .accessibility_label("Back")
+                                    .size(px(44.))
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.back(window, cx);
+                                    })),
+                            )
+                            .child(div().min_w_0().truncate().text_xl().child(title.clone())),
+                    );
+                }
                 body = body
                     .flex_1()
                     .min_h_0()
@@ -2039,6 +2441,7 @@ impl Render for Workspace {
             self.page,
             Page::Board
                 | Page::Home
+                | Page::QuickSearch
                 | Page::Item
                 | Page::AppSettings
                 | Page::ManageWorkspace

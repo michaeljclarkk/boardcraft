@@ -222,6 +222,7 @@ pub(crate) struct GqlThemeState {
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "PersonalProfile")]
 pub(crate) struct GqlPersonalProfile {
+    pub revision: i32,
     pub id: String,
     pub name: String,
     pub email: Option<String>,
@@ -233,6 +234,25 @@ pub(crate) struct GqlPersonalProfile {
     pub birthday: Option<String>,
     pub work_anniversary: Option<String>,
     pub avatar_data_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "QuickSearchPage")]
+pub(crate) struct GqlQuickSearchPage {
+    pub rows: Vec<GqlQuickSearchRow>,
+    pub recents: Vec<String>,
+    pub total: i32,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "QuickSearchRow")]
+pub(crate) struct GqlQuickSearchRow {
+    pub kind: String,
+    pub id: Uuid,
+    pub board_id: Option<Uuid>,
+    pub title: String,
+    pub subtitle: String,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

@@ -49,6 +49,42 @@ impl Sessions {
         one(req, "Host") == Ok(Some(self.authority.as_str()))
     }
 
+    fn binding<'a>(&self, req: &'a Request) -> Result<&'a str, u16> {
+        let origin = one(req, "Origin")?;
+        if origin.is_some_and(|v| v != self.origin)
+            || (*req.method() != Method::Get && origin.is_none())
+            || one(req, "Sec-Fetch-Site")?.is_some_and(|v| v != "same-origin")
+            || one(req, "Authorization")?.is_some()
+        {
+            return Err(403);
+        }
+        one(req, BINDING)?.ok_or(401)
+    }
+
+    fn pair(&self, req: &Request, binding: &str) -> Result<(Uuid, Uuid), u16> {
+        let mut handles = one(req, "Cookie")?
+            .unwrap_or("")
+            .split(';')
+            .filter_map(|part| part.trim().split_once('='))
+            .filter(|(key, _)| *key == self.cookie);
+        let parse = |v: &str| Uuid::parse_str(v).map_err(|_| 401u16);
+        let pair = (parse(handles.next().ok_or(401u16)?.1)?, parse(binding)?);
+        if handles.next().is_some() {
+            return Err(401);
+        }
+        Ok(pair)
+    }
+
+    pub(super) fn event_actor(&self, req: &Request) -> Result<access::Actor, u16> {
+        let binding = self.binding(req)?;
+        let pair = self.pair(req, binding)?;
+        self.pairs
+            .get(&pair)
+            .cloned()
+            .map(access::Actor::Session)
+            .ok_or(401)
+    }
+
     pub(super) fn dispatch(
         &mut self,
         req: &mut Request,
@@ -59,15 +95,7 @@ impl Sessions {
         cookie_out: &mut Option<Header>,
         hub: &crate::realtime::Hub,
     ) -> ApiResult<ApiError> {
-        let origin = one(req, "Origin")?;
-        if origin.is_some_and(|v| v != self.origin)
-            || (*req.method() != Method::Get && origin.is_none())
-            || one(req, "Sec-Fetch-Site")?.is_some_and(|v| v != "same-origin")
-            || one(req, "Authorization")?.is_some()
-        {
-            return Err(403.into());
-        }
-        let binding = one(req, BINDING)?.ok_or(401u16)?;
+        let binding = self.binding(req)?;
         if path == VIEWER_BOARD_PATH {
             return if self.disposable_viewer
                 && *req.method() == Method::Get
@@ -106,16 +134,7 @@ impl Sessions {
             *cookie_out = Some(self.set_cookie(&pair.0.to_string()));
             return Ok((serde_json::to_vec(&pair.1).unwrap(), None));
         }
-        let mut handles = one(req, "Cookie")?
-            .unwrap_or("")
-            .split(';')
-            .filter_map(|part| part.trim().split_once('='))
-            .filter(|(key, _)| *key == self.cookie);
-        let parse = |v: &str| Uuid::parse_str(v).map_err(|_| 401u16);
-        let pair = (parse(handles.next().ok_or(401u16)?.1)?, parse(binding)?);
-        if handles.next().is_some() {
-            return Err(401.into());
-        }
+        let pair = self.pair(req, binding)?;
         let token = self.pairs.get(&pair).ok_or(401u16)?;
         let result = match (req.method(), path) {
             (&Method::Get, "/session") => crate::resolve_session(db, token)

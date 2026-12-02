@@ -180,9 +180,9 @@ impl BoardView {
             },
         );
         self.client = Some(client);
-        if let Some(top) = status_bar_inset() {
-            workspace.update(cx, |workspace, cx| workspace.set_safe_area(top, cx));
-        }
+        let top = system_bar_inset("status_bar_height").unwrap_or_default();
+        let bottom = system_bar_inset("navigation_bar_height").unwrap_or_default();
+        workspace.update(cx, |workspace, cx| workspace.set_safe_area(top, bottom, cx));
         self.workspace = Some(workspace);
         self.workspace_events = Some(events);
         self.login = None;
@@ -345,7 +345,7 @@ fn try_open_external_url(url: &str) -> Result<bool, ()> {
 /// Status bar / cutout height in logical pixels. Android 15 draws the native
 /// activity edge-to-edge, so the system's content rect covers the bars and the
 /// shell must hand the shared UI the top safe area.
-fn status_bar_inset() -> Option<f32> {
+fn system_bar_inset(dimension: &str) -> Option<f32> {
     use ::jni::{JValue, jni_sig, jni_str};
     jni::with_env(|env| {
         let activity = jni::activity(env)?;
@@ -372,7 +372,7 @@ fn status_bar_inset() -> Option<f32> {
             if density <= 0.0 {
                 return Ok(0.0);
             }
-            let name = env.new_string("status_bar_height")?;
+            let name = env.new_string(dimension)?;
             let kind = env.new_string("dimen")?;
             let package = env.new_string("android")?;
             let id = env
@@ -498,7 +498,8 @@ fn platform_appearance() -> Option<bool> {
     .flatten()
 }
 
-fn local_offset() -> Option<i32> {    use ::jni::{JValue, jni_sig, jni_str};
+fn local_offset() -> Option<i32> {
+    use ::jni::{JValue, jni_sig, jni_str};
     jni::with_env(|env| {
         let result: ::jni::errors::Result<_> = env.with_local_frame(8, |env| {
             let zone = env
