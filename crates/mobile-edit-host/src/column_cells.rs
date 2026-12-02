@@ -827,7 +827,7 @@ fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
         }
     }
 }
-fn error(error: store::ColumnError) -> ApiError {
+pub(super) fn error(error: store::ColumnError) -> ApiError {
     match error {
         store::ColumnError::Missing => ApiError::Status(404),
         store::ColumnError::Invalid => ApiError::Status(422),

@@ -68,6 +68,19 @@ impl Hub {
         );
     }
 
+    pub(super) fn publish_my_work_preferences(&self, account: Uuid) {
+        self.publish(
+            Some(account),
+            ChangeKind::MyWorkPreferences,
+            Uuid::nil(),
+            Uuid::nil(),
+        );
+    }
+
+    pub(super) fn publish_item_created(&self, account: Uuid, board: Uuid, item: Uuid) {
+        self.publish(Some(account), ChangeKind::ItemCreated, board, item);
+    }
+
     fn publish(&self, recipient: Option<Uuid>, kind: ChangeKind, board_id: Uuid, item_id: Uuid) {
         let mut state = self.state.lock().expect("event hub");
         state.seq += 1;

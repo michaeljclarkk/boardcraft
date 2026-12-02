@@ -1,7 +1,7 @@
 //! Browser binding, history and transport adapter. Product screens live in boardcraft-ui.
 use crate::{binding, board_transport::BrowserSessionTransport, session};
 use boardcraft_mobile_edit_client::{
-    CellValue, ChangeKind, Credentials, EditError, UserTimeFormat,
+    CellValue, ChangeKind, Credentials, EditError, MY_WORK_WEB_PATH, UserTimeFormat,
 };
 use boardcraft_ui::{
     LoginForm, SignIn, SignInFailure, SignInSubmitted, UiPresentation,
@@ -11,7 +11,7 @@ use boardcraft_ui::{
 use gpui_kit::{component::button::Button, *};
 use std::rc::Rc;
 use uuid::Uuid;
-use wasm_bindgen::{JsCast, closure::Closure};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
 fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
     use web_sys::js_sys::{Array, Date, Intl, Object, Reflect};
@@ -128,7 +128,6 @@ enum Screen {
 }
 pub(super) struct Shell {
     screen: Screen,
-    destination: Option<BoardDestination>,
     binding: Option<String>,
     sign_in: Entity<SignIn>,
     workspace: Option<Entity<Workspace>>,
@@ -164,10 +163,13 @@ impl Shell {
         let mut app = cx.to_async();
         let history = Closure::new(move || {
             let _ = handle.update(&mut app, |_, w, cx| {
-                let _ = weak.update(cx, |s: &mut Self, cx| {
-                    s.destination = address();
-                    if let Some(view) = &s.workspace {
-                        view.update(cx, |view, cx| view.navigate(s.destination, w, cx));
+                let _ = weak.update(cx, |shell: &mut Self, cx| {
+                    if let Some(view) = &shell.workspace {
+                        view.update(cx, |view, cx| match browser_address() {
+                            BrowserAddress::MyWork => view.open_my_work(w, cx),
+                            BrowserAddress::Board(board) => view.navigate(Some(board), w, cx),
+                            BrowserAddress::Home => view.navigate(None, w, cx),
+                        });
                     }
                 });
             });
@@ -181,7 +183,6 @@ impl Shell {
         }
         let mut shell = Self {
             screen: Screen::Checking,
-            destination: address(),
             binding: None,
             sign_in,
             workspace: None,
@@ -306,7 +307,11 @@ impl Shell {
         } else {
             session
         };
-        let destination = self.destination;
+        let address = browser_address();
+        let destination = match address {
+            BrowserAddress::Board(board) => Some(board),
+            BrowserAddress::Home | BrowserAddress::MyWork => None,
+        };
         let workspace = cx.new(|cx| {
             Workspace::new(
                 session,
@@ -322,20 +327,11 @@ impl Shell {
             .push(cx.subscribe_in(&workspace, w, |shell, _, event, w, cx| {
                 match event {
                     WorkspaceEvent::BoardChanged(destination) => {
-                        if shell.destination != *destination {
-                            shell.destination = *destination;
-                            let path = destination
-                                .map_or_else(|| "/web/".to_owned(), BoardDestination::web_path);
-                            if let Some(history) = web_sys::window().and_then(|b| b.history().ok())
-                            {
-                                let _ = history.push_state_with_url(
-                                    &wasm_bindgen::JsValue::NULL,
-                                    "",
-                                    Some(&path),
-                                );
-                            }
-                        }
+                        let path = destination
+                            .map_or_else(|| "/web/".to_owned(), BoardDestination::web_path);
+                        push_address(&path);
                     }
+                    WorkspaceEvent::MyWorkOpened => push_address(MY_WORK_WEB_PATH),
                     WorkspaceEvent::LogOut => shell.logout(w, cx),
                     WorkspaceEvent::SessionRejected => shell.check(w, cx),
                     WorkspaceEvent::OpenWindow(address) => {
@@ -357,6 +353,9 @@ impl Shell {
                     workspace.update(cx, Workspace::platform_appearance_changed);
                 }
             }));
+        if matches!(address, BrowserAddress::MyWork) {
+            workspace.update(cx, |view, cx| view.open_my_work(w, cx));
+        }
         self.workspace = Some(workspace);
         self.start_feed(binding, w, cx);
         self.screen = Screen::SignedIn;
@@ -366,7 +365,12 @@ impl Shell {
         self.feed = Some(cx.spawn_in(w, async move |shell, cx| {
             loop {
                 let result = session::listen_changes(&binding, |event| {
-                    if event.kind == ChangeKind::ProfileTitleChanged {
+                    if matches!(
+                        event.kind,
+                        ChangeKind::ProfileTitleChanged
+                            | ChangeKind::MyWorkPreferences
+                            | ChangeKind::ItemCreated
+                    ) {
                         let _ = shell.update_in(cx, |shell, w, cx| {
                             if let Some(workspace) = &shell.workspace {
                                 workspace.update(cx, |workspace, cx| {
@@ -430,8 +434,33 @@ impl Shell {
         cx.notify();
     }
 }
-fn address() -> Option<BoardDestination> {
-    BoardDestination::parse_web_path(&web_sys::window()?.location().pathname().ok()?)
+#[derive(Clone, Copy)]
+enum BrowserAddress {
+    Home,
+    Board(BoardDestination),
+    MyWork,
+}
+
+fn browser_address() -> BrowserAddress {
+    let Some(path) = web_sys::window().and_then(|window| window.location().pathname().ok()) else {
+        return BrowserAddress::Home;
+    };
+    if path == MY_WORK_WEB_PATH {
+        return BrowserAddress::MyWork;
+    }
+    BoardDestination::parse_web_path(&path).map_or(BrowserAddress::Home, BrowserAddress::Board)
+}
+
+fn push_address(path: &str) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    if window.location().pathname().as_deref() == Ok(path) {
+        return;
+    }
+    if let Ok(history) = window.history() {
+        let _ = history.push_state_with_url(&JsValue::NULL, "", Some(path));
+    }
 }
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

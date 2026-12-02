@@ -2,7 +2,7 @@
 id: realtime
 name: Realtime
 order: 10
-percent: 10
+percent: 11
 code: crates/mobile-edit-host/src/realtime.rs, crates/mobile-edit-client/src/realtime.rs, crates/boardcraft-ui/src/groups.rs, crates/desktop/src/connected.rs, android/src/realtime.rs
 ---
 # Realtime
@@ -17,6 +17,8 @@ Live board refresh and presence: the SignalR equivalent. A second client sees an
 - [ ] Drop updates for a session that lost access
 
 ## Notes
+
+2026-12-02 — Realtime 10→11% credits live My Work invalidation after two accepted writes. The open browser refreshed the board filter after another client saved it and showed the assigned item created by a separate client. The Android filter sheet retained its draft as another client changed its accepted revision. See the [workflow register](../docs/workflows.md).
 
 The host keeps one bounded change history and serves it as a bearer-authorized SSE feed (`GET /navigation/events`). A committed rename publishes `{seq, board_id, item_id, kind:"item_renamed"}` only after the transaction commits; no rolled-back change can reach a subscriber. A connecting client receives the retained history, so a change made between its board read and its connect is not lost. `GET /navigation/events/items/{board}/{item}` reads the exact accepted row through the normal board authorization; the feed itself carries no title or content.
 

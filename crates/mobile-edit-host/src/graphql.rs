@@ -370,9 +370,24 @@ impl Query {
         payload(context.call(Method::Get, "/navigation/home".into(), None)?)
     }
 
-    /// Items assigned to the acting account through a People column.
-    fn my_work(context: &GraphqlContext) -> FieldResult<GqlMyWork> {
-        payload(context.call(Method::Get, "/navigation/my-work".into(), None)?)
+    /// Work matching the acting account's accepted personal filters.
+    fn my_work(context: &GraphqlContext, input: Option<GqlMyWorkInput>) -> FieldResult<GqlMyWork> {
+        let body = input
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|_| internal())?;
+        payload(context.call(Method::Get, "/navigation/my-work".into(), body.as_ref())?)
+    }
+
+    fn my_work_create_groups(
+        context: &GraphqlContext,
+        board_id: Uuid,
+    ) -> FieldResult<Vec<GqlMyWorkGroup>> {
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/my-work/boards/{board_id}/groups"),
+            None,
+        )?)
     }
 
     /// The account's appearance, resolved to one palette. `app` is the phone's
@@ -1117,6 +1132,30 @@ impl Mutation {
         input: String,
     ) -> FieldResult<GqlPersonalProfile> {
         payload(context.call_text(Method::Put, "/navigation/profile/title".into(), &input)?)
+    }
+
+    fn save_my_work_preferences(
+        context: &GraphqlContext,
+        input: GqlSaveMyWorkPreferences,
+    ) -> FieldResult<GqlMyWorkPreferences> {
+        let body = serde_json::to_value(input).map_err(|_| internal())?;
+        payload(context.call(
+            Method::Put,
+            "/navigation/my-work/preferences".into(),
+            Some(&body),
+        )?)
+    }
+
+    fn create_my_work_item(
+        context: &GraphqlContext,
+        input: GqlCreateMyWorkItem,
+    ) -> FieldResult<GqlCreatedMyWorkItem> {
+        let body = serde_json::to_value(input).map_err(|_| internal())?;
+        payload(context.call(
+            Method::Post,
+            "/navigation/my-work/items".into(),
+            Some(&body),
+        )?)
     }
 
     fn record_quick_search_visit(context: &GraphqlContext, input: String) -> FieldResult<bool> {

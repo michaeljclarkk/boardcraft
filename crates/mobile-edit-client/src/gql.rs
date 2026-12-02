@@ -76,7 +76,49 @@ fn build(
     match (method.as_str(), segments) {
         ("GET", ["navigation", "boards"]) => call("navigation", "query", &[], &[], None),
         ("GET", ["navigation", "home"]) => call("home", "query", &[], &[], None),
-        ("GET", ["navigation", "my-work"]) => call("myWork", "query", &[], &[], None),
+        ("GET", ["navigation", "my-work"]) => call(
+            "myWork",
+            "query",
+            &[("input", "MyWorkInput")],
+            &[],
+            if input_text.is_some() {
+                Some(typed_input(body, &[("page_size", "pageSize")])?)
+            } else {
+                None
+            },
+        ),
+        ("PUT", ["navigation", "my-work", "preferences"]) => call(
+            "saveMyWorkPreferences",
+            "mutation",
+            &[("input", "SaveMyWorkPreferencesInput!")],
+            &[],
+            Some(typed_input(
+                body,
+                &[
+                    ("expected_revision", "expectedRevision"),
+                    ("board_ids", "boardIds"),
+                    ("person_ids", "personIds"),
+                    ("hide_done", "hideDone"),
+                ],
+            )?),
+        ),
+        ("GET", ["navigation", "my-work", "boards", board, "groups"]) => call(
+            "myWorkCreateGroups",
+            "query",
+            &[("boardId", "UUID!")],
+            &[],
+            Some(json!({"boardId": board})),
+        ),
+        ("POST", ["navigation", "my-work", "items"]) => call(
+            "createMyWorkItem",
+            "mutation",
+            &[("input", "CreateMyWorkItemInput!")],
+            &[],
+            Some(typed_input(
+                body,
+                &[("board_id", "boardId"), ("group_id", "groupId")],
+            )?),
+        ),
         ("GET", ["navigation", "quick-search"]) => call(
             "quickSearch",
             "query",
@@ -777,6 +819,19 @@ fn build(
     }
 }
 
+fn typed_input(body: Option<&Value>, field_names: &[(&str, &str)]) -> Result<Value, EditError> {
+    let mut input = body
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or(EditError::InvalidDraft)?;
+    for &(client_name, graphql_name) in field_names {
+        if let Some(value) = input.remove(client_name) {
+            input.insert(graphql_name.to_owned(), value);
+        }
+    }
+    Ok(json!({ "input": input }))
+}
+
 fn call(
     field: &'static str,
     kind: &str,
@@ -850,7 +905,13 @@ fn selection_for(field: &str) -> Option<&'static str> {
     const THEME_STATE: &str = "{preference palette{mode background homeBackground surface raised foreground secondary accent selected outline link favorites favoriteStar art artPanel artRow artGreen artAmber artRed}}";
     const PROFILE: &str = "{id revision name email role title phone mobilePhone location birthday workAnniversary avatarDataUrl}";
     const NOTIFICATION_SETTINGS: &str = "{revision email pushEnabled emailEnabled mentions assignments replies reactions automations deliveryStatus}";
-    const MY_WORK: &str = "{items{boardId boardName groupName itemId itemName status done}}";
+    const MY_WORK: &str = concat!(
+        "{preferences{revision boardIds personIds hideDone} ",
+        "boards{id name workspaceName canCreate} people{id name} canCreate ",
+        "buckets{kind totalCount nextOffset items{id name boardId boardName groupId groupName ",
+        "parentItemId due status{id name color} dateColumn{id name} statusColumn{id name} ",
+        "people{id name} isDone}}}"
+    );
     const ACTIVITY: &str =
         "{id boardId itemId actorId actorName occurredAt field before after revision}";
     const ARCHIVE: &str = "{boardRevision canManage total hasMore items{id title groupName revision state effectiveState restorable groupActive} groups{id name revision} nextGroupOffset}";
@@ -867,6 +928,9 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "personalProfile" | "saveProfileTitle" => Some(PROFILE),
         "notificationSettings" | "saveNotificationSettings" => Some(NOTIFICATION_SETTINGS),
         "myWork" => Some(MY_WORK),
+        "saveMyWorkPreferences" => Some("{revision boardIds personIds hideDone}"),
+        "myWorkCreateGroups" => Some("{id name}"),
+        "createMyWorkItem" => Some("{id boardId groupId name revision}"),
         "quickSearch" => Some("{rows{kind id boardId title subtitle} recents total hasMore}"),
         "setBoardFavorite" | "recordBoardVisit" => None,
         "board" => Some(SNAPSHOT),
@@ -1071,8 +1135,12 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
         Value::String(text) => serde_json::from_str(text).unwrap_or_else(|_| payload.clone()),
         _ => payload.clone(),
     };
-    let value =
-        snapshot_keys_to_client_dto(cell_payloads_to_client_wire(graphql_keys_to_snake(value)));
+    let value = cell_payloads_to_client_wire(graphql_keys_to_snake(value));
+    let value = if call.field == "createMyWorkItem" {
+        value
+    } else {
+        snapshot_keys_to_client_dto(value)
+    };
     let mut candidates = vec![value.clone()];
     if let Value::Object(object) = &value {
         for key in ["items", "groups"] {
@@ -1322,7 +1390,10 @@ impl Query {
 #[cfg(test)]
 mod tests {
     use super::{Call, decode, translate};
-    use crate::{ButtonOutcome, EditError, QuickSearchKind, QuickSearchPage, quick_search_path};
+    use crate::{
+        ButtonOutcome, CreatedMyWorkItem, EditError, MyWorkBucketKind, MyWorkData, MyWorkInput,
+        QuickSearchKind, QuickSearchPage, quick_search_path,
+    };
     use serde_json::json;
     use uuid::Uuid;
 
@@ -1355,6 +1426,47 @@ mod tests {
         assert_eq!(call.field, "saveProfileTitle");
         assert_eq!(call.variables, json!({"input": input.to_string()}));
         assert!(call.document.contains("{id revision name"));
+    }
+
+    #[test]
+    fn my_work_decodes_bucket_pages_and_preserves_the_selected_bucket() {
+        let input = serde_json::to_value(MyWorkInput {
+            bucket: Some(MyWorkBucketKind::NextWeek),
+            offset: 30,
+            ..MyWorkInput::default()
+        })
+        .unwrap();
+        let call = translate("GET", "/navigation/my-work", Some(&input)).unwrap();
+        assert_eq!(call.field, "myWork");
+        assert_eq!(
+            call.variables,
+            json!({"input": {"bucket": "NEXT_WEEK", "offset": 30, "pageSize": 30}})
+        );
+        let response = json!({"data": {"myWork": {
+            "preferences": {"revision": 2, "boardIds": [], "personIds": [], "hideDone": false},
+            "boards": [], "people": [], "canCreate": true,
+            "buckets": [{"kind": "NEXT_WEEK", "totalCount": 60, "nextOffset": null, "items": []}],
+        }}});
+        let (page, _) = decode::<MyWorkData>(&call, &response).unwrap();
+        assert_eq!(page.buckets[0].kind, MyWorkBucketKind::NextWeek);
+        assert_eq!(page.buckets[0].total_count, 60);
+    }
+
+    #[test]
+    fn my_work_create_keeps_the_typed_input_and_receipt_name() {
+        let id = Uuid::from_u128(6);
+        let board = Uuid::from_u128(7);
+        let input = json!({"id": id, "board_id": board, "group_id": "group", "name": "Release"});
+        let call = translate("POST", "/navigation/my-work/items", Some(&input)).unwrap();
+        assert_eq!(call.field, "createMyWorkItem");
+        let receipt = json!({"id": id, "boardId": board, "groupId": "group", "name": "Release"});
+        assert_eq!(call.variables, json!({ "input": receipt }));
+        let mut receipt = receipt;
+        receipt["revision"] = json!(1);
+        let response = json!({"data": {"createMyWorkItem": receipt}});
+        let (item, _) = decode::<CreatedMyWorkItem>(&call, &response).unwrap();
+        assert_eq!(item.name, "Release");
+        assert_eq!(item.revision, 1);
     }
 
     fn press_call(click_id: Uuid) -> Call {

@@ -6,7 +6,11 @@ use gpui_kit::{
     AnyElement, Context, EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
     Styled, Task, TestSupportExt, Window,
-    component::{ActiveTheme, Placement, WindowExt, button::Button, spinner::Spinner},
+    component::{
+        ActiveTheme, Placement, WindowExt,
+        button::{Button, ButtonVariants},
+        spinner::Spinner,
+    },
     div, px,
 };
 use uuid::Uuid;
@@ -74,6 +78,8 @@ pub struct ItemScreen {
     message: SharedString,
     failed: bool,
     tab: ItemTab,
+    desktop: bool,
+    work_column: Option<Uuid>,
     request: Option<Task<()>>,
     generation: u64,
     focus: FocusHandle,
@@ -102,6 +108,8 @@ impl ItemScreen {
             message: SharedString::default(),
             failed: false,
             tab: ItemTab::Columns,
+            desktop: false,
+            work_column: None,
             request: None,
             generation: 0,
             focus: cx.focus_handle().tab_stop(true),
@@ -122,6 +130,17 @@ impl ItemScreen {
 
     pub(crate) fn set_workspace(&mut self, workspace: Option<String>, cx: &mut Context<Self>) {
         self.workspace = workspace;
+        cx.notify();
+    }
+
+    pub(crate) fn show_work_column(&mut self, column: Uuid, cx: &mut Context<Self>) {
+        self.work_column = Some(column);
+        cx.notify();
+    }
+
+    pub(crate) fn use_desktop_drawer(&mut self, cx: &mut Context<Self>) {
+        self.desktop = true;
+        self.tab = ItemTab::Updates;
         cx.notify();
     }
 
@@ -341,7 +360,20 @@ impl ItemScreen {
         }
         let format = self.session.user_presentation().date_format;
         let mut list = div().flex().flex_col().gap(px(33.));
-        for column in &preview.columns.columns {
+        let selected = self.work_column;
+        let columns = preview
+            .columns
+            .columns
+            .iter()
+            .filter(|column| Some(column.id) == selected)
+            .chain(
+                preview
+                    .columns
+                    .columns
+                    .iter()
+                    .filter(|column| Some(column.id) != selected),
+            );
+        for column in columns {
             let value = crate::item_value::display_value(preview, column, format);
             let shown = if value.is_empty() {
                 "—".to_owned()
@@ -544,10 +576,109 @@ impl ItemScreen {
             ItemTab::ItemCard => self.item_card_body(cx).into_any_element(),
         }
     }
+
+    fn desktop_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = |id, label, kind| {
+            Button::new(id)
+                .ghost()
+                .label(label)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.tab = kind;
+                    view.scroll.set_offset(Default::default());
+                    cx.notify();
+                }))
+        };
+        div()
+            .id("desktop-my-work-item")
+            .test_support()
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .border_l_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .p_4()
+                    .child(
+                        Button::new("desktop-my-work-item-close")
+                            .ghost()
+                            .label("×")
+                            .accessibility_label("Back to My Work")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ItemScreenEvent::Close))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::BOLD)
+                            .child(self.current_title()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(tab("desktop-item-updates", "Updates", ItemTab::Updates))
+                    .child(tab("desktop-item-files", "Files", ItemTab::Files))
+                    .child(tab("desktop-item-columns", "Columns", ItemTab::Columns))
+                    .child(
+                        Button::new("desktop-item-activity")
+                            .ghost()
+                            .label("Activity Log")
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                cx.emit(ItemScreenEvent::OpenActivity {
+                                    board: screen.board,
+                                    item: screen.item,
+                                    title: screen.current_title(),
+                                });
+                            })),
+                    ),
+            )
+            .children(
+                (self.preview.is_some() && !self.message.is_empty()).then(|| self.feedback(cx)),
+            )
+            .child(
+                div()
+                    .id("desktop-item-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .p_4()
+                    .track_scroll(&self.scroll)
+                    .overflow_y_scroll()
+                    .child(if self.preview.is_none() {
+                        self.state_layer(cx).into_any_element()
+                    } else if self.tab == ItemTab::Updates {
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .min_h(px(260.))
+                            .font_weight(FontWeight::BOLD)
+                            .child("No updates yet")
+                            .into_any_element()
+                    } else {
+                        self.tab_body(cx)
+                    }),
+            )
+    }
 }
 
 impl Render for ItemScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.desktop {
+            return self.desktop_drawer(cx).into_any_element();
+        }
         let title = self.current_title();
         let breadcrumb = self.breadcrumb();
         let state_loading = self.loading && self.preview.is_none();
@@ -734,6 +865,7 @@ impl Render for ItemScreen {
                     .pb(px(24.))
                     .child(body),
             )
+            .into_any_element()
     }
 }
 

@@ -7,12 +7,13 @@ use crate::{
 };
 use boardcraft_mobile_edit_client::{
     ActivityEntry, ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardSummary,
-    ButtonOutcome, CellEdit, ColumnTable, CreateColumn, DirectoryUser, EditClient, EditError,
-    FileEntry, FilePage, MainTableRead, NameEdit, NotificationInbox, PersonalProfile,
-    QuickSearchKind, QuickSearchPage, RemoveColumnFile, ReorderColumns, SaveAutomationRule,
-    SaveDropdownOptions, SaveProfileTitle, SavedItem, SavedView, SetColumnState, StatusCell,
-    StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TypedCell,
-    UploadColumnFile, ViewFilters,
+    ButtonOutcome, CellEdit, ColumnTable, CreateColumn, CreateMyWorkItem, CreatedMyWorkItem,
+    DirectoryUser, EditClient, EditError, FileEntry, FilePage, MY_WORK_WEB_PATH, MainTableRead,
+    MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences, NameEdit, NotificationInbox,
+    PersonalProfile, QuickSearchKind, QuickSearchPage, RemoveColumnFile, ReorderColumns,
+    SaveAutomationRule, SaveDropdownOptions, SaveMyWorkPreferences, SaveProfileTitle, SavedItem,
+    SavedView, SetColumnState, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels,
+    StatusTable, TableCommand, TypedCell, UploadColumnFile, ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
     ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
@@ -498,8 +499,20 @@ impl WorkspaceTransport for NativeSessionTransport {
         let appearance = appearance.to_owned();
         self.request(move |client| client.home_with_appearance(&appearance))
     }
-    fn my_work(&self) -> WorkspaceFuture<boardcraft_mobile_edit_client::MyWorkData> {
-        self.request(|client| client.my_work())
+    fn my_work(&self, input: MyWorkInput) -> WorkspaceFuture<MyWorkData> {
+        self.request(move |client| client.my_work(&input))
+    }
+    fn save_my_work_preferences(
+        &self,
+        input: SaveMyWorkPreferences,
+    ) -> WorkspaceFuture<MyWorkPreferences> {
+        self.request(move |client| client.save_my_work_preferences(&input))
+    }
+    fn my_work_create_groups(&self, board: Uuid) -> WorkspaceFuture<Vec<MyWorkGroup>> {
+        self.request(move |client| client.my_work_create_groups(board))
+    }
+    fn create_my_work_item(&self, input: CreateMyWorkItem) -> WorkspaceFuture<CreatedMyWorkItem> {
+        self.request(move |client| client.create_my_work_item(&input))
     }
     fn set_board_favorite(&self, board: Uuid, favorite: bool) -> WorkspaceFuture<()> {
         self.request(move |client| client.set_board_favorite(board, favorite))
@@ -581,6 +594,9 @@ impl WorkspaceTransport for NativeSessionTransport {
     }
     fn board_link(&self, board: Uuid) -> String {
         format!("{}/web/boards/{board}", self.client.origin())
+    }
+    fn my_work_link(&self) -> String {
+        format!("{}{MY_WORK_WEB_PATH}", self.client.origin())
     }
     fn parse_board_link(&self, text: &str) -> Option<Uuid> {
         let prefix = format!("{}/web/boards/", self.client.origin());
@@ -754,12 +770,16 @@ mod tests {
     use super::*;
 
     #[gpui_kit::test]
-    fn board_links_use_the_canonical_web_route_and_same_origin(cx: &mut gpui_kit::TestAppContext) {
+    fn workspace_links_use_canonical_web_routes_and_same_origin(cx: &mut gpui_kit::TestAppContext) {
         let board = Uuid::from_u128(201);
         let transport =
             NativeSessionTransport::new(EditClient::new(5085), cx.background_executor.clone());
         let canonical = format!("http://127.0.0.1:5085/web/boards/{board}");
         assert_eq!(transport.board_link(board), canonical);
+        assert_eq!(
+            transport.my_work_link(),
+            "http://127.0.0.1:5085/web/my-work"
+        );
         assert_eq!(transport.parse_board_link(&canonical), Some(board));
         assert_eq!(
             transport.parse_board_link(&format!("http://127.0.0.1:5085/boards/{board}")),

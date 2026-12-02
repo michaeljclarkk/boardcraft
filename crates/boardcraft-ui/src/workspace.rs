@@ -6,6 +6,7 @@ use crate::{
     groups::{AccessLost, OpenActivity, OpenBoard, OpenItem, OpenView, Table, TableHome},
     home::{self, HomeAction, HomeContent},
     item::{ItemScreen, ItemScreenEvent},
+    my_work::{MyWork, MyWorkEvent},
     navigation::{Navigation, NavigationEvent},
     quick_search::{QuickSearch, QuickSearchEvent},
     session::{self, Session},
@@ -17,10 +18,11 @@ use crate::{
     tab_bar::{ShellTab, ShellTabBar},
 };
 use boardcraft_mobile_edit_client::{
-    ActivityEntry, BoardSummary, ChangeEvent, ChangeKind, DirectoryUser, EditError, HomeData,
-    HomeDestination, MyWorkData, NotificationInbox, NotificationSettings, PersonalProfile,
-    QuickSearchKind, QuickSearchPage, QuickSearchRow, SaveNotificationSettings, SaveProfileTitle,
-    ThemeState,
+    ActivityEntry, BoardSummary, ChangeEvent, ChangeKind, CreateMyWorkItem, CreatedMyWorkItem,
+    DirectoryUser, EditError, HomeData, HomeDestination, MyWorkData, MyWorkGroup, MyWorkInput,
+    MyWorkPreferences, NotificationInbox, NotificationSettings, PersonalProfile, QuickSearchKind,
+    QuickSearchPage, QuickSearchRow, SaveMyWorkPreferences, SaveNotificationSettings,
+    SaveProfileTitle, ThemeState,
 };
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -34,7 +36,9 @@ use gpui_kit::{
         label::Label,
         menu::{DropdownMenu, PopupMenuItem},
     },
-    div, px,
+    div,
+    prelude::FluentBuilder,
+    px,
 };
 use std::{future::Future, pin::Pin, rc::Rc};
 use uuid::Uuid;
@@ -111,8 +115,23 @@ pub trait WorkspaceTransport {
         let _ = appearance;
         Box::pin(async { Err(EditError::Transport) })
     }
-    fn my_work(&self) -> WorkspaceFuture<MyWorkData> {
+    fn my_work(&self, _: MyWorkInput) -> WorkspaceFuture<MyWorkData> {
         Box::pin(async { Err(EditError::Transport) })
+    }
+    fn save_my_work_preferences(
+        &self,
+        _: SaveMyWorkPreferences,
+    ) -> WorkspaceFuture<MyWorkPreferences> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn my_work_create_groups(&self, _: Uuid) -> WorkspaceFuture<Vec<MyWorkGroup>> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn create_my_work_item(&self, _: CreateMyWorkItem) -> WorkspaceFuture<CreatedMyWorkItem> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn my_work_link(&self) -> String {
+        String::new()
     }
     fn quick_search(&self, _: String, _: usize) -> WorkspaceFuture<QuickSearchPage> {
         Box::pin(async { Err(EditError::Transport) })
@@ -172,6 +191,7 @@ pub trait WorkspaceTransport {
 #[derive(Clone, Debug)]
 pub enum WorkspaceEvent {
     BoardChanged(Option<BoardDestination>),
+    MyWorkOpened,
     LogOut,
     SessionRejected,
     OpenWindow(String),
@@ -223,6 +243,9 @@ pub struct Workspace {
     inbox_search_open: bool,
     inbox_swipe: Rc<std::cell::RefCell<InboxSwipe>>,
     return_to_inbox: Option<(Uuid, Uuid)>,
+    my_work: Entity<MyWork>,
+    my_work_opened: bool,
+    return_to_my_work: bool,
     home: Option<HomeData>,
     home_loading: bool,
     home_progress: bool,
@@ -273,7 +296,7 @@ impl Workspace {
             NavigationEvent::Refresh => view.refresh(w, cx),
             NavigationEvent::Manage(workspace) => view.manage_workspace(*workspace, w, cx),
             NavigationEvent::BrowseWorkspaces => view.browse_workspaces(w, cx),
-            NavigationEvent::MyWork => view.open_desktop_my_work(w, cx),
+            NavigationEvent::MyWork => view.open_my_work(w, cx),
         });
         let people_query = cx.new(|cx| InputState::new(window, cx).placeholder("Search people"));
         let activity_query =
@@ -334,6 +357,32 @@ impl Workspace {
                 },
             )
         });
+        let my_work = cx.new(|cx| {
+            let mut work = MyWork::new(services.clone(), presentation, window, cx);
+            work.set_user_presentation(session.user_presentation(), cx);
+            work
+        });
+        let my_work_events =
+            cx.subscribe_in(&my_work, window, |view, _, event, w, cx| match event {
+                MyWorkEvent::OpenItem { board_id, item_id } => {
+                    view.open_my_work_item(*board_id, *item_id, None, w, cx);
+                }
+                MyWorkEvent::OpenColumn {
+                    board_id,
+                    item_id,
+                    column_id,
+                } => {
+                    view.open_my_work_item(
+                        *board_id,
+                        *item_id,
+                        Uuid::parse_str(column_id).ok(),
+                        w,
+                        cx,
+                    );
+                }
+                MyWorkEvent::Share => view.share_my_work(w, cx),
+                MyWorkEvent::OverlayChanged => cx.notify(),
+            });
         let mut view = Self {
             session,
             services,
@@ -356,6 +405,9 @@ impl Workspace {
             inbox_search_open: false,
             inbox_swipe: Rc::new(std::cell::RefCell::new(InboxSwipe::default())),
             return_to_inbox: None,
+            my_work,
+            my_work_opened: false,
+            return_to_my_work: false,
             home: None,
             home_loading: false,
             home_progress: false,
@@ -391,6 +443,7 @@ impl Workspace {
                 Some(settings_email),
                 Some(settings_title),
                 search_events,
+                Some(my_work_events),
             ]
             .into_iter()
             .flatten()
@@ -548,17 +601,32 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.presentation.is_touch() || !matches!(self.page, Page::Board) {
+        if !self.presentation.is_touch() || !matches!(self.page, Page::Board | Page::MyWork) {
             return;
         }
         self.page = Page::Item;
+        self.mount_item_screen(board, item, title, window, cx);
+    }
+
+    fn mount_item_screen(
+        &mut self,
+        board: Uuid,
+        item: Uuid,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.message.clear();
         let workspace = self.workspace_name(board);
         let session = self.session.clone();
         let safe_top = self.safe_top;
+        let desktop = !self.presentation.is_touch();
         let screen = cx.new(|cx| {
             let mut screen = ItemScreen::new(session, board, item, title, safe_top, window, cx);
             screen.set_workspace(workspace, cx);
+            if desktop {
+                screen.use_desktop_drawer(cx);
+            }
             screen
         });
         self.item_events.clear();
@@ -567,19 +635,10 @@ impl Workspace {
             window,
             |view, _, event: &ItemScreenEvent, window, cx| match event {
                 ItemScreenEvent::Close => {
-                    if matches!(view.page, Page::Item) {
-                        let opened_item = view
-                            .item_screen
-                            .as_ref()
-                            .map(|screen| (screen.read(cx).board(), screen.read(cx).item()));
-                        if opened_item.is_some() && opened_item == view.return_to_inbox {
-                            view.return_to_inbox = None;
-                            view.open_inbox(window, cx);
-                        } else {
-                            view.return_to_inbox = None;
-                            view.page = Page::Board;
-                            cx.notify();
-                        }
+                    if matches!(view.page, Page::Item)
+                        || view.return_to_my_work && matches!(view.page, Page::Board)
+                    {
+                        view.back(window, cx);
                     }
                 }
                 ItemScreenEvent::OpenActivity { board, item, title } => {
@@ -611,6 +670,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.return_to_my_work = false;
         self.navigate_to(destination, None, window, cx);
     }
 
@@ -624,6 +684,8 @@ impl Workspace {
         if self.is_busy(cx) {
             return;
         }
+        self.navigation
+            .update(cx, |nav, cx| nav.set_my_work_active(false, cx));
         if destination.is_none() && self.presentation.is_touch() {
             // Mobile has no desktop board list: Home is the destination and the way back.
             if self.quick_search_return {
@@ -748,6 +810,10 @@ impl Workspace {
                                     let title =
                                         table.read(cx).item_title(item, cx).unwrap_or_default();
                                     view.open_item(board, item, title, w, cx);
+                                } else if view.return_to_my_work {
+                                    let title =
+                                        table.read(cx).item_title(item, cx).unwrap_or_default();
+                                    view.mount_item_screen(board, item, title, w, cx);
                                 } else {
                                     table.update(cx, |table, cx| table.focus_item(item, w, cx));
                                 }
@@ -774,6 +840,7 @@ impl Workspace {
         }
         self.generation += 1;
         self.quick_search_return = false;
+        self.return_to_my_work = false;
         self.quick_search_workspace = None;
         self.pending = false;
         self.destination = None;
@@ -789,6 +856,124 @@ impl Workspace {
             .update(cx, |nav, cx| nav.set_busy(false, cx));
         cx.emit(WorkspaceEvent::BoardChanged(None));
         self.load_home(false, cx);
+    }
+
+    pub fn open_my_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.page, Page::MyWork) || matches!(self.page, Page::Board) && self.is_busy(cx)
+        {
+            return;
+        }
+        let returning_from_item = self.return_to_my_work;
+        let generation = self.begin_auxiliary(Page::MyWork, window, cx);
+        self.finish_auxiliary(cx);
+        self.destination = None;
+        self.table = None;
+        self.item_screen = None;
+        self.item_events.clear();
+        self.pending_item = None;
+        self.share = false;
+        self.quick_search_return = false;
+        self.return_to_inbox = None;
+        self.return_to_my_work = false;
+        self.navigation
+            .update(cx, |nav, cx| nav.set_my_work_active(true, cx));
+        if !self.presentation.is_touch() && self.boards.is_empty() {
+            let request = self.services.list_boards();
+            self.requests
+                .push(cx.spawn_in(window, async move |view, cx| {
+                    let boards = request.await;
+                    _ = view.update_in(cx, |view, window, cx| {
+                        if view.generation != generation {
+                            return;
+                        }
+                        if let Ok(boards) = boards.as_ref() {
+                            view.boards.clone_from(boards);
+                        }
+                        view.navigation.update(cx, |nav, cx| {
+                            nav.loaded(
+                                boards.as_deref().ok(),
+                                None,
+                                matches!(boards, Err(EditError::PermissionDenied)),
+                                window,
+                                cx,
+                            );
+                        });
+                        if matches!(boards, Err(EditError::SessionRejected)) {
+                            cx.emit(WorkspaceEvent::SessionRejected);
+                        }
+                    });
+                }));
+        }
+        let first_open = !std::mem::replace(&mut self.my_work_opened, true);
+        let palette = self
+            .settings
+            .theme
+            .as_ref()
+            .map(|theme| &theme.palette)
+            .or_else(|| self.home.as_ref().map(|home| &home.theme));
+        self.my_work.update(cx, |work, cx| {
+            if let Some(palette) = palette {
+                work.set_theme(palette, cx);
+            }
+            work.set_user_presentation(self.session.user_presentation(), cx);
+            if first_open || !returning_from_item {
+                work.refresh(cx);
+            }
+        });
+        cx.emit(WorkspaceEvent::MyWorkOpened);
+        cx.notify();
+    }
+
+    fn open_my_work_item(
+        &mut self,
+        board: Uuid,
+        item: Uuid,
+        column: Option<Uuid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.return_to_my_work = true;
+        if self.presentation.is_touch() {
+            self.open_item(board, item, String::new(), window, cx);
+            if let Some(column) = column
+                && let Some(screen) = &self.item_screen
+            {
+                screen.update(cx, |screen, cx| screen.show_work_column(column, cx));
+            }
+        } else {
+            self.navigate_to(Some(BoardDestination::board(board)), Some(item), window, cx);
+        }
+    }
+
+    fn share_my_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let link = self.services.my_work_link();
+        if self.presentation.is_touch() {
+            cx.write_to_clipboard(ClipboardItem::new_string(link));
+            window.open_dialog(cx, |dialog, _, _| {
+                dialog.title("Personal link copied")
+                    .child("This opens the signed-in person’s own My Work. It does not share your assignments or grant access.")
+            });
+            return;
+        }
+        window.open_dialog(cx, move |dialog, _, _| {
+            let link = link.clone();
+            dialog.title("Share My Work").child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child("This personal link opens the recipient’s own My Work.")
+                    .child(Label::new(link.clone()))
+                    .child(
+                        Button::new("copy-my-work-link")
+                            .label("Copy link")
+                            .on_click(move |_, window, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                                window.close_dialog(cx);
+                            }),
+                    ),
+            )
+        });
     }
 
     fn open_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1611,6 +1796,8 @@ impl Workspace {
             }
         } else if matches!(self.page, Page::Home) {
             self.load_home(false, cx);
+        } else if matches!(self.page, Page::MyWork) {
+            self.my_work.update(cx, |work, cx| work.refresh(cx));
         } else if matches!(self.page, Page::QuickSearch) {
             if let Some(search) = &self.quick_search {
                 search.update(cx, |search, cx| search.retry(cx));
@@ -1625,6 +1812,20 @@ impl Workspace {
     }
 
     pub fn changed(&mut self, event: &ChangeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.my_work_opened
+            && matches!(
+                event.kind,
+                ChangeKind::MyWorkPreferences
+                    | ChangeKind::ItemCreated
+                    | ChangeKind::ItemRenamed
+                    | ChangeKind::ProfileTitleChanged
+            )
+        {
+            self.my_work.update(cx, |work, cx| work.refresh(cx));
+        }
+        if event.kind == ChangeKind::MyWorkPreferences {
+            return;
+        }
         if event.kind == ChangeKind::ProfileTitleChanged {
             if self.settings_visible() || self.settings.profile.is_some() {
                 let services = self.services.clone();
@@ -1675,7 +1876,23 @@ impl Workspace {
             self.open_home(cx);
             return true;
         }
+        if matches!(self.page, Page::MyWork) {
+            if self
+                .my_work
+                .update(cx, |work, cx| work.dismiss_overlay(window, cx))
+            {
+                return true;
+            }
+            if self.presentation.is_touch() {
+                self.open_home(cx);
+                return true;
+            }
+        }
         if matches!(self.page, Page::Item) {
+            if self.return_to_my_work {
+                self.open_my_work(window, cx);
+                return true;
+            }
             let opened_item = self
                 .item_screen
                 .as_ref()
@@ -1697,6 +1914,11 @@ impl Workspace {
             {
                 return true;
             }
+        }
+        if self.return_to_my_work && matches!(self.page, Page::Board | Page::Loading | Page::Failed)
+        {
+            self.open_my_work(window, cx);
+            return true;
         }
         if self.share {
             self.share = false;
@@ -1746,7 +1968,11 @@ impl Workspace {
                 .update(cx, |nav, cx| nav.set_busy(false, cx));
             self.message.clear();
             if returns_to_item {
-                self.page = Page::Item;
+                self.page = if self.presentation.is_touch() {
+                    Page::Item
+                } else {
+                    Page::Board
+                };
             } else if self.presentation.is_touch() && matches!(self.page, Page::Inbox) {
                 // Notifications is a tab, so Back returns to Home rather than
                 // the last board the reader happened to open.
@@ -1788,6 +2014,9 @@ impl Workspace {
     fn begin_auxiliary(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) -> u64 {
         self.generation += 1;
         self.requests.clear();
+        self.navigation.update(cx, |nav, cx| {
+            nav.set_my_work_active(matches!(page, Page::MyWork), cx);
+        });
         self.page = page;
         self.pending = true;
         self.message.clear();
@@ -2054,6 +2283,7 @@ impl Render for Workspace {
             .is_some_and(|table| table.read(cx).is_name_only());
         let mut content = div()
             .id("workspace-content")
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
@@ -2113,7 +2343,18 @@ impl Render for Workspace {
                     content = content
                         .child(header)
                         .children((!name_only).then(BoardTabs::new))
-                        .children(self.table.clone());
+                        .children(self.table.clone())
+                        .children(self.item_screen.as_ref().map(|screen| {
+                            div()
+                                .absolute()
+                                .right_0()
+                                .top_0()
+                                .bottom_0()
+                                .w_full()
+                                .max_w(px(700.))
+                                .occlude()
+                                .child(screen.clone())
+                        }));
                 }
             }
             Page::Item => {
@@ -2237,7 +2478,14 @@ impl Render for Workspace {
                     .min_h_0()
                     .child(self.render_workspace_directory(cx));
             }
-            Page::MyWork => body = self.render_desktop_my_work(cx),
+            Page::MyWork => {
+                body_owns_scroll = true;
+                body = body
+                    .flex_1()
+                    .min_h_0()
+                    .when(touch, |body| body.pt(safe_top))
+                    .child(self.my_work.clone());
+            }
             Page::Inbox => {
                 let inbox = self.inbox.clone().unwrap_or(NotificationInbox {
                     unread: 0,
@@ -2456,11 +2704,14 @@ impl Render for Workspace {
             ));
         }
         let chrome = !touch && !name_only;
-        let tab_bar = (touch && matches!(self.page, Page::Home | Page::Inbox)).then(|| {
-            let selected = if matches!(self.page, Page::Inbox) {
-                ShellTab::Notifications
-            } else {
-                ShellTab::Home
+        let tab_bar = (touch
+            && (matches!(self.page, Page::Home | Page::Inbox)
+                || matches!(self.page, Page::MyWork) && !self.my_work.read(cx).overlay_open()))
+        .then(|| {
+            let selected = match self.page {
+                Page::Inbox => ShellTab::Notifications,
+                Page::MyWork => ShellTab::MyWork,
+                _ => ShellTab::Home,
             };
             let unread = self.home.as_ref().map_or(0, |home| home.unread);
             div().absolute().bottom_0().left_0().right_0().child(
@@ -2476,6 +2727,7 @@ impl Render for Workspace {
                                 view.open_inbox(w, cx);
                             }
                         }
+                        ShellTab::MyWork => view.open_my_work(w, cx),
                     },
                 )),
             )

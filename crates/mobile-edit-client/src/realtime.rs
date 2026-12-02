@@ -8,7 +8,9 @@ use uuid::Uuid;
 #[serde(rename_all = "snake_case")]
 pub enum ChangeKind {
     ItemRenamed,
+    ItemCreated,
     ProfileTitleChanged,
+    MyWorkPreferences,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
