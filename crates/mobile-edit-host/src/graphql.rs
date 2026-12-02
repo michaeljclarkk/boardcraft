@@ -376,14 +376,42 @@ impl Query {
     }
 
     /// The account's appearance, resolved to one palette. `app` is the phone's
-    /// surface; `web` keeps its own preference.
-    fn theme(context: &GraphqlContext, surface: Option<String>) -> FieldResult<GqlThemePalette> {
-        let path = if surface.as_deref() == Some("web") {
-            "/navigation/theme?surface=web"
+    /// surface; `web` keeps its own preference. `appearance` is the platform's
+    /// current light/dark reading so a `system` preference follows the device.
+    fn theme(
+        context: &GraphqlContext,
+        surface: Option<String>,
+        appearance: Option<String>,
+    ) -> FieldResult<GqlThemeState> {
+        let surface = if surface.as_deref() == Some("web") {
+            "web"
         } else {
-            "/navigation/theme"
+            "app"
         };
-        payload(context.call(Method::Get, path.into(), None)?)
+        let appearance = if appearance.as_deref() == Some("light") {
+            "light"
+        } else {
+            "dark"
+        };
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/theme?surface={surface}&appearance={appearance}"),
+            None,
+        )?)
+    }
+
+    /// The reader's own profile. Read-only in this port.
+    fn personal_profile(context: &GraphqlContext) -> FieldResult<GqlPersonalProfile> {
+        payload(context.call(Method::Get, "/navigation/profile".into(), None)?)
+    }
+
+    /// The reader's saved notification preferences.
+    fn notification_settings(context: &GraphqlContext) -> FieldResult<GqlNotificationSettings> {
+        payload(context.call(
+            Method::Get,
+            "/navigation/notification-settings".into(),
+            None,
+        )?)
     }
 
     fn board(context: &GraphqlContext, board_id: Uuid) -> FieldResult<GqlBoardSnapshot> {
@@ -1045,9 +1073,28 @@ impl Mutation {
         context: &GraphqlContext,
         surface: String,
         preference: String,
-    ) -> FieldResult<GqlThemePalette> {
-        let body = serde_json::json!({ "surface": surface, "preference": preference });
+        appearance: Option<String>,
+    ) -> FieldResult<GqlThemeState> {
+        let appearance = appearance.unwrap_or_else(|| "dark".into());
+        let body = serde_json::json!({
+            "surface": surface,
+            "preference": preference,
+            "appearance": appearance,
+        });
         payload(context.call(Method::Put, "/navigation/theme".into(), Some(&body))?)
+    }
+
+    /// Save notification preferences at the accepted revision. A stale revision
+    /// is a conflict and leaves the stored preferences unchanged.
+    fn save_notification_settings(
+        context: &GraphqlContext,
+        input: String,
+    ) -> FieldResult<GqlNotificationSettings> {
+        payload(context.call_text(
+            Method::Put,
+            "/navigation/notification-settings".into(),
+            &input,
+        )?)
     }
 
     fn delete_notification(context: &GraphqlContext, id: Uuid) -> FieldResult<bool> {

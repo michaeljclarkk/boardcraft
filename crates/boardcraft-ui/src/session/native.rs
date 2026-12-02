@@ -476,8 +476,9 @@ impl WorkspaceTransport for NativeSessionTransport {
     fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>> {
         self.request(|client| client.list_boards())
     }
-    fn home(&self) -> WorkspaceFuture<boardcraft_mobile_edit_client::HomeData> {
-        self.request(|client| client.home())
+    fn home(&self, appearance: &str) -> WorkspaceFuture<boardcraft_mobile_edit_client::HomeData> {
+        let appearance = appearance.to_owned();
+        self.request(move |client| client.home_with_appearance(&appearance))
     }
     fn my_work(&self) -> WorkspaceFuture<boardcraft_mobile_edit_client::MyWorkData> {
         self.request(|client| client.my_work())
@@ -487,6 +488,48 @@ impl WorkspaceTransport for NativeSessionTransport {
     }
     fn record_board_visit(&self, board: Uuid) -> WorkspaceFuture<()> {
         self.request(move |client| client.record_board_visit(board))
+    }
+    fn server_label(&self) -> String {
+        let origin = self.client.origin();
+        origin
+            .split_once("://")
+            .map_or(origin.as_str(), |(_, rest)| rest)
+            .trim_end_matches('/')
+            .to_owned()
+    }
+    fn theme(
+        &self,
+        surface: &str,
+        appearance: &str,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::ThemeState> {
+        let surface = surface.to_owned();
+        let appearance = appearance.to_owned();
+        self.request(move |client| client.theme(&surface, &appearance))
+    }
+    fn set_theme_preference(
+        &self,
+        surface: &str,
+        preference: &str,
+        appearance: &str,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::ThemeState> {
+        let surface = surface.to_owned();
+        let preference = preference.to_owned();
+        let appearance = appearance.to_owned();
+        self.request(move |client| client.set_theme_preference(&surface, &preference, &appearance))
+    }
+    fn personal_profile(&self) -> WorkspaceFuture<boardcraft_mobile_edit_client::PersonalProfile> {
+        self.request(|client| client.personal_profile())
+    }
+    fn notification_settings(
+        &self,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::NotificationSettings> {
+        self.request(|client| client.notification_settings())
+    }
+    fn save_notification_settings(
+        &self,
+        edit: boardcraft_mobile_edit_client::SaveNotificationSettings,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::NotificationSettings> {
+        self.request(move |client| client.save_notification_settings(&edit))
     }
     fn notifications(&self) -> WorkspaceFuture<NotificationInbox> {
         self.request(|client| client.list_notifications(false))

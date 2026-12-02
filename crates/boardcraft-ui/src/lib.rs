@@ -17,6 +17,7 @@ mod login;
 mod navigation;
 mod presentation;
 pub mod session;
+mod settings;
 mod status_labels;
 mod status_palette;
 mod tab_bar;

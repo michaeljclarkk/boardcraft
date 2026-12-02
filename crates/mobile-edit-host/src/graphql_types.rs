@@ -213,6 +213,44 @@ pub(crate) struct GqlThemePalette {
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ThemeState")]
+pub(crate) struct GqlThemeState {
+    pub preference: String,
+    pub palette: GqlThemePalette,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "PersonalProfile")]
+pub(crate) struct GqlPersonalProfile {
+    pub id: String,
+    pub name: String,
+    pub email: Option<String>,
+    pub role: String,
+    pub title: Option<String>,
+    pub phone: Option<String>,
+    pub mobile_phone: Option<String>,
+    pub location: Option<String>,
+    pub birthday: Option<String>,
+    pub work_anniversary: Option<String>,
+    pub avatar_data_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "NotificationSettings")]
+pub(crate) struct GqlNotificationSettings {
+    pub revision: i32,
+    pub email: Option<String>,
+    pub push_enabled: bool,
+    pub email_enabled: bool,
+    pub mentions: bool,
+    pub assignments: bool,
+    pub replies: bool,
+    pub reactions: bool,
+    pub automations: bool,
+    pub delivery_status: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "Home")]
 pub(crate) struct GqlHome {
     pub person_name: String,

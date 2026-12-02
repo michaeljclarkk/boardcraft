@@ -22,7 +22,7 @@ pub struct HomeDestination {
 
 /// The account's appearance preference resolved to the mobile palette every
 /// screen draws with. Screens receive colors; they do not own a palette.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemePalette {
     pub mode: String,

@@ -214,6 +214,7 @@ pub struct Session {
     user_presentation: Rc<RefCell<Option<(Uuid, UserPresentation)>>>,
     local_clock: Option<Rc<LocalClock>>,
     local_offset: Option<Rc<LocalOffset>>,
+    platform_appearance: Option<Rc<PlatformAppearance>>,
     screen_color_picker: Option<Rc<ScreenColorPicker>>,
     external_url_opener: Option<Rc<ExternalUrlOpener>>,
     external_url_launcher: Option<Rc<ExternalUrlLauncher>>,
@@ -223,6 +224,9 @@ pub struct Session {
 type LocalClock = dyn Fn() -> Option<(u8, u8, UserTimeFormat)>;
 /// Minutes east of UTC for the device's current zone.
 type LocalOffset = dyn Fn() -> Option<i32>;
+/// The platform's current appearance: `Some(true)` is light, `Some(false)` is
+/// dark, and `None` means the shell could not read it.
+type PlatformAppearance = dyn Fn() -> Option<bool>;
 type ScreenColorPicker = dyn Fn() -> LocalBoxFuture<'static, Option<String>>;
 type ExternalUrlOpener = dyn Fn(&str, ExternalUrlTarget);
 type ExternalUrlLauncher = dyn Fn(String) -> LocalBoxFuture<'static, Result<bool, ()>>;
@@ -359,6 +363,7 @@ impl Session {
             user_presentation: Rc::new(RefCell::new(None)),
             local_clock: None,
             local_offset: None,
+            platform_appearance: None,
             screen_color_picker: None,
             external_url_opener: None,
             external_url_launcher: None,
@@ -386,6 +391,24 @@ impl Session {
 
     pub(crate) fn utc_offset_minutes(&self) -> Option<i32> {
         (self.local_offset.as_ref()?)().filter(|minutes| (-14 * 60..=14 * 60).contains(minutes))
+    }
+
+    /// Supplies the platform's light/dark setting so the account's `system`
+    /// theme choice follows the device instead of a server default. Shells that
+    /// cannot read it report nothing, and the server keeps the dark palette.
+    pub fn with_platform_appearance(mut self, read: impl Fn() -> Option<bool> + 'static) -> Self {
+        self.platform_appearance = Some(Rc::new(read));
+        self
+    }
+
+    /// `light` or `dark`, the two values the host resolves `system` against.
+    /// An unreadable or unreported appearance is dark, the phone's original
+    /// default.
+    pub(crate) fn platform_appearance(&self) -> &'static str {
+        match self.platform_appearance.as_ref().and_then(|read| read()) {
+            Some(true) => "light",
+            _ => "dark",
+        }
     }
 
     pub fn with_file_picker(

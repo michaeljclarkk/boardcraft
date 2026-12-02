@@ -98,6 +98,7 @@ impl Palette {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HomeAction {
     OpenBoard(Uuid),
+    OpenSettings,
     ToggleFavorite { board: Uuid, favorite: bool },
     Retry,
 }
@@ -239,7 +240,13 @@ impl RenderOnce for HomeContent {
             .px(px(16.))
             .pt(self.top_inset + px(4.))
             .pb(px(112.))
-            .child(header(p, &name, &initials, greeting_label(self.hour)));
+            .child(header(
+                p,
+                &name,
+                &initials,
+                greeting_label(self.hour),
+                self.action.clone(),
+            ));
         if self.loading || !self.message.is_empty() {
             column = column.child(feedback(
                 p,
@@ -293,29 +300,40 @@ impl RenderOnce for HomeContent {
     }
 }
 
-fn header(p: Palette, name: &str, initials: &str, greeting: &'static str) -> impl IntoElement {
+fn header(
+    p: Palette,
+    name: &str,
+    initials: &str,
+    greeting: &'static str,
+    action: Option<HomeActionFn>,
+) -> impl IntoElement {
+    let mut profile = div()
+        .id("mobile-home-profile")
+        .test_support()
+        .role(Role::Button)
+        .aria_label("Open app settings")
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(44.))
+        .flex_shrink_0()
+        .rounded(px(22.))
+        .bg(p.selected)
+        .text_size(px(21.))
+        .font_weight(FontWeight::BOLD)
+        .text_color(p.foreground)
+        .child(initials.to_owned());
+    if let Some(run) = action {
+        profile = profile.on_click(move |_, window, cx| {
+            run(&HomeAction::OpenSettings, window, cx);
+        });
+    }
     div()
         .flex()
         .items_center()
         .gap(px(10.))
         .h(px(64.))
-        .child(
-            div()
-                .id("mobile-home-profile")
-                .role(Role::Button)
-                .aria_label("Open app settings")
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(44.))
-                .flex_shrink_0()
-                .rounded(px(22.))
-                .bg(p.selected)
-                .text_size(px(21.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(p.foreground)
-                .child(initials.to_owned()),
-        )
+        .child(profile)
         .child(
             div()
                 .flex()

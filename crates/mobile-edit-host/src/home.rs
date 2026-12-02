@@ -23,14 +23,30 @@ pub(super) fn route(
         .split('/')
         .filter(|segment| !segment.is_empty())
         .collect();
-    let surface = if query == "surface=web" { "web" } else { "app" };
+    let surface = query_value(query, "surface").unwrap_or("app");
+    // The phone reports its platform appearance so `system` resolves the way
+    // the device is set. A caller that does not report one keeps the dark
+    // palette, which is what the phone used before this field existed.
+    let appearance = query_value(query, "appearance").unwrap_or("dark");
+    let appearance = if appearance == "light" {
+        "light".to_owned()
+    } else {
+        "dark".to_owned()
+    };
     let action = match (req.method(), segments.as_slice()) {
-        (&Method::Get, ["navigation", "home"]) => Action::Home,
+        (&Method::Get, ["navigation", "home"]) => Action::Home(appearance.clone()),
         (&Method::Get, ["navigation", "my-work"]) => Action::MyWork,
-        (&Method::Get, ["navigation", "theme"]) => Action::Theme(surface.into()),
+        (&Method::Get, ["navigation", "theme"]) => {
+            Action::Theme(surface.into(), appearance.clone())
+        }
         (&Method::Put, ["navigation", "theme"]) => {
             let draft = read_json::<ThemeDraft>(req)?;
-            Action::SetTheme(draft.surface, draft.preference)
+            Action::SetTheme(draft.surface, draft.preference, draft.appearance)
+        }
+        (&Method::Get, ["navigation", "profile"]) => Action::Profile,
+        (&Method::Get, ["navigation", "notification-settings"]) => Action::NotificationSettings,
+        (&Method::Put, ["navigation", "notification-settings"]) => {
+            Action::SaveNotificationSettings(read_json(req)?)
         }
         (&Method::Put, ["navigation", "boards", board, "favorite"]) => {
             Action::Favorite(uuid(board)?, read_json::<FavoriteDraft>(req)?.favorite)
@@ -45,22 +61,36 @@ pub(super) fn route(
     let mut tx = db.transaction().map_err(unavailable)?;
     let account = actor.resolve(&mut tx)?;
     let body = match action {
-        Action::Home => {
-            let data = home(&mut tx, account.id)?;
+        Action::Home(appearance) => {
+            let data = home(&mut tx, account.id, &appearance)?;
             serde_json::to_vec(&data).expect("serializable home")
         }
         Action::MyWork => {
             let data = my_work(&mut tx, account.id)?;
             serde_json::to_vec(&data).expect("serializable my work")
         }
-        Action::Theme(surface) => {
+        Action::Theme(surface, appearance) => {
             let preference = crate::theme::preference(&mut tx, account.id, &surface)?;
-            serde_json::to_vec(&crate::theme::resolve(&preference)).expect("serializable theme")
+            serde_json::to_vec(&crate::theme::state(&preference, &appearance))
+                .expect("serializable theme")
         }
-        Action::SetTheme(surface, preference) => {
+        Action::SetTheme(surface, preference, appearance) => {
             crate::theme::set_preference(&mut tx, account.id, &surface, &preference)?;
             let resolved = crate::theme::preference(&mut tx, account.id, &surface)?;
-            serde_json::to_vec(&crate::theme::resolve(&resolved)).expect("serializable theme")
+            serde_json::to_vec(&crate::theme::state(&resolved, &appearance))
+                .expect("serializable theme")
+        }
+        Action::Profile => {
+            let data = crate::settings::profile(&mut tx, account.id)?;
+            serde_json::to_vec(&data).expect("serializable profile")
+        }
+        Action::NotificationSettings => {
+            let data = crate::settings::notification_settings(&mut tx, account.id)?;
+            serde_json::to_vec(&data).expect("serializable notification settings")
+        }
+        Action::SaveNotificationSettings(draft) => {
+            let data = crate::settings::save_notification_settings(&mut tx, account.id, draft)?;
+            serde_json::to_vec(&data).expect("serializable notification settings")
         }
         Action::Favorite(board, favorite) => {
             set_favorite(&mut tx, account.id, board, favorite)?;
@@ -76,10 +106,13 @@ pub(super) fn route(
 }
 
 enum Action {
-    Home,
+    Home(String),
     MyWork,
-    Theme(String),
-    SetTheme(String, String),
+    Theme(String, String),
+    SetTheme(String, String, String),
+    Profile,
+    NotificationSettings,
+    SaveNotificationSettings(crate::settings::NotificationSettingsDraft),
     Favorite(Uuid, bool),
     Visit(Uuid),
 }
@@ -89,6 +122,22 @@ enum Action {
 struct ThemeDraft {
     surface: String,
     preference: String,
+    /// The platform's current appearance; omitted by callers that only read.
+    #[serde(default = "dark_appearance")]
+    appearance: String,
+}
+
+fn dark_appearance() -> String {
+    "dark".into()
+}
+
+/// The value of one query parameter, undecoded. These parameters are simple
+/// tokens (`app`, `web`, `light`, `dark`), not free text.
+fn query_value<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    query.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        (name == key && !value.is_empty()).then_some(value)
+    })
 }
 
 #[derive(serde::Deserialize)]
@@ -97,7 +146,7 @@ struct FavoriteDraft {
     favorite: bool,
 }
 
-fn home(tx: &mut Transaction<'_>, account: Uuid) -> Result<HomeData, u16> {
+fn home(tx: &mut Transaction<'_>, account: Uuid, appearance: &str) -> Result<HomeData, u16> {
     let person_name: String = tx
         .query_one("SELECT username FROM accounts WHERE id=$1", &[&account])
         .map_err(unavailable)?
@@ -179,7 +228,8 @@ fn home(tx: &mut Transaction<'_>, account: Uuid) -> Result<HomeData, u16> {
         favorites,
         recent,
         workspaces,
-        theme: crate::theme::resolve(&crate::theme::preference(tx, account, "app")?).into(),
+        theme: crate::theme::resolve(&crate::theme::preference(tx, account, "app")?, appearance)
+            .into(),
     })
 }
 
