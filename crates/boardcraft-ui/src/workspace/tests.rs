@@ -283,6 +283,7 @@ impl WorkspaceTransport for AuxiliaryServices {
     fn personal_profile(&self) -> WorkspaceFuture<boardcraft_mobile_edit_client::PersonalProfile> {
         Box::pin(async {
             Ok(boardcraft_mobile_edit_client::PersonalProfile {
+                revision: 0,
                 id: "0b3d8b5e-8f5f-4b6c-9c0f-2f1b7a6d4c11".into(),
                 name: "Michael Clark".into(),
                 email: Some("michael@example.test".into()),

@@ -7,7 +7,11 @@ use boardcraft_mobile_edit_client::{EditError, HomeData, HomeDestination, ThemeP
 use gpui_kit::{
     App, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
-    component::{ActiveTheme, spinner::Spinner},
+    component::{
+        ActiveTheme,
+        button::{Button, ButtonVariants},
+        spinner::Spinner,
+    },
     div, px, rgb,
 };
 use std::rc::Rc;
@@ -48,6 +52,13 @@ fn parse(value: &str) -> Hsla {
 }
 
 impl Palette {
+    pub(crate) fn from_server_screen(theme: &ThemePalette) -> Self {
+        Self {
+            background: parse(&theme.background),
+            ..Self::from_server(theme)
+        }
+    }
+
     pub(crate) fn from_server(theme: &ThemePalette) -> Self {
         Self {
             background: parse(&theme.home_background),
@@ -99,6 +110,7 @@ impl Palette {
 pub(crate) enum HomeAction {
     OpenBoard(Uuid),
     OpenSettings,
+    QuickSearch,
     ToggleFavorite { board: Uuid, favorite: bool },
     Retry,
 }
@@ -323,9 +335,27 @@ fn header(
         .font_weight(FontWeight::BOLD)
         .text_color(p.foreground)
         .child(initials.to_owned());
-    if let Some(run) = action {
+    if let Some(run) = action.clone() {
         profile = profile.on_click(move |_, window, cx| {
             run(&HomeAction::OpenSettings, window, cx);
+        });
+    }
+    let mut search = Button::new("mobile-home-search")
+        .ghost()
+        .accessibility_id("mobile-home-search")
+        .accessibility_label("Search Tuesday")
+        .size(px(44.))
+        .rounded(px(16.))
+        .bg(p.surface)
+        .text_color(p.foreground)
+        .child(
+            div()
+                .text_size(px(22.))
+                .child(gpui_kit::assets::IconName::Search),
+        );
+    if let Some(run) = action {
+        search = search.on_click(move |_, window, cx| {
+            run(&HomeAction::QuickSearch, window, cx);
         });
     }
     div()
@@ -359,25 +389,7 @@ fn header(
                         .child(name.to_owned()),
                 ),
         )
-        .child(
-            div()
-                .id("mobile-home-search")
-                .role(Role::Button)
-                .aria_label("Search Tuesday")
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(44.))
-                .flex_shrink_0()
-                .rounded(px(16.))
-                .bg(p.surface)
-                .child(
-                    div()
-                        .text_size(px(22.))
-                        .text_color(p.foreground)
-                        .child(gpui_kit::assets::IconName::Search),
-                ),
-        )
+        .child(search)
 }
 
 fn feedback(

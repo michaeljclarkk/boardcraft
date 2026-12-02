@@ -1,14 +1,14 @@
 //! Same-origin transport; the host alone holds the account bearer.
 use boardcraft_mobile_edit_client::{
-    ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, CellEdit, ColumnState,
-    ButtonOutcome, ColumnTable, CreateColumn, EditError, FileEntry, FilePage, MAXIMUM_FILE_BYTES,
+    ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
+    ColumnState, ColumnTable, CreateColumn, EditError, FileEntry, FilePage, MAXIMUM_FILE_BYTES,
     MainTableGroup, MainTableRead, NameEdit, RemoveColumnFile, ReorderColumns, SaveAutomationRule,
     SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell, StatusEdit, StatusTable,
     TableCommand, TypedCell, UploadColumnFile, ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
-    ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
-    SaveBoardConnections,
+    ChangeDecoder, ChangeEvent, ConnectionBoardPage, ConnectionCell, ConnectionItemPage,
+    ConnectionPreview, SaveBoardConnections,
 };
 use futures::{FutureExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
@@ -125,6 +125,68 @@ struct Metadata {
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
+    }
+}
+
+/// Read session-scoped accepted changes using the same browser binding as GraphQL.
+pub(super) async fn listen_changes(
+    binding: &str,
+    mut accept: impl FnMut(ChangeEvent),
+) -> Result<(), EditError> {
+    let controller = web_sys::AbortController::new().map_err(|_| EditError::Transport)?;
+    let _abort = AbortOnDrop(controller.clone());
+    let options = RequestInit::new();
+    options.set_credentials(RequestCredentials::SameOrigin);
+    options.set_mode(RequestMode::SameOrigin);
+    options.set_redirect(RequestRedirect::Error);
+    options.set_signal(Some(&controller.signal()));
+    let request = Request::new_with_str_and_init("/web/api/navigation/events", &options)
+        .map_err(|_| EditError::Transport)?;
+    request
+        .headers()
+        .set("Boardcraft-Web", binding)
+        .map_err(|_| EditError::Transport)?;
+    request
+        .headers()
+        .set("Accept", "text/event-stream")
+        .map_err(|_| EditError::Transport)?;
+    let window = web_sys::window().ok_or(EditError::Transport)?;
+    let response: Response = JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .map_err(|_| EditError::Transport)?
+        .dyn_into()
+        .map_err(|_| EditError::Transport)?;
+    if response.status() == 401 {
+        return Err(EditError::SessionRejected);
+    }
+    if response.status() != 200
+        || response
+            .headers()
+            .get("Content-Type")
+            .ok()
+            .flatten()
+            .as_deref()
+            != Some("text/event-stream")
+    {
+        return Err(EditError::Transport);
+    }
+    let stream = response.body().ok_or(EditError::Transport)?;
+    let reader =
+        web_sys::ReadableStreamDefaultReader::new(&stream).map_err(|_| EditError::Transport)?;
+    let mut decoder = ChangeDecoder::default();
+    loop {
+        let result: web_sys::ReadableStreamReadResult = JsFuture::from(reader.read())
+            .await
+            .map_err(|_| EditError::Transport)?
+            .unchecked_into();
+        if result.get_done() == Some(true) {
+            return Err(EditError::Transport);
+        }
+        let chunk = result
+            .get_value()
+            .dyn_into::<web_sys::js_sys::Uint8Array>()
+            .map_err(|_| EditError::Transport)?;
+        decoder.push(&chunk.to_vec(), &mut accept)?;
     }
 }
 

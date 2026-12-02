@@ -376,6 +376,46 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
         let s = self.clone();
         Box::pin(async move { session::list(&s.binding, &s.executor).await })
     }
+    fn quick_search(
+        &self,
+        query: String,
+        offset: usize,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<QuickSearchPage> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(
+                &s.binding,
+                "GET",
+                &quick_search_path(&query, offset),
+                None,
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn record_quick_search_visit(
+        &self,
+        kind: QuickSearchKind,
+        id: Uuid,
+        query: String,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
+        let s = self.clone();
+        Box::pin(async move {
+            let accepted = session::navigation_request::<bool>(
+                &s.binding,
+                "PUT",
+                "/navigation/quick-search/visit",
+                Some(serde_json::json!({ "kind": kind, "id": id, "query": query }).to_string()),
+                &s.executor,
+            )
+            .await?;
+            if accepted {
+                Ok(())
+            } else {
+                Err(EditError::HostFault)
+            }
+        })
+    }
     fn home(
         &self,
         appearance: &str,
@@ -438,6 +478,23 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
         Box::pin(async move {
             session::navigation_request(&s.binding, "GET", "/navigation/profile", None, &s.executor)
                 .await
+        })
+    }
+    fn save_profile_title(
+        &self,
+        input: SaveProfileTitle,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<PersonalProfile> {
+        let s = self.clone();
+        Box::pin(async move {
+            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
+            session::navigation_request(
+                &s.binding,
+                "PUT",
+                "/navigation/profile/title",
+                Some(body),
+                &s.executor,
+            )
+            .await
         })
     }
     fn notification_settings(

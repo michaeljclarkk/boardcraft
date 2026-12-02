@@ -4,7 +4,8 @@
 mod fixture;
 
 use boardcraft_account::Role;
-use boardcraft_board::{Board, BoardId, store};
+use boardcraft_board::{Board, BoardId, ItemId, store};
+use boardcraft_mobile_edit_client::{EditClient, EditError, QuickSearchKind, SaveProfileTitle};
 use boardcraft_mobile_edit_host::Host;
 use serde_json::{Value, json};
 use std::{
@@ -75,7 +76,14 @@ fn one_server_accepts_browser_and_native_logins_for_the_same_board() {
     Host::migrate(&schema.config).unwrap();
     let mut db = schema.config.connect(postgres::NoTls).unwrap();
     let owner = fixture::seed_account_on(&mut db, "admin", "admin", Role::Owner);
-    store::create_board(&mut db, &Board::new(board_id)).unwrap();
+    let mut review = Board::new(board_id);
+    review
+        .add_item(ItemId::new(fixture::FIRST).unwrap(), "Review")
+        .unwrap();
+    review
+        .add_item(ItemId::new(fixture::SECOND).unwrap(), "Review artwork")
+        .unwrap();
+    store::create_board(&mut db, &review).unwrap();
     db.execute(
         "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES ($1,$2,'Review',0,true,false)",
         &[&workspace, &owner],
@@ -171,4 +179,94 @@ fn one_server_accepts_browser_and_native_logins_for_the_same_board() {
         native_read["data"]["board"]["board"]["id"],
         board.to_string()
     );
+
+    let client = EditClient::with_bearer(host.port, &token).unwrap();
+    let initial = client.personal_profile().unwrap();
+    assert_eq!(initial.revision, 0);
+    let save = json!({
+        "query": "mutation($input:String!) { saveProfileTitle(input:$input) { revision title } }",
+        "variables": { "input": json!({"expected_revision":0,"title":"  Reviewer  "}).to_string() }
+    })
+    .to_string();
+    let accepted = send(host.port, "POST", "/web/api/graphql", &web_fields, &save);
+    let accepted: Value = serde_json::from_str(&accepted.body).unwrap();
+    assert_eq!(
+        accepted["data"]["saveProfileTitle"],
+        json!({"revision":1,"title":"Reviewer"})
+    );
+    assert_eq!(
+        client.save_profile_title(&SaveProfileTitle {
+            expected_revision: initial.revision,
+            title: "Stale draft".into(),
+        }),
+        Err(EditError::Conflict)
+    );
+    let current = client.personal_profile().unwrap();
+    assert_eq!(current.title.as_deref(), Some("Reviewer"));
+    assert_eq!(current.revision, 1);
+
+    let page = client.quick_search(" REVIEW ", 0).unwrap();
+    assert_eq!(page.total, 4);
+    assert_eq!(
+        page.rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+        [
+            QuickSearchKind::Board,
+            QuickSearchKind::Item,
+            QuickSearchKind::Workspace,
+            QuickSearchKind::Item,
+        ]
+    );
+    assert_eq!(page.rows[1].id, fixture::FIRST);
+    assert!(client.quick_search("", 0).unwrap().recents.is_empty());
+    client
+        .record_quick_search_visit(QuickSearchKind::Item, fixture::FIRST, "Review")
+        .unwrap();
+    let recent = client.quick_search("", 0).unwrap();
+    assert_eq!(recent.recents, ["Review"]);
+    assert_eq!(recent.rows[0].id, fixture::FIRST);
+    db.execute(
+        "UPDATE board_policies SET active=false WHERE board_id=$1",
+        &[&board],
+    )
+    .unwrap();
+    let page = client.quick_search("Review", 0).unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.rows[0].kind, QuickSearchKind::Workspace);
+    assert!(client.quick_search("", 0).unwrap().rows.is_empty());
+    assert_eq!(
+        client.record_quick_search_visit(QuickSearchKind::Item, fixture::FIRST, "Private item"),
+        Err(EditError::Missing)
+    );
+
+    db.execute(
+        "UPDATE board_policies SET active=true WHERE board_id=$1",
+        &[&board],
+    )
+    .unwrap();
+    let member = fixture::seed_account_on(&mut db, "workspace-member", "test", Role::Member);
+    db.execute(
+        "INSERT INTO workspace_members(workspace_id,account_id) VALUES ($1,$2)",
+        &[&workspace, &member],
+    )
+    .unwrap();
+    let member_login = send(
+        host.port,
+        "POST",
+        "/session",
+        &[],
+        &json!({"identifier":"workspace-member","password":"test"}).to_string(),
+    );
+    let member_token: String = serde_json::from_str(&member_login.body).unwrap();
+    let member_client = EditClient::with_bearer(host.port, &member_token).unwrap();
+    let member_page = member_client.quick_search("Review", 0).unwrap();
+    assert_eq!(member_page.total, 1);
+    assert_eq!(member_page.rows[0].id, workspace);
+    assert!(
+        member_client
+            .quick_search("", 0)
+            .unwrap()
+            .recents
+            .is_empty()
+    );
+    assert_eq!(member_client.personal_profile().unwrap().title, None);
 }

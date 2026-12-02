@@ -1,6 +1,6 @@
-//! Accepted board changes, pushed by the host. The event names the record that
-//! changed; the client reads that record through the ordinary authorized route,
-//! so a feed connection never carries content from a board the session cannot see.
+//! Accepted changes pushed by the host. The client reads the changed record
+//! through its ordinary authorized route.
+use crate::EditError;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -8,6 +8,7 @@ use uuid::Uuid;
 #[serde(rename_all = "snake_case")]
 pub enum ChangeKind {
     ItemRenamed,
+    ProfileTitleChanged,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,9 +20,54 @@ pub struct ChangeEvent {
     pub kind: ChangeKind,
 }
 
+/// Incremental decoder for the host's change stream. A browser may deliver a
+/// line in multiple chunks or several events in one chunk.
+#[derive(Default)]
+pub struct ChangeDecoder {
+    line: Vec<u8>,
+    data: Vec<u8>,
+}
+
+impl ChangeDecoder {
+    pub fn push(
+        &mut self,
+        bytes: &[u8],
+        mut accept: impl FnMut(ChangeEvent),
+    ) -> Result<(), EditError> {
+        const MAX_BYTES: usize = 64 * 1024;
+        for chunk in bytes.split_inclusive(|byte| *byte == b'\n') {
+            if chunk.len() > MAX_BYTES - self.line.len() {
+                return Err(EditError::Transport);
+            }
+            self.line.extend_from_slice(chunk);
+            if !chunk.ends_with(b"\n") {
+                continue;
+            }
+            let line = self.line.trim_ascii_end();
+            if let Some(value) = line.strip_prefix(b"data:") {
+                let value = value.strip_prefix(b" ").unwrap_or(value);
+                let separator = usize::from(!self.data.is_empty());
+                if value.len() + separator > MAX_BYTES - self.data.len() {
+                    return Err(EditError::Transport);
+                }
+                if separator != 0 {
+                    self.data.push(b'\n');
+                }
+                self.data.extend_from_slice(value);
+            } else if line.is_empty() && !self.data.is_empty() {
+                let event = serde_json::from_slice(&self.data).map_err(|_| EditError::Transport)?;
+                self.data.clear();
+                accept(event);
+            }
+            self.line.clear();
+        }
+        Ok(())
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 mod feed {
-    use super::ChangeEvent;
+    use super::{ChangeDecoder, ChangeEvent};
     use crate::{EditClient, EditError, request_error};
     use std::io::{BufRead, BufReader, Read};
     use std::time::Duration;
@@ -30,38 +76,25 @@ mod feed {
     /// or a keep-alive; callers run it on a worker thread.
     pub struct ChangeFeed {
         source: BufReader<Box<dyn Read + Send>>,
-        data: String,
+        decoder: ChangeDecoder,
     }
 
     impl ChangeFeed {
         pub fn next(&mut self) -> Result<ChangeEvent, EditError> {
             loop {
-                let mut line = String::new();
-                let read = self
-                    .source
-                    .read_line(&mut line)
-                    .map_err(|_| EditError::Transport)?;
-                if read == 0 {
+                let available = self.source.fill_buf().map_err(|_| EditError::Transport)?;
+                if available.is_empty() {
                     return Err(EditError::Transport);
                 }
-                if line.starts_with(':') {
-                    continue;
-                }
-                if let Some(value) = line.strip_prefix("data:") {
-                    if !self.data.is_empty() {
-                        self.data.push('\n');
-                    }
-                    self.data
-                        .push_str(value.strip_prefix(' ').unwrap_or(value).trim_end());
-                    if self.data.len() > 64 * 1024 {
-                        return Err(EditError::Transport);
-                    }
-                    continue;
-                }
-                if line.trim_end().is_empty() && !self.data.is_empty() {
-                    let event =
-                        serde_json::from_str(&self.data).map_err(|_| EditError::Transport)?;
-                    self.data.clear();
+                let length = available
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                    .map_or(available.len(), |index| index + 1);
+                let mut event = None;
+                self.decoder
+                    .push(&available[..length], |decoded| event = Some(decoded))?;
+                self.source.consume(length);
+                if let Some(event) = event {
                     return Ok(event);
                 }
             }
@@ -77,7 +110,7 @@ mod feed {
                 .proxy(None)
                 .max_redirects(0)
                 .timeout_global(None)
-                .timeout_recv_response(Some(Duration::from_secs(10)))
+                .timeout_recv_response(Some(Duration::from_secs(15)))
                 .build();
             let http: ureq::Agent = config.into();
             let url = format!("{}/navigation/events", self.origin());
@@ -96,7 +129,7 @@ mod feed {
             let source: Box<dyn Read + Send> = Box::new(response.into_body().into_reader());
             Ok(ChangeFeed {
                 source: BufReader::new(source),
-                data: String::new(),
+                decoder: ChangeDecoder::default(),
             })
         }
     }
@@ -109,7 +142,7 @@ mod feed {
         fn feed(bytes: &[u8]) -> ChangeFeed {
             ChangeFeed {
                 source: BufReader::new(Box::new(Cursor::new(bytes.to_vec()))),
-                data: String::new(),
+                decoder: ChangeDecoder::default(),
             }
         }
 
@@ -137,6 +170,26 @@ mod feed {
             let event = feed.next().unwrap();
             assert_eq!(event.seq, 3);
             assert_eq!(event.kind, crate::ChangeKind::ItemRenamed);
+        }
+
+        #[test]
+        fn profile_events_decode_across_browser_chunk_boundaries() {
+            let event = ChangeEvent {
+                seq: 9,
+                board_id: uuid::Uuid::nil(),
+                item_id: uuid::Uuid::nil(),
+                kind: crate::ChangeKind::ProfileTitleChanged,
+            };
+            let frame = format!(
+                "event: change\r\ndata: {}\r\n\r\n",
+                serde_json::to_string(&event).unwrap()
+            );
+            let mut decoder = ChangeDecoder::default();
+            let mut accepted = Vec::new();
+            for chunk in frame.as_bytes().chunks(7) {
+                decoder.push(chunk, |event| accepted.push(event)).unwrap();
+            }
+            assert_eq!(accepted, [event]);
         }
 
         #[test]

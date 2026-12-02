@@ -1,4 +1,4 @@
--- The phone's App Settings destinations that need their own store.
+-- Account settings are created after the account tables.
 --
 -- `personal_profiles` holds the optional profile fields the reference reads on
 -- its Profile page. Name and email stay on `accounts`; this row only carries the
@@ -33,3 +33,6 @@ CREATE TABLE IF NOT EXISTS account_notification_preferences (
     revision bigint NOT NULL DEFAULT 0,
     updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE personal_profiles
+    ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0);

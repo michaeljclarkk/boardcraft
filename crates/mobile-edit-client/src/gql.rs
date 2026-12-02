@@ -77,6 +77,25 @@ fn build(
         ("GET", ["navigation", "boards"]) => call("navigation", "query", &[], &[], None),
         ("GET", ["navigation", "home"]) => call("home", "query", &[], &[], None),
         ("GET", ["navigation", "my-work"]) => call("myWork", "query", &[], &[], None),
+        ("GET", ["navigation", "quick-search"]) => call(
+            "quickSearch",
+            "query",
+            &[("query", "String!"), ("offset", "Int!")],
+            &[],
+            Some(json!({
+                "query": query.get("query").unwrap_or_default(),
+                "offset": query.int("offset", 0)?,
+            })),
+        ),
+        ("PUT", ["navigation", "quick-search", "visit"]) => call(
+            "recordQuickSearchVisit",
+            "mutation",
+            &[("input", "String!")],
+            &[],
+            Some(json!({
+                "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
+            })),
+        ),
         ("GET", ["navigation", "theme"]) => call(
             "theme",
             "query",
@@ -112,6 +131,15 @@ fn build(
             })),
         ),
         ("GET", ["navigation", "profile"]) => call("personalProfile", "query", &[], &[], None),
+        ("PUT", ["navigation", "profile", "title"]) => call(
+            "saveProfileTitle",
+            "mutation",
+            &[("input", "String!")],
+            &[],
+            Some(json!({
+                "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
+            })),
+        ),
         ("GET", ["navigation", "notification-settings"]) => {
             call("notificationSettings", "query", &[], &[], None)
         }
@@ -820,7 +848,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
     const INBOX: &str = "{unread notifications{id boardId itemId automationId kind title message boardName itemName automationName createdAt createdAtIso readAt seenAt}}";
     const HOME: &str = "{personName unread favorites{boardId name workspaceName favorite} recent{boardId name workspaceName favorite} workspaces{id name} theme{mode background homeBackground surface raised foreground secondary accent selected outline link favorites favoriteStar art artPanel artRow artGreen artAmber artRed}}";
     const THEME_STATE: &str = "{preference palette{mode background homeBackground surface raised foreground secondary accent selected outline link favorites favoriteStar art artPanel artRow artGreen artAmber artRed}}";
-    const PROFILE: &str = "{id name email role title phone mobilePhone location birthday workAnniversary avatarDataUrl}";
+    const PROFILE: &str = "{id revision name email role title phone mobilePhone location birthday workAnniversary avatarDataUrl}";
     const NOTIFICATION_SETTINGS: &str = "{revision email pushEnabled emailEnabled mentions assignments replies reactions automations deliveryStatus}";
     const MY_WORK: &str = "{items{boardId boardName groupName itemId itemName status done}}";
     const ACTIVITY: &str =
@@ -836,9 +864,10 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "navigation" => Some(NAVIGATION),
         "home" => Some(HOME),
         "theme" | "setThemePreference" => Some(THEME_STATE),
-        "personalProfile" => Some(PROFILE),
+        "personalProfile" | "saveProfileTitle" => Some(PROFILE),
         "notificationSettings" | "saveNotificationSettings" => Some(NOTIFICATION_SETTINGS),
         "myWork" => Some(MY_WORK),
+        "quickSearch" => Some("{rows{kind id boardId title subtitle} recents total hasMore}"),
         "setBoardFavorite" | "recordBoardVisit" => None,
         "board" => Some(SNAPSHOT),
         "mainTableItem" | "saveItem" | "moveItem" => Some(ITEM),
@@ -1293,9 +1322,40 @@ impl Query {
 #[cfg(test)]
 mod tests {
     use super::{Call, decode, translate};
-    use crate::{ButtonOutcome, EditError};
+    use crate::{ButtonOutcome, EditError, QuickSearchKind, QuickSearchPage, quick_search_path};
     use serde_json::json;
     use uuid::Uuid;
+
+    #[test]
+    fn quick_search_preserves_text_offset_and_row_kind_in_graphql() {
+        let query = "Plan & design + café?";
+        let call = translate("GET", &quick_search_path(query, 20), None).unwrap();
+        assert_eq!(call.field, "quickSearch");
+        assert_eq!(call.variables, json!({"query": query, "offset": 20}));
+        let board = Uuid::from_u128(7);
+        let item = Uuid::from_u128(8);
+        let reply = json!({"data": {"quickSearch": {
+            "rows": [{
+                "kind": "item", "id": item, "boardId": board,
+                "title": query, "subtitle": "Upcoming"
+            }],
+            "recents": [], "total": 21, "hasMore": false
+        }}});
+        let (page, _) = decode::<QuickSearchPage>(&call, &reply).unwrap();
+        assert_eq!(page.rows[0].kind, QuickSearchKind::Item);
+        assert_eq!(page.rows[0].board_id, Some(board));
+        assert_eq!(page.total, 21);
+        assert!(!page.has_more);
+    }
+
+    #[test]
+    fn title_write_keeps_input_revision_and_requests_accepted_profile_revision() {
+        let input = json!({"expected_revision": 9, "title": "Design lead"});
+        let call = translate("PUT", "/navigation/profile/title", Some(&input)).unwrap();
+        assert_eq!(call.field, "saveProfileTitle");
+        assert_eq!(call.variables, json!({"input": input.to_string()}));
+        assert!(call.document.contains("{id revision name"));
+    }
 
     fn press_call(click_id: Uuid) -> Call {
         let board = Uuid::from_u128(1);

@@ -29,6 +29,12 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
+mod profile_title;
+use profile_title::{ProfileTitle, ProfileTitleFocus};
+pub(crate) use profile_title::{
+    ProfileTitleEvent, ProfileTitleRequest, profile_title_input, profile_title_input_event,
+};
+
 /// The visible page inside App Settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SettingsSection {
@@ -116,6 +122,7 @@ pub(crate) struct Settings {
     pub profile: Option<PersonalProfile>,
     pub profile_loading: bool,
     pub profile_message: String,
+    pub profile_title: ProfileTitle,
     pub accepted: Option<NotificationSettings>,
     pub draft: NotificationDraft,
     pub notifications_loading: bool,
@@ -133,6 +140,7 @@ impl Default for Settings {
             profile: None,
             profile_loading: false,
             profile_message: String::new(),
+            profile_title: ProfileTitle::default(),
             accepted: None,
             draft: NotificationDraft::default(),
             notifications_loading: false,
@@ -187,6 +195,7 @@ pub(crate) enum SettingsEvent {
     OpenNotifications,
     OpenPassword,
     RetryProfile,
+    ProfileTitle(ProfileTitleEvent),
     RetryNotifications,
     ReloadNotifications,
     SaveNotifications,
@@ -210,6 +219,7 @@ pub(crate) struct SettingsContent {
     scroll: ScrollHandle,
     presentation: UserPresentation,
     desktop_focus: Option<FocusHandle>,
+    title_input: Option<Entity<InputState>>,
     on_event: Option<SettingsEventFn>,
 }
 
@@ -232,12 +242,18 @@ impl SettingsContent {
             scroll,
             presentation,
             desktop_focus: None,
+            title_input: None,
             on_event: None,
         }
     }
 
     pub(crate) fn desktop(mut self, focus: FocusHandle) -> Self {
         self.desktop_focus = Some(focus);
+        self
+    }
+
+    pub(crate) fn profile_title_input(mut self, input: Entity<InputState>) -> Self {
+        self.title_input = Some(input);
         self
     }
 
@@ -280,16 +296,24 @@ impl RenderOnce for SettingsContent {
 }
 
 impl SettingsContent {
-    fn desktop_modal(&self, focus: &FocusHandle, window: &Window, cx: &App) -> impl IntoElement {
-        let theme = cx.theme();
+    fn desktop_modal(
+        &self,
+        focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
         let section = self.settings.section;
+        let title_focus = ProfileTitleFocus::for_window(window, cx);
+        let theme = cx.theme();
         let width = window.viewport_size().width;
         let narrow = width <= px(700.);
         let content = match section {
             SettingsSection::Notifications => self.desktop_notifications(theme).into_any_element(),
             SettingsSection::Language => desktop_language(theme).into_any_element(),
             SettingsSection::Password => desktop_password().into_any_element(),
-            _ => self.desktop_profile(theme, width).into_any_element(),
+            _ => self
+                .desktop_profile(theme, width, &title_focus)
+                .into_any_element(),
         };
         let on_backdrop = self.on_event.clone();
         let on_escape = self.on_event.clone();
@@ -506,7 +530,12 @@ impl SettingsContent {
             }))
     }
 
-    fn desktop_profile(&self, theme: &Theme, width: Pixels) -> impl IntoElement {
+    fn desktop_profile(
+        &self,
+        theme: &Theme,
+        width: Pixels,
+        title_focus: &ProfileTitleFocus,
+    ) -> impl IntoElement {
         let mut body = div().flex().flex_col().gap_6();
         if !self.settings.profile_message.is_empty() {
             let loading = self.settings.profile_loading;
@@ -588,7 +617,7 @@ impl SettingsContent {
                             .font_weight(FontWeight::SEMIBOLD)
                             .line_height(px(if narrow { 32. } else { 40. })),
                     )
-                    .child(desktop_profile_value(theme, profile.title.as_deref()))
+                    .child(self.desktop_profile_title(theme, profile, title_focus))
                     .child(
                         div()
                             .mt_3()
@@ -2214,28 +2243,42 @@ fn category_row(
 mod tests {
     use super::*;
     use gpui_kit::{
-        AppContext, Bounds, Context, Render, TestAppContext, WindowBounds, WindowOptions, point,
-        size, test::TestWindowExt,
+        AnyWindowHandle, AppContext, Bounds, Context, Render, Subscription, TestAppContext,
+        WindowBounds, WindowOptions, point, size, test::TestWindowExt,
     };
     use std::cell::RefCell;
 
     struct ProfileModal {
         focus: FocusHandle,
         email: Entity<InputState>,
+        title: Entity<InputState>,
+        settings: Settings,
         events: Rc<RefCell<Vec<SettingsEvent>>>,
+        title_requests: Vec<ProfileTitleRequest>,
+        _title_events: Subscription,
+    }
+
+    impl ProfileModal {
+        fn title_event(
+            &mut self,
+            event: &ProfileTitleEvent,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            if let Some(request) = self
+                .settings
+                .profile_title_event(event, &self.title, window, cx)
+            {
+                self.title_requests.push(request);
+            }
+            cx.notify();
+        }
     }
 
     impl Render for ProfileModal {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let settings = Settings {
-                section: SettingsSection::Profile,
-                profile: Some(PersonalProfile {
-                    name: "Test Reader".into(),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            };
             let events = self.events.clone();
+            let modal = cx.weak_entity();
             div()
                 .relative()
                 .size_full()
@@ -2246,7 +2289,7 @@ mod tests {
                 )
                 .child(
                     SettingsContent::new(
-                        settings,
+                        self.settings.clone(),
                         Palette::from_theme(cx),
                         Pixels::ZERO,
                         String::new(),
@@ -2255,35 +2298,78 @@ mod tests {
                         UserPresentation::default(),
                     )
                     .desktop(self.focus.clone())
-                    .on_event(move |event, _, _| events.borrow_mut().push(event.clone())),
+                    .profile_title_input(self.title.clone())
+                    .on_event(move |event, window, cx| {
+                        if let SettingsEvent::ProfileTitle(event) = event {
+                            _ = modal.update(cx, |modal, cx| modal.title_event(event, window, cx));
+                        } else {
+                            events.borrow_mut().push(event.clone());
+                        }
+                    }),
                 )
         }
     }
 
-    #[gpui_kit::test]
-    fn desktop_profile_keeps_narrow_navigation_and_dismissal_reachable(cx: &mut TestAppContext) {
+    fn profile_modal(
+        width: f32,
+        title: Option<&str>,
+        cx: &mut TestAppContext,
+    ) -> (AnyWindowHandle, Entity<ProfileModal>) {
         cx.update(gpui_kit::init);
-        let (window, modal) = cx.update(|cx| {
-            gpui_kit::open_window(
+        cx.update(|cx| {
+            let (window, modal) = gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                         Default::default(),
-                        size(px(319.), px(650.)),
+                        size(px(width), px(650.)),
                     ))),
                     ..Default::default()
                 },
                 cx,
                 |window, cx| {
                     let email = cx.new(|cx| InputState::new(window, cx));
-                    cx.new(|cx| ProfileModal {
-                        focus: cx.focus_handle().tab_stop(false),
-                        email,
-                        events: Rc::default(),
+                    let title_input = cx.new(|cx| profile_title_input(window, cx));
+                    cx.new(|cx| {
+                        let title_events = cx.subscribe_in(
+                            &title_input,
+                            window,
+                            |modal: &mut ProfileModal, input, event, window, cx| {
+                                if let Some(SettingsEvent::ProfileTitle(event)) =
+                                    profile_title_input_event(&input, event, cx)
+                                {
+                                    modal.title_event(&event, window, cx);
+                                }
+                            },
+                        );
+                        ProfileModal {
+                            focus: cx.focus_handle().tab_stop(false),
+                            email,
+                            title: title_input,
+                            settings: Settings {
+                                section: SettingsSection::Profile,
+                                profile: Some(PersonalProfile {
+                                    name: "Test Reader".into(),
+                                    title: title.map(str::to_owned),
+                                    revision: 3,
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            },
+                            events: Rc::default(),
+                            title_requests: Vec::new(),
+                            _title_events: title_events,
+                        }
                     })
                 },
             )
-            .unwrap()
-        });
+            .unwrap();
+            (window.into(), modal)
+        })
+    }
+
+    #[gpui_kit::test]
+    fn desktop_profile_keeps_narrow_navigation_and_dismissal_reachable(cx: &mut TestAppContext) {
+        let (window, modal) = profile_modal(319., None, cx);
 
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -2307,6 +2393,11 @@ mod tests {
             assert_eq!(window.find("desktop-profile-close").focused(), Some(true));
             window.press("shift-tab", cx);
             assert_eq!(
+                window.find("desktop-profile-edit-title").focused(),
+                Some(true)
+            );
+            window.press("shift-tab", cx);
+            assert_eq!(
                 window.find("desktop-profile-password").focused(),
                 Some(true)
             );
@@ -2325,6 +2416,221 @@ mod tests {
                     SettingsEvent::Back,
                     SettingsEvent::Back,
                 ],
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn desktop_profile_title_selects_existing_text_cancels_and_saves_on_blur(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, modal) = profile_modal(800., Some("Original"), cx);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("desktop-profile-edit-title", cx);
+            assert_eq!(
+                window.find("desktop-profile-title-input").focused(),
+                Some(true)
+            );
+            assert_eq!(
+                modal.read(cx).title.read(cx).selected_value().as_str(),
+                "Original"
+            );
+
+            window.input("Cancelled", cx);
+            window.press("escape", cx);
+            assert!(window.try_find("desktop-profile-title-input").is_none());
+            assert_eq!(
+                window.find("desktop-profile-edit-title").focused(),
+                Some(true)
+            );
+            assert!(modal.read(cx).events.borrow().is_empty());
+            assert!(modal.read(cx).title_requests.is_empty());
+            assert!(
+                modal
+                    .read(cx)
+                    .settings
+                    .profile_title
+                    .stored_draft()
+                    .is_none()
+            );
+
+            window.press("enter", cx);
+            let at_limit = "🪴".repeat(80);
+            window.input(&at_limit, cx);
+            window.input("x", cx);
+            assert_eq!(
+                window.find("desktop-profile-title-input").value(),
+                Some(at_limit.as_str())
+            );
+            window.click("desktop-profile-personal-info", cx);
+            assert!(window.find("desktop-profile-title-saving").visible());
+            assert_eq!(
+                modal.read(cx).title_requests,
+                [ProfileTitleRequest::Save(
+                    boardcraft_mobile_edit_client::SaveProfileTitle {
+                        expected_revision: 3,
+                        title: at_limit
+                    },
+                )]
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn desktop_profile_title_retries_its_base_then_rebases_only_after_review(
+        cx: &mut TestAppContext,
+    ) {
+        use boardcraft_mobile_edit_client::SaveProfileTitle;
+
+        let (window, modal) = profile_modal(1000., None, cx);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("desktop-profile-edit-title", cx);
+            assert_eq!(window.find("desktop-profile-title-input").value(), Some(""));
+            window.input("  My draft  ", cx);
+        })
+        .unwrap();
+        let mut peer = cx.update(|cx| modal.read(cx).settings.profile.clone().unwrap());
+        peer.title = Some("Changed elsewhere".into());
+        peer.revision = 4;
+        cx.update_window(window, |_, window, cx| {
+            modal.update(cx, |modal, cx| {
+                modal.settings.accept_profile(peer.clone());
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.update_window(window, |_, window, cx| {
+            let save = |revision| {
+                ProfileTitleRequest::Save(SaveProfileTitle {
+                    expected_revision: revision,
+                    title: "My draft".into(),
+                })
+            };
+            assert_eq!(modal.read(cx).title_requests, [save(3)]);
+            let conflict = "Your personal settings changed elsewhere. Reload before saving.";
+            for requests in [vec![save(3)], vec![save(3), save(3)]] {
+                assert_eq!(modal.read(cx).title_requests, requests);
+                modal.update(cx, |modal, cx| {
+                    modal
+                        .settings
+                        .finish_profile_title_save(Err(conflict.into()));
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                assert_eq!(
+                    window.find("desktop-profile-title-recovery").label(),
+                    Some(format!("{conflict} Your value is kept.").as_str())
+                );
+                if requests.len() == 1 {
+                    window.click("desktop-profile-title-retry", cx);
+                }
+            }
+
+            window.click("desktop-profile-title-review", cx);
+            assert_eq!(
+                window.find("desktop-profile-title-review").label(),
+                Some("Loading saved value…")
+            );
+            assert_eq!(
+                modal.read(cx).title_requests,
+                [save(3), save(3), ProfileTitleRequest::Review]
+            );
+            modal.update(cx, |modal, cx| {
+                modal.settings.finish_profile_title_review(Ok(peer.clone()));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("desktop-profile-title-conflict").label(),
+                Some("Title conflict review")
+            );
+
+            window.click("desktop-profile-title-keep", cx);
+            assert_eq!(
+                modal.read(cx).title_requests,
+                [save(3), save(3), ProfileTitleRequest::Review, save(4)]
+            );
+            modal.update(cx, |modal, cx| {
+                peer.revision = 5;
+                peer.title = Some("My draft".into());
+                modal.settings.finish_profile_title_save(Ok(peer));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("desktop-profile-title-recovery").is_none());
+            assert!(
+                modal
+                    .read(cx)
+                    .settings
+                    .profile_title
+                    .stored_draft()
+                    .is_none()
+            );
+            assert_eq!(
+                modal
+                    .read(cx)
+                    .settings
+                    .profile
+                    .as_ref()
+                    .unwrap()
+                    .title
+                    .as_deref(),
+                Some("My draft")
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn desktop_profile_title_restores_a_durable_draft_and_can_discard_it(cx: &mut TestAppContext) {
+        let (window, modal) = profile_modal(800., Some("Current title"), cx);
+        cx.update_window(window, |_, window, cx| {
+            modal.update(cx, |modal, cx| {
+                assert!(modal.settings.profile_title.restore_draft(
+                    r#"{"original":"First title","value":"Retained title","revision":2}"#,
+                ));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("desktop-profile-title-recovery").label(),
+                Some("Recovered unsaved value.")
+            );
+            window.click("desktop-profile-edit-title", cx);
+            assert_eq!(
+                window.find("desktop-profile-title-input").value(),
+                Some("Retained title")
+            );
+            window.input("Cancel this", cx);
+            window.press("escape", cx);
+            window.click("desktop-profile-title-review", cx);
+            modal.update(cx, |modal, cx| {
+                let latest = modal.settings.profile.clone().unwrap();
+                modal.settings.finish_profile_title_review(Ok(latest));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click("desktop-profile-title-discard", cx);
+            assert_eq!(modal.read(cx).title_requests, [ProfileTitleRequest::Review]);
+            assert!(
+                modal
+                    .read(cx)
+                    .settings
+                    .profile_title
+                    .stored_draft()
+                    .is_none()
+            );
+            assert!(window.try_find("desktop-profile-title-conflict").is_none());
+            window.click("desktop-profile-edit-title", cx);
+            assert_eq!(
+                window.find("desktop-profile-title-input").value(),
+                Some("Current title")
             );
         })
         .unwrap();

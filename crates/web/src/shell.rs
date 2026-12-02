@@ -1,6 +1,8 @@
 //! Browser binding, history and transport adapter. Product screens live in boardcraft-ui.
 use crate::{binding, board_transport::BrowserSessionTransport, session};
-use boardcraft_mobile_edit_client::{CellValue, Credentials, EditError, UserTimeFormat};
+use boardcraft_mobile_edit_client::{
+    CellValue, ChangeKind, Credentials, EditError, UserTimeFormat,
+};
 use boardcraft_ui::{
     LoginForm, SignIn, SignInFailure, SignInSubmitted, UiPresentation,
     session::{ExternalUrlTarget, Session},
@@ -133,6 +135,7 @@ pub(super) struct Shell {
     message: &'static str,
     logging_out: bool,
     request: Option<Task<()>>,
+    feed: Option<Task<()>>,
     events: Vec<Subscription>,
     changes: Option<web_sys::BroadcastChannel>,
     _changed: Closure<dyn FnMut()>,
@@ -185,6 +188,7 @@ impl Shell {
             message: "",
             logging_out: false,
             request: None,
+            feed: None,
             events,
             changes,
             _changed: changed,
@@ -196,6 +200,7 @@ impl Shell {
     fn signed_out(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.workspace = None;
         self.binding = None;
+        self.feed = None;
         self.events.truncate(1);
         self.logging_out = false;
         self.message = "";
@@ -207,6 +212,7 @@ impl Shell {
     fn check(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.logging_out = false;
         self.screen = Screen::Checking;
+        self.feed = None;
         self.events.truncate(1);
         let executor = cx.background_executor().clone();
         self.request = Some(cx.spawn_in(w, async move |view, cx| {
@@ -286,7 +292,7 @@ impl Shell {
             return;
         };
         let adapter = Rc::new(BrowserSessionTransport::new(
-            binding,
+            binding.clone(),
             cx.background_executor().clone(),
         ));
         let session = Session::new(adapter.clone())
@@ -352,9 +358,36 @@ impl Shell {
                 }
             }));
         self.workspace = Some(workspace);
+        self.start_feed(binding, w, cx);
         self.screen = Screen::SignedIn;
         cx.notify();
     }
+    fn start_feed(&mut self, binding: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.feed = Some(cx.spawn_in(w, async move |shell, cx| {
+            loop {
+                let result = session::listen_changes(&binding, |event| {
+                    if event.kind == ChangeKind::ProfileTitleChanged {
+                        let _ = shell.update_in(cx, |shell, w, cx| {
+                            if let Some(workspace) = &shell.workspace {
+                                workspace.update(cx, |workspace, cx| {
+                                    workspace.receive_change(event, w, cx)
+                                });
+                            }
+                        });
+                    }
+                })
+                .await;
+                if result == Err(EditError::SessionRejected) {
+                    let _ = shell.update_in(cx, |shell, w, cx| shell.check(w, cx));
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+            }
+        }));
+    }
+
     fn logout(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.logging_out {
             return;
@@ -384,6 +417,7 @@ impl Shell {
                 } else if acknowledged {
                     shell.screen = Screen::StorageUnavailable;
                     shell.workspace = None;
+                    shell.feed = None;
                 } else if let Some(view) = &shell.workspace {
                     view.update(cx, |v, cx| {
                         v.set_busy(false, cx);

@@ -400,9 +400,24 @@ impl Query {
         )?)
     }
 
-    /// The reader's own profile. Read-only in this port.
+    /// The reader's own profile and its accepted revision.
     fn personal_profile(context: &GraphqlContext) -> FieldResult<GqlPersonalProfile> {
         payload(context.call(Method::Get, "/navigation/profile".into(), None)?)
+    }
+
+    fn quick_search(
+        context: &GraphqlContext,
+        query: String,
+        offset: i32,
+    ) -> FieldResult<GqlQuickSearchPage> {
+        payload(context.call(
+            Method::Get,
+            format!(
+                "/navigation/quick-search?query={}&offset={offset}",
+                encode_segment(&query)
+            ),
+            None,
+        )?)
     }
 
     /// The reader's saved notification preferences.
@@ -1095,6 +1110,17 @@ impl Mutation {
             "/navigation/notification-settings".into(),
             &input,
         )?)
+    }
+
+    fn save_profile_title(
+        context: &GraphqlContext,
+        input: String,
+    ) -> FieldResult<GqlPersonalProfile> {
+        payload(context.call_text(Method::Put, "/navigation/profile/title".into(), &input)?)
+    }
+
+    fn record_quick_search_visit(context: &GraphqlContext, input: String) -> FieldResult<bool> {
+        payload(context.call_text(Method::Put, "/navigation/quick-search/visit".into(), &input)?)
     }
 
     fn delete_notification(context: &GraphqlContext, id: Uuid) -> FieldResult<bool> {

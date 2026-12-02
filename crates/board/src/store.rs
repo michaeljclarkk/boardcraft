@@ -572,16 +572,8 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         ))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (52)", &[])?;
     }
-    if tx
-        .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=53",
-            &[],
-        )?
-        .is_none()
-    {
-        tx.batch_execute(include_str!("../migrations/0053_personal_settings.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (53)", &[])?;
-    }
+    // Version 53 provisioned account settings on existing installations.
+    // The host now runs that migration after creating the account tables.
     tx.commit()
 }
 

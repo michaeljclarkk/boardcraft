@@ -1,12 +1,21 @@
 //! The phone's App Settings reads and writes: the resolved theme preference,
 //! the reader's profile and their notification preferences.
 //!
-//! Every shape here is a projection of the server's own records. The profile is
-//! read-only in this port; notification preferences are a real saved preference
-//! even though no email or push delivery exists yet.
+//! Every shape here is a projection of the server's own records.
 use serde::{Deserialize, Serialize};
 
-use crate::ThemePalette;
+use crate::{EditError, ThemePalette};
+
+pub const PROFILE_TITLE_LIMIT: usize = 160;
+
+/// Validate a title as entered and turn a blank title into an unset value.
+pub fn profile_title_value(value: &str) -> Result<Option<String>, EditError> {
+    let title = value.trim();
+    if title.encode_utf16().count() > PROFILE_TITLE_LIMIT || value.chars().any(char::is_control) {
+        return Err(EditError::InvalidDraft);
+    }
+    Ok((!title.is_empty()).then(|| title.to_owned()))
+}
 
 /// One surface's stored preference and the palette it resolves to.
 ///
@@ -28,6 +37,8 @@ pub struct ThemeState {
 #[serde(deny_unknown_fields)]
 pub struct PersonalProfile {
     pub id: String,
+    #[serde(default)]
+    pub revision: i64,
     pub name: String,
     pub email: Option<String>,
     pub role: String,
@@ -38,6 +49,14 @@ pub struct PersonalProfile {
     pub birthday: Option<String>,
     pub work_anniversary: Option<String>,
     pub avatar_data_url: Option<String>,
+}
+
+/// A title edit based on the accepted profile revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveProfileTitle {
+    pub expected_revision: i64,
+    pub title: String,
 }
 
 /// The reader's saved notification preferences and their concurrency baseline.
@@ -111,6 +130,26 @@ impl SaveNotificationSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_title_trims_and_counts_utf16_before_saving() {
+        assert_eq!(
+            profile_title_value("  Product lead  "),
+            Ok(Some("Product lead".into()))
+        );
+        assert_eq!(profile_title_value("   "), Ok(None));
+        assert_eq!(
+            profile_title_value(" lead\t "),
+            Err(EditError::InvalidDraft)
+        );
+        let maximum = "✨".repeat(PROFILE_TITLE_LIMIT);
+        assert_eq!(profile_title_value(&maximum), Ok(Some(maximum)));
+        let oversized = "🪴".repeat(PROFILE_TITLE_LIMIT / 2 + 1);
+        assert_eq!(
+            profile_title_value(&oversized),
+            Err(EditError::InvalidDraft)
+        );
+    }
 
     #[test]
     fn notification_settings_round_trip_without_unknown_fields() {
