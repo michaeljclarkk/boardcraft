@@ -36,6 +36,7 @@ use gpui_kit::{
 use std::{future::Future, pin::Pin, rc::Rc};
 use uuid::Uuid;
 
+pub(crate) mod desktop;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests;
 
@@ -169,6 +170,9 @@ enum Page {
     Activity,
     Item,
     AppSettings,
+    ManageWorkspace,
+    WorkspaceDirectory,
+    MyWork,
     Failed,
 }
 
@@ -187,7 +191,6 @@ pub struct Workspace {
     pending_item: Option<Uuid>,
     generation: u64,
     focus: FocusHandle,
-    link: Entity<InputState>,
     share: bool,
     inbox: Option<NotificationInbox>,
     inbox_filter: NotificationFilter,
@@ -205,6 +208,9 @@ pub struct Workspace {
     settings: Settings,
     settings_email: Entity<InputState>,
     settings_generation: u64,
+    settings_focus: FocusHandle,
+    settings_scroll: gpui_kit::ScrollHandle,
+    desktop: desktop::Desktop,
     people_query: Entity<InputState>,
     people: Vec<DirectoryUser>,
     activity_query: Entity<InputState>,
@@ -215,6 +221,7 @@ pub struct Workspace {
     item_events: Vec<Subscription>,
     auxiliary_scroll: gpui_kit::ScrollHandle,
     requests: Vec<Task<()>>,
+    _workspace_events: Vec<Subscription>,
     events: Vec<Subscription>,
 }
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -234,9 +241,10 @@ impl Workspace {
                 view.navigate((*board).map(BoardDestination::board), w, cx)
             }
             NavigationEvent::Refresh => view.refresh(w, cx),
-            NavigationEvent::LogOut => cx.emit(WorkspaceEvent::LogOut),
+            NavigationEvent::Manage(workspace) => view.manage_workspace(*workspace, w, cx),
+            NavigationEvent::BrowseWorkspaces => view.browse_workspaces(w, cx),
+            NavigationEvent::MyWork => view.open_desktop_my_work(w, cx),
         });
-        let link = cx.new(|cx| InputState::new(window, cx).placeholder("Paste board address"));
         let people_query = cx.new(|cx| InputState::new(window, cx).placeholder("Search people"));
         let activity_query =
             cx.new(|cx| InputState::new(window, cx).placeholder("Person, change or value"));
@@ -257,7 +265,7 @@ impl Workspace {
             cx.new(|cx| InputState::new(window, cx).placeholder("Email address"));
         let settings_email = cx.subscribe(&settings_email_input, |view, _, event, cx| {
             if matches!(event, InputEvent::Change)
-                && matches!(view.page, Page::AppSettings)
+                && view.settings_visible()
                 && view.settings.section == SettingsSection::Notifications
             {
                 view.settings.draft.email = view.settings_email.read(cx).value().to_string();
@@ -279,7 +287,6 @@ impl Workspace {
             pending_item: None,
             generation: 0,
             focus: cx.focus_handle(),
-            link,
             share: false,
             inbox: None,
             inbox_filter: NotificationFilter::All,
@@ -297,6 +304,9 @@ impl Workspace {
             settings: Settings::default(),
             settings_email: settings_email_input,
             settings_generation: 0,
+            settings_focus: cx.focus_handle(),
+            settings_scroll: gpui_kit::ScrollHandle::new(),
+            desktop: desktop::Desktop::new(window, cx),
             people_query,
             people: Vec::new(),
             activity_query,
@@ -307,9 +317,14 @@ impl Workspace {
             item_events: Vec::new(),
             auxiliary_scroll: gpui_kit::ScrollHandle::new(),
             requests: Vec::new(),
-            events: vec![events, search, inbox_search, settings_email],
+            _workspace_events: vec![events, search, inbox_search, settings_email],
+            events: Vec::new(),
         }; // Replacing SignIn must release its retained password field's focus.
         view.focus.focus(window, cx);
+        if !presentation.is_touch() {
+            view.load_desktop_theme(cx);
+            view.load_workspace_catalogue(cx);
+        }
         view.navigate(destination, window, cx);
         view
     }
@@ -400,7 +415,7 @@ impl Workspace {
                 table.set_search_placeholder("Quick find", w, cx)
             });
         }
-        self.events.truncate(2);
+        self.events.clear();
         self.events.push(cx.observe(table, |_, _, cx| cx.notify()));
         self.events.push(
             cx.subscribe_in(table, w, |view, _, event: &AccessLost, _, cx| {
@@ -720,7 +735,7 @@ impl Workspace {
     }
 
     fn toggle_home_favorite(&mut self, board: Uuid, favorite: bool, cx: &mut Context<Self>) {
-        if self.home_saving_favorite || !matches!(self.page, Page::Home) {
+        if self.home_saving_favorite || !matches!(self.page, Page::Home | Page::ManageWorkspace) {
             return;
         }
         self.home_saving_favorite = true;
@@ -731,7 +746,7 @@ impl Workspace {
         cx.spawn(async move |view, cx| {
             let result = services.set_board_favorite(board, favorite).await;
             _ = view.update(cx, |view, cx| {
-                if view.generation != generation || !matches!(view.page, Page::Home) {
+                if view.presentation.is_touch() && view.generation != generation {
                     return;
                 }
                 view.home_saving_favorite = false;
@@ -762,7 +777,11 @@ impl Workspace {
                             }
                         }
                         view.home_message.clear();
-                        view.load_home(false, cx);
+                        if matches!(view.page, Page::Home) {
+                            view.load_home(false, cx);
+                        } else {
+                            view.load_workspace_catalogue(cx);
+                        }
                     }
                     Err(error) => {
                         if matches!(error, EditError::SessionRejected) {
@@ -818,32 +837,37 @@ impl Workspace {
     /// Load the three reads the screen needs in one generation. A failed read
     /// keeps whatever the reader already had on screen.
     fn load_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings.saving || self.settings.notifications_loading {
+            return;
+        }
         self.settings_generation += 1;
         let generation = self.settings_generation;
         let services = self.services.clone();
         let appearance = self.session.platform_appearance().to_owned();
+        let mobile = self.presentation.is_touch();
         self.settings.profile_loading = self.settings.profile.is_none();
-        self.settings.notifications_loading = self.settings.accepted.is_none();
+        self.settings.notifications_loading = !mobile || self.settings.accepted.is_none();
         if self.settings.profile.is_none() {
             self.settings.profile_message = "Loading your profile…".into();
         }
         cx.spawn(async move |view, cx| {
-            let theme = services.theme("app", &appearance).await;
+            let theme = if mobile {
+                Some(services.theme("app", &appearance).await)
+            } else {
+                None
+            };
             let profile = services.personal_profile().await;
             let notifications = services.notification_settings().await;
             _ = view.update_in(cx, |view, window, cx| {
-                if view.settings_generation != generation || !matches!(view.page, Page::AppSettings)
-                {
+                if view.settings_generation != generation {
                     return;
                 }
                 view.settings.profile_loading = false;
                 view.settings.notifications_loading = false;
-                if let Some(error) = theme.as_ref().err() {
-                    if matches!(error, EditError::SessionRejected) {
-                        cx.emit(WorkspaceEvent::SessionRejected);
-                    }
+                if matches!(theme, Some(Err(EditError::SessionRejected))) {
+                    cx.emit(WorkspaceEvent::SessionRejected);
                 }
-                if let Ok(state) = theme {
+                if let Some(Ok(state)) = theme {
                     view.apply_theme(state, cx);
                 }
                 match profile {
@@ -860,7 +884,11 @@ impl Workspace {
                     }
                 }
                 match notifications {
-                    Ok(accepted) => view.accept_notification_settings(accepted, window, cx),
+                    Ok(accepted) => {
+                        if mobile || !view.settings.notifications_dirty() {
+                            view.accept_notification_settings(accepted, window, cx);
+                        }
+                    }
                     Err(error) => {
                         if matches!(error, EditError::SessionRejected) {
                             cx.emit(WorkspaceEvent::SessionRejected);
@@ -895,36 +923,62 @@ impl Workspace {
             "light" => gpui_kit::component::ThemeMode::Light,
             _ => gpui_kit::component::ThemeMode::Dark,
         };
-        if let Some(home) = self.home.as_mut() {
+        if self.presentation.is_touch()
+            && let Some(home) = self.home.as_mut()
+        {
             home.theme = state.palette.clone();
         }
-        self.settings.theme = Some(state);
         // Every screen that draws with the Kit theme follows the same choice.
-        gpui_kit::component::Theme::change(mode, None, cx);
+        if !self.presentation.is_touch() && mode == gpui_kit::component::ThemeMode::Dark {
+            crate::apply_desktop_dark_theme(state.preference == "night", cx);
+        } else {
+            gpui_kit::component::Theme::change(mode, None, cx);
+        }
+        self.settings.theme = Some(state);
         cx.notify();
     }
 
     fn select_theme(&mut self, preference: String, cx: &mut Context<Self>) {
+        let mobile = self.presentation.is_touch();
+        if !mobile && self.desktop.theme_saving {
+            return;
+        }
+        if !mobile {
+            self.desktop.theme_saving = true;
+            self.desktop.theme_message.clear();
+            cx.notify();
+        }
         let generation = self.settings_generation;
         let services = self.services.clone();
         let appearance = self.session.platform_appearance().to_owned();
         cx.spawn(async move |view, cx| {
             let result = services
-                .set_theme_preference("app", &preference, &appearance)
+                .set_theme_preference(if mobile { "app" } else { "web" }, &preference, &appearance)
                 .await;
             _ = view.update(cx, |view, cx| {
-                if view.settings_generation != generation || !matches!(view.page, Page::AppSettings)
-                {
+                if mobile && (view.settings_generation != generation || !view.settings_visible()) {
                     return;
                 }
+                if !mobile {
+                    view.desktop.theme_saving = false;
+                }
                 match result {
-                    Ok(state) => view.apply_theme(state, cx),
+                    Ok(state) => {
+                        view.apply_theme(state, cx);
+                        if !mobile {
+                            view.platform_appearance_changed(cx);
+                        }
+                    }
                     Err(error) => {
                         if matches!(error, EditError::SessionRejected) {
                             cx.emit(WorkspaceEvent::SessionRejected);
                         }
-                        view.settings.profile_message =
-                            format!("Theme could not be saved. {}", home::reason(&error));
+                        let message = format!("Theme could not be saved. {}", home::reason(&error));
+                        if mobile {
+                            view.settings.profile_message = message;
+                        } else {
+                            view.desktop.theme_message = message;
+                        }
                         cx.notify();
                     }
                 }
@@ -948,9 +1002,7 @@ impl Workspace {
         cx.spawn(async move |view, cx| {
             let result = services.save_notification_settings(edit).await;
             _ = view.update_in(cx, |view, window, cx| {
-                if view.settings_generation != generation
-                    || !matches!(view.page, Page::AppSettings)
-                {
+                if view.settings_generation != generation {
                     return;
                 }
                 view.settings.saving = false;
@@ -966,7 +1018,7 @@ impl Workspace {
                         // The draft is kept exactly as edited; retrying sends the
                         // same values at the same accepted revision.
                         view.settings.notifications_message = format!(
-                            "Not saved. Your edits are kept. Tap SAVE to retry. If preferences changed elsewhere, use Advanced to discard edits and reload. {}",
+                            "Not saved. Your edits are kept. Use SAVE to retry. If preferences changed elsewhere, use Advanced to discard edits and reload. {}",
                             settings_reason(&error)
                         );
                     }
@@ -984,7 +1036,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.notifications_loading {
+        if self.settings.notifications_loading || self.settings.saving {
             return;
         }
         self.settings.notifications_loading = true;
@@ -994,8 +1046,7 @@ impl Workspace {
         cx.spawn(async move |view, cx| {
             let result = services.notification_settings().await;
             _ = view.update_in(cx, |view, window, cx| {
-                if view.settings_generation != generation || !matches!(view.page, Page::AppSettings)
-                {
+                if view.settings_generation != generation {
                     return;
                 }
                 view.settings.notifications_loading = false;
@@ -1035,7 +1086,7 @@ impl Workspace {
         match event {
             SettingsEvent::Back => self.settings_back(window, cx),
             SettingsEvent::OpenProfile => {
-                if self.settings.profile.is_some() {
+                if self.desktop.settings_open || self.settings.profile.is_some() {
                     self.settings.section = SettingsSection::Profile;
                     cx.notify();
                 }
@@ -1046,6 +1097,10 @@ impl Workspace {
             }
             SettingsEvent::OpenLanguage => {
                 self.settings.section = SettingsSection::Language;
+                cx.notify();
+            }
+            SettingsEvent::OpenPassword => {
+                self.settings.section = SettingsSection::Password;
                 cx.notify();
             }
             SettingsEvent::OpenNotifications => {
@@ -1089,6 +1144,17 @@ impl Workspace {
     /// Leaving App Settings. A subpage returns to the main page, Notifications
     /// asks about unsaved edits first, and the main page returns to Home.
     fn settings_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.desktop.settings_open {
+            if self.settings.saving {
+                return;
+            }
+            if self.settings.notifications_dirty() {
+                self.unsaved_preferences(window, cx);
+            } else {
+                self.close_settings(window, cx);
+            }
+            return;
+        }
         match self.settings.section {
             SettingsSection::Main => self.open_home(cx),
             SettingsSection::Notifications
@@ -1127,8 +1193,7 @@ impl Workspace {
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     _ = keep.update(cx, |view, cx| {
-                                        view.settings.section = SettingsSection::Main;
-                                        cx.notify();
+                                        view.close_settings(window, cx);
                                     });
                                 }),
                         )
@@ -1139,10 +1204,9 @@ impl Workspace {
                                     window.close_dialog(cx);
                                     _ = discard.update(cx, |view, cx| {
                                         if let Some(accepted) = view.settings.accepted.clone() {
-                                            view.settings.accept_notifications(accepted);
+                                            view.accept_notification_settings(accepted, window, cx);
                                         }
-                                        view.settings.section = SettingsSection::Main;
-                                        cx.notify();
+                                        view.close_settings(window, cx);
                                     });
                                 }),
                         ),
@@ -1216,6 +1280,8 @@ impl Workspace {
             self.load_home(false, cx);
         } else if matches!(self.page, Page::AppSettings) {
             self.load_settings(cx);
+        } else if matches!(self.page, Page::ManageWorkspace | Page::WorkspaceDirectory) {
+            self.load_workspace_catalogue(cx);
         } else {
             self.navigate(self.destination, window, cx);
         }
@@ -1235,6 +1301,10 @@ impl Workspace {
     }
 
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.desktop.settings_open {
+            self.settings_back(window, cx);
+            return true;
+        }
         if self.write_pending {
             return false;
         }
@@ -1618,28 +1688,6 @@ impl Render for Workspace {
             .min_w_0()
             .min_h_0()
             .h_full();
-        let mut tools = div().flex().flex_wrap().items_center().gap_2();
-        if !name_only {
-            tools = tools
-                .child(
-                    self.button("workspace-boards", "Boards", cx)
-                        .on_click(cx.listener(|v, _, w, cx| v.navigate(None, w, cx))),
-                )
-                .child(
-                    self.button("notifications", "Notifications", cx)
-                        .on_click(cx.listener(|v, _, w, cx| v.open_inbox(w, cx))),
-                )
-                .child(
-                    self.button("people", "People", cx)
-                        .on_click(cx.listener(|v, _, w, cx| v.open_people(w, cx))),
-                );
-        }
-        if touch || name_only {
-            tools = tools.child(
-                self.button("logout", "Log out", cx)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::LogOut))),
-            );
-        }
         let mut body = div().flex().flex_col().gap_3().min_w_0();
         let mut body_owns_scroll = false;
         let palette = self
@@ -1773,6 +1821,21 @@ impl Render for Workspace {
                         .on_click(cx.listener(|v, _, w, cx| v.refresh(w, cx))),
                 );
             }
+            Page::ManageWorkspace => {
+                body_owns_scroll = true;
+                body = body
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_manage_workspace(_window, cx));
+            }
+            Page::WorkspaceDirectory => {
+                body_owns_scroll = true;
+                body = body
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_workspace_directory(cx));
+            }
+            Page::MyWork => body = self.render_desktop_my_work(cx),
             Page::Inbox => {
                 let inbox = self.inbox.clone().unwrap_or(NotificationInbox {
                     unread: 0,
@@ -1974,7 +2037,13 @@ impl Render for Workspace {
         }
         if !matches!(
             self.page,
-            Page::Board | Page::Home | Page::Item | Page::AppSettings
+            Page::Board
+                | Page::Home
+                | Page::Item
+                | Page::AppSettings
+                | Page::ManageWorkspace
+                | Page::WorkspaceDirectory
+                | Page::MyWork
         ) && !(touch && matches!(self.page, Page::Inbox))
         {
             content = content.child(self.button("back-to-board", "Back", cx).on_click(
@@ -1983,35 +2052,7 @@ impl Render for Workspace {
                 }),
             ));
         }
-        if !touch {
-            // Desktop workspace tools and the loopback board address stay off the phone.
-            content = content.child(tools);
-        }
-        if !touch && !name_only {
-            content = content.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        Input::new(&self.link)
-                            .id("board-link-input")
-                            .small()
-                            .flex_1(),
-                    )
-                    .child(
-                        self.button("open-board-link", "Open board link", cx)
-                            .on_click(cx.listener(|v, _, w, cx| {
-                                let text = v.link.read(cx).value().to_string();
-                                if let Some(id) = v.services.parse_board_link(&text) {
-                                    v.navigate(Some(BoardDestination::board(id)), w, cx);
-                                } else {
-                                    v.message = "Use a board address from this host.".into();
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-            );
-        }
+        let chrome = !touch && !name_only;
         let tab_bar = (touch && matches!(self.page, Page::Home | Page::Inbox)).then(|| {
             let selected = if matches!(self.page, Page::Inbox) {
                 ShellTab::Notifications
@@ -2043,17 +2084,52 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .relative()
             .flex()
+            .flex_col()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .on_key_down(cx.listener(|v, event: &gpui_kit::KeyDownEvent, w, cx| {
-                if event.keystroke.key == "escape" && v.back(w, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .children((!touch && !name_only).then(|| self.navigation.clone()))
-            .child(content)
+            .on_key_down(
+                cx.listener(move |v, event: &gpui_kit::KeyDownEvent, w, cx| {
+                    if chrome
+                        && !v.settings_visible()
+                        && event.keystroke.key == "k"
+                        && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
+                    {
+                        v.desktop.search_open = true;
+                        cx.notify();
+                        cx.stop_propagation();
+                    } else if event.keystroke.key == "escape" && v.back(w, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .children(
+                (chrome && !self.desktop.theme_loading).then(|| self.desktop_top_bar(_window, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .children(
+                        (chrome && !self.desktop.theme_loading).then(|| self.navigation.clone()),
+                    )
+                    .child(if chrome && self.desktop.theme_loading {
+                        div()
+                            .id("desktop-theme-loading")
+                            .p_4()
+                            .child("Loading workspace…")
+                    } else {
+                        content
+                    }),
+            )
             .children(tab_bar)
+            .children(
+                self.desktop
+                    .settings_open
+                    .then(|| gpui_kit::deferred(self.desktop_settings(cx)).with_priority(2)),
+            )
     }
 }
 

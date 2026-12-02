@@ -1,8 +1,5 @@
-//! Tuesday mobile's App Settings: the profile card, the connection card, the
-//! Settings rows and the real subpages behind them.
-//!
-//! Presented only by the mobile shell. Windows and browser keep Tuesday's
-//! desktop layout and never mount this screen.
+//! App Settings on mobile and the Profile modal on desktop. Both presentations
+//! use the same profile, notification draft, and command handlers.
 //!
 //! Only destinations that work are rows: Profile, Account settings, Notification
 //! Settings, Language and Theme. Privacy, Terms and Join Beta keep the
@@ -15,17 +12,20 @@ use boardcraft_mobile_edit_client::{
     NotificationSettings, PersonalProfile, SaveNotificationSettings, ThemeState, UserPresentation,
 };
 use gpui_kit::{
-    App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
+    App, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Pixels, RenderOnce, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, TestSupportExt, Window,
     assets::IconName,
-    base::Disableable,
+    base::{Disableable, FocusTrapElement},
     component::{
-        Placement, WindowExt,
+        ActiveTheme, Placement, Sizable, Theme, WindowExt,
         button::{Button, ButtonVariants},
         input::{Input, InputState},
         switch::Switch,
     },
-    div, px,
+    div,
+    prelude::FluentBuilder,
+    px, relative,
 };
 use std::rc::Rc;
 
@@ -38,6 +38,7 @@ pub(crate) enum SettingsSection {
     Account,
     Language,
     Notifications,
+    Password,
 }
 
 /// Notification settings has two pages: the root toggles and the mobile
@@ -161,6 +162,14 @@ impl Settings {
             .is_some_and(|accepted| self.draft.dirty(accepted))
     }
 
+    fn notifications_reload_label(&self) -> &'static str {
+        if self.notifications_dirty() {
+            "Discard edits and reload…"
+        } else {
+            "Reload preferences"
+        }
+    }
+
     pub(crate) fn accept_notifications(&mut self, accepted: NotificationSettings) {
         self.draft = NotificationDraft::from_accepted(&accepted);
         self.accepted = Some(accepted);
@@ -176,6 +185,7 @@ pub(crate) enum SettingsEvent {
     OpenAccount,
     OpenLanguage,
     OpenNotifications,
+    OpenPassword,
     RetryProfile,
     RetryNotifications,
     ReloadNotifications,
@@ -199,6 +209,7 @@ pub(crate) struct SettingsContent {
     email: Entity<InputState>,
     scroll: ScrollHandle,
     presentation: UserPresentation,
+    desktop_focus: Option<FocusHandle>,
     on_event: Option<SettingsEventFn>,
 }
 
@@ -220,8 +231,14 @@ impl SettingsContent {
             email,
             scroll,
             presentation,
+            desktop_focus: None,
             on_event: None,
         }
+    }
+
+    pub(crate) fn desktop(mut self, focus: FocusHandle) -> Self {
+        self.desktop_focus = Some(focus);
+        self
     }
 
     pub(crate) fn on_event(
@@ -233,7 +250,10 @@ impl SettingsContent {
     }
 }
 impl RenderOnce for SettingsContent {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some(focus) = &self.desktop_focus {
+            return self.desktop_modal(focus, window, cx).into_any_element();
+        }
         let p = self.palette;
         let section = self.settings.section;
         let mut page = div()
@@ -253,12 +273,607 @@ impl RenderOnce for SettingsContent {
             SettingsSection::Account => self.account().into_any_element(),
             SettingsSection::Language => self.language().into_any_element(),
             SettingsSection::Notifications => self.notifications(cx).into_any_element(),
+            SettingsSection::Password => self.account().into_any_element(),
         });
-        page
+        page.into_any_element()
     }
 }
 
 impl SettingsContent {
+    fn desktop_modal(&self, focus: &FocusHandle, window: &Window, cx: &App) -> impl IntoElement {
+        let theme = cx.theme();
+        let section = self.settings.section;
+        let width = window.viewport_size().width;
+        let narrow = width <= px(700.);
+        let content = match section {
+            SettingsSection::Notifications => self.desktop_notifications(theme).into_any_element(),
+            SettingsSection::Language => desktop_language(theme).into_any_element(),
+            SettingsSection::Password => desktop_password().into_any_element(),
+            _ => self.desktop_profile(theme, width).into_any_element(),
+        };
+        let on_backdrop = self.on_event.clone();
+        let on_escape = self.on_event.clone();
+
+        div()
+            .absolute()
+            .inset_0()
+            .when(narrow, |layer| layer.p_3())
+            .when(!narrow, |layer| layer.p_8())
+            .child(
+                div()
+                    .id("desktop-profile-backdrop")
+                    .test_support()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(theme.overlay)
+                    .on_click(move |_, window, cx| {
+                        if let Some(run) = &on_backdrop {
+                            run(&SettingsEvent::Back, window, cx);
+                        }
+                    }),
+            )
+            .child(
+                div()
+                    .id("desktop-profile-modal")
+                    .test_support()
+                    .role(Role::Dialog)
+                    .aria_label("Profile")
+                    .track_focus(focus)
+                    .occlude()
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            if let Some(run) = &on_escape {
+                                run(&SettingsEvent::Back, window, cx);
+                            }
+                        }
+                    })
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .bg(theme.background)
+                    .text_color(theme.foreground)
+                    .text_sm()
+                    .rounded_tl(px(20.))
+                    .rounded_tr(px(20.))
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .h(px(if narrow { 72. } else { 88. }))
+                            .flex_shrink_0()
+                            .when(narrow, |header| header.pl_5())
+                            .when(!narrow, |header| header.pl_6())
+                            .pr_4()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(desktop_heading(
+                                "desktop-profile-title",
+                                "Profile",
+                                if narrow { 28. } else { 32. },
+                                if narrow { 36. } else { 40. },
+                                FontWeight::SEMIBOLD,
+                            ))
+                            .child(
+                                self.desktop_button("desktop-profile-close", SettingsEvent::Back)
+                                    .accessibility_label("Close profile")
+                                    .icon(IconName::Close)
+                                    .ghost()
+                                    .self_start()
+                                    .mt_1p5(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .when(narrow, |body| body.flex_col())
+                            .child(self.desktop_navigation(theme, narrow))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .child(
+                                        div()
+                                            .id("desktop-profile-content")
+                                            .test_support()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .overflow_y_scroll()
+                                            .track_scroll(&self.scroll)
+                                            .child(
+                                                div()
+                                                    .when(narrow, |content| content.p_4())
+                                                    .when(!narrow, |content| content.p_6())
+                                                    .child(content),
+                                            ),
+                                    )
+                                    .children(
+                                        (section == SettingsSection::Notifications
+                                            && self.settings.accepted.is_some())
+                                        .then(|| self.desktop_notification_footer(theme, narrow)),
+                                    ),
+                            ),
+                    )
+                    .focus_trap("desktop-profile-focus-trap", focus),
+            )
+    }
+
+    fn desktop_button(&self, id: &'static str, event: SettingsEvent) -> Button {
+        let run = self.on_event.clone();
+        Button::new(id)
+            .accessibility_id(id)
+            .on_click(move |_, window, cx| {
+                if let Some(run) = &run {
+                    run(&event, window, cx);
+                }
+            })
+    }
+
+    fn desktop_navigation(&self, theme: &Theme, narrow: bool) -> impl IntoElement {
+        let destinations = [
+            (
+                SettingsSection::Profile,
+                SettingsEvent::OpenProfile,
+                "desktop-profile-personal-info",
+                "Personal info",
+                IconName::UserRound,
+            ),
+            (
+                SettingsSection::Notifications,
+                SettingsEvent::OpenNotifications,
+                "desktop-profile-notifications",
+                "Notifications",
+                IconName::Bell,
+            ),
+            (
+                SettingsSection::Language,
+                SettingsEvent::OpenLanguage,
+                "desktop-profile-language",
+                "Language & region",
+                IconName::Globe,
+            ),
+            (
+                SettingsSection::Password,
+                SettingsEvent::OpenPassword,
+                "desktop-profile-password",
+                "Password",
+                IconName::Lock,
+            ),
+        ];
+        div()
+            .id("desktop-profile-navigation")
+            .test_support()
+            .role(Role::Navigation)
+            .aria_label("Profile settings")
+            .flex()
+            .flex_shrink_0()
+            .min_h_0()
+            .bg(theme.sidebar)
+            .border_color(theme.border)
+            .when(narrow, |nav| {
+                nav.w_full().flex_wrap().gap_1().border_b_1().p_3()
+            })
+            .when(!narrow, |nav| {
+                nav.flex_col()
+                    .w(px(280.))
+                    .overflow_y_scroll()
+                    .border_r_1()
+                    .p_6()
+            })
+            .children(destinations.map(|(section, event, id, label, icon)| {
+                let selected = self.settings.section == section;
+                self.desktop_button(id, event)
+                    .accessibility_label(label)
+                    .ghost()
+                    .toggled(selected)
+                    .px_2()
+                    .when(selected, |button| button.bg(theme.list_active))
+                    .when(narrow, |button| button.h_10().icon(icon).label(label))
+                    .when(!narrow, |button| {
+                        button.w_full().child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap_2()
+                                .text_sm()
+                                .text_color(theme.foreground)
+                                .child(
+                                    div()
+                                        .text_size(px(16.))
+                                        .text_color(if selected {
+                                            theme.info
+                                        } else {
+                                            theme.muted_foreground
+                                        })
+                                        .child(icon),
+                                )
+                                .child(label),
+                        )
+                    })
+            }))
+    }
+
+    fn desktop_profile(&self, theme: &Theme, width: Pixels) -> impl IntoElement {
+        let mut body = div().flex().flex_col().gap_6();
+        if !self.settings.profile_message.is_empty() {
+            let loading = self.settings.profile_loading;
+            body = body.child(
+                div()
+                    .id("desktop-profile-status")
+                    .test_support()
+                    .role(if loading { Role::Status } else { Role::Alert })
+                    .text_color(if loading {
+                        theme.muted_foreground
+                    } else {
+                        theme.danger
+                    })
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(self.settings.profile_message.clone())
+                    .when(!loading, |status| {
+                        status.child(
+                            self.desktop_button(
+                                "desktop-profile-retry",
+                                SettingsEvent::RetryProfile,
+                            )
+                            .label("Retry loading profile"),
+                        )
+                    }),
+            );
+        }
+        let Some(profile) = &self.settings.profile else {
+            return body;
+        };
+
+        let compact = width <= px(1100.);
+        let narrow = width <= px(700.);
+        let (avatar_column, avatar_width, avatar_height, avatar_text) = if narrow {
+            (72., 64., 76., 28.)
+        } else if compact {
+            (120., 100., 120., 36.)
+        } else {
+            (180., 140., 160., 48.)
+        };
+        let name = profile.name.as_str();
+        let identity = div()
+            .flex()
+            .min_w_0()
+            .gap_4()
+            .child(
+                div()
+                    .w(px(avatar_column))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .pt(px(if narrow { 4. } else { 24. }))
+                    .child(
+                        div()
+                            .w(px(avatar_width))
+                            .h(px(avatar_height))
+                            .rounded_full()
+                            .bg(theme.list_active)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(avatar_text))
+                            .child(initials(name)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        desktop_profile_value(theme, Some(name))
+                            .text_size(px(if narrow { 24. } else { 32. }))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_height(px(if narrow { 32. } else { 40. })),
+                    )
+                    .child(desktop_profile_value(theme, profile.title.as_deref()))
+                    .child(
+                        div()
+                            .mt_3()
+                            .ml_1p5()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(theme.list_active)
+                            .child(profile_text(Some(&profile.role)).to_owned()),
+                    ),
+            );
+        let contacts = [
+            (IconName::Mail, "Email", profile.email.as_deref()),
+            (IconName::Smartphone, "Phone", profile.phone.as_deref()),
+            (
+                IconName::Smartphone,
+                "Mobile phone",
+                profile.mobile_phone.as_deref(),
+            ),
+            (IconName::MapPin, "Location", profile.location.as_deref()),
+        ];
+        let mut contact_panel = div().flex().flex_col().min_w_0().gap_2p5();
+        if compact && !narrow {
+            contact_panel = contact_panel.children(contacts.chunks(2).map(|fields| {
+                div()
+                    .flex()
+                    .gap_2p5()
+                    .children(fields.iter().map(|&(icon, label, value)| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(desktop_profile_field(theme, icon, label, value))
+                    }))
+            }));
+        } else {
+            contact_panel = contact_panel.children(
+                contacts
+                    .map(|(icon, label, value)| desktop_profile_field(theme, icon, label, value)),
+            );
+        }
+        let format = self.presentation.date_format;
+        let dates = [
+            (IconName::Cake, "Birthday", profile.birthday.as_deref()),
+            (
+                IconName::Calendar,
+                "Work anniversary",
+                profile.work_anniversary.as_deref(),
+            ),
+        ];
+
+        body.child(
+            desktop_settings_card(theme)
+                .min_h(px(296.))
+                .gap_4()
+                .when(narrow, |card| card.p_4())
+                .when(!compact, |card| card.flex_row())
+                .child(identity.flex_1())
+                .child(contact_panel.when(!compact, |panel| panel.w(px(150.)).flex_shrink_0())),
+        )
+        .child(
+            desktop_settings_card(theme)
+                .gap_2p5()
+                .min_h(px(if compact { 220. } else { 436. }))
+                .when(narrow, |card| card.p_4())
+                .when(!compact, |card| card.w(relative(0.52)))
+                .children(dates.map(|(icon, label, value)| {
+                    let value = value.map(|value| date_caption(value, true, format));
+                    desktop_profile_field(theme, icon, label, value.as_deref())
+                })),
+        )
+    }
+
+    fn desktop_notifications(&self, theme: &Theme) -> impl IntoElement {
+        let settings = &self.settings;
+        let mut body = div().flex().flex_col().gap_6().max_w(px(1180.)).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .pb_3()
+                .child(desktop_heading(
+                    "desktop-notifications-title",
+                    "Notifications",
+                    30.,
+                    36.,
+                    FontWeight::SEMIBOLD,
+                ))
+                .child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child("Manage your notification preferences"),
+                ),
+        );
+        if !settings.notifications_message.is_empty() || settings.notifications_loading {
+            body = body.child(
+                div()
+                    .id("desktop-notification-settings-status")
+                    .test_support()
+                    .role(Role::Status)
+                    .text_color(theme.muted_foreground)
+                    .child(if settings.notifications_loading {
+                        "Loading notification preferences…".to_owned()
+                    } else {
+                        settings.notifications_message.clone()
+                    }),
+            );
+        }
+        let Some(accepted) = &settings.accepted else {
+            return body.when(!settings.notifications_loading, |body| {
+                body.child(
+                    self.desktop_button(
+                        "desktop-notification-settings-retry",
+                        SettingsEvent::RetryNotifications,
+                    )
+                    .label("Retry loading preferences")
+                    .self_start(),
+                )
+            });
+        };
+        let draft = &settings.draft;
+        let disabled = settings.notifications_loading || settings.saving;
+        let delivery = desktop_settings_card(theme)
+            .gap_4()
+            .child(desktop_notification_row(
+                theme,
+                "Desktop notifications",
+                Some("Connected native alerts; closed-app push is not configured."),
+                Switch::new("desktop-notification-push-enabled")
+                    .checked(draft.push_enabled)
+                    .disabled(disabled)
+                    .on_change(self.draft_toggle(|draft, checked| draft.push_enabled = checked)),
+            ))
+            .child(div().h(px(1.)).bg(theme.border))
+            .child(desktop_notification_row(
+                theme,
+                "Email notifications",
+                Some("Received directly to your email"),
+                Switch::new("desktop-notification-email-enabled")
+                    .checked(draft.email_enabled)
+                    .disabled(disabled)
+                    .on_change(self.draft_toggle(|draft, checked| draft.email_enabled = checked)),
+            ));
+        let categories = desktop_settings_card(theme)
+            .gap_4()
+            .child(self.desktop_notification_group(
+                theme,
+                "Communication",
+                &[
+                    ("mentions", "Mentions", draft.mentions, |draft, checked| {
+                        draft.mentions = checked
+                    }),
+                    ("replies", "Replies", draft.replies, |draft, checked| {
+                        draft.replies = checked
+                    }),
+                    (
+                        "reactions",
+                        "Reactions",
+                        draft.reactions,
+                        |draft, checked| draft.reactions = checked,
+                    ),
+                ],
+            ))
+            .child(div().h(px(1.)).bg(theme.border))
+            .child(self.desktop_notification_group(
+                theme,
+                "Collaboration",
+                &[(
+                    "assignments",
+                    "Assignments",
+                    draft.assignments,
+                    |draft, checked| draft.assignments = checked,
+                )],
+            ))
+            .child(div().h(px(1.)).bg(theme.border))
+            .child(self.desktop_notification_group(
+                theme,
+                "Automations",
+                &[(
+                    "automations",
+                    "Automation notifications",
+                    draft.automations,
+                    |draft, checked| draft.automations = checked,
+                )],
+            ));
+        let advanced = desktop_settings_card(theme)
+            .gap_4()
+            .child(
+                self.desktop_button(
+                    "desktop-notification-advanced",
+                    SettingsEvent::ToggleAdvanced,
+                )
+                .label("Advanced")
+                .icon(if settings.advanced {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .aria_expanded(settings.advanced)
+                .ghost()
+                .self_start(),
+            )
+            .when(settings.advanced, |card| {
+                card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .max_w(px(520.))
+                        .child("Email address (leave blank to use your login address)")
+                        .child(
+                            Input::new(&self.email)
+                                .id("desktop-notification-email")
+                                .aria_label("Email address")
+                                .disabled(disabled),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(accepted.delivery_status.clone()),
+                        ),
+                )
+                .child(
+                    self.desktop_button(
+                        "desktop-notification-reload",
+                        SettingsEvent::ReloadNotifications,
+                    )
+                    .label(settings.notifications_reload_label())
+                    .disabled(disabled)
+                    .self_start(),
+                )
+            });
+        body.child(delivery).child(categories).child(advanced)
+    }
+
+    fn desktop_notification_footer(&self, theme: &Theme, narrow: bool) -> impl IntoElement {
+        let settings = &self.settings;
+        let disabled =
+            settings.notifications_loading || settings.saving || !settings.notifications_dirty();
+        div()
+            .flex()
+            .flex_shrink_0()
+            .justify_end()
+            .border_t_1()
+            .border_color(theme.border)
+            .when(narrow, |footer| footer.px_4().py_2())
+            .when(!narrow, |footer| footer.px_6().py_3())
+            .child(
+                self.desktop_button(
+                    "desktop-notification-save",
+                    SettingsEvent::SaveNotifications,
+                )
+                .label(if settings.saving { "Saving…" } else { "SAVE" })
+                .primary()
+                .disabled(disabled),
+            )
+    }
+
+    fn desktop_notification_group(
+        &self,
+        theme: &Theme,
+        label: &'static str,
+        preferences: &[DesktopPreference],
+    ) -> impl IntoElement {
+        let disabled = self.settings.notifications_loading || self.settings.saving;
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+            .children(preferences.iter().map(|&(id, label, checked, write)| {
+                desktop_notification_row(
+                    theme,
+                    label,
+                    None,
+                    Switch::new(SharedString::from(format!(
+                        "desktop-notification-preference-{id}"
+                    )))
+                    .checked(checked)
+                    .disabled(disabled)
+                    .on_change(self.draft_toggle(write)),
+                )
+            }))
+    }
+
     fn main(&self, cx: &mut App) -> impl IntoElement {
         let p = self.palette;
         let settings = &self.settings;
@@ -715,11 +1330,6 @@ impl SettingsContent {
             })
             .children(settings.advanced.then(|| {
                 let run = self.on_event.clone();
-                let reload_label = if settings.notifications_dirty() {
-                    "Discard edits and reload…"
-                } else {
-                    "Reload preferences"
-                };
                 div()
                     .flex()
                     .flex_col()
@@ -758,7 +1368,7 @@ impl SettingsContent {
                     )
                     .child(
                         Button::new("mobile-notification-settings-reload")
-                            .label(reload_label)
+                            .label(settings.notifications_reload_label())
                             .disabled(disabled)
                             .on_click(move |_, window, cx| {
                                 if let Some(run) = &run {
@@ -878,6 +1488,169 @@ impl SettingsContent {
             }
         }
     }
+}
+
+type DesktopPreference = (
+    &'static str,
+    &'static str,
+    bool,
+    fn(&mut NotificationDraft, bool),
+);
+
+fn desktop_heading(
+    id: &'static str,
+    title: &'static str,
+    size: f32,
+    line_height: f32,
+    weight: FontWeight,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(Role::Heading)
+        .text_size(px(size))
+        .line_height(px(line_height))
+        .font_weight(weight)
+        .child(title)
+}
+
+fn desktop_settings_card(theme: &Theme) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .p_6()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme.border)
+}
+
+fn profile_text(value: Option<&str>) -> &str {
+    value
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("Not set")
+}
+
+fn desktop_profile_value(theme: &Theme, value: Option<&str>) -> gpui_kit::Div {
+    let value = value.filter(|value| !value.trim().is_empty());
+    div()
+        .w_full()
+        .min_w_0()
+        .truncate()
+        .px_1p5()
+        .py_0p5()
+        .line_height(px(24.))
+        .when(value.is_none(), |value| {
+            value.text_color(theme.muted_foreground)
+        })
+        .child(profile_text(value).to_owned())
+}
+
+fn desktop_profile_field(
+    theme: &Theme,
+    icon: IconName,
+    label: &'static str,
+    value: Option<&str>,
+) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .font_weight(FontWeight::SEMIBOLD)
+                .line_height(px(24.))
+                .child(div().text_size(px(16.)).child(icon))
+                .child(label),
+        )
+        .child(div().pl(px(18.)).child(desktop_profile_value(theme, value)))
+}
+
+fn desktop_language(theme: &Theme) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .max_w(px(760.))
+        .gap_1()
+        .child(desktop_heading(
+            "desktop-language-title",
+            "Language & region",
+            32.,
+            40.,
+            FontWeight::SEMIBOLD,
+        ))
+        .child(div().text_base().mb_1().child("Language"))
+        .child(
+            div()
+                .id("desktop-profile-english")
+                .test_support()
+                .w(px(304.))
+                .max_w_full()
+                .min_h_10()
+                .flex()
+                .items_center()
+                .px_4()
+                .border_1()
+                .border_color(theme.border)
+                .rounded_sm()
+                .child("English"),
+        )
+        .child(
+            div()
+                .mt_0p5()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(
+                    "Only English is available. Full interface localization is not implemented.",
+                ),
+        )
+}
+
+fn desktop_password() -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .max_w(px(660.))
+        .child(div().mb_2().child(desktop_heading(
+            "desktop-password-title",
+            "Password",
+            24.,
+            32.,
+            FontWeight::MEDIUM,
+        )))
+        .child("Ask your administrator to reset your password. You can also request a reset from the login screen.")
+        .child("Your profile email is separate from your login email.")
+}
+
+fn desktop_notification_row(
+    theme: &Theme,
+    label: &'static str,
+    description: Option<&'static str>,
+    control: Switch,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap_1()
+                .child(div().font_weight(FontWeight::MEDIUM).child(label))
+                .children(description.map(|description| {
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(description)
+                })),
+        )
+        .child(control.accessibility_label(label).flex_shrink_0().small())
 }
 
 fn header(
@@ -1317,12 +2090,10 @@ fn profile_field(p: Palette, label: &'static str, value: Option<&str>) -> impl I
                 .child(label),
         )
         .child(
-            div().text_size(px(18.)).text_color(p.foreground).child(
-                value
-                    .filter(|value| !value.trim().is_empty())
-                    .unwrap_or("Not set")
-                    .to_owned(),
-            ),
+            div()
+                .text_size(px(18.))
+                .text_color(p.foreground)
+                .child(profile_text(value).to_owned()),
         )
         .child(div().h(px(1.)).bg(p.outline).mt(px(6.)))
 }
@@ -1442,6 +2213,122 @@ fn category_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::{
+        AppContext, Bounds, Context, Render, TestAppContext, WindowBounds, WindowOptions, point,
+        size, test::TestWindowExt,
+    };
+    use std::cell::RefCell;
+
+    struct ProfileModal {
+        focus: FocusHandle,
+        email: Entity<InputState>,
+        events: Rc<RefCell<Vec<SettingsEvent>>>,
+    }
+
+    impl Render for ProfileModal {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let settings = Settings {
+                section: SettingsSection::Profile,
+                profile: Some(PersonalProfile {
+                    name: "Test Reader".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let events = self.events.clone();
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    Button::new("background-action")
+                        .label("Background action")
+                        .on_click(|_, _, _| {}),
+                )
+                .child(
+                    SettingsContent::new(
+                        settings,
+                        Palette::from_theme(cx),
+                        Pixels::ZERO,
+                        String::new(),
+                        self.email.clone(),
+                        ScrollHandle::new(),
+                        UserPresentation::default(),
+                    )
+                    .desktop(self.focus.clone())
+                    .on_event(move |event, _, _| events.borrow_mut().push(event.clone())),
+                )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn desktop_profile_keeps_narrow_navigation_and_dismissal_reachable(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (window, modal) = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(319.), px(650.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    let email = cx.new(|cx| InputState::new(window, cx));
+                    cx.new(|cx| ProfileModal {
+                        focus: cx.focus_handle().tab_stop(false),
+                        email,
+                        events: Rc::default(),
+                    })
+                },
+            )
+            .unwrap()
+        });
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let nav = window.find("desktop-profile-navigation").bounds();
+            let content = window.find("desktop-profile-content").bounds();
+            assert!(nav.bottom() <= content.top());
+            assert!(content.size.width > px(240.));
+            for id in [
+                "desktop-profile-personal-info",
+                "desktop-profile-notifications",
+                "desktop-profile-language",
+                "desktop-profile-password",
+            ] {
+                let button = window.find(id).bounds();
+                assert!(button.left() >= nav.left() && button.right() <= nav.right());
+                assert!(button.size.width > px(60.));
+            }
+            let focus = modal.read(cx).focus.clone();
+            focus.focus(window, cx);
+            window.press("tab", cx);
+            assert_eq!(window.find("desktop-profile-close").focused(), Some(true));
+            window.press("shift-tab", cx);
+            assert_eq!(
+                window.find("desktop-profile-password").focused(),
+                Some(true)
+            );
+            window.press("enter", cx);
+            window.click("desktop-profile-notifications", cx);
+            window.press("escape", cx);
+            window.click_at("desktop-profile-backdrop", point(px(4.), px(4.)), cx);
+            window.click("desktop-profile-close", cx);
+
+            assert_eq!(
+                modal.read(cx).events.borrow().as_slice(),
+                &[
+                    SettingsEvent::OpenPassword,
+                    SettingsEvent::OpenNotifications,
+                    SettingsEvent::Back,
+                    SettingsEvent::Back,
+                    SettingsEvent::Back,
+                ],
+            );
+        })
+        .unwrap();
+    }
 
     fn accepted() -> NotificationSettings {
         NotificationSettings {

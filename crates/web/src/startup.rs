@@ -45,7 +45,24 @@ gpui_kit::assets::icon_assets!(
         Palette,
         Globe,
         Map,
-        FileText
+        FileText,
+        Bell,
+        Box,
+        Cake,
+        Inbox,
+        Key,
+        Lock,
+        LogOut,
+        Mail,
+        MapPin,
+        MessageCircle,
+        Moon,
+        Plus,
+        Settings,
+        Smartphone,
+        Sparkles,
+        UserRound,
+        Users
     ]
 );
 

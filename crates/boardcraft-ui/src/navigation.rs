@@ -2,11 +2,11 @@
 
 use std::time::Duration;
 
-use boardcraft_mobile_edit_client::BoardSummary;
+use boardcraft_mobile_edit_client::{BoardSummary, HomeWorkspace};
 use gpui_kit::{
-    AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window,
+    AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window,
     assets::IconName,
     base::{
         Disableable, Selectable,
@@ -16,6 +16,8 @@ use gpui_kit::{
         ActiveTheme, Sizable,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
+        menu::{DropdownMenu, PopupMenuItem},
+        popover::Popover,
     },
     deferred, div,
     prelude::FluentBuilder,
@@ -23,7 +25,7 @@ use gpui_kit::{
 };
 use uuid::Uuid;
 
-use crate::board_search::filter_workspace_boards;
+use crate::{board_search::filter_workspace_boards, workspace::desktop::workspace_badge};
 
 #[cfg(test)]
 mod tests;
@@ -38,7 +40,9 @@ enum Presentation {
 pub(crate) enum NavigationEvent {
     Open(Option<Uuid>),
     Refresh,
-    LogOut,
+    Manage(Uuid),
+    BrowseWorkspaces,
+    MyWork,
 }
 
 enum BoardList {
@@ -66,6 +70,10 @@ pub(crate) struct Navigation {
     boards: BoardList,
     selected: Option<Uuid>,
     workspace: Option<Uuid>,
+    workspaces: Vec<HomeWorkspace>,
+    switch_query: Entity<InputState>,
+    switch_open: bool,
+    managing: bool,
     authenticated: bool,
     busy: bool,
 }
@@ -75,6 +83,14 @@ impl EventEmitter<NavigationEvent> for Navigation {}
 impl Navigation {
     pub(crate) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(w, cx).placeholder("Search boards"));
+        let switch_query =
+            cx.new(|cx| InputState::new(w, cx).placeholder("Search for a workspace"));
+        cx.subscribe(&switch_query, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         let search_events = cx.subscribe(&search, |_, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -110,9 +126,37 @@ impl Navigation {
             boards: BoardList::Loading,
             selected: None,
             workspace: None,
+            workspaces: Vec::new(),
+            switch_query,
+            switch_open: false,
+            managing: false,
             authenticated: false,
             busy: false,
         }
+    }
+
+    pub(crate) fn set_workspaces(&mut self, workspaces: &[HomeWorkspace], cx: &mut Context<Self>) {
+        self.workspaces = workspaces.to_vec();
+        self.workspaces
+            .sort_by_cached_key(|workspace| workspace.name.to_lowercase());
+        if self.workspace.is_none() {
+            self.workspace = self.workspaces.first().map(|workspace| workspace.id);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn current_workspace(&self) -> Option<Uuid> {
+        self.workspace
+    }
+
+    pub(crate) fn show_workspace(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace != Some(id) {
+            self.set_search_open(false, window, cx);
+        }
+        self.workspace = Some(id);
+        self.managing = true;
+        self.selected = None;
+        cx.notify();
     }
 
     pub(crate) fn loading(&mut self, authenticated: bool, cx: &mut Context<Self>) {
@@ -133,13 +177,9 @@ impl Navigation {
         let workspace = boards.and_then(|boards| {
             selected
                 .and_then(|id| boards.iter().find(|board| board.id == id))
-                .or_else(|| {
-                    boards
-                        .iter()
-                        .find(|board| Some(board.workspace_id) == self.workspace)
-                })
-                .or_else(|| boards.first())
                 .map(|board| board.workspace_id)
+                .or(self.workspace)
+                .or_else(|| boards.first().map(|board| board.workspace_id))
         });
         // A temporary list failure is not a workspace change. Keep its draft.
         if workspace.is_some() && workspace != self.workspace {
@@ -147,6 +187,7 @@ impl Navigation {
             self.set_search_open(false, w, cx);
         }
         self.selected = selected;
+        self.managing = false;
         self.boards = match boards {
             Some(boards) => BoardList::Ready(boards.to_vec()),
             None if denied => BoardList::Denied,
@@ -352,10 +393,146 @@ impl Navigation {
                             })),
                     ),
             )
+            .children(self.authenticated.then(|| {
+                div().flex().flex_col().gap_2().mt_2().children(
+                    [
+                        ("workspace-rail-sidekick", "Sidekick", IconName::Sparkles),
+                        ("workspace-rail-chats", "Chats", IconName::MessageCircle),
+                    ]
+                    .map(|(id, label, icon)| {
+                        Button::new(id)
+                            .ghost()
+                            .w_full()
+                            .h_12()
+                            .px_0()
+                            .disabled(true)
+                            .accessibility_label(label)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(icon)
+                                    .child(div().text_xs().child(label)),
+                            )
+                    }),
+                )
+            }))
     }
 
     fn panel_visible(&self) -> bool {
         self.drawer_open || (!self.compact && self.presentation != Presentation::Collapsed)
+    }
+
+    fn workspace_switcher(&self, disabled: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = self
+            .workspaces
+            .iter()
+            .find(|entry| Some(entry.id) == self.workspace)
+            .map_or("Workspace", |entry| entry.name.as_str());
+        let weak = cx.weak_entity();
+        let popup = weak.clone();
+        Popover::new("workspace-switcher")
+            .open(self.switch_open)
+            .on_open_change(move |open, window, cx| {
+                _ = weak.update(cx, |nav, cx| {
+                    nav.switch_open = *open;
+                    if *open {
+                        nav.switch_query
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                    cx.notify();
+                });
+            })
+            .trigger(
+                Button::new("workspace-switcher-trigger")
+                    .outline()
+                    .w_full()
+                    .h(px(40.))
+                    .disabled(disabled)
+                    .accessibility_label(format!("Switch workspace, {name}"))
+                    .child(workspace_badge(name, false))
+                    .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
+                    .child(IconName::ChevronDown),
+            )
+            .content(move |_, _, cx| {
+                let Some(nav) = popup.upgrade() else {
+                    return div().into_any_element();
+                };
+                nav.update(cx, |nav, cx| nav.workspace_options(cx).into_any_element())
+            })
+    }
+
+    fn workspace_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.switch_query.read(cx).value().trim().to_lowercase();
+        let mut entries = self
+            .workspaces
+            .iter()
+            .filter(|entry| entry.name.to_lowercase().contains(&query))
+            .peekable();
+        let empty = entries.peek().is_none();
+        div()
+            .w(px(192.))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                Input::new(&self.switch_query)
+                    .small()
+                    .aria_label("Search for a workspace"),
+            )
+            .child(
+                div()
+                    .id("workspace-options-scroll")
+                    .max_h(px(258.))
+                    .overflow_y_scroll()
+                    .children(empty.then(|| div().p_2().child("No matching workspaces.")))
+                    .children(entries.map(|entry| {
+                        let id = entry.id;
+                        Button::new(SharedString::from(format!("switch-workspace-{id}")))
+                            .ghost()
+                            .w_full()
+                            .justify_start()
+                            .selected(self.workspace == Some(id))
+                            .h(px(36.))
+                            .child(workspace_badge(&entry.name, false))
+                            .child(div().truncate().child(entry.name.clone()))
+                            .on_click(cx.listener(move |nav, _, window, cx| {
+                                nav.switch_open = false;
+                                nav.dismiss(window, cx);
+                                cx.emit(NavigationEvent::Manage(id));
+                                cx.notify();
+                            }))
+                    })),
+            )
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_1()
+                    .child(
+                        Button::new("browse-all-workspaces")
+                            .ghost()
+                            .w_full()
+                            .justify_start()
+                            .label("Browse all")
+                            .on_click(cx.listener(|nav, _, window, cx| {
+                                nav.switch_open = false;
+                                nav.dismiss(window, cx);
+                                cx.emit(NavigationEvent::BrowseWorkspaces);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("add-workspace")
+                            .ghost()
+                            .w_full()
+                            .justify_start()
+                            .label("Add workspace")
+                            .disabled(true),
+                    ),
+            )
     }
 
     fn panel(
@@ -453,9 +630,10 @@ impl Navigation {
             .flex_shrink_0()
             .px_3()
             .py_4()
-            .gap_3()
-            .bg(cx.theme().sidebar)
-            .text_color(cx.theme().sidebar_foreground)
+            .gap_2()
+            .rounded_tl(px(20.))
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
             .border_r_1()
             .border_color(cx.theme().sidebar_border)
             .on_hover(cx.listener(|s, over, w, cx| s.pointer_changed(1, *over, w, cx)))
@@ -466,6 +644,26 @@ impl Navigation {
                     .items_center()
                     .px_2()
                     .child(div().flex_1().min_w_0().truncate().child("Workspace"))
+                    .child(
+                        Button::new("workspace-sidebar-actions")
+                            .ghost()
+                            .icon(IconName::Ellipsis)
+                            .accessibility_label("Workspace options")
+                            .disabled(disabled)
+                            .dropdown_menu(|menu, _, _| {
+                                menu.item(PopupMenuItem::new("Add workspace").disabled(true))
+                                    .item(PopupMenuItem::new("Rename workspace").disabled(true))
+                                    .item(PopupMenuItem::new("Delete workspace").disabled(true))
+                                    .item(
+                                        PopupMenuItem::new("View archived & deleted workspaces")
+                                            .disabled(true),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new("View archived & deleted boards")
+                                            .disabled(true),
+                                    )
+                            }),
+                    )
                     .child(
                         Button::new("workspace-search-toggle")
                             .ghost()
@@ -499,18 +697,73 @@ impl Navigation {
                     ),
             )
             .child(
-                Button::new("back")
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.workspace_switcher(disabled, cx)),
+                    )
+                    .child(
+                        Button::new("workspace-quick-add")
+                            .outline()
+                            .icon(IconName::Plus)
+                            .h(px(40.))
+                            .accessibility_label("Add workspace")
+                            .disabled(disabled)
+                            .dropdown_menu(|menu, _, _| {
+                                menu.item(PopupMenuItem::new("Add workspace").disabled(true))
+                            }),
+                    ),
+            )
+            .child(
+                Button::new("workspace-my-work")
                     .ghost()
-                    .accessibility_label("Boards")
-                    .child(div().flex_1().child("Boards"))
-                    .selected(self.selected.is_none())
+                    .accessibility_label("My Work")
+                    .child(div().flex_1().child("My Work"))
                     .disabled(disabled)
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        s.dismiss(w, cx);
-                        cx.emit(NavigationEvent::Open(None));
+                    .on_click(cx.listener(|nav, _, window, cx| {
+                        nav.dismiss(window, cx);
+                        cx.emit(NavigationEvent::MyWork);
                     })),
             )
-            .child(div().px_2().text_sm().child("Content"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .mt_4()
+                    .px_2()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Content"))
+                    .child(
+                        Button::new("workspace-add-content")
+                            .ghost()
+                            .icon(IconName::Plus)
+                            .accessibility_label("Add content")
+                            .disabled(disabled)
+                            .dropdown_menu(|menu, _, _| {
+                                menu.item(PopupMenuItem::new("New board").disabled(true))
+                                    .item(PopupMenuItem::new("Import data").disabled(true))
+                                    .item(PopupMenuItem::new("New workspace").disabled(true))
+                            }),
+                    ),
+            )
+            .children(self.workspace.map(|id| {
+                Button::new("manage-workspace")
+                    .ghost()
+                    .w_full()
+                    .accessibility_label("Manage workspace")
+                    .icon(IconName::PanelsTopLeft)
+                    .child(div().flex_1().child("Manage workspace"))
+                    .selected(self.managing)
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |nav, _, window, cx| {
+                        nav.dismiss(window, cx);
+                        cx.emit(NavigationEvent::Manage(id));
+                    }))
+            }))
             .children(self.search_open.then(|| {
                 div().px_2().child(
                     Input::new(&self.search)
@@ -522,28 +775,6 @@ impl Navigation {
                 )
             }))
             .child(list);
-        if self.authenticated {
-            panel = panel.child("Signed in").child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(
-                        Button::new("check-session")
-                            .ghost()
-                            .label("Check session")
-                            .disabled(disabled)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(NavigationEvent::Refresh))),
-                    )
-                    .child(
-                        Button::new("logout")
-                            .ghost()
-                            .label("Log out")
-                            .disabled(disabled)
-                            .loading(self.busy)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(NavigationEvent::LogOut))),
-                    ),
-            );
-        }
         if overlay {
             if visible {
                 // A flyout covers the board's hit targets as well as its paint.
@@ -566,7 +797,7 @@ impl Render for Navigation {
         let visible = self.panel_visible();
         let pinned = !self.compact && self.presentation == Presentation::Pinned;
         let rail_width = rems(4.5).to_pixels(w.rem_size());
-        let width = rems(17.375)
+        let width = rems(17.5)
             .to_pixels(w.rem_size())
             .min((w.viewport_size().width - rail_width).max(px(0.)));
         let motion = if reduced_motion(cx) {

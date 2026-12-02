@@ -345,6 +345,12 @@ impl Shell {
                     }
                 }
             }));
+        self.events
+            .push(cx.observe_window_appearance(w, |shell, _, cx| {
+                if let Some(workspace) = &shell.workspace {
+                    workspace.update(cx, Workspace::platform_appearance_changed);
+                }
+            }));
         self.workspace = Some(workspace);
         self.screen = Screen::SignedIn;
         cx.notify();

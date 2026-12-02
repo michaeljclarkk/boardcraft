@@ -78,6 +78,7 @@ struct AuxiliaryState {
     favorite_calls: Cell<usize>,
     favorite_failures: Cell<usize>,
     favorite: Cell<bool>,
+    conflicts: Cell<usize>,
 }
 
 #[derive(Clone)]
@@ -314,7 +315,13 @@ impl WorkspaceTransport for AuxiliaryServices {
         &self,
         edit: boardcraft_mobile_edit_client::SaveNotificationSettings,
     ) -> WorkspaceFuture<boardcraft_mobile_edit_client::NotificationSettings> {
+        let state = self.state.clone();
         Box::pin(async move {
+            let conflicts = state.conflicts.get();
+            if conflicts > 0 {
+                state.conflicts.set(conflicts - 1);
+                return Err(EditError::Conflict);
+            }
             Ok(boardcraft_mobile_edit_client::NotificationSettings {
                 revision: edit.expected_revision + 1,
                 email: edit.email,
@@ -670,6 +677,141 @@ fn desktop_launch_without_a_destination_stays_on_the_board_list(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn desktop_workspace_switcher_opens_the_directory_and_board_content(cx: &mut TestAppContext) {
+    let services = Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default())));
+    let (window, visit) = visit_open(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        UiPresentation::Desktop,
+        None,
+        services,
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("workspace-switcher-trigger", cx);
+        window.render_frame(cx);
+        window.click("browse-all-workspaces", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::WorkspaceDirectory));
+        window.click(format!("directory-workspace-{}", Uuid::from_u128(1)), cx);
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::ManageWorkspace));
+        window.click("workspace-tab-Recents", cx);
+        window.render_frame(cx);
+        window.click("workspace-tab-Content", cx);
+        window.render_frame(cx);
+        window.click(format!("workspace-asset-{}", Uuid::from_u128(201)), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            workspace.read(cx).displayed_board(),
+            Some(Uuid::from_u128(201))
+        )
+    });
+}
+
+#[gpui_kit::test]
+fn desktop_profile_retains_the_board_and_conflicted_notification_draft(cx: &mut TestAppContext) {
+    let service = Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState {
+        conflicts: Cell::new(1),
+        ..Default::default()
+    })));
+    let board = Uuid::from_u128(201);
+    let destination = BoardDestination::board(board);
+    let (window, visit) = visit_with_services(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        Some(destination),
+        service,
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            workspace
+                .read(cx)
+                .settings
+                .theme
+                .as_ref()
+                .unwrap()
+                .preference,
+            "dark"
+        );
+        window.click("desktop-account", cx);
+        window.render_frame(cx);
+        window.click("desktop-my-profile", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let view = workspace.read(cx);
+        assert_eq!(view.destination(), Some(destination));
+        assert_eq!(view.displayed_board(), Some(board));
+        assert_eq!(view.settings.section, SettingsSection::Profile);
+        assert_eq!(
+            view.settings.profile.as_ref().unwrap().name,
+            "Michael Clark"
+        );
+        assert!(window.try_find("mobile-app-settings").is_none());
+        window.click("desktop-profile-notifications", cx);
+        window.render_frame(cx);
+        window.click("desktop-notification-preference-mentions", cx);
+        window.render_frame(cx);
+        window.click("desktop-notification-save", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let view = workspace.read(cx);
+        assert!(
+            view.settings
+                .notifications_message
+                .contains("changed elsewhere")
+        );
+        assert!(!view.settings.draft.mentions);
+        assert_eq!(view.settings.accepted.as_ref().unwrap().revision, 0);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.click("settings-keep-draft", cx);
+        window.render_frame(cx);
+        assert!(!workspace.read(cx).settings_visible());
+        assert!(!workspace.read(cx).settings.draft.mentions);
+        window.click("desktop-account", cx);
+        window.render_frame(cx);
+        window.click("desktop-notification-settings", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!workspace.read(cx).settings.draft.mentions);
+        window.click("desktop-notification-save", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        let view = workspace.read(cx);
+        assert_eq!(view.settings.accepted.as_ref().unwrap().revision, 1);
+        assert_eq!(&view.settings.notifications_message, "Preferences saved");
+        window.render_frame(cx);
+        window.click("desktop-profile-close", cx);
+        window.render_frame(cx);
+        assert!(!workspace.read(cx).settings_visible());
+        assert_eq!(workspace.read(cx).destination(), Some(destination));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn home_favorite_failure_keeps_the_loaded_list_and_retries_the_same_toggle(
     cx: &mut TestAppContext,
 ) {
@@ -828,6 +970,8 @@ fn people_transport_failure_stays_in_people_and_retry_repeats_the_search(cx: &mu
     let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
 
     cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("desktop-search-trigger", cx);
         window.render_frame(cx);
         window.click("people", cx);
         assert!(matches!(workspace.read(cx).page, Page::People));
