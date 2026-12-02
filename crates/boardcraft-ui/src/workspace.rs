@@ -1,6 +1,7 @@
 //! The signed-in application. Every host mounts this same retained view.
 use crate::{
     ActivityContent, BoardHeader, BoardTabs, InboxContent, NotificationAction, UiPresentation,
+    board_chrome::BoardViewRow,
     groups::{AccessLost, OpenActivity, OpenBoard, OpenView, Table, TableHome},
     home::{self, HomeAction, HomeContent},
     navigation::{Navigation, NavigationEvent},
@@ -317,6 +318,12 @@ impl Workspace {
     }
 
     fn attach_table(&mut self, table: &Entity<Table>, w: &mut Window, cx: &mut Context<Self>) {
+        if self.presentation.is_touch() {
+            // The phone dock is the board search surface, labelled as the reference.
+            table.update(cx, |table, cx| {
+                table.set_search_placeholder("Quick find", w, cx)
+            });
+        }
         self.events.truncate(2);
         self.events.push(cx.observe(table, |_, _, cx| cx.notify()));
         self.events.push(
@@ -1008,11 +1015,28 @@ impl Render for Workspace {
                     })
                     .map_or("Board", |board| board.name.as_str());
                 if touch {
-                    // Mobile board: one native bar over the shared table; no desktop title/Share row.
-                    content = content
-                        .child(self.mobile_board_bar(title, cx))
-                        .children((!name_only).then(BoardTabs::new))
-                        .children(self.table.clone());
+                    // Mobile board: one native bar and shared view row over the
+                    // shared table; the desktop title row, tabs and toolbar stay off.
+                    content = content.child(self.mobile_board_bar(title, cx));
+                    if !name_only && let Some(table) = &self.table {
+                        let can_add = table.read(cx).is_editable();
+                        let label = table.read(cx).view_label().to_owned();
+                        let views = table.clone();
+                        let add = table.clone();
+                        // The board paints with the shared theme; the row must
+                        // match the page it sits on, not the Home palette.
+                        content = content.child(
+                            BoardViewRow::new(label, home::Palette::from_theme(cx))
+                                .can_add(can_add)
+                                .on_views(move |w, cx| {
+                                    views.update(cx, |table, cx| table.open_views(w, cx));
+                                })
+                                .on_add(move |w, cx| {
+                                    add.update(cx, |table, cx| table.add_view(w, cx));
+                                }),
+                        );
+                    }
+                    content = content.children(self.table.clone());
                 } else {
                     let mut header = BoardHeader::new(title.to_owned());
                     if !name_only {

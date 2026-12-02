@@ -671,6 +671,19 @@ fn mobile_board_chrome_keeps_back_title_overflow_and_omits_desktop_tools(cx: &mu
         assert!(window.try_find("people").is_none());
         assert!(window.try_find("logout").is_none());
         assert!(window.try_find("board-link-input").is_none());
+        // The phone shows the view picker and add-view button instead of the
+        // desktop tab strip and item/filter/views/automate toolbar.
+        assert!(window.try_find("mobile-view-row").is_some());
+        assert_eq!(window.find("mobile-view-name").label(), Some("Main table"));
+        assert!(window.try_find("mobile-add-view").is_some());
+        assert!(window.try_find("board-views").is_none());
+        assert!(window.try_find("new-item").is_none());
+        assert!(window.try_find("board-filter").is_none());
+        assert!(window.try_find("board-automate").is_none());
+        assert_eq!(
+            window.find("mobile-quick-find").placeholder(),
+            Some("Quick find")
+        );
     })
     .unwrap();
 }

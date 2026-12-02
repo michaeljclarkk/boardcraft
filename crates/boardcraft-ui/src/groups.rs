@@ -76,6 +76,7 @@ pub struct Table {
     host_busy: bool,
     board: Uuid,
     board_name: String,
+    view_name: Option<String>,
     automation_panel: Option<Entity<AutomationPanel>>,
     _automation_subscription: Option<Subscription>,
     automation_events: Vec<Subscription>,
@@ -152,6 +153,7 @@ impl Table {
             host_busy: false,
             board,
             board_name,
+            view_name: None,
             automation_panel: None,
             _automation_subscription: None,
             automation_events: Vec::new(),
@@ -217,6 +219,25 @@ impl Table {
 
     pub(crate) fn is_name_only(&self) -> bool {
         self.read.is_name_only()
+    }
+
+    pub(crate) fn is_editable(&self) -> bool {
+        self.read.is_editable()
+    }
+
+    /// The saved view shown on this board, or the unfiltered table.
+    pub(crate) fn view_label(&self) -> &str {
+        self.view_name.as_deref().unwrap_or("Main table")
+    }
+
+    pub(crate) fn set_search_placeholder(
+        &mut self,
+        placeholder: &'static str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search
+            .update(cx, |input, cx| input.set_placeholder(placeholder, w, cx));
     }
 
     pub(crate) fn set_host_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
@@ -1470,7 +1491,11 @@ impl Render for Table {
                         })),
                 );
         } else {
-            body = body.child(self.toolbar(cx));
+            // The phone carries view commands in its own bar and quick find in
+            // the dock; the desktop toolbar never renders in the touch layout.
+            if !self.presentation.is_touch() {
+                body = body.child(self.toolbar(cx));
+            }
             if self.search_invalid {
                 body = body.child(
                     div()

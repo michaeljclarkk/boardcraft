@@ -1,6 +1,7 @@
 //! The same board title, view tabs, tools and cell lanes on every Rust client.
 //! Callers retain data and commands; these components own the visible structure.
 use crate::UiPresentation;
+use crate::home::Palette;
 use gpui_kit::{
     AnyElement, App, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
@@ -12,8 +13,9 @@ use gpui_kit::{
         spinner::Spinner,
         tab::{Tab, TabBar},
     },
-    div, rems,
+    div, px, rems,
 };
+use std::rc::Rc;
 
 /// Native board quick find. The client owns the query, debounce and focus;
 /// this dock presents the MAUI board-search actions without a second view layer.
@@ -402,6 +404,156 @@ impl RenderOnce for BoardTabs {
     }
 }
 
+/// Tuesday mobile's view row: the current view picker and, for an editable
+/// board, the adjacent add-view button. The desktop tab strip is not shown on
+/// the phone, so this shared component carries the same saved-view commands.
+#[derive(IntoElement)]
+pub struct BoardViewRow {
+    name: SharedString,
+    palette: Palette,
+    can_add: bool,
+    on_views: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_add: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+}
+
+impl BoardViewRow {
+    pub fn new(name: impl Into<SharedString>, palette: Palette) -> Self {
+        Self {
+            name: name.into(),
+            palette,
+            can_add: false,
+            on_views: None,
+            on_add: None,
+        }
+    }
+    pub fn can_add(mut self, can_add: bool) -> Self {
+        self.can_add = can_add;
+        self
+    }
+    pub fn on_views(mut self, listener: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_views = Some(Rc::new(listener));
+        self
+    }
+    pub fn on_add(mut self, listener: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_add = Some(Rc::new(listener));
+        self
+    }
+}
+
+impl RenderOnce for BoardViewRow {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let p = self.palette;
+        // Android draws no SVG assets in a live frame, so the table glyph is
+        // built from the same bordered dividers rather than an icon asset.
+        let table_icon = div()
+            .w(px(18.))
+            .h(px(16.))
+            .flex_shrink_0()
+            .relative()
+            .rounded(px(2.))
+            .border_1()
+            .border_color(p.secondary)
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(4.))
+                    .h(px(1.))
+                    .bg(p.secondary),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(6.))
+                    .w(px(1.))
+                    .bg(p.secondary),
+            );
+        let chevron = if cfg!(target_os = "android") {
+            div()
+                .flex_shrink_0()
+                .text_size(px(14.))
+                .text_color(p.secondary)
+                .child("v")
+                .into_any_element()
+        } else {
+            div()
+                .flex_shrink_0()
+                .text_color(p.secondary)
+                .child(gpui_kit::component::Icon::new(IconName::ChevronDown).small())
+                .into_any_element()
+        };
+        let mut picker = div()
+            .id("mobile-views-open")
+            .test_support()
+            .role(Role::Button)
+            .aria_label("Choose board view")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(12.))
+            .min_h(px(46.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(p.outline)
+            .bg(p.background)
+            .cursor_pointer()
+            .child(table_icon)
+            .child(
+                div()
+                    .id("mobile-view-name")
+                    .test_support()
+                    .role(Role::Label)
+                    .aria_label(self.name.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(17.))
+                    .text_color(p.foreground)
+                    .child(self.name),
+            )
+            .child(chevron);
+        if let Some(on_views) = self.on_views {
+            picker = picker.on_click(move |_, window, cx| on_views(window, cx));
+        }
+        let add = self.can_add.then(|| {
+            let mut add = div()
+                .id("mobile-add-view")
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Add view")
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(46.))
+                .flex_shrink_0()
+                .rounded(px(12.))
+                .bg(p.selected)
+                .cursor_pointer()
+                .child(div().text_size(px(24.)).text_color(p.foreground).child("+"));
+            if let Some(on_add) = self.on_add {
+                add = add.on_click(move |_, window, cx| on_add(window, cx));
+            }
+            add
+        });
+        div()
+            .id("mobile-view-row")
+            .test_support()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(16.))
+            .pt(px(2.))
+            .pb(px(10.))
+            .child(picker)
+            .children(add)
+    }
+}
+
 #[derive(IntoElement, Default)]
 pub struct BoardToolbar {
     new_item: Option<Button>,
@@ -766,10 +918,11 @@ impl RenderOnce for BoardRow {
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
-    use super::{BoardFindDock, BoardHeader, BoardRow, BoardTabs, BoardToolbar};
+    use super::{BoardFindDock, BoardHeader, BoardRow, BoardTabs, BoardToolbar, BoardViewRow};
     use gpui_kit::{
-        AppContext, Bounds, Context, Entity, FocusHandle, IntoElement, MouseButton, ParentElement,
-        Render, Styled, Subscription, TestAppContext, Window, WindowBounds, WindowOptions,
+        App, AppContext, Bounds, Context, Entity, FocusHandle, IntoElement, MouseButton,
+        ParentElement, Render, Styled, Subscription, TestAppContext, Window, WindowBounds,
+        WindowOptions,
         base::Disableable,
         component::{
             button::Button,
@@ -779,6 +932,7 @@ mod tests {
         div, px, size,
         test::{TestEventExt, TestQueryExt, TestWindowExt},
     };
+    use std::{cell::Cell, rc::Rc};
 
     struct Board {
         search: Entity<InputState>,
@@ -1049,6 +1203,75 @@ mod tests {
             w.render_frame(cx);
             w.click("new-item", cx);
             assert_eq!(board.read(cx).added, 1);
+        })
+        .unwrap();
+    }
+
+    struct ViewRowHost {
+        views: Rc<Cell<usize>>,
+        adds: Rc<Cell<usize>>,
+        can_add: bool,
+    }
+
+    impl Render for ViewRowHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let views = self.views.clone();
+            let adds = self.adds.clone();
+            div().flex().flex_col().size_full().child(
+                BoardViewRow::new("Main table", crate::home::Palette::from_theme(cx))
+                    .can_add(self.can_add)
+                    .on_views(move |_: &mut Window, _: &mut App| {
+                        views.set(views.get() + 1);
+                    })
+                    .on_add(move |_: &mut Window, _: &mut App| {
+                        adds.set(adds.get() + 1);
+                    }),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn mobile_view_row_opens_views_and_only_adds_when_editable(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let views = Rc::new(Cell::new(0));
+        let adds = Rc::new(Cell::new(0));
+        let counters = (views.clone(), adds.clone());
+        let (window, host) = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(420.), px(160.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| {
+                    cx.new(|_| ViewRowHost {
+                        views: counters.0.clone(),
+                        adds: counters.1.clone(),
+                        can_add: true,
+                    })
+                },
+            )
+            .unwrap()
+        });
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("mobile-view-row").is_some());
+            assert_eq!(w.find("mobile-view-name").label(), Some("Main table"));
+            w.click("mobile-views-open", cx);
+            assert_eq!(views.get(), 1);
+            w.click("mobile-add-view", cx);
+            assert_eq!(adds.get(), 1);
+            host.update(cx, |host, cx| {
+                host.can_add = false;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("mobile-add-view").is_none());
+            w.click("mobile-views-open", cx);
+            assert_eq!(views.get(), 2);
         })
         .unwrap();
     }

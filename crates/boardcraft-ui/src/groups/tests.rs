@@ -1,7 +1,7 @@
 //! Interact with the production grouped view; all actions here finish before a write.
 use super::Table;
 use crate::session;
-use boardcraft_mobile_edit_client::MainTableRead;
+use boardcraft_mobile_edit_client::{MainTableRead, SavedView, ViewFilters};
 use gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, ElementId, Entity, MouseButton, ScrollHandle,
     TestAppContext, WindowBounds, WindowOptions, px, size,
@@ -793,6 +793,31 @@ fn active_name_drafts_guard_views_and_reload_without_blocking_live_reads(cx: &mu
             );
             assert!(table.is_busy(cx));
         });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn accepted_saved_view_names_the_mobile_view_row(cx: &mut TestAppContext) {
+    let (window, table) = visit(cx, true);
+    cx.read(|cx| assert_eq!(table.read(cx).view_label(), "Main table"));
+    cx.update_window(window, |_, window, cx| {
+        table.update(cx, |table, cx| {
+            table.show_saved_view(
+                &SavedView {
+                    id: Uuid::from_u128(700),
+                    name: "Blank sketches".into(),
+                    filter: "Sketch".into(),
+                    shared: false,
+                    owner: Uuid::nil(),
+                    filters: ViewFilters::default(),
+                },
+                window,
+                cx,
+            );
+        });
+        assert_eq!(table.read(cx).view_label(), "Blank sketches");
+        window.render_frame(cx);
     })
     .unwrap();
 }
