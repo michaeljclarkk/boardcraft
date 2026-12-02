@@ -39,18 +39,27 @@ pub use status_palette::StatusPalette;
 /// Clients call this once after Kit initialization; screens resolve the
 /// account's own server-side theme separately.
 pub fn apply_board_theme(cx: &mut gpui_kit::App) {
+    apply_desktop_dark_theme(true, cx);
+}
+
+fn apply_desktop_dark_theme(night: bool, cx: &mut gpui_kit::App) {
     use gpui_kit::{
         component::{Theme, ThemeMode},
         rgb,
     };
     Theme::change(ThemeMode::Dark, None, cx);
     Theme::update(cx, |theme| {
-        let background = rgb(0x111111).into();
-        let surface = rgb(0x2c2c2c).into();
-        let raised = rgb(0x3b3b3b).into();
-        let foreground = rgb(0xeeeeee).into();
-        let secondary = rgb(0xaaaaaa).into();
-        let outline = rgb(0x636363).into();
+        let (background, surface, raised, foreground, secondary, outline) = if night {
+            (0x111111, 0x2c2c2c, 0x3b3b3b, 0xeeeeee, 0xaaaaaa, 0x636363)
+        } else {
+            (0x181b34, 0x30324e, 0x35384d, 0xd5d8df, 0x9699a6, 0x797e93)
+        };
+        let background = rgb(background).into();
+        let surface = rgb(surface).into();
+        let raised = rgb(raised).into();
+        let foreground = rgb(foreground).into();
+        let secondary = rgb(secondary).into();
+        let outline = rgb(outline).into();
         let accent = rgb(0x0073ea).into();
         let selected = rgb(0x133774).into();
         theme.background = background;
@@ -89,7 +98,7 @@ pub fn apply_board_theme(cx: &mut gpui_kit::App) {
         theme.selection = selected;
         theme.ring = accent;
         theme.caret = foreground;
-        theme.link = rgb(0x86b7ff).into();
+        theme.link = rgb(if night { 0x86b7ff } else { 0x69a7ef }).into();
         theme.colors.list = background;
         theme.list_hover = raised;
         theme.list_active = selected;

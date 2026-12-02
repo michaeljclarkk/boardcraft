@@ -9,6 +9,7 @@ use boardcraft_ui::{
 };
 use gpui_kit::{component::button::Button, *};
 use std::{
+    cell::Cell,
     rc::Rc,
     sync::{
         Arc,
@@ -16,6 +17,13 @@ use std::{
     },
 };
 use uuid::Uuid;
+
+fn platform_appearance(window: &Window) -> bool {
+    matches!(
+        window.appearance(),
+        WindowAppearance::Light | WindowAppearance::VibrantLight
+    )
+}
 
 #[cfg(windows)]
 fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
@@ -347,15 +355,15 @@ impl Connected {
                 ));
         }
         let transport = Rc::new(transport);
-        let light = matches!(
-            w.appearance(),
-            gpui_kit::WindowAppearance::Light | gpui_kit::WindowAppearance::VibrantLight
-        );
+        let appearance = Rc::new(Cell::new(platform_appearance(w)));
         let session = Session::new(transport.clone())
             .with_file_picker(boardcraft_ui::session::native_file_picker)
             .with_local_clock(local_clock)
             .with_local_offset(local_offset)
-            .with_platform_appearance(move || Some(light));
+            .with_platform_appearance({
+                let appearance = appearance.clone();
+                move || Some(appearance.get())
+            });
         #[cfg(windows)]
         let session = {
             let executor = cx.background_executor().clone();
@@ -391,6 +399,13 @@ impl Connected {
                             open_with_client(address, id, view.client.clone(), cx);
                         }
                     }
+                }
+            }));
+        self.events
+            .push(cx.observe_window_appearance(w, move |view, w, cx| {
+                appearance.set(platform_appearance(w));
+                if let Some(workspace) = &view.workspace {
+                    workspace.update(cx, Workspace::platform_appearance_changed);
                 }
             }));
         self.client = Some(client.clone());

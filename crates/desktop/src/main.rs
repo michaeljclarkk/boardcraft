@@ -25,10 +25,27 @@ assets::icon_assets!(
         ChevronDown,
         ExternalLink,
         Star,
+        StarFill,
         Palette,
         Globe,
         Map,
-        FileText
+        FileText,
+        Box,
+        Cake,
+        Inbox,
+        Key,
+        Lock,
+        LogOut,
+        Mail,
+        MapPin,
+        MessageCircle,
+        Moon,
+        PanelsTopLeft,
+        Settings,
+        Smartphone,
+        Sparkles,
+        UserRound,
+        Users
     ]
 );
 
