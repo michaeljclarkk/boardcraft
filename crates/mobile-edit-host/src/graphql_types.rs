@@ -963,6 +963,7 @@ pub(crate) struct GqlInboxNotification {
     pub item_name: String,
     pub automation_name: Option<String>,
     pub created_at: String,
+    pub created_at_iso: String,
     pub read_at: Option<String>,
     pub seen_at: Option<String>,
 }
