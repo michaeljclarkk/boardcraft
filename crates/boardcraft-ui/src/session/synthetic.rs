@@ -1,5 +1,7 @@
 //! Unavailable I/O for existing interaction tests that finish before a write.
 use super::*;
+#[cfg(test)]
+use boardcraft_mobile_edit_client::FormulaSettings;
 use std::{cell::RefCell, collections::VecDeque};
 #[derive(Default)]
 struct Unavailable {
@@ -14,6 +16,14 @@ struct Unavailable {
     same_board_move: Option<(Uuid, String, bool)>,
     #[cfg(test)]
     root_audit: Option<RootAuditState>,
+    #[cfg(test)]
+    formula_column: Option<FormulaColumnTestState>,
+}
+#[cfg(test)]
+struct FormulaColumnTestState {
+    accepted: ColumnTable,
+    expected: FormulaSettings,
+    saved: Cell<bool>,
 }
 #[cfg(test)]
 struct RootAuditState {
@@ -87,8 +97,33 @@ impl BoardTransport for Unavailable {
         unavailable()
     }
     fn read_columns(&self, _: Uuid) -> BoardFuture<ColumnTable> {
+        #[cfg(test)]
+        if let Some(formula) = self
+            .formula_column
+            .as_ref()
+            .filter(|formula| formula.saved.get())
+        {
+            let accepted = formula.accepted.clone();
+            return Box::pin(async move { Ok(accepted) });
+        }
         let columns = self.columns.clone();
         Box::pin(async move { columns.ok_or(EditError::Transport) })
+    }
+    fn create_column(&self, _: Uuid, _input: CreateColumn) -> ColumnSaveFuture {
+        #[cfg(test)]
+        if let Some(formula) = &self.formula_column {
+            if _input.formula.as_ref() == Some(&formula.expected) {
+                formula.saved.set(true);
+                let accepted = formula.accepted.clone();
+                return Box::pin(async move { Ok(accepted) });
+            }
+            return Box::pin(async {
+                Err(ColumnSaveError::FormulaInvalid(
+                    "Test Formula syntax error.".into(),
+                ))
+            });
+        }
+        Box::pin(async { Err(EditError::Transport.into()) })
     }
     fn table(&self, _: Uuid) -> BoardFuture<MainTableRead> {
         let table = self.table.clone();
@@ -347,6 +382,23 @@ impl Session {
                 recovery: RefCell::new(Some(inventory)),
                 after_restore: Some(restored_inventory),
                 restored: Cell::new(false),
+            }),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_formula_column_for_tests(
+        read: ColumnTable,
+        accepted: ColumnTable,
+        expected: FormulaSettings,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            columns: Some(read),
+            formula_column: Some(FormulaColumnTestState {
+                accepted,
+                expected,
+                saved: Cell::new(false),
             }),
             ..Default::default()
         }))

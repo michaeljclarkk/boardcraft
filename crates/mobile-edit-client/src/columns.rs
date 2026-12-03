@@ -32,6 +32,7 @@ pub enum ColumnKind {
     LastUpdated,
     AutoNumber,
     ProgressTracking,
+    Formula,
     Button,
     People,
     Dropdown,
@@ -403,6 +404,30 @@ pub struct StatusCompletionLabel {
     pub is_done: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FormulaScope {
+    #[default]
+    AllItems,
+    ParentItems,
+    Subitems,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FormulaSettings {
+    pub expression: String,
+    pub scope: FormulaScope,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FormulaValue {
+    pub number_text: Option<String>,
+    pub error: Option<String>,
+    pub applicable: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ButtonOutcome {
@@ -434,6 +459,8 @@ pub struct BoardColumn {
     pub progress_tracking: Option<ProgressTrackingSettings>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub status_completion: Vec<StatusCompletionLabel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formula: Option<FormulaSettings>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -464,6 +491,7 @@ pub enum CellValue {
     LastUpdated(ItemAuditStamp),
     AutoNumber(String),
     ProgressTracking(u16),
+    Formula(FormulaValue),
     Button(String),
     People(Option<PeopleValue>),
     Dropdown(Option<DropdownValue>),
@@ -499,6 +527,7 @@ impl<'de> Deserialize<'de> for CellValue {
             Doc(DocValue),
             Vote(VoteValue),
             Audit(ItemAuditStamp),
+            Formula(FormulaValue),
             People(PeopleValue),
             Dropdown(DropdownValue),
             Tags(TagsValue),
@@ -520,6 +549,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::ProgressTracking, Payload::Unsigned(value)) if value <= 10_000 => {
                 Ok(Self::ProgressTracking(value as u16))
             }
+            (ColumnKind::Formula, Payload::Formula(value)) => Ok(Self::Formula(value)),
             (ColumnKind::Text, Payload::Text(value)) => Ok(Self::Text(Some(value))),
             (ColumnKind::LongText, Payload::Text(value)) => Ok(Self::LongText(Some(value))),
             (ColumnKind::Status, Payload::Text(value)) => Ok(Self::Status(Some(value))),
@@ -615,6 +645,7 @@ impl CellValue {
             Self::LastUpdated(_) => ColumnKind::LastUpdated,
             Self::AutoNumber(_) => ColumnKind::AutoNumber,
             Self::ProgressTracking(_) => ColumnKind::ProgressTracking,
+            Self::Formula(_) => ColumnKind::Formula,
             Self::Button(_) => ColumnKind::Button,
             Self::People(_) => ColumnKind::People,
             Self::Dropdown(_) => ColumnKind::Dropdown,
@@ -650,6 +681,7 @@ impl CellValue {
             Self::CreationLog(value) | Self::LastUpdated(value) => Some(&value.actor_name),
             Self::AutoNumber(value) => Some(value.as_str()),
             Self::ProgressTracking(_) => None,
+            Self::Formula(value) => value.number_text.as_deref(),
             Self::Button(value) => Some(value.as_str()),
             Self::People(value) => value
                 .as_ref()
@@ -816,6 +848,10 @@ impl TypedCell {
                 CellValue::CreationLog(_) | CellValue::LastUpdated(_) => true,
                 CellValue::AutoNumber(_) => true,
                 CellValue::ProgressTracking(value) => *value <= 10_000,
+                CellValue::Formula(value) => {
+                    (value.applicable || (value.number_text.is_none() && value.error.is_none()))
+                        && (value.number_text.is_none() || value.error.is_none())
+                }
                 CellValue::Button(_) => true,
                 CellValue::People(Some(value)) => valid_people(value),
                 CellValue::Dropdown(Some(value)) => valid_dropdown(value),
@@ -1159,12 +1195,36 @@ pub struct CreateColumn {
     pub progress_tracking: Option<ProgressTrackingSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done_status_labels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formula: Option<FormulaSettings>,
 }
 
 impl CreateColumn {
     pub fn with_button(mut self, button: ButtonColumnSettings) -> Self {
         self.button = Some(button);
         self
+    }
+}
+
+/// Settings saves preserve the Formula rejection text alongside ordinary edit errors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ColumnSaveError {
+    Edit(EditError),
+    FormulaInvalid(String),
+}
+
+impl From<EditError> for ColumnSaveError {
+    fn from(error: EditError) -> Self {
+        Self::Edit(error)
+    }
+}
+
+impl From<ColumnSaveError> for EditError {
+    fn from(error: ColumnSaveError) -> Self {
+        match error {
+            ColumnSaveError::Edit(error) => error,
+            ColumnSaveError::FormulaInvalid(_) => Self::InvalidDraft,
+        }
     }
 }
 
@@ -1227,14 +1287,22 @@ impl crate::EditClient {
         board: Uuid,
         input: &CreateColumn,
     ) -> Result<ColumnTable, EditError> {
-        let (table, _): (ColumnTable, _) = self.gql_as(
+        self.save_column(board, input).map_err(EditError::from)
+    }
+    pub fn save_column(
+        &self,
+        board: Uuid,
+        input: &CreateColumn,
+    ) -> Result<ColumnTable, ColumnSaveError> {
+        let (table, _) = self.gql_with_decoder(
             "POST",
             &format!("/navigation/columns/{board}"),
             Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
+            crate::gql::decode_column_save::<ColumnTable>,
         )?;
         let table = table.checked()?;
         if !table.columns.iter().any(|column| column.id == input.id) {
-            return Err(EditError::Transport);
+            return Err(EditError::Transport.into());
         }
         Ok(table)
     }
@@ -1409,6 +1477,7 @@ mod tests {
             auto_number: None,
             progress_tracking: None,
             done_status_labels: None,
+            formula: None,
         }
         .with_button(settings.clone());
         assert_eq!(request.button, Some(settings));
@@ -1645,6 +1714,7 @@ mod tests {
                 auto_number: None,
                 progress_tracking: None,
                 status_completion: Vec::new(),
+                formula: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -1723,6 +1793,7 @@ mod tests {
                 auto_number: None,
                 progress_tracking: None,
                 status_completion: Vec::new(),
+                formula: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2712,6 +2783,7 @@ mod tests {
                 auto_number: None,
                 progress_tracking: None,
                 status_completion: Vec::new(),
+                formula: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2789,6 +2861,7 @@ mod tests {
                 auto_number: None,
                 progress_tracking: None,
                 status_completion: Vec::new(),
+                formula: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2964,6 +3037,7 @@ mod tests {
                 auto_number: None,
                 progress_tracking: None,
                 status_completion: Vec::new(),
+                formula: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -3046,6 +3120,7 @@ mod tests {
                 auto_number: None,
                 progress_tracking: None,
                 status_completion: Vec::new(),
+                formula: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),

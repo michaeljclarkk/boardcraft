@@ -299,6 +299,7 @@ fn auto_number_settings_round_trip_through_the_shared_column_operations() {
         auto_number: None,
         progress_tracking: None,
         done_status_labels: None,
+        formula: None,
     };
     let created = client.create_column(f.board, &draft).unwrap();
     let definition = created
@@ -351,6 +352,193 @@ fn auto_number_settings_round_trip_through_the_shared_column_operations() {
         )
         .unwrap();
     assert_eq!(hidden.hidden_columns[0].auto_number, draft.auto_number);
+}
+
+#[test]
+fn formula_save_preserves_scope_results_and_exact_graphql_rejections() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, ColumnSaveError, ColumnState, CreateColumn, EditClient,
+        EditError, FormulaScope, FormulaSettings, FormulaValue, SetColumnState,
+    };
+
+    let f = Fixture::with_titles(["Parent", "Subitem"]);
+    let owner = f.seed_account("formula-owner", "password", Role::Owner);
+    let workspace = Uuid::new_v4();
+    let mut db = f.connect();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Visible',0,true,false)",
+        &[&workspace, &owner],
+    ).unwrap();
+    db.execute(
+        "INSERT INTO board_policies(board_id,creator_id,workspace_id,name,position) VALUES($1,$2,$3,'Visible',0)",
+        &[&f.board, &owner, &workspace],
+    ).unwrap();
+    db.execute(
+        "UPDATE board_items SET parent_item_id=$3 WHERE board_id=$1 AND id=$2",
+        &[&f.board, &SECOND, &FIRST],
+    )
+    .unwrap();
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "formula-owner", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let source = Uuid::new_v4();
+    let mut draft = CreateColumn {
+        id: source,
+        board_revision: client
+            .read_column_structure(f.board)
+            .unwrap()
+            .board_revision,
+        column_revision: 0,
+        title: "Quantity".into(),
+        kind: ColumnKind::Number,
+        position: 1,
+        width: 160,
+        connection_config: None,
+        preserve_text_on_connect: false,
+        button: None,
+        auto_number: None,
+        progress_tracking: None,
+        done_status_labels: None,
+        formula: None,
+    };
+    let created = client.create_column(f.board, &draft).unwrap();
+    let source_cell = created
+        .cells
+        .iter()
+        .find(|cell| cell.column_id == source && cell.item_id == FIRST)
+        .unwrap();
+    client
+        .save_cell(
+            f.board,
+            source,
+            FIRST,
+            &CellEdit {
+                revision: source_cell.revision,
+                value: CellValue::Number(Some("3".into())),
+            },
+        )
+        .unwrap();
+    let hidden = client
+        .set_column_state(
+            f.board,
+            source,
+            &SetColumnState {
+                board_revision: created.board_revision,
+                state: ColumnState::Hidden,
+            },
+        )
+        .unwrap();
+
+    let id = Uuid::new_v4();
+    let formula = FormulaSettings {
+        expression: format!("SUM({{{source}}}, 4) * 2"),
+        scope: FormulaScope::ParentItems,
+    };
+    draft.id = id;
+    draft.board_revision = hidden.board_revision;
+    draft.title = "Weighted total".into();
+    draft.kind = ColumnKind::Formula;
+    draft.formula = Some(formula.clone());
+    let accepted = client.save_column(f.board, &draft).unwrap();
+    let definition = accepted
+        .columns
+        .iter()
+        .find(|column| column.id == id)
+        .unwrap();
+    assert_eq!(definition.formula.as_ref(), Some(&formula));
+    let not_applicable = CellValue::Formula(FormulaValue {
+        number_text: None,
+        error: None,
+        applicable: false,
+    });
+    let parent = CellValue::Formula(FormulaValue {
+        number_text: Some("14".into()),
+        error: None,
+        applicable: true,
+    });
+    assert!(
+        accepted
+            .cells
+            .iter()
+            .any(|cell| cell.column_id == id && cell.item_id == FIRST && cell.value == parent)
+    );
+    assert!(accepted.cells.iter().any(|cell| cell.column_id == id
+        && cell.item_id == SECOND
+        && cell.value == not_applicable));
+
+    draft.board_revision = accepted.board_revision;
+    draft.column_revision = definition.revision;
+    let missing = Uuid::new_v4();
+    for (expression, message) in [
+        (
+            "(".into(),
+            "Enter a number, column reference or supported function at character 2.".into(),
+        ),
+        (
+            format!("{{{missing}}} + 1"),
+            format!(
+                "Referenced column {missing} is unavailable. Restore it or update the formula."
+            ),
+        ),
+    ] {
+        draft.formula = Some(FormulaSettings {
+            expression,
+            scope: FormulaScope::AllItems,
+        });
+        assert_eq!(
+            client.save_column(f.board, &draft),
+            Err(ColumnSaveError::FormulaInvalid(message))
+        );
+    }
+    assert_eq!(
+        client.create_column(f.board, &draft),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(client.read_columns(f.board).unwrap(), accepted);
+
+    draft.formula = Some(FormulaSettings {
+        expression: "1 / 0".into(),
+        scope: FormulaScope::Subitems,
+    });
+    client.save_column(f.board, &draft).unwrap();
+    let window = client.read_main_table_window(f.board, 1, 1).unwrap();
+    let column = window
+        .columns
+        .columns
+        .iter()
+        .find(|column| column.id == id)
+        .unwrap();
+    assert_eq!(column.formula, draft.formula);
+    let result = window
+        .columns
+        .cells
+        .iter()
+        .find(|cell| cell.column_id == id)
+        .unwrap();
+    assert_eq!(
+        (result.item_id, &result.value),
+        (
+            SECOND,
+            &CellValue::Formula(FormulaValue {
+                number_text: None,
+                error: Some("Division by zero.".into()),
+                applicable: true
+            })
+        )
+    );
+    assert_eq!(
+        client.save_cell(
+            f.board,
+            id,
+            SECOND,
+            &CellEdit {
+                revision: result.revision,
+                value: result.value.clone()
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    );
 }
 
 #[test]
@@ -645,6 +833,7 @@ fn archive_restore_advances_board_audit_and_preserves_item_history() {
                     auto_number: None,
                     progress_tracking: None,
                     done_status_labels: None,
+                    formula: None,
                 },
             )
             .unwrap()
@@ -830,6 +1019,7 @@ fn manual_group_moves_refresh_audit_without_appearing_in_item_activity() {
                     auto_number: None,
                     progress_tracking: None,
                     done_status_labels: None,
+                    formula: None,
                 },
             )
             .unwrap()
@@ -1019,6 +1209,7 @@ fn status_completion_selection_round_trips_without_changing_labels_or_cells() {
         auto_number: None,
         progress_tracking: None,
         done_status_labels: Some(done.clone()),
+        formula: None,
     };
     let selected = client.create_column(f.board, &draft).unwrap();
     let mut expected = column.clone();
@@ -1147,6 +1338,7 @@ fn progress_tracking_round_trips_weights_and_bounded_derived_values() {
         auto_number: None,
         progress_tracking: None,
         done_status_labels: None,
+        formula: None,
     };
     let weights = |a, b| {
         Some(ProgressTrackingSettings {
@@ -1351,6 +1543,7 @@ fn audit_columns_project_viewer_local_stamps_and_keep_legacy_text() {
                     auto_number: None,
                     progress_tracking: None,
                     done_status_labels: None,
+                    formula: None,
                 },
             )
             .unwrap()

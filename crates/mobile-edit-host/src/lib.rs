@@ -45,7 +45,7 @@ struct ReadMetadata {
 }
 type ApiResult<E = u16> = Result<(Vec<u8>, Option<ReadMetadata>), E>;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum ApiError {
     Status(u16),
     ConnectionTextConfirmation,
@@ -71,6 +71,7 @@ enum ApiError {
     TextLimit,
     LinkFormat,
     ButtonAutomationRequired,
+    FormulaInvalid(String),
 }
 
 impl From<u16> for ApiError {
@@ -82,9 +83,9 @@ impl From<u16> for ApiError {
 impl ApiError {
     /// The HTTP status and optional typed validation code for this rejection.
     /// HTTP and GraphQL report the same pair; only the envelope differs.
-    pub(crate) fn wire(self) -> (u16, Option<&'static str>) {
+    pub(crate) fn wire(&self) -> (u16, Option<&'static str>) {
         match self {
-            Self::Status(status) => (status, None),
+            Self::Status(status) => (*status, None),
             Self::ConnectionTextConfirmation => (422, Some("preserve_connection_text")),
             Self::NumberFormat => (422, Some("number_format")),
             Self::NumberInexact => (422, Some("number_inexact")),
@@ -108,6 +109,7 @@ impl ApiError {
             Self::TextLimit => (422, Some("text_limit")),
             Self::LinkFormat => (422, Some("link_format")),
             Self::ButtonAutomationRequired => (422, Some("button_automation_required")),
+            Self::FormulaInvalid(_) => (422, Some("formula_invalid")),
         }
     }
 }

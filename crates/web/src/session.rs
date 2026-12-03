@@ -1,10 +1,11 @@
 //! Same-origin transport; the host alone holds the account bearer.
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
-    ColumnState, ColumnTable, CreateColumn, EditError, FileEntry, FilePage, MAXIMUM_FILE_BYTES,
-    MainTableGroup, MainTableRead, NameEdit, RecoveryRequest, RemoveColumnFile, ReorderColumns,
-    SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell,
-    StatusEdit, StatusTable, TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFilters,
+    ColumnSaveError, ColumnState, ColumnTable, CreateColumn, EditError, FileEntry, FilePage,
+    MAXIMUM_FILE_BYTES, MainTableGroup, MainTableRead, NameEdit, RecoveryRequest, RemoveColumnFile,
+    ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView, SetColumnState,
+    StatusCell, StatusEdit, StatusTable, TableCommand, TableWindow, TypedCell, UploadColumnFile,
+    ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
     ChangeDecoder, ChangeEvent, ConnectionBoardPage, ConnectionCell, ConnectionItemPage,
@@ -197,6 +198,28 @@ async fn request<T: DeserializeOwned>(
     body: Option<String>,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<(T, Metadata), EditError> {
+    request_with_decoder(
+        binding,
+        method,
+        path,
+        body,
+        executor,
+        boardcraft_mobile_edit_client::gql::decode,
+    )
+    .await
+}
+
+async fn request_with_decoder<T: DeserializeOwned, E: From<EditError>>(
+    binding: &str,
+    method: &str,
+    path: &str,
+    body: Option<String>,
+    executor: &gpui_kit::BackgroundExecutor,
+    decode_result: impl FnOnce(
+        &boardcraft_mobile_edit_client::gql::Call,
+        &serde_json::Value,
+    ) -> Result<(T, boardcraft_mobile_edit_client::gql::Meta), E>,
+) -> Result<(T, Metadata), E> {
     let parsed = match body.as_deref() {
         Some(text) => Some(
             serde_json::from_str::<serde_json::Value>(text).map_err(|_| EditError::InvalidDraft)?,
@@ -259,16 +282,16 @@ async fn request<T: DeserializeOwned>(
             .map_err(|_| EditError::Transport)?;
         match response.status() {
             200..=299 => (),
-            401 => return Err(EditError::SessionRejected),
-            403 => return Err(EditError::PermissionDenied),
-            404 => return Err(EditError::Missing),
-            409 => return Err(EditError::Conflict),
+            401 => return Err(EditError::SessionRejected.into()),
+            403 => return Err(EditError::PermissionDenied.into()),
+            404 => return Err(EditError::Missing.into()),
+            409 => return Err(EditError::Conflict.into()),
             422 => {
                 timeout_error.set(EditError::InvalidDraft);
-                return Err(read_validation_error(&response).await);
+                return Err(read_validation_error(&response).await.into());
             }
-            503 => return Err(EditError::AccessUnavailable),
-            _ => return Err(EditError::HostFault),
+            503 => return Err(EditError::AccessUnavailable.into()),
+            _ => return Err(EditError::HostFault.into()),
         }
         let text = JsFuture::from(response.text().map_err(|_| EditError::Transport)?)
             .await
@@ -285,7 +308,7 @@ async fn request<T: DeserializeOwned>(
             timeout_error.set(EditError::InvalidDraft);
         }
         let call = translated.as_ref().expect("translated operation");
-        let (value, meta) = boardcraft_mobile_edit_client::gql::decode::<T>(call, &reply)?;
+        let (value, meta) = decode_result(call, &reply)?;
         Ok((
             value,
             Metadata {
@@ -306,7 +329,7 @@ async fn request<T: DeserializeOwned>(
     .await
     {
         Either::Left((result, _)) => result,
-        Either::Right(_) => Err(timeout_error.get()),
+        Either::Right(_) => Err(timeout_error.get().into()),
     }
 }
 
@@ -608,18 +631,19 @@ pub(super) async fn create_column(
     board: Uuid,
     input: &CreateColumn,
     executor: &gpui_kit::BackgroundExecutor,
-) -> Result<ColumnTable, EditError> {
-    let (table, _) = request::<ColumnTable>(
+) -> Result<ColumnTable, ColumnSaveError> {
+    let (table, _) = request_with_decoder(
         binding,
         "POST",
         &format!("/navigation/columns/{board}"),
         body(input)?,
         executor,
+        boardcraft_mobile_edit_client::gql::decode_column_save::<ColumnTable>,
     )
     .await?;
     let table = table.checked()?;
     if !table.columns.iter().any(|column| column.id == input.id) {
-        return Err(EditError::Transport);
+        return Err(EditError::Transport.into());
     }
     Ok(table)
 }

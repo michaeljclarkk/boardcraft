@@ -48,11 +48,12 @@ pub use automation::{
 };
 pub use columns::{
     AutoNumberSettings, BoardColumn, ButtonColumnSettings, ButtonOutcome, CellEdit, CellValue,
-    ColumnKind, ColumnState, ColumnTable, CountryValue, CreateColumn, DateValue, DocValue,
-    DropdownOption, DropdownValue, EmailValue, ItemAuditStamp, LinkValue, LocationValue,
-    PeopleValue, PhoneValue, ProgressTrackingSettings, ProgressWeight, ReorderColumns,
-    SaveDropdownOptions, SetColumnState, StatusCompletionLabel, TagsValue, TimelineValue,
-    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue, sum_number_texts,
+    ColumnKind, ColumnSaveError, ColumnState, ColumnTable, CountryValue, CreateColumn, DateValue,
+    DocValue, DropdownOption, DropdownValue, EmailValue, FormulaScope, FormulaSettings,
+    FormulaValue, ItemAuditStamp, LinkValue, LocationValue, PeopleValue, PhoneValue,
+    ProgressTrackingSettings, ProgressWeight, ReorderColumns, SaveDropdownOptions, SetColumnState,
+    StatusCompletionLabel, TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
+    UserTimeFormat, VoteValue, sum_number_texts,
 };
 pub use connections::{
     ConnectionBoardChoice, ConnectionBoardPage, ConnectionCell, ConnectionConfig,
@@ -336,6 +337,16 @@ impl EditClient {
         path: &str,
         body: Option<serde_json::Value>,
     ) -> Result<(T, gql::Meta), EditError> {
+        self.gql_with_decoder(method, path, body, gql::decode)
+    }
+
+    fn gql_with_decoder<T, E: From<EditError>>(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+        decode_result: impl FnOnce(&gql::Call, &serde_json::Value) -> Result<(T, gql::Meta), E>,
+    ) -> Result<(T, gql::Meta), E> {
         let call = gql::translate(method, path, body.as_ref())?;
         let response = self
             .authorize(self.http.post(format!("{}/graphql", self.origin())))
@@ -344,7 +355,7 @@ impl EditClient {
                 "variables": call.variables,
             }));
         let value: serde_json::Value = decode(response)?;
-        gql::decode(&call, &value)
+        decode_result(&call, &value)
     }
 
     pub fn sign_in(port: u16, credentials: Credentials) -> Result<Self, EditError> {

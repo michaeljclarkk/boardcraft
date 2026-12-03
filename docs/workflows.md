@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+## 2026-12-04 — Formula column
+
+Tuesday's Formula settings on Demo Tasks offered All items, Parent items and Subitems. Submitting a blank expression kept the settings open and displayed `Enter a numeric formula of 1–2,000 characters.` The accepted ROUND expression showed 2.20, 4.40, 3.30, 8.80 and 2.20 across To do and In progress. The phone's item Columns showed 3.30 with the calculated-value hint. Saving `1 / 0` displayed `#ERROR` and `Division by zero.`
+
+Boardcraft's dedicated Pixel created Formula, kept the invalid blank draft, inserted the Estimate column reference and saved the matching calculation. The phone's item Columns displayed 3.30 and the same hint. Windows changed the estimate from 3 to 5 and back, updating the open Formula cell from 3.30 to 5.50 and back. The integrated browser showed the five matching values, division-by-zero error and blank parent cells for Subitems scope. The final Windows and browser builds reopened the compact settings with the original All items expression. The dedicated Pixel ran the final signed build and displayed the same board values during a pan. A pan rebounded and clipped part of the right edge after release. The original estimate and All items expression were restored. The new Formula column remains on both fixture boards.
+
+PostgreSQL migration 56 persists the settings and calculates reads without storing derived cells. The protected GraphQL checks covered scope, hidden inputs, validation, typed errors and write refusal. Focused Rust and GPUI checks passed for calculation, dates, settings, error retention, reference insertion, focus and input refresh. The Windows, integrated browser and signed Android builds passed. Live date-formula comparison and a standalone Chrome run remain open. Foundation stays at 98%.
+
+Parallel sessions were `/root/auto_number_ui` (`01a23bf0-7861-7e53-9dad-c62dd3ee3659`) and `/root/auto_number_clients` (`01a23bf0-8a82-7ec2-90d8-9fbe47095657`).
+
 ## 2026-12-04 — Archived and deleted content
 
 Tuesday's recovery dialog focused item search and kept the Demo Tasks board behind it on desktop and Android. Searching for `VENDOR` found zero items and `vendor` found Collect vendor quotes. Restoring the item kept the query and showed the filtered empty state. Archiving Done produced a group row and two inherited archived items with Restore item disabled until the group was restored.

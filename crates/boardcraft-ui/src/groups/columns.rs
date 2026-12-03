@@ -1,13 +1,15 @@
 //! Ordered board columns and the shared Add a column workflow.
+mod formula;
+
 use super::connections::{ConnectionPicker, ConnectionSettings};
 use super::files::FilesCell;
 use super::progress_tracking::{self, ProgressDraft};
 use super::text_cell::{TextCell, TextEvent};
 use super::*;
 use boardcraft_mobile_edit_client::{
-    AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellValue, ColumnKind, ColumnState,
-    ColumnTable, CreateColumn, DropdownOption, ReorderColumns, SaveDropdownOptions, SetColumnState,
-    StatusCompletionLabel, TableWindow, TypedCell, UserDateFormat,
+    AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellValue, ColumnKind, ColumnSaveError,
+    ColumnState, ColumnTable, CreateColumn, DropdownOption, ReorderColumns, SaveDropdownOptions,
+    SetColumnState, StatusCompletionLabel, TableWindow, TypedCell, UserDateFormat,
 };
 use gpui_kit::{
     AnyElement, Hsla, ScrollHandle, StyleRefinement,
@@ -45,6 +47,7 @@ pub(super) fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::CreationLog => "Creation log",
         ColumnKind::LastUpdated => "Last updated",
         ColumnKind::ProgressTracking => "Progress tracking",
+        ColumnKind::Formula => "Formula",
         ColumnKind::AutoNumber => "Auto number",
         ColumnKind::Button => "Button",
         ColumnKind::People => "People",
@@ -65,7 +68,8 @@ fn valid_button_color(color: &str) -> bool {
 }
 
 fn derived_kind(kind: ColumnKind, with_progress: bool) -> bool {
-    kind == ColumnKind::LastUpdated || (with_progress && kind == ColumnKind::ProgressTracking)
+    matches!(kind, ColumnKind::LastUpdated | ColumnKind::Formula)
+        || (with_progress && kind == ColumnKind::ProgressTracking)
 }
 
 // Source settings order includes unported kinds as disabled choices.
@@ -81,7 +85,7 @@ const SETTINGS_COLUMN_TYPES: [(&str, Option<ColumnKind>); 35] = [
     ("Connect boards", Some(ColumnKind::ConnectBoards)),
     ("Timeline", Some(ColumnKind::Timeline)),
     ("Checkbox", Some(ColumnKind::Checkbox)),
-    ("Formula", None),
+    ("Formula", Some(ColumnKind::Formula)),
     ("Extract info", None),
     ("Dependency", None),
     ("Long text", Some(ColumnKind::LongText)),
@@ -298,6 +302,7 @@ impl Table {
                     | CellValue::CreationLog(_)
                     | CellValue::LastUpdated(_)
                     | CellValue::ProgressTracking(_)
+                    | CellValue::Formula(_)
                     | CellValue::AutoNumber(_)
                     | CellValue::Button(_)
                     | CellValue::People(_)
@@ -973,6 +978,9 @@ impl Table {
                         continue;
                     }
                     self.status_cell_in_column(column, item, name, &StyleRefinement::default(), cx)
+                }
+                ColumnKind::Formula => {
+                    formula::cell(column, item, self.accepted_value(column.id, item), cx)
                 }
                 ColumnKind::Text
                 | ColumnKind::LongText
@@ -1899,8 +1907,8 @@ impl Table {
         let owner = cx.weak_entity();
         let number_owner = owner.clone();
         let number_popup = popup.clone();
-        let checkbox_owner = owner.clone();
-        let checkbox_popup = popup.clone();
+        let useful_owner = owner.clone();
+        let useful_popup = popup.clone();
         let rating_owner = owner.clone();
         let rating_popup = popup.clone();
         let color_owner = owner.clone();
@@ -2054,24 +2062,39 @@ impl Table {
                         }),
                 )
             })
-            .when("checkbox".contains(&query), |picker| {
-                picker.child(div().text_sm().child("Super useful")).child(
-                    Button::new("choose-checkbox-column")
-                        .label("Checkbox")
-                        .w_full()
-                        .on_click(move |_, w, cx| {
-                            let _ = checkbox_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
-                            let _ = checkbox_owner.update(cx, |table, cx| {
-                                table.open_column_form(w, cx);
-                                if let Some(editor) = &table.columns.editor {
-                                    editor.update(cx, |editor, cx| {
-                                        editor.choose_kind(ColumnKind::Checkbox, w, cx)
-                                    });
-                                }
-                            });
-                        }),
-                )
-            })
+            .when(
+                "checkbox".contains(&query) || "formula".contains(&query),
+                |picker| {
+                    picker
+                        .child(div().text_sm().child("Super useful"))
+                        .children(
+                            [
+                                ("checkbox", ColumnKind::Checkbox),
+                                ("formula", ColumnKind::Formula),
+                            ]
+                            .into_iter()
+                            .filter(|(key, _)| key.contains(&query))
+                            .map(|(key, kind)| {
+                                let popup = useful_popup.clone();
+                                let owner = useful_owner.clone();
+                                Button::new(SharedString::from(format!("choose-{key}-column")))
+                                    .label(kind_name(kind))
+                                    .w_full()
+                                    .on_click(move |_, w, cx| {
+                                        let _ = popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                                        let _ = owner.update(cx, |table, cx| {
+                                            table.open_column_form(w, cx);
+                                            if let Some(editor) = &table.columns.editor {
+                                                editor.update(cx, |editor, cx| {
+                                                    editor.choose_kind(kind, w, cx)
+                                                });
+                                            }
+                                        });
+                                    })
+                            }),
+                        )
+                },
+            )
             .when(!query.is_empty() && "rating".contains(&query), |picker| {
                 picker
                     .child(
@@ -2889,6 +2912,7 @@ impl Table {
                     && !"numbers".contains(&query)
                     && !"date".contains(&query)
                     && !"checkbox".contains(&query)
+                    && !"formula".contains(&query)
                     && !"rating".contains(&query)
                     && !"color picker".contains(&query)
                     && !"long text".contains(&query)
@@ -3576,6 +3600,7 @@ pub(super) struct ColumnEditor {
     auto_number_scope: Entity<SelectState<Vec<&'static str>>>,
     auto_number_order: Entity<SelectState<Vec<&'static str>>>,
     auto_number_prefix: Entity<InputState>,
+    formula: formula::Draft,
     status_completion_edits: HashMap<String, bool>,
     pub(super) progress: Option<ProgressDraft>,
     button_text: Entity<InputState>,
@@ -3617,6 +3642,7 @@ impl ColumnEditor {
         let auto_number_prefix = cx.new(|cx| {
             InputState::new(w, cx).validate(|prefix, _| prefix.encode_utf16().count() <= 160)
         });
+        let formula = formula::Draft::new(&snapshot, w, cx);
         let button_text = cx.new(|cx| InputState::new(w, cx).default_value("Click me"));
         let button_color_value = ButtonColumnSettings::default().color;
         let button_color = cx.new(|cx| {
@@ -3676,6 +3702,7 @@ impl ColumnEditor {
             auto_number_scope,
             auto_number_order,
             auto_number_prefix,
+            formula,
             status_completion_edits: HashMap::new(),
             progress: None,
             button_text,
@@ -3763,6 +3790,10 @@ impl ColumnEditor {
             self.progress
                 .get_or_insert_with(ProgressDraft::default)
                 .prepare(accepted.progress_tracking.as_ref(), snapshot, w, cx);
+        }
+        if accepted.kind == ColumnKind::Formula {
+            self.formula
+                .prepare(accepted.formula.as_ref(), snapshot, accepted.id, w, cx);
         }
         if accepted.kind == ColumnKind::AutoNumber {
             let auto_number = accepted.auto_number.clone().unwrap_or_default();
@@ -3927,6 +3958,18 @@ impl ColumnEditor {
         } else {
             None
         };
+        let formula = if self.kind == ColumnKind::Formula {
+            match self.formula.settings(cx) {
+                Ok(settings) => Some(settings),
+                Err(message) => {
+                    self.error = Some(message.into());
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         self.busy = true;
         self.error = None;
         self.connections
@@ -3962,6 +4005,7 @@ impl ColumnEditor {
             button,
             auto_number: (self.kind == ColumnKind::AutoNumber).then(|| self.auto_number_draft(cx)),
             progress_tracking,
+            formula,
             done_status_labels: self.done_status_labels(),
         };
         let (binding, board, executor) = (
@@ -3978,7 +4022,11 @@ impl ColumnEditor {
                     .update(cx, |settings, cx| settings.set_disabled(false, cx));
                 match result {
                     Ok(read) => editor.accept_review(read, w, cx),
-                    Err(error) => editor.fail_save(error, cx),
+                    Err(ColumnSaveError::Edit(error)) => editor.fail_save(error, cx),
+                    Err(ColumnSaveError::FormulaInvalid(message)) => {
+                        editor.uncertain = false;
+                        editor.error = Some(message);
+                    }
                 }
                 cx.notify();
             });
@@ -4064,6 +4112,8 @@ impl ColumnEditor {
                         .and_then(|draft| draft.settings(&read, cx).ok())
                         .as_ref()
                         == column.progress_tracking.as_ref())
+                && (self.kind != ColumnKind::Formula
+                    || self.formula.settings(cx).ok().as_ref() == column.formula.as_ref())
                 && (self.kind != ColumnKind::Button
                     || column.button.as_ref()
                         == Some(&ButtonColumnSettings::new(
@@ -4172,15 +4222,26 @@ impl Render for ColumnEditor {
                         cx.listener(|editor, _, w, cx| editor.choose_kind(ColumnKind::Date, w, cx)),
                     ))
                 })
-                .when("checkbox".contains(&query), |picker| {
-                    picker.child("Super useful").child(
-                        Button::new("choose-checkbox-column")
-                            .label("Checkbox")
-                            .on_click(cx.listener(|editor, _, w, cx| {
-                                editor.choose_kind(ColumnKind::Checkbox, w, cx)
-                            })),
-                    )
-                })
+                .when(
+                    "checkbox".contains(&query) || "formula".contains(&query),
+                    |picker| {
+                        picker.child("Super useful").children(
+                            [
+                                ("checkbox", ColumnKind::Checkbox),
+                                ("formula", ColumnKind::Formula),
+                            ]
+                            .into_iter()
+                            .filter(|(key, _)| key.contains(&query))
+                            .map(|(key, kind)| {
+                                Button::new(SharedString::from(format!("choose-{key}-column")))
+                                    .label(kind_name(kind))
+                                    .on_click(cx.listener(move |editor, _, w, cx| {
+                                        editor.choose_kind(kind, w, cx)
+                                    }))
+                            }),
+                        )
+                    },
+                )
                 .when(!query.is_empty() && "rating".contains(&query), |picker| {
                     picker
                         .child(
@@ -4744,6 +4805,7 @@ impl Render for ColumnEditor {
                         && !"numbers".contains(&query)
                         && !"date".contains(&query)
                         && !"checkbox".contains(&query)
+                        && !"formula".contains(&query)
                         && !"rating".contains(&query)
                         && !"color picker".contains(&query)
                         && !"long text".contains(&query)
@@ -4820,14 +4882,26 @@ impl Render for ColumnEditor {
                         })),
                 )
             })
-            .when(self.editing, |body| {
+            .when(self.editing && self.kind == ColumnKind::Formula, |body| {
+                body.child(
+                    div().id("column-existing-type").role(Role::Group)
+                        .aria_label("Column type: Formula").test_support()
+                        .flex().items_center().gap_2().text_sm()
+                        .child(IconName::Asterisk).child("Formula"),
+                ).child(
+                    div().id("column-existing-note").test_support().text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Existing values keep their column type."),
+                )
+            })
+            .when(self.editing && self.kind != ColumnKind::Formula, |body| {
                 let mut types = div().id("column-existing-type").role(Role::Group).aria_label("Column type").test_support().grid().grid_cols(if compact { 2 } else { 3 }).gap_2().my_3();
                 for (label, kind) in SETTINGS_COLUMN_TYPES {
                     let enabled = self.original_kind == Some(ColumnKind::Text) && kind == Some(ColumnKind::ConnectBoards);
                     types = types.child(Button::new(key(format!("column-type-{label}"))).accessibility_label(label).icon(match kind {
                         Some(ColumnKind::People) => IconName::User,
                         Some(ColumnKind::Date | ColumnKind::Timeline | ColumnKind::Week) => IconName::Calendar,
-                        Some(ColumnKind::Number | ColumnKind::AutoNumber | ColumnKind::ItemId) => IconName::Asterisk,
+                        Some(ColumnKind::Number | ColumnKind::Formula | ColumnKind::AutoNumber | ColumnKind::ItemId) => IconName::Asterisk,
                         Some(ColumnKind::ProgressTracking) => IconName::Activity,
                         Some(ColumnKind::Files | ColumnKind::Doc) => IconName::File,
                         Some(ColumnKind::ConnectBoards | ColumnKind::Link) => IconName::ExternalLink,
@@ -4866,6 +4940,13 @@ impl Render for ColumnEditor {
         {
             body = body.child(progress.render(
                 &self.snapshot,
+                self.interaction_busy(),
+                self.presentation.is_touch(),
+                cx,
+            ));
+        }
+        if self.kind == ColumnKind::Formula {
+            body = body.child(self.formula.render(
                 self.interaction_busy(),
                 self.presentation.is_touch(),
                 cx,
@@ -5023,7 +5104,10 @@ impl Render for ColumnEditor {
                         .child(error.clone()),
                 )
                 .when(
-                    self.kind != ColumnKind::ProgressTracking || self.uncertain,
+                    !matches!(
+                        self.kind,
+                        ColumnKind::ProgressTracking | ColumnKind::Formula
+                    ) || self.uncertain,
                     |feedback| {
                         feedback.child(
                             Button::new("column-review")
@@ -5051,6 +5135,9 @@ impl Render for ColumnEditor {
                     if let Some(settings) = &column.auto_number {
                         accepted.push_str(&format!(" · {} · {} · Prefix: {:?}", AUTO_NUMBER_SCOPE[usize::from(settings.across_board)], AUTO_NUMBER_ORDER[usize::from(settings.descending)], settings.prefix));
                     }
+                    if let Some(settings) = &column.formula {
+                        accepted.push_str(&format!(" · {} · Expression: {}", formula::scope_label(&settings.scope), settings.expression));
+                    }
                     if column.kind == ColumnKind::Status {
                         let names = column.status_completion.iter().filter(|label| label.is_done)
                             .map(|label| if label.label.is_empty() { "Empty" } else { &label.label })
@@ -5060,7 +5147,7 @@ impl Render for ColumnEditor {
                     }
                     accepted
                 }))
-                .child(Button::new("column-use-revision").label("Keep my draft and use this revision").disabled(self.interaction_busy() || incompatible).on_click(cx.listener(|editor,_,_,cx|{if editor.latest.as_ref().is_some_and(|read|read.columns.iter().any(|column|column.id==editor.id && !editor.review_kind_compatible(column.kind))){return;}if let Some(read)=editor.latest.take(){editor.column_revision=read.columns.iter().find(|column|column.id==editor.id).map_or(0,|column|column.revision);editor.snapshot=read;editor.uncertain=false;editor.error=None;cx.notify();}}))));
+                .child(Button::new("column-use-revision").label("Keep my draft and use this revision").disabled(self.interaction_busy() || incompatible).on_click(cx.listener(|editor,_,w,cx|{if editor.latest.as_ref().is_some_and(|read|read.columns.iter().any(|column|column.id==editor.id && !editor.review_kind_compatible(column.kind))){return;}if let Some(read)=editor.latest.take(){editor.column_revision=read.columns.iter().find(|column|column.id==editor.id).map_or(0,|column|column.revision);if editor.kind==ColumnKind::Formula{editor.formula.refresh_references(&read,editor.id,w,cx);}editor.snapshot=read;editor.uncertain=false;editor.error=None;cx.notify();}}))));
         }
         div()
             .id("column-form-content")
@@ -5142,6 +5229,7 @@ pub(super) mod tests {
                     button: None,
                     auto_number: None,
                     progress_tracking: None,
+                    formula: None,
                     status_completion: Vec::new(),
                 },
                 BoardColumn {
@@ -5157,6 +5245,7 @@ pub(super) mod tests {
                     button: None,
                     auto_number: None,
                     progress_tracking: None,
+                    formula: None,
                     status_completion: Vec::new(),
                 },
             ],
@@ -6088,6 +6177,260 @@ pub(super) mod tests {
         })
         .unwrap();
     }
+    #[gpui_kit::test]
+    fn formula_column_settings_keep_scope_and_expression_after_validation(cx: &mut TestAppContext) {
+        use boardcraft_mobile_edit_client::{FormulaScope, FormulaSettings, FormulaValue};
+        use gpui_kit::test::TestQueryExt;
+
+        let (window, table) = visit(cx);
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(1100.), gpui_kit::px(950.)),
+        );
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let formula = Uuid::from_u128(502);
+        let number = Uuid::from_u128(501);
+        let item = Uuid::from_u128(59);
+        let expression = format!("1 + {{{number}}}");
+        let focus_expression = |w: &mut Window, cx: &mut App| {
+            let point = w.find_by_label("Expression").bounds().center();
+            w.pointer_down(point, gpui_kit::MouseButton::Left, cx);
+            w.pointer_up(point, gpui_kit::MouseButton::Left, cx);
+        };
+        let expected = FormulaSettings {
+            scope: FormulaScope::ParentItems,
+            expression: expression.clone(),
+        };
+        let mut read = number_snapshot(160);
+        let mut definition = read.columns[1].clone();
+        definition.id = formula;
+        definition.kind = ColumnKind::Formula;
+        definition.title = "Formula".into();
+        definition.position = 2;
+        definition.formula = Some(FormulaSettings {
+            scope: FormulaScope::AllItems,
+            expression: "1".into(),
+        });
+        read.columns.push(definition);
+        let mut accepted = read.clone();
+        accepted.board_revision = 8;
+        accepted.columns[2].revision = 2;
+        accepted.columns[2].formula = Some(expected.clone());
+        accepted.cells.push(TypedCell {
+            column_id: formula,
+            item_id: item,
+            revision: 1,
+            value: CellValue::Formula(FormulaValue {
+                number_text: Some("2.00".into()),
+                error: None,
+                applicable: true,
+            }),
+        });
+        let binding =
+            session::Session::with_formula_column_for_tests(read.clone(), accepted, expected);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.binding = binding;
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            w.input("formula", cx);
+            w.click("choose-formula-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Formula"));
+            assert_eq!(w.find("column-width").value(), Some("160"));
+            assert_eq!(w.find("column-formula-scope").value(), Some("All items"));
+            w.click("column-create", cx);
+            assert_eq!(
+                w.find("column-save-error").label(),
+                Some("Enter a numeric formula of 1–2,000 characters.")
+            );
+            w.click("column-cancel", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.double_click(format!("column-title-g-a-{formula}"), cx);
+            assert_eq!(
+                w.find("column-existing-type").label(),
+                Some("Column type: Formula")
+            );
+            assert!(w.try_find("column-type-Text").is_none());
+            assert_eq!(w.find_by_label("Expression").value(), Some("1"));
+            w.within("column-formula-scope").click("input", cx);
+            w.press("down", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("column-formula-scope").value(), Some("Parent items"));
+            focus_expression(w, cx);
+            w.press("secondary-a", cx);
+            w.input("1 + wrong", cx);
+            w.click("column-create", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("column-save-error").label(),
+                Some("Test Formula syntax error.")
+            );
+            assert_eq!(w.find("column-formula-scope").value(), Some("Parent items"));
+            assert_eq!(w.find_by_label("Expression").value(), Some("1 + wrong"));
+            focus_expression(w, cx);
+            assert_eq!(w.find_by_label("Expression").focused(), Some(true));
+            w.press("secondary-a", cx);
+            w.press("right", cx);
+            for _ in 0..5 {
+                w.press("shift-left", cx);
+            }
+            assert_eq!(
+                table
+                    .read(cx)
+                    .columns
+                    .editor
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .formula
+                    .selected_range(cx),
+                4..9
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.scroll(
+                "column-form-content",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::Pixels::ZERO,
+                    -w.viewport_size().height * 4.,
+                )),
+                cx,
+            );
+            w.within("column-formula-reference").click("input", cx);
+            w.press("down", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find_by_label("Expression").value(),
+                Some(expression.as_str())
+            );
+            assert_eq!(w.find_by_label("Expression").focused(), Some(true));
+            w.click("column-create", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(table.read(cx).columns.editor.is_none());
+            let result = w.find(format!("formula-cell-{formula}-{item}"));
+            assert_eq!(result.label(), Some("Formula: 2.00"));
+            assert_eq!(result.role(), Some(Role::Cell));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn formula_result_refreshes_after_number_write_without_clearing_entry_draft(
+        cx: &mut TestAppContext,
+    ) {
+        use boardcraft_mobile_edit_client::{FormulaValue, SavedItem};
+
+        let (window, table) = visit(cx);
+        let item = Uuid::from_u128(59);
+        let number = Uuid::from_u128(501);
+        let formula = Uuid::from_u128(502);
+        let formula_cell = format!("formula-cell-{formula}-{item}");
+        let result = |revision, number_text: Option<&str>, error: Option<&str>| TypedCell {
+            column_id: formula,
+            item_id: item,
+            revision,
+            value: CellValue::Formula(FormulaValue {
+                applicable: true,
+                number_text: number_text.map(str::to_owned),
+                error: error.map(str::to_owned),
+            }),
+        };
+        let mut read = number_snapshot(160);
+        let mut definition = read.columns[1].clone();
+        definition.id = formula;
+        definition.kind = ColumnKind::Formula;
+        definition.title = "Formula".into();
+        definition.position = 2;
+        read.columns.push(definition);
+        read.cells.push(result(1, None, Some("Date has no value.")));
+        let latest_window = TableWindow {
+            offset: 0,
+            board_revision: 7,
+            view_revision: 1,
+            items: vec![SavedItem {
+                id: item,
+                revision: 2,
+                title: "Ink".into(),
+            }],
+            columns: ColumnTable {
+                cells: vec![result(2, Some("4.40"), None)],
+                ..read.clone()
+            },
+            status: None,
+        };
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.binding = session::Session::with_item_audit_window_for_tests(latest_window);
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(formula_cell.clone()).label(),
+                Some("Formula: Date has no value.")
+            );
+            w.click("add-input-g-a", cx);
+            w.input("Retained entry draft", cx);
+            table.update(cx, |table, cx| {
+                table.accept_cell_save(
+                    TypedCell {
+                        column_id: number,
+                        item_id: item,
+                        revision: 2,
+                        value: CellValue::Number(Some("4".into())),
+                    },
+                    w,
+                    cx,
+                );
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find(formula_cell).label(), Some("Formula: 4.40"));
+            assert_eq!(
+                w.find("add-input-g-a").value(),
+                Some("Retained entry draft")
+            );
+            assert_eq!(
+                table
+                    .read(cx)
+                    .accepted_value(formula, item)
+                    .unwrap()
+                    .revision,
+                2
+            );
+        })
+        .unwrap();
+    }
+
     #[gpui_kit::test]
     fn auto_number_is_read_only_and_shows_the_rank(cx: &mut TestAppContext) {
         let (window, table) = visit(cx);
@@ -7732,6 +8075,7 @@ pub(super) mod tests {
                 button: None,
                 auto_number: None,
                 progress_tracking: None,
+                formula: None,
                 status_completion: Vec::new(),
             });
             editor.update(cx, |editor, cx| {

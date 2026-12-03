@@ -1521,13 +1521,14 @@ fn bad_input() -> FieldError<DefaultScalarValue> {
 /// Report the same status and typed validation code the HTTP routes use.
 fn status_error(error: ApiError) -> FieldError<DefaultScalarValue> {
     let (status, code) = error.wire();
-    let message = match status {
-        401 => "Sign in to continue.",
-        403 => "This action is not available.",
-        404 => "This record is unavailable.",
-        409 => "This record changed. Reload and try again.",
-        413 => "The request is too large.",
-        422 => "The draft was rejected.",
+    let message = match (&error, status) {
+        (ApiError::FormulaInvalid(message), _) => message.as_str(),
+        (_, 401) => "Sign in to continue.",
+        (_, 403) => "This action is not available.",
+        (_, 404) => "This record is unavailable.",
+        (_, 409) => "This record changed. Reload and try again.",
+        (_, 413) => "The request is too large.",
+        (_, 422) => "The draft was rejected.",
         _ => "We couldn't complete that request. Please try again.",
     };
     match code {

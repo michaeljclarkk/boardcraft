@@ -377,7 +377,9 @@ impl ItemScreen {
             );
         for column in columns {
             let value = crate::item_value::display_value(preview, column, &personal, self.desktop);
-            let shown = if value.is_empty() {
+            let shown = if value.is_empty() && column.kind == ColumnKind::Formula && !self.desktop {
+                "Not set".to_owned()
+            } else if value.is_empty() {
                 "—".to_owned()
             } else {
                 value
@@ -428,12 +430,17 @@ impl ItemScreen {
                                 ColumnKind::CreationLog
                                     | ColumnKind::LastUpdated
                                     | ColumnKind::ProgressTracking
+                                    | ColumnKind::Formula
                             ),
                         |field| {
-                            let notice = if column.kind == ColumnKind::ProgressTracking {
-                                "Change the selected Status values to update progress."
-                            } else {
-                                "This column is read-only here."
+                            let notice = match column.kind {
+                                ColumnKind::ProgressTracking => {
+                                    "Change the selected Status values to update progress."
+                                }
+                                ColumnKind::Formula => {
+                                    "Calculated from other columns; edit its inputs to change it."
+                                }
+                                _ => "This column is read-only here.",
                             };
                             field.child(
                                 div()
@@ -903,7 +910,7 @@ impl Render for ItemScreen {
 mod tests {
     use super::*;
     use crate::automation::{AutomationFuture, AutomationTransport};
-    use crate::session::{BoardFuture, Session};
+    use crate::session::{BoardFuture, ColumnSaveFuture, Session};
     use boardcraft_mobile_edit_client::{
         ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardColumn,
         ButtonOutcome, CellEdit, ColumnTable, CreateColumn, DirectoryUser, FileEntry, FilePage,
@@ -1056,8 +1063,8 @@ mod tests {
         fn read_columns(&self, _: Uuid) -> BoardFuture<ColumnTable> {
             unavailable()
         }
-        fn create_column(&self, _: Uuid, _: CreateColumn) -> BoardFuture<ColumnTable> {
-            unavailable()
+        fn create_column(&self, _: Uuid, _: CreateColumn) -> ColumnSaveFuture {
+            Box::pin(async { Err(boardcraft_mobile_edit_client::EditError::Transport.into()) })
         }
         fn reorder_columns(&self, _: Uuid, _: ReorderColumns) -> BoardFuture<ColumnTable> {
             unavailable()
@@ -1189,6 +1196,7 @@ mod tests {
             button: None,
             auto_number: None,
             progress_tracking: None,
+            formula: None,
             status_completion: Vec::new(),
         };
         let columns = ColumnTable {
@@ -1318,6 +1326,56 @@ mod tests {
 
     fn field_id(id: u128) -> String {
         format!("mobile-item-value-{}", Uuid::from_u128(id))
+    }
+
+    #[gpui_kit::test]
+    fn mobile_item_formula_distinguishes_exact_text_errors_and_scope(cx: &mut TestAppContext) {
+        use boardcraft_mobile_edit_client::FormulaValue;
+
+        for (value, caption) in [
+            (
+                FormulaValue {
+                    applicable: true,
+                    number_text: Some("2.00".into()),
+                    error: None,
+                },
+                "2.00",
+            ),
+            (
+                FormulaValue {
+                    applicable: true,
+                    number_text: None,
+                    error: Some("Date has no value.".into()),
+                },
+                "Error: Date has no value.",
+            ),
+            (
+                FormulaValue {
+                    applicable: false,
+                    number_text: None,
+                    error: None,
+                },
+                "Not applicable",
+            ),
+        ] {
+            let mut read = snapshot();
+            read.columns.columns[1].kind = ColumnKind::Formula;
+            read.columns.columns[1].title = "Formula".into();
+            read.columns.cells[1].value = CellValue::Formula(value);
+            let (window, _) = visit(cx, Fixture::new([Ok(read)]));
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                assert_eq!(window.find(field_id(NOTES)).label(), Some(caption));
+                assert_eq!(
+                    window
+                        .find(format!("mobile-item-read-only-{}", Uuid::from_u128(NOTES)))
+                        .label(),
+                    Some("Calculated from other columns; edit its inputs to change it.")
+                );
+            })
+            .unwrap();
+        }
     }
 
     #[gpui_kit::test]

@@ -16,13 +16,15 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
-**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Archive and restore audit and the shared recovery dialog's title search are verified. Formula is the next typed-column workflow. [Next task](docs/roadmap.md#next-task)
+**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Formula settings and numeric values were exercised on all three clients. Mirror is the next typed-column workflow. [Next task](docs/roadmap.md#next-task)
 
 **Runtime direction, 2026-12-02:** Michael requested the full boardcraft app on a separate Pixel from now on, not a fixture on the old regular emulator. Boardcraft now uses Pixel10 AVD `Tuesday_Test_Pixel_16G`/`emulator-5556` (historical name), alongside Tuesday on `Tuesday_Test_Pixel_10_API_36_1`/`emulator-5554`. The persistent application remains at5085. The runbook records this as the default Android target; this runtime/documentation request does not resume port implementation.
 
 **Owner acceptance and stop, 2026-12-02.** Michael personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: Tuesday mobile does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+**2026-12-04 — Foundation Formula column.** The dedicated Pixel created and saved a Formula. Windows recalculated after Estimate edits. The integrated browser showed matching results, scope and division-by-zero feedback. PostgreSQL stored the accepted expression at revision 4 and no calculated cells. Foundation is 98%. [Workflow verification and agent sessions](docs/workflows.md#2026-12-04--formula-column)
 
 **2026-12-04 — Foundation archived and deleted content.** One shared recovery dialog keeps the board mounted and retains a case-sensitive title search across Archive, Trash and restore. Windows restored a group and its two items, and the browser and dedicated Pixel restored searched items. PostgreSQL confirmed the original seven active rows and tested restoration beyond the first 100. Remaining recovery gaps and parallel sessions are in the [workflow register](docs/workflows.md#2026-12-04--archived-and-deleted-content). Foundation is 98%.
 
