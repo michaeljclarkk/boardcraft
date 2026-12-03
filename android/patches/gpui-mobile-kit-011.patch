@@ -108,3 +108,32 @@ index 9fb7639..39d6930 100644
 +        assert_eq!(*committed.borrow(), ["ink", "first\nsecond"]);
 +    }
 +
+diff --git a/src/android/keyboard.rs b/src/android/keyboard.rs
+index 0f17a72..c44901c 100644
+--- a/src/android/keyboard.rs
++++ b/src/android/keyboard.rs
+@@ -235 +235 @@ pub fn android_keycode_to_key(key_code: i32) -> Option<String> {
+-        AKEYCODE_SPACE => " ",
++        AKEYCODE_SPACE => "space",
+@@ -332,0 +333,2 @@ pub fn android_key_to_keystroke(
++    } else if key_code == AKEYCODE_SPACE {
++        Some(" ".to_string())
+@@ -476 +478 @@ mod tests {
+-            Some(" ".to_string())
++            Some("space".to_string())
+@@ -554,0 +557,15 @@ mod tests {
++    #[test]
++    fn keystroke_space_preserves_its_character_and_shift() {
++        for (meta_state, unicode_char) in [
++            (AMETA_NONE, 0),
++            (AMETA_NONE, ' ' as u32),
++            (AMETA_SHIFT_ON, 0),
++            (AMETA_SHIFT_ON, ' ' as u32),
++        ] {
++            let ks = android_key_to_keystroke(AKEYCODE_SPACE, meta_state, unicode_char).unwrap();
++            assert_eq!(ks.key, "space");
++            assert_eq!(ks.key_char.as_deref(), Some(" "));
++            assert_eq!(ks.modifiers.shift, meta_state == AMETA_SHIFT_ON);
++        }
++    }
++

@@ -1933,6 +1933,10 @@ fn shift_selects_unloaded_rows_in_display_order_and_can_clear_the_range(cx: &mut
         assert_eq!(table.read(cx).selection, [outside, nearby, target]);
         w.press("shift-space", cx);
         assert_eq!(table.read(cx).selection, [outside, nearby]);
+        w.press("space", cx);
+        assert_eq!(table.read(cx).selection, [outside, nearby, target]);
+        w.press("space", cx);
+        assert_eq!(table.read(cx).selection, [outside, nearby]);
     })
     .unwrap();
 }

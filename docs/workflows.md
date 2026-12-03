@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Android board selection with hardware Space
+
+On Demo Tasks, Tuesday mobile toggled the focused Draft project brief checkbox with Space and Shift+Space. Kickoff meeting with stakeholders and Build landing page wireframe remained selected. Boardcraft's previous Android build could focus a row checkbox with hardware Tab. Space and Shift+Space left it unchanged. On a fresh launch with no text editor active, Enter toggled the same focused checkbox.
+
+The Android adapter now supplies GPUI's named Space key while preserving the literal space for text input. On the dedicated Boardcraft Pixel, Tab reached Collect vendor quotes. With Kickoff and Build landing page wireframe already selected, Space raised the count from two to three. After restoring Kickoff as the anchor, Shift+Space cleared only Collect. Touching Draft added only that row. The same hardware keys entered `draft project` with one space in Quick find and returned Draft project brief. Clearing the search restored the board.
+
+Windows and standalone Chrome stayed open on the same Boardcraft fixture. Shift+Space selected all three To do rows and kept the In progress item, then cleared the range and left one item. All test selections were cleared. PostgreSQL retained the eight Demo Tasks rows at revision 49 and the 6,581 large-board rows at revision 54. The Android build and source provenance check passed, along with two focused GPUI tests. The adapter's source test covers the key name, space character and Shift modifier with and without an Android Unicode value. The live APK exercised the key and the text behavior.
+
+Foundation stays at 98%. The exact Android activation and forward Tab path are verified. Native Windows and standalone Chrome Shift-click remain open.
+
+UI agent `01a23dde-a26c-7273-a3eb-c09c359f1efc`. Cross-platform agent `01a23dde-8a9c-77e2-8242-1449690bd612`.
+
 ## 2026-12-04 — Group checkbox and keyboard range selection on large boards
 
 Tuesday desktop on Demo Tasks checked all three To do rows and the group checkbox with Shift+Space. Repeating it kept the unrelated In progress row and left its group checkbox mixed. On the Tuesday Pixel, hardware Tab reached Draft project brief. Shift+Space changed only that focused row on each press, leaving Kickoff and the unrelated row selected.

@@ -16,13 +16,15 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
-**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Native Windows and standalone Chrome selected ranges across unloaded Main table rows with Shift+Space. The group checkbox shows when a range covers every eligible item. Live Android hardware focus remains open. [Next task](docs/roadmap.md#next-task)
+**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Android hardware Tab reached a row checkbox and Space toggled it while text input kept its literal space. Windows and standalone Chrome confirmed range selection on the same fixture. [Next task](docs/roadmap.md#next-task)
 
 **Runtime direction, 2026-12-02:** Michael requested the full boardcraft app on a separate Pixel from now on, not a fixture on the old regular emulator. Boardcraft now uses Pixel10 AVD `Tuesday_Test_Pixel_16G`/`emulator-5556` (historical name), alongside Tuesday on `Tuesday_Test_Pixel_10_API_36_1`/`emulator-5554`. The persistent application remains at5085. The runbook records this as the default Android target; this runtime/documentation request does not resume port implementation.
 
 **Owner acceptance and stop, 2026-12-02.** Michael personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: Tuesday mobile does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+**2026-12-04 — Foundation Android board selection with hardware Space.** Both Pixels changed only the focused row with Space and Shift+Space. Boardcraft kept the outside selections and accepted a physical space in a two-word Quick find query. Windows and Chrome repeated the desktop range on Demo Tasks. PostgreSQL retained eight Demo Tasks rows and 6,581 active rows on the large board. Foundation is 98%. UI agent `01a23dde-a26c-7273-a3eb-c09c359f1efc`. Cross-platform agent `01a23dde-8a9c-77e2-8242-1449690bd612`. [Workflow checks](docs/workflows.md#2026-12-04--android-board-selection-with-hardware-space)
 
 **2026-12-04 — Foundation group checkbox and keyboard range selection.** Native Windows and standalone Chrome extended and cleared ranges with Shift+Space. Chromium checked a 102-item group inside a longer range, then cleared it and kept 78 outside selections. Android confirmed touch selection on the same board. Live Android hardware focus remains open. PostgreSQL kept all 6,581 active items at board revision 54 and view revision 4. Foundation is 98%. UI agent `01a23dc7-f7b0-7fb3-98ac-f8d501b6932f`. Cross-platform agent `01a23dc8-0d7a-7e21-84f1-a2625345e276`. [Workflow checks](docs/workflows.md#2026-12-04--group-checkbox-and-keyboard-range-selection-on-large-boards)
 
