@@ -5,9 +5,12 @@ use super::{Deserialize, SavedItem};
 pub struct MainTableGroup {
     pub(crate) id: String,
     pub(crate) name: String,
+    #[serde(alias = "color")]
     pub(crate) colour: String,
     pub(crate) revision: i64,
     pub(crate) collapsed: bool,
+    pub(crate) item_count: Option<usize>,
+    #[serde(default)]
     pub(crate) items: Vec<SavedItem>,
 }
 
@@ -29,5 +32,8 @@ impl MainTableGroup {
     }
     pub fn items(&self) -> &[SavedItem] {
         &self.items
+    }
+    pub fn item_count(&self) -> usize {
+        self.item_count.unwrap_or(self.items.len())
     }
 }

@@ -2,9 +2,10 @@
 use super::*;
 use boardcraft_mobile_edit_client::{UserDateFormat, WorkspaceAsset, WorkspaceCollaborator};
 use gpui_kit::{
-    Anchor, AnyElement, ScrollHandle, TestSupportExt,
+    Anchor, AnyElement, ScrollHandle, TestSupportExt, WeakEntity,
     assets::IconName,
     base::Selectable,
+    canvas,
     component::{
         Icon, IndexPath, Theme, ThemeMode,
         popover::Popover,
@@ -13,7 +14,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     relative, rgb,
 };
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap, time::Duration};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum WorkspaceTab {
@@ -66,6 +67,78 @@ struct WorkspaceManagement {
     request: Option<Task<()>>,
 }
 
+#[derive(Default)]
+struct FrameRate {
+    painted_frames: Rc<Cell<Option<u32>>>,
+    fps: u32,
+}
+
+impl FrameRate {
+    fn record_paint(count: Rc<Cell<Option<u32>>>, view: WeakEntity<Self>, cx: &App) {
+        if let Some(frames) = count.get() {
+            count.set(Some(frames + 1));
+            return;
+        }
+        count.set(Some(1));
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |cx| {
+            let mut sampled_at = executor.now();
+            loop {
+                executor.timer(Duration::from_millis(500)).await;
+                let now = executor.now();
+                let frames = count.get().unwrap_or_default();
+                // Require consecutive paints so the counter's own update can settle at zero.
+                let fps = if frames > 1 {
+                    (f64::from(frames) / (now - sampled_at).as_secs_f64()).round() as u32
+                } else {
+                    0
+                };
+                count.set((fps > 0).then_some(0));
+                sampled_at = now;
+                let updated = view.update(cx, |view, cx| {
+                    if view.fps != fps {
+                        view.fps = fps;
+                        cx.notify();
+                    }
+                });
+                if fps == 0 || updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+impl Render for FrameRate {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = self.painted_frames.clone();
+        let view = cx.weak_entity();
+        let accessible_value: SharedString =
+            format!("{} rendered frames per second", self.fps).into();
+        div()
+            .id("desktop-frame-rate")
+            .role(Role::Label)
+            .aria_label(accessible_value.clone())
+            .aria_value(accessible_value)
+            .test_support()
+            .relative()
+            .w(px(56.))
+            .text_right()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(format!("{} FPS", self.fps))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), _, cx| Self::record_paint(count, view, cx),
+                )
+                .absolute()
+                .size(px(1.)),
+            )
+    }
+}
+
 pub(super) struct Desktop {
     pub(super) settings_open: bool,
     account_open: bool,
@@ -82,10 +155,15 @@ pub(super) struct Desktop {
     filter: Entity<SelectState<Vec<AssetFilter>>>,
     filters_visible: bool,
     scroll: ScrollHandle,
+    frame_rate: Option<Entity<FrameRate>>,
 }
 
 impl Desktop {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+    pub(super) fn new(
+        presentation: UiPresentation,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let filter = cx.new(|cx| {
             SelectState::new(
@@ -124,6 +202,7 @@ impl Desktop {
             filter,
             filters_visible: false,
             scroll: ScrollHandle::new(),
+            frame_rate: (!presentation.is_touch()).then(|| cx.new(|_| FrameRate::default())),
         }
     }
 }
@@ -332,6 +411,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .when(narrow, |actions| actions.gap_1())
                     .when(!narrow, |actions| actions.gap_4())
+                    .children(self.desktop.frame_rate.clone())
                     .child(
                         Button::new("notifications")
                             .ghost()

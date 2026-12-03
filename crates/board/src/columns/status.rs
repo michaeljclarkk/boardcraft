@@ -35,6 +35,22 @@ impl From<postgres::Error> for Error {
 }
 
 pub fn read_status(tx: &mut impl GenericClient, board: BoardId) -> Result<Table, Error> {
+    read_status_rows(tx, board, None)
+}
+
+pub fn read_status_window(
+    tx: &mut impl GenericClient,
+    board: BoardId,
+    items: &[Uuid],
+) -> Result<Table, Error> {
+    read_status_rows(tx, board, Some(items))
+}
+
+fn read_status_rows(
+    tx: &mut impl GenericClient,
+    board: BoardId,
+    items: Option<&[Uuid]>,
+) -> Result<Table, Error> {
     let board = board.as_uuid();
     let column = tx
         .query_opt(
@@ -49,9 +65,9 @@ pub fn read_status(tx: &mut impl GenericClient, board: BoardId) -> Result<Table,
             "SELECT i.id,i.revision,c.value FROM board_items i
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells c ON c.column_id=$2 AND c.item_id=i.id
-        WHERE i.board_id=$1 AND g.active AND i.state=0
+        WHERE i.board_id=$1 AND g.active AND i.state=0 AND ($3::uuid[] IS NULL OR i.id=ANY($3))
         ORDER BY g.position,g.id,i.position,i.id",
-            &[&board, &id],
+            &[&board, &id, &items],
         )?
         .into_iter()
         .map(|r| Cell {

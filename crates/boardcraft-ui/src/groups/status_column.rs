@@ -1,7 +1,9 @@
 //! Status snapshots carry the owning item's shared revision.
 //! An uncertain write is followed by a read; choosing again is always deliberate.
 use super::*;
-use boardcraft_mobile_edit_client::{StatusCell, StatusChoice, StatusEdit, StatusTable};
+use boardcraft_mobile_edit_client::{
+    BoardColumn, CellEdit, CellValue, ColumnKind, StatusCell, StatusChoice, StatusEdit, StatusTable,
+};
 use gpui_kit::{
     AnyElement, Hsla, MouseButton, StyleRefinement,
     component::{
@@ -11,7 +13,7 @@ use gpui_kit::{
     },
     rems,
 };
-use std::cell::Cell;
+use std::{cell::Cell, collections::HashSet};
 mod bulk;
 mod labels;
 
@@ -26,6 +28,18 @@ pub(super) struct StatusColumn {
     request: Option<Task<()>>,
     bulk: bulk::BulkStatus,
     labels: labels::LabelManagement,
+    secondary_palettes: HashMap<Uuid, Vec<StatusChoice>>,
+    secondary_loading: HashSet<Uuid>,
+    secondary_open: Option<SecondaryStatus>,
+}
+
+#[derive(Clone)]
+struct SecondaryStatus {
+    column: Uuid,
+    item: Uuid,
+    revision: i64,
+    focus: FocusHandle,
+    trigger: Option<FocusHandle>,
 }
 
 struct CellFocus {
@@ -45,7 +59,29 @@ struct Target {
 
 impl StatusColumn {
     pub(super) fn picker_open(&self) -> bool {
-        self.cells.values().any(|cell| cell.open.get())
+        self.secondary_open.is_some() || self.cells.values().any(|cell| cell.open.get())
+    }
+    pub(super) fn editing_items(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.cells
+            .iter()
+            .filter(|(_, cell)| cell.open.get())
+            .map(|(item, _)| *item)
+            .chain(self.secondary_open.iter().map(|editor| editor.item))
+    }
+    pub(super) fn editing_slot(&self, column: Uuid, item: Uuid) -> bool {
+        self.secondary_open
+            .as_ref()
+            .is_some_and(|editor| editor.item == item && editor.column == column)
+            || (self
+                .accepted
+                .as_ref()
+                .is_some_and(|table| table.column_id == column)
+                && self.cells.get(&item).is_some_and(|cell| cell.open.get()))
+    }
+    pub(super) fn clear_secondary(&mut self) {
+        self.secondary_open = None;
+        self.secondary_palettes.clear();
+        self.secondary_loading.clear();
     }
     pub(super) fn new(cx: &mut App) -> Self {
         Self {
@@ -59,6 +95,9 @@ impl StatusColumn {
             request: None,
             bulk: bulk::BulkStatus::new(cx),
             labels: labels::LabelManagement::new(),
+            secondary_palettes: HashMap::new(),
+            secondary_loading: HashSet::new(),
+            secondary_open: None,
         }
     }
 
@@ -95,8 +134,49 @@ impl StatusColumn {
         self.pending.is_some() || self.bulk.active()
     }
 
+    pub(super) fn replace_snapshot(&mut self, read: Option<StatusTable>, cx: &mut App) {
+        self.generation = Uuid::new_v4();
+        self.request = None;
+        if let Some(read) = read {
+            self.bulk.review(&read);
+            self.accept(read, cx);
+        } else {
+            self.accepted = None;
+            self.cells.clear();
+            self.loading = false;
+            self.failed = false;
+        }
+    }
+
+    pub(super) fn extend(&mut self, mut read: StatusTable, cx: &mut App) {
+        if let Some(previous) = &self.accepted
+            && previous.column_id == read.column_id
+        {
+            let incoming: std::collections::HashSet<_> =
+                read.cells.iter().map(|cell| cell.item_id).collect();
+            read.cells.extend(
+                previous
+                    .cells
+                    .iter()
+                    .filter(|cell| !incoming.contains(&cell.item_id))
+                    .cloned(),
+            );
+        }
+        self.accept(read, cx);
+    }
+
     pub(super) fn snapshot(&self) -> Option<&StatusTable> {
         self.accepted.as_ref()
+    }
+
+    pub(super) fn advance_row_revision(&mut self, item: Uuid, revision: i64) {
+        if let Some(cell) = self
+            .accepted
+            .as_mut()
+            .and_then(|table| table.cells.iter_mut().find(|cell| cell.item_id == item))
+        {
+            cell.revision = cell.revision.max(revision);
+        }
     }
 
     pub(super) fn labels_active(&self) -> bool {
@@ -124,7 +204,294 @@ fn tile_style(bg: Hsla, cx: &App) -> ButtonCustomVariant {
         .active(bg.darken(0.15))
 }
 
+fn idle_tile(
+    id: SharedString,
+    caption: &str,
+    accessible: String,
+    bg: Hsla,
+    touch: bool,
+    disabled: bool,
+    cx: &App,
+) -> gpui_kit::base::Button {
+    let ring = cx.theme().ring;
+    gpui_kit::base::Button::new(id)
+        .w_40()
+        .h_full()
+        .min_h(rems(if touch { 2.75 } else { 2. }))
+        .text_sm()
+        .text_color(gpui_kit::white())
+        .bg(bg)
+        .hover(move |style| style.bg(bg.darken(0.08)))
+        .active(move |style| style.bg(bg.darken(0.15)))
+        .focus_visible(move |style| style.border_1().border_color(ring))
+        .accessibility_label(accessible)
+        .disabled(disabled)
+        .child(caption.to_owned())
+}
+
 impl Table {
+    pub(super) fn load_secondary_status_palettes(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(read) = &self.columns.accepted else {
+            return;
+        };
+        let actor = read.actor_id;
+        let columns = read
+            .columns
+            .iter()
+            .filter(|column| column.kind == ColumnKind::Status)
+            .skip(1)
+            .map(|column| column.id)
+            .filter(|column| !self.status.secondary_palettes.contains_key(column))
+            .filter(|column| self.status.secondary_loading.insert(*column))
+            .collect::<Vec<_>>();
+        if columns.is_empty() {
+            return;
+        }
+        let (binding, board, executor) = (
+            self.binding.clone(),
+            self.board,
+            cx.background_executor().clone(),
+        );
+        cx.spawn_in(w, async move |table, cx| {
+            let results = futures::future::join_all(columns.into_iter().map(|column| {
+                let (binding, executor) = (&binding, &executor);
+                async move {
+                    (
+                        column,
+                        session::read_status_labels(binding, board, column, executor).await,
+                    )
+                }
+            }))
+            .await;
+            let _ = table.update(cx, |table, cx| {
+                for (column, result) in results {
+                    table.status.secondary_loading.remove(&column);
+                    if let Ok(labels) = result
+                        && labels.actor_id == actor
+                        && labels.column_id == column
+                        && table
+                            .columns
+                            .accepted
+                            .as_ref()
+                            .is_some_and(|read| read.actor_id == actor)
+                    {
+                        table
+                            .status
+                            .secondary_palettes
+                            .insert(column, labels.choices);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn status_cell_in_column(
+        &self,
+        column: &BoardColumn,
+        item: Uuid,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self
+            .status
+            .snapshot()
+            .is_some_and(|read| read.column_id == column.id)
+        {
+            return self.status_cell(item, name, cx);
+        }
+        let id = column.id;
+        let Some(cell) = self.accepted_value(id, item) else {
+            return lane().text_sm().child("Loading…").into_any_element();
+        };
+        let CellValue::Status(value) = &cell.value else {
+            return lane().into_any_element();
+        };
+        let choices = self.status.secondary_palettes.get(&id);
+        let selected = choices.and_then(|choices| {
+            choices.iter().find(|choice| {
+                (choice.key != "empty").then_some(choice.key.as_str()) == value.as_deref()
+            })
+        });
+        let label = selected
+            .map(|choice| choice.label.as_str())
+            .or(value.as_deref())
+            .unwrap_or("");
+        let bg = color(selected, cx);
+
+        let disabled = self.busy() || !self.read.is_editable();
+        let accessible = format!(
+            "{} for {name}: {}",
+            column.title,
+            if label.is_empty() { "Empty" } else { label }
+        );
+        let Some(picker) = self
+            .status
+            .secondary_open
+            .as_ref()
+            .filter(|open| open.column == id && open.item == item)
+            .cloned()
+        else {
+            let revision = cell.revision;
+            return idle_tile(
+                key(format!("status-{id}-{item}")),
+                label,
+                accessible,
+                bg,
+                self.presentation.is_touch(),
+                disabled,
+                cx,
+            )
+            .on_click(cx.listener(move |table, _, w, cx| {
+                if !table.status.secondary_palettes.contains_key(&id) {
+                    table.load_secondary_status_palettes(w, cx);
+                    return;
+                }
+                let trigger = w.focused(cx);
+                let focus = cx.focus_handle().tab_stop(true);
+                table.status.secondary_open = Some(SecondaryStatus {
+                    column: id,
+                    item,
+                    revision,
+                    focus,
+                    trigger,
+                });
+                cx.notify();
+            }))
+            .into_any_element();
+        };
+        let trigger = Button::new(key(format!("status-{id}-{item}")))
+            .custom(tile_style(bg, cx))
+            .rounded_none()
+            .w_40()
+            .h_full()
+            .bg(bg)
+            .text_color(gpui_kit::white())
+            .min_h(rems(if self.presentation.is_touch() {
+                2.75
+            } else {
+                2.
+            }))
+            .label(label.to_owned())
+            .accessibility_label(accessible)
+            .when_some(picker.trigger.as_ref(), |button, focus| {
+                button.track_focus(focus)
+            })
+            .disabled(disabled);
+        let return_focus = picker.trigger.clone();
+        let view = cx.weak_entity();
+        let closing_view = view.clone();
+        let choices = choices.cloned().unwrap_or_default();
+        let value = value.clone();
+        let presentation = self.presentation;
+        let title = column.title.clone();
+        lane()
+            .child(
+                Popover::new(key(format!("status-popup-{id}-{item}")))
+                    .open(true)
+                    .track_focus(&picker.focus)
+                    .trigger_style(StyleRefinement::default().w_full().h_full())
+                    .on_open_change(move |open, w, cx| {
+                        if !open {
+                            if let Some(trigger) = &return_focus {
+                                trigger.focus(w, cx);
+                            }
+                            let _ = closing_view.update(cx, |table, cx| {
+                                table.status.secondary_open = None;
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .trigger(trigger)
+                    .content(move |_, _, cx| {
+                        let popup = cx.weak_entity();
+                        let owner = view.clone();
+                        let target = picker.clone();
+                        crate::StatusPalette::new(choices.clone(), &picker.focus)
+                            .namespace(format!("status-{id}"))
+                            .label(format!("Choose {title}"))
+                            .presentation(presentation)
+                            .selection(value.clone())
+                            .on_change(move |value, w, cx| {
+                                let _ = popup.update(cx, |popup: &mut PopoverState, cx| {
+                                    popup.dismiss(w, cx)
+                                });
+                                let _ = owner.update(cx, |table, cx| {
+                                    table.save_secondary_status(&target, value, w, cx)
+                                });
+                            })
+                            .into_any_element()
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn save_secondary_status(
+        &mut self,
+        target: &SecondaryStatus,
+        value: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy() || !self.read.is_editable() {
+            return;
+        }
+        let column = target.column;
+        let item = target.item;
+        let edit = CellEdit {
+            revision: target.revision,
+            value: CellValue::Status(value),
+        };
+        let Some(cell) = self.accepted_value(column, item) else {
+            return;
+        };
+        if cell.revision != edit.revision {
+            self.message = "Status changed elsewhere. Review the current value.";
+            cx.notify();
+            return;
+        }
+        if cell.value == edit.value {
+            return;
+        }
+        let (binding, board, executor) = (
+            self.binding.clone(),
+            self.board,
+            cx.background_executor().clone(),
+        );
+        self.pending = true;
+        self.status.request = Some(cx.spawn_in(w, async move |table, cx| {
+            let result = session::save_cell(&binding, board, column, item, &edit, &executor).await;
+            let _ = table.update_in(cx, |table, w, cx| {
+                table.pending = false;
+                match result {
+                    Ok(saved) => {
+                        table.accept_cell_save(saved, cx);
+                        table.refresh_text_board(w, cx);
+                    }
+                    Err(error @ (EditError::PermissionDenied | EditError::SessionRejected)) => {
+                        cx.emit(AccessLost(error))
+                    }
+                    Err(error) => {
+                        table.status.notice = Some(
+                            "Status not confirmed. Review the current value before choosing again."
+                                .into(),
+                        );
+                        if !matches!(error, EditError::InvalidDraft) {
+                            table.reload(w, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     pub(super) fn status_header(&self) -> impl IntoElement {
         lane().child(
             self.status
@@ -152,10 +519,9 @@ impl Table {
         let Some(focus) = self.status.cells.get(&item) else {
             return lane().into_any_element();
         };
-        let selected = table
-            .choices
-            .iter()
-            .find(|choice| choice.value() == cell.value);
+        let selected = table.choices.iter().find(|choice| {
+            (choice.key != "empty").then_some(choice.key.as_str()) == cell.value.as_deref()
+        });
         let saving = self.status.pending == Some(item) || self.status.bulk.is_pending(item);
         let bg = if saving {
             gpui_kit::rgb(0x757575).into()
@@ -169,45 +535,38 @@ impl Table {
                 .filter(|choice| !choice.label.is_empty())
                 .map_or("Empty", |choice| choice.label.as_str())
         };
-        let trigger = Button::new(key(format!("status-{item}")))
-            .track_focus(&focus.trigger)
-            .custom(tile_style(bg, cx))
-            .rounded_none()
-            .bg(bg)
-            .text_color(gpui_kit::white())
-            .w_40()
-            .h_full()
-            .min_h(if self.presentation.is_touch() {
-                rems(2.75)
-            } else {
-                rems(2.)
-            })
-            .label(
-                if saving {
-                    "Saving…"
-                } else {
-                    selected.map_or(" ", |choice| choice.label.as_str())
-                }
-                .to_owned(),
-            )
-            .accessibility_label(format!("{} for {name}: {label}", table.title));
+
+        let caption = if saving {
+            "Saving…"
+        } else {
+            selected.map_or(" ", |choice| choice.label.as_str())
+        };
+        let accessible = format!("{} for {name}: {label}", table.title);
         let editing_here = self.status.labels.item == Some(item);
-        if (self.busy() && !editing_here)
+        let disabled = (self.busy() && !editing_here)
             || !self.read.is_editable()
             || self.status.loading
-            || self.status.failed
-        {
-            return lane().child(trigger.disabled(true)).into_any_element();
-        }
+            || self.status.failed;
         let target = Target {
             generation: self.status.generation,
             column: table.column_id,
             item,
             revision: cell.revision,
         };
+        let trigger = idle_tile(
+            key(format!("status-{item}")),
+            caption,
+            accessible,
+            bg,
+            self.presentation.is_touch(),
+            disabled,
+            cx,
+        )
+        .track_focus(&focus.trigger);
+        if disabled {
+            return trigger.into_any_element();
+        }
         let view = cx.weak_entity();
-        let choices = table.choices.clone();
-        let value = cell.value.clone();
         let initial = focus.selected.clone();
         let return_focus = focus.trigger.clone();
         let baseline = focus.baseline.clone();
@@ -257,7 +616,25 @@ impl Table {
                 let choose_owner = view.clone();
                 let choose_popup = popup.clone();
                 let choose_baseline = baseline.clone();
-                let mut palette = crate::StatusPalette::new(choices.to_vec(), &initial)
+                let (choices, value) = view
+                    .read_with(cx, |table, _| {
+                        table
+                            .status
+                            .snapshot()
+                            .map(|status| {
+                                (
+                                    status.choices.clone(),
+                                    status
+                                        .cells
+                                        .iter()
+                                        .find(|cell| cell.item_id == item)
+                                        .and_then(|cell| cell.value.clone()),
+                                )
+                            })
+                            .unwrap_or_default()
+                    })
+                    .unwrap_or_default();
+                let mut palette = crate::StatusPalette::new(choices, &initial)
                     .presentation(presentation)
                     .selection(value.clone())
                     .on_change(move |value, w, cx| {
@@ -556,6 +933,65 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_secondary_status_uses_its_own_palette_and_write_route(cx: &mut TestAppContext) {
+        let (window, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+        let item = Uuid::from_u128(59);
+        let column = Uuid::from_u128(501);
+        let writes = Rc::new(Cell::new(0));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let mut columns = crate::groups::columns::tests::snapshot(160);
+                columns.columns[1].kind = ColumnKind::Status;
+                columns.columns[1].title = "Priority".into();
+                for value in &mut columns.cells {
+                    value.value = CellValue::Status(Some("medium".into()));
+                }
+                table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
+                    table.read.clone(),
+                    columns.clone(),
+                    writes.clone(),
+                );
+                table.status.accept(accepted(Some("done"), 1), cx);
+                table.status.secondary_palettes.insert(
+                    column,
+                    vec![
+                        StatusChoice {
+                            key: "medium".into(),
+                            label: "Medium".into(),
+                            color: "#fdab3d".into(),
+                        },
+                        StatusChoice {
+                            key: "high".into(),
+                            label: "High".into(),
+                            color: "#e2445c".into(),
+                        },
+                    ],
+                );
+                table.accept_columns(columns, w, cx);
+            });
+            w.render_frame(cx);
+            let trigger = format!("status-{column}-{item}");
+            assert_eq!(
+                w.find(trigger.clone()).label(),
+                Some("Priority for Ink: Medium")
+            );
+            w.click(trigger, cx);
+            w.render_frame(cx);
+            let active = table.read(cx).status.secondary_open.as_ref().unwrap();
+            assert_eq!((active.column, active.item), (column, item));
+            assert!(w.try_find("status-choice-done").is_none());
+            w.click(format!("status-{column}-choice-high"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 1);
+        cx.update(|cx| {
+            let primary = table.read(cx).status.snapshot().unwrap();
+            assert_eq!(primary.cells[0].value.as_deref(), Some("done"));
+        });
     }
 
     #[gpui_kit::test]

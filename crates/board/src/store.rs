@@ -16,8 +16,9 @@ pub use columns::{
     ColumnTable, CountryValue, CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue,
     EmailValue, LinkValue, LocationValue, PeopleValue, PhoneValue, TagsValue, TimelineValue,
     TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue, change_column_state,
-    create_column, current_cell, list_tags, read_columns, read_search_columns,
-    read_user_presentation, reorder_columns, save_cell, save_dropdown_options,
+    create_column, current_cell, list_tags, read_column_structure, read_column_window,
+    read_columns, read_search_columns, read_user_presentation, reorder_columns, save_cell,
+    save_dropdown_options,
 };
 pub use files::{
     FileEntry, FileError, FilePage, RemoveColumnFile, UploadColumnFile, read_file, read_files,
@@ -764,6 +765,7 @@ pub struct ItemGroup {
     pub id: String,
     pub name: String,
     pub colour: String,
+    pub item_count: usize,
     pub items: Vec<StoredItem>,
 }
 
@@ -826,18 +828,102 @@ pub fn load_main_table(
                 name: row.get(1),
                 colour: row.get(6),
                 revision: row.get(7),
+                item_count: 0,
                 items: Vec::new(),
             });
         }
         if let Some(id) = row.get(2) {
-            groups.last_mut().unwrap().items.push(StoredItem {
+            let group = groups.last_mut().unwrap();
+            group.items.push(StoredItem {
                 id: ItemId(id),
                 title: row.get(3),
                 revision: row.get(4),
             });
+            group.item_count += 1;
         }
     }
     Ok((revision, view_revision, groups))
+}
+
+/// Preserve the main table's order and extent without reading item values.
+pub fn load_main_table_structure(
+    client: &mut impl postgres::GenericClient,
+    board: BoardId,
+) -> Result<(i64, i64, Vec<ItemGroup>), GroupReadError> {
+    let rows = client
+        .query(
+            "SELECT g.id, g.name, g.colour, g.revision, f.group_id IS NOT NULL,
+                    b.revision, coalesce(v.revision,1), count(i.id)
+             FROM boards b
+             LEFT JOIN main_tables v ON v.board_id=b.id
+             LEFT JOIN board_groups g ON g.board_id=b.id AND g.active
+             LEFT JOIN main_table_folds f ON (f.board_id,f.group_id)=(g.board_id,g.id)
+             LEFT JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id) AND i.state=0
+             WHERE b.id=$1
+             GROUP BY g.id,g.name,g.colour,g.revision,g.position,f.group_id,b.revision,v.revision
+             ORDER BY g.position,g.id LIMIT $2",
+            &[&board.0, &(GROUPED_ROW_LIMIT + 1)],
+        )
+        .map_err(GroupReadError::Database)?;
+    let first = rows.first().ok_or(GroupReadError::Missing)?;
+    let revision = first.get(5);
+    let view_revision = first.get(6);
+    let mut used_rows = 0;
+    let mut groups = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(id) = row.get::<_, Option<String>>(0) else {
+            continue;
+        };
+        let item_count: i64 = row.get(7);
+        used_rows += item_count.max(1);
+        if used_rows > GROUPED_ROW_LIMIT {
+            return Err(GroupReadError::TooLarge);
+        }
+        groups.push(ItemGroup {
+            id,
+            name: row.get(1),
+            colour: row.get(2),
+            revision: row.get(3),
+            collapsed: row.get(4),
+            item_count: item_count as usize,
+            items: Vec::new(),
+        });
+    }
+    Ok((revision, view_revision, groups))
+}
+
+/// Read a bounded slice of the same active-item order used by the table structure.
+pub fn load_main_table_window(
+    client: &mut impl postgres::GenericClient,
+    board: BoardId,
+    offset: i64,
+    limit: i64,
+) -> Result<(i64, i64, Vec<StoredItem>), GroupReadError> {
+    let version = client
+        .query_opt(
+            "SELECT b.revision,coalesce(v.revision,1) FROM boards b
+             LEFT JOIN main_tables v ON v.board_id=b.id WHERE b.id=$1",
+            &[&board.0],
+        )
+        .map_err(GroupReadError::Database)?
+        .ok_or(GroupReadError::Missing)?;
+    let items = client
+        .query(
+            "SELECT i.id,i.title,i.revision FROM board_groups g
+             JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
+             WHERE g.board_id=$1 AND g.active AND i.state=0
+             ORDER BY g.position,g.id,i.position,i.created_at NULLS FIRST,i.id OFFSET $2 LIMIT $3",
+            &[&board.0, &offset, &limit],
+        )
+        .map_err(GroupReadError::Database)?
+        .into_iter()
+        .map(|row| StoredItem {
+            id: ItemId(row.get(0)),
+            title: row.get(1),
+            revision: row.get(2),
+        })
+        .collect();
+    Ok((version.get(0), version.get(1), items))
 }
 
 #[derive(Debug)]

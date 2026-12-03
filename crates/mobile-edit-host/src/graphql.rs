@@ -8,7 +8,8 @@
 use std::sync::Mutex;
 
 use boardcraft_account::Account;
-use boardcraft_board::{BoardId, ItemId, automation, history, store};
+use boardcraft_board::{BoardId, ItemId, automation, columns as status_store, history, store};
+use boardcraft_mobile_edit_client::TableWindow;
 use juniper::http::GraphQLRequest;
 use juniper::{
     DefaultScalarValue, EmptySubscription, FieldError, FieldResult, RootNode, graphql_object,
@@ -21,7 +22,7 @@ use tiny_http::Method;
 use uuid::Uuid;
 
 use crate::wire::{BufferedRequest, WireRequest};
-use crate::{ApiError, ApiResult, Mode, ReadMetadata, access, realtime};
+use crate::{ApiError, ApiResult, Mode, ReadMetadata, access, column_cells, columns, realtime};
 
 #[path = "graphql_types.rs"]
 mod graphql_types;
@@ -104,9 +105,9 @@ impl GraphqlContext {
         format!("/navigation/boards/{board}/main-table{tail}")
     }
 
-    fn read_board(&self, requested: Uuid) -> FieldResult<GqlBoardSnapshot> {
+    fn read_board(&self, requested: Uuid, include_items: bool) -> FieldResult<GqlBoardSnapshot> {
         let board = BoardId::new(requested).ok_or_else(|| status_error(ApiError::Status(404)))?;
-        if self.mode == Mode::Scoped && board != self.board {
+        if self.mode == Mode::Scoped && (board != self.board || !include_items) {
             return Err(status_error(ApiError::Status(404)));
         }
         let operation = if self.mode == Mode::Scoped {
@@ -126,15 +127,23 @@ impl GraphqlContext {
             }
             Err(status) => return Err(status_error(ApiError::from(status))),
         };
-        let (board_revision, view_revision, groups) = store::load_main_table(&mut tx, board)
-            .map_err(|error| match error {
-                store::GroupReadError::Missing => status_error(ApiError::Status(404)),
-                store::GroupReadError::TooLarge => internal(),
-                store::GroupReadError::Database(_) => internal(),
-            })?;
-        let rows = store::load_items(&mut tx, board)
-            .map_err(|_| internal())?
-            .ok_or_else(|| status_error(ApiError::Status(404)))?;
+        let snapshot = if include_items {
+            store::load_main_table(&mut tx, board)
+        } else {
+            store::load_main_table_structure(&mut tx, board)
+        };
+        let (board_revision, view_revision, groups) = snapshot.map_err(|error| match error {
+            store::GroupReadError::Missing => status_error(ApiError::Status(404)),
+            store::GroupReadError::TooLarge => internal(),
+            store::GroupReadError::Database(_) => internal(),
+        })?;
+        let rows = if include_items {
+            store::load_items(&mut tx, board)
+                .map_err(|_| internal())?
+                .ok_or_else(|| status_error(ApiError::Status(404)))?
+        } else {
+            Vec::new()
+        };
         let record = tx
             .query_one(
                 "SELECT b.id, COALESCE(p.workspace_id, b.id), COALESCE(p.name, 'Board'),
@@ -179,6 +188,7 @@ impl GraphqlContext {
                     name: group.name,
                     position: i32::try_from(position).map_err(|_| internal())?,
                     color: group.colour,
+                    item_count: i32::try_from(group.item_count).map_err(|_| internal())?,
                 })
             })
             .collect::<FieldResult<Vec<_>>>()?;
@@ -490,8 +500,86 @@ impl Query {
         )?)
     }
 
-    fn board(context: &GraphqlContext, board_id: Uuid) -> FieldResult<GqlBoardSnapshot> {
-        context.read_board(board_id)
+    fn board(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        #[graphql(default = true)] include_items: bool,
+    ) -> FieldResult<GqlBoardSnapshot> {
+        context.read_board(board_id, include_items)
+    }
+
+    fn main_table_window(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        offset: i32,
+        limit: i32,
+    ) -> FieldResult<GqlMainTableWindow> {
+        if context.mode == Mode::Scoped {
+            return Err(status_error(ApiError::Status(404)));
+        }
+        let board = BoardId::new(board_id).ok_or_else(|| status_error(ApiError::Status(404)))?;
+        if !(0..=store::GROUPED_ROW_LIMIT).contains(&i64::from(offset))
+            || !(1..=TableWindow::MAX_ROWS as i32).contains(&limit)
+        {
+            return Err(bad_input());
+        }
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        let mut tx = db
+            .build_transaction()
+            .isolation_level(postgres::IsolationLevel::RepeatableRead)
+            .start()
+            .map_err(|_| internal())?;
+        access::authorize(
+            &mut tx,
+            &context.account,
+            board,
+            access::Operation::SelectedRead,
+        )
+        .map_err(|status| status_error(ApiError::from(status)))?;
+        let (board_revision, view_revision, items) =
+            store::load_main_table_window(&mut tx, board, i64::from(offset), i64::from(limit))
+                .map_err(|error| match error {
+                    store::GroupReadError::Missing => status_error(ApiError::Status(404)),
+                    _ => internal(),
+                })?;
+        let ids: Vec<_> = items.iter().map(|item| item.id.as_uuid()).collect();
+        let projection = store::read_column_window(&mut tx, board, &ids)
+            .map_err(|error| status_error(column_cells::error(error)))?;
+        let columns = column_cells::project_table(
+            &mut tx,
+            context.account.id,
+            context.account.role == boardcraft_account::Role::Owner,
+            projection,
+            false,
+        )
+        .map_err(status_error)?;
+        let status = match status_store::read_status_window(&mut tx, board, &ids) {
+            Ok(status) => Some(columns::project_status(status)),
+            Err(status_store::Error::Missing) => None,
+            Err(error) => return Err(status_error(ApiError::from(columns::status(error)))),
+        };
+        tx.commit().map_err(|_| internal())?;
+        let items = items
+            .into_iter()
+            .map(|item| {
+                Ok(GqlSavedItem {
+                    id: item.id.as_uuid(),
+                    title: item.title,
+                    revision: i32_revision(item.revision)?,
+                    group_id: None,
+                })
+            })
+            .collect::<FieldResult<_>>()?;
+        Ok(GqlMainTableWindow {
+            offset,
+            board_revision: i32_revision(board_revision)?,
+            view_revision: i32_revision(view_revision)?,
+            items,
+            columns: serde_json::from_value(serde_json::to_value(columns).map_err(|_| internal())?)
+                .map_err(|_| internal())?,
+            status: serde_json::from_value(serde_json::to_value(status).map_err(|_| internal())?)
+                .map_err(|_| internal())?,
+        })
     }
 
     /// One accepted row, refreshed after a realtime event.
@@ -523,8 +611,17 @@ impl Query {
         )?)
     }
 
-    fn columns(context: &GraphqlContext, board_id: Uuid) -> FieldResult<GqlColumnTable> {
-        payload(context.call(Method::Get, format!("/navigation/columns/{board_id}"), None)?)
+    fn columns(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        #[graphql(default = true)] include_cells: bool,
+    ) -> FieldResult<GqlColumnTable> {
+        let path = if include_cells {
+            format!("/navigation/columns/{board_id}")
+        } else {
+            format!("/navigation/columns/{board_id}/structure")
+        };
+        payload(context.call(Method::Get, path, None)?)
     }
 
     fn status_table(context: &GraphqlContext, board_id: Uuid) -> FieldResult<GqlStatusTable> {

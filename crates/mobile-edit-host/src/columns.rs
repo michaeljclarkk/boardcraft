@@ -99,24 +99,28 @@ pub(super) fn route(
         serde_json::to_vec(&cell(row))
     } else {
         let t = columns::read_status(&mut tx, board).map_err(status)?;
-        serde_json::to_vec(&StatusTable {
-            column_id: t.id,
-            title: t.title,
-            choices: t
-                .choices
-                .into_iter()
-                .map(|c| StatusChoice {
-                    key: c.key,
-                    label: c.label,
-                    color: c.color,
-                })
-                .collect(),
-            cells: t.cells.into_iter().map(cell).collect(),
-        })
+        serde_json::to_vec(&project_status(t))
     }
     .map_err(|_| 503u16)?;
     tx.commit().map_err(|_| 503u16)?;
     Ok((body, None))
+}
+
+pub(super) fn project_status(table: columns::Table) -> StatusTable {
+    StatusTable {
+        column_id: table.id,
+        title: table.title,
+        choices: table
+            .choices
+            .into_iter()
+            .map(|choice| StatusChoice {
+                key: choice.key,
+                label: choice.label,
+                color: choice.color,
+            })
+            .collect(),
+        cells: table.cells.into_iter().map(cell).collect(),
+    }
 }
 
 fn labels_route(

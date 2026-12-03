@@ -5,7 +5,7 @@ use boardcraft_mobile_edit_client::{
     CellValue, ColumnTable, CreateColumn, DirectoryUser, EditError, FileEntry, FilePage,
     MainTableRead, NameEdit, RemoveColumnFile, ReorderColumns, SaveAutomationRule,
     SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell, StatusChoice,
-    StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TypedCell,
+    StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TableWindow, TypedCell,
     UploadColumnFile, UserPresentation, UserTimeFormat, ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
@@ -164,6 +164,15 @@ pub trait BoardTransport: AutomationTransport {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn table(&self, board: Uuid) -> BoardFuture<MainTableRead>;
+    fn table_structure(&self, board: Uuid) -> BoardFuture<MainTableRead> {
+        self.table(board)
+    }
+    fn column_structure(&self, _: Uuid) -> BoardFuture<Option<ColumnTable>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn table_window(&self, _: Uuid, _: usize, _: usize) -> BoardFuture<TableWindow> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn command(&self, board: Uuid, command: TableCommand) -> BoardFuture<()>;
     fn recovery(
         &self,
@@ -680,6 +689,26 @@ pub(crate) async fn table(
     _: &BackgroundExecutor,
 ) -> Result<MainTableRead, EditError> {
     binding.transport.table(board).await
+}
+pub(crate) async fn table_structure(
+    binding: &Session,
+    board: Uuid,
+) -> Result<(MainTableRead, Option<ColumnTable>), EditError> {
+    let (table, columns) = futures::join!(
+        binding.transport.table_structure(board),
+        binding.transport.column_structure(board),
+    );
+    let table = table?;
+    let columns = if table.is_name_only() { None } else { columns? };
+    Ok((table, columns))
+}
+pub(crate) async fn table_window(
+    binding: &Session,
+    board: Uuid,
+    offset: usize,
+    limit: usize,
+) -> Result<TableWindow, EditError> {
+    binding.transport.table_window(board, offset, limit).await
 }
 pub(crate) async fn command(
     binding: &Session,

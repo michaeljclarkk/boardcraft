@@ -279,6 +279,22 @@ fn build(
         ("GET", ["navigation", "boards", board]) => snapshot_call(board),
         ("GET", ["boards", board]) => snapshot_call(board),
         ("GET", ["navigation", "boards", board, "main-table"]) => snapshot_call(board),
+        ("GET", ["navigation", "boards", board, "main-table", "structure"]) => Ok(Call {
+            field: "board",
+            document: "query($boardId: UUID!){board(boardId:$boardId,includeItems:false){groups{id name color revision collapsed itemCount}}}".into(),
+            variables: json!({"boardId": board}),
+        }),
+        ("GET", ["navigation", "boards", board, "main-table", "window", offset, limit]) => {
+            let offset: i32 = offset.parse().map_err(|_| EditError::Transport)?;
+            let limit: i32 = limit.parse().map_err(|_| EditError::Transport)?;
+            let columns = selection_for("columns").expect("typed column selection");
+            let status = selection_for("statusTable").expect("status selection");
+            Ok(Call {
+                field: "mainTableWindow",
+                document: format!("query($boardId:UUID!,$offset:Int!,$limit:Int!){{mainTableWindow(boardId:$boardId,offset:$offset,limit:$limit){{offset boardRevision viewRevision items{{id title revision}} columns{columns} status{status}}}}}"),
+                variables: json!({"boardId": board, "offset": offset, "limit": limit}),
+            })
+        }
         ("GET", ["navigation", "boards", board, "main-table", kind]) if *kind == "archive" => {
             lifecycle(board, "ARCHIVED", &[], None)
         }
@@ -357,6 +373,13 @@ fn build(
         ("GET", ["navigation", "columns", board]) => {
             board_call(board, "columns", "query", "boardId")
         }
+        ("GET", ["navigation", "columns", board, "structure"]) => call(
+            "columns",
+            "query",
+            &[("boardId", "UUID!"), ("includeCells", "Boolean!")],
+            &[],
+            Some(json!({"boardId": board, "includeCells": false})),
+        ),
         ("GET", ["navigation", "status", board]) => {
             board_call(board, "statusTable", "query", "boardId")
         }

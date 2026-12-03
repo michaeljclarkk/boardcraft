@@ -1,0 +1,292 @@
+use super::*;
+use boardcraft_mobile_edit_client::{ColumnKind, ColumnTable, SavedItem, StatusTable, TableWindow};
+use std::collections::HashSet;
+
+const WINDOW_ROWS: usize = 48;
+const PREFETCH_ROWS: usize = 24;
+
+pub(crate) type InitialRows = Task<Result<TableWindow, EditError>>;
+
+pub(super) async fn refresh_snapshot(
+    binding: &session::Session,
+    board: Uuid,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<(MainTableRead, ColumnTable, Option<StatusTable>), EditError> {
+    let (read, columns, status) = futures::join!(
+        session::table(binding, board, executor),
+        session::read_columns(binding, board, executor),
+        session::read_status(binding, board, executor),
+    );
+    let read = read?;
+    let columns = columns?;
+    if read.revision() != columns.board_revision {
+        return Err(EditError::Conflict);
+    }
+    let status = if columns
+        .columns
+        .iter()
+        .any(|column| column.kind == ColumnKind::Status)
+    {
+        Some(status?)
+    } else {
+        None
+    };
+    Ok((read, columns, status))
+}
+
+#[derive(Default)]
+pub(super) struct RowWindows {
+    generation: u64,
+    slots: Vec<Option<Uuid>>,
+    requests: HashMap<usize, Task<()>>,
+    failed: HashSet<usize>,
+    visible: Option<(usize, usize)>,
+}
+
+impl RowWindows {
+    pub(super) fn used(&self) -> bool {
+        !self.slots.is_empty()
+    }
+
+    pub(super) fn load_failed(&self) -> bool {
+        !self.failed.is_empty()
+    }
+
+    pub(super) fn retry(&mut self) {
+        self.failed.clear();
+        self.visible = None;
+    }
+
+    fn needs(&self, offset: usize) -> bool {
+        self.slots.get(offset).is_some_and(Option::is_none)
+            && !self.requests.contains_key(&offset)
+            && !self.failed.contains(&offset)
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.requests.clear();
+        self.failed.clear();
+        self.visible = None;
+    }
+}
+
+impl Table {
+    pub(crate) fn initial_row_window(
+        binding: session::Session,
+        board: Uuid,
+        cx: &mut App,
+    ) -> InitialRows {
+        cx.spawn(async move |_| session::table_window(&binding, board, 0, WINDOW_ROWS).await)
+    }
+
+    pub(super) fn loaded_item(&self, ordinal: usize) -> Option<Uuid> {
+        self.row_windows.slots.get(ordinal).copied().flatten()
+    }
+
+    pub(super) fn begin_row_windows(
+        &mut self,
+        mut initial: Option<InitialRows>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.read.is_structure() {
+            return;
+        }
+        let count = self
+            .read
+            .groups()
+            .iter()
+            .map(|group| group.item_count())
+            .sum();
+        self.row_windows.slots.resize(count, None);
+        let mut offset = 0;
+        for group in self.read.groups() {
+            if group.item_count() > 0 && !self.folded(group.id(), group.is_collapsed()) {
+                let page = offset / WINDOW_ROWS * WINDOW_ROWS;
+                self.request_row_window(page, if page == 0 { initial.take() } else { None }, w, cx);
+                break;
+            }
+            offset += group.item_count();
+        }
+    }
+
+    pub(super) fn observe_visible_ordinals(
+        &self,
+        ordinals: impl Iterator<Item = usize>,
+        summaries: impl Iterator<Item = std::ops::Range<usize>>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.read.is_structure() || self.pending || self.is_filtering() {
+            return;
+        }
+        let mut visible = None;
+        let mut pages = Vec::new();
+        for ordinal in ordinals {
+            let range = visible.get_or_insert((ordinal, ordinal));
+            range.1 = ordinal;
+            let offset = ordinal / WINDOW_ROWS * WINDOW_ROWS;
+            if pages.last() != Some(&offset) {
+                pages.push(offset);
+            }
+        }
+        for group in summaries.filter(|group| !group.is_empty()) {
+            let page = group.start / WINDOW_ROWS * WINDOW_ROWS;
+            for offset in (page..group.end).step_by(WINDOW_ROWS) {
+                if !pages.contains(&offset) {
+                    pages.push(offset);
+                }
+            }
+        }
+        pages.retain(|offset| self.row_windows.needs(*offset));
+        if self.row_windows.visible == visible && pages.is_empty() {
+            return;
+        }
+        let generation = self.row_windows.generation;
+        let table = cx.weak_entity();
+        w.defer(cx, move |w, cx| {
+            let _ = table.update(cx, |table, cx| {
+                if table.row_windows.generation != generation
+                    || !table.read.is_structure()
+                    || table.pending
+                {
+                    return;
+                }
+                let previous = std::mem::replace(&mut table.row_windows.visible, visible);
+                for offset in pages {
+                    table.request_row_window(offset, None, w, cx);
+                }
+                let Some((first, last)) = visible else {
+                    return;
+                };
+                if previous.is_some_and(|(old_first, _)| first < old_first) {
+                    let offset = first / WINDOW_ROWS * WINDOW_ROWS;
+                    if first - offset < PREFETCH_ROWS && offset >= WINDOW_ROWS {
+                        table.request_row_window(offset - WINDOW_ROWS, None, w, cx);
+                    }
+                } else if (last + PREFETCH_ROWS) / WINDOW_ROWS > last / WINDOW_ROWS {
+                    table.request_row_window((last / WINDOW_ROWS + 1) * WINDOW_ROWS, None, w, cx);
+                }
+            });
+        });
+    }
+
+    fn request_row_window(
+        &mut self,
+        offset: usize,
+        initial: Option<InitialRows>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.row_windows.needs(offset) {
+            return;
+        }
+        let generation = self.row_windows.generation;
+        let (binding, board) = (self.binding.clone(), self.board);
+        let limit = WINDOW_ROWS.min(self.row_windows.slots.len() - offset);
+        let task = cx.spawn_in(w, async move |table, cx| {
+            let result = match initial {
+                Some(initial) => initial.await,
+                None => session::table_window(&binding, board, offset, limit).await,
+            };
+            let _ = table.update_in(cx, |table, w, cx| {
+                if table.row_windows.generation != generation || !table.read.is_structure() {
+                    return;
+                }
+                table.row_windows.requests.remove(&offset);
+                match result {
+                    Ok(window) if table.window_matches(&window, limit) => {
+                        table.accept_row_window(window, w, cx);
+                    }
+                    Ok(_) => table.reload(w, cx),
+                    Err(
+                        error @ (EditError::PermissionDenied
+                        | EditError::SessionRejected
+                        | EditError::Missing),
+                    ) => {
+                        cx.emit(AccessLost(error));
+                    }
+                    Err(_) => {
+                        table.row_windows.failed.insert(offset);
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.row_windows.requests.insert(offset, task);
+    }
+
+    pub(super) fn window_matches(&self, window: &TableWindow, limit: usize) -> bool {
+        let Some(end) = window.offset.checked_add(limit) else {
+            return false;
+        };
+        window.board_revision == self.read.revision()
+            && window.view_revision == self.read.view_revision()
+            && window.items.len() == limit
+            && self
+                .row_windows
+                .slots
+                .get(window.offset..end)
+                .is_some_and(|slots| slots.iter().all(Option::is_none))
+            && window
+                .items
+                .iter()
+                .all(|item| !self.row_windows.slots.contains(&Some(item.id)))
+            && self.columns.accepted.as_ref().is_none_or(|columns| {
+                window.columns.actor_id == columns.actor_id
+                    && window.columns.board_revision == columns.board_revision
+            })
+    }
+
+    pub(super) fn accept_row_window(
+        &mut self,
+        mut window: TableWindow,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let end = window.offset + window.items.len();
+        let mut accepted: HashMap<_, SavedItem> = self
+            .read
+            .groups()
+            .iter()
+            .flat_map(|group| group.items())
+            .map(|item| (item.id, item.clone()))
+            .collect();
+        for (index, item) in window.items.into_iter().enumerate() {
+            self.retain_name_row(&item, w, cx);
+            self.row_windows.slots[window.offset + index] = Some(item.id);
+            accepted.insert(item.id, item);
+        }
+        let mut start = 0;
+        let mut updated = Vec::new();
+        for group in self.read.groups() {
+            let stop = start + group.item_count();
+            if start < end && stop > window.offset {
+                updated.push((
+                    group.id().to_owned(),
+                    self.row_windows.slots[start..stop]
+                        .iter()
+                        .flatten()
+                        .filter_map(|id| accepted.remove(id))
+                        .collect::<Vec<_>>(),
+                ));
+            }
+            start = stop;
+        }
+        for (group, rows) in updated {
+            if let Some(drag) = self.row_drags.get(&group) {
+                drag.borrow_mut()
+                    .set_order(rows.iter().map(|item| item.id.to_string().into()));
+            }
+            self.read.replace_loaded_items(&group, rows);
+        }
+        if let Some(accepted) = self.columns.accepted.take() {
+            window.columns.cells.extend(accepted.cells);
+        }
+        self.accept_columns(window.columns, w, cx);
+        if let Some(status) = window.status {
+            self.status.extend(status, cx);
+        }
+    }
+}

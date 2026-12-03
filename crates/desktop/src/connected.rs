@@ -248,6 +248,7 @@ fn configured_session(address: ServerAddress) -> Result<Option<EditClient>, ()> 
 pub(super) fn open(address: ServerAddress, destination: Option<Uuid>, cx: &mut App) {
     let destination = destination.map(BoardDestination::board);
     gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+        w.set_window_title("Boardcraft");
         cx.new(|cx| Connected::new(address, destination, w, cx))
     })
     .expect("open connected board window");

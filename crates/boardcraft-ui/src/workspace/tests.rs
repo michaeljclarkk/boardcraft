@@ -800,6 +800,12 @@ fn desktop_launch_without_a_destination_stays_on_the_board_list(cx: &mut TestApp
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(matches!(workspace.read(cx).page, Page::List));
+        assert!(
+            window
+                .find("desktop-frame-rate")
+                .value()
+                .is_some_and(|value| value.ends_with(" rendered frames per second"))
+        );
         assert!(window.try_find("mobile-home").is_none());
         assert!(window.try_find("mobile-tab-bar").is_none());
     })
@@ -1411,6 +1417,7 @@ fn mobile_board_chrome_keeps_back_title_overflow_and_omits_desktop_tools(cx: &mu
         assert!(window.try_find("mobile-board-back").is_some());
         assert!(window.try_find("mobile-board-more").is_some());
         assert!(window.try_find("notifications").is_none());
+        assert!(window.try_find("desktop-frame-rate").is_none());
         assert!(window.try_find("people").is_none());
         assert!(window.try_find("logout").is_none());
         assert!(window.try_find("board-link-input").is_none());

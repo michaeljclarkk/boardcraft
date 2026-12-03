@@ -9,6 +9,14 @@ code: crates/boardcraft-ui, crates/desktop/src, crates/web/src, android/src
 
 GPUI Kit controls, layout, theme, dialogs, keyboard and focus. The entire shared application UI lives in `boardcraft-ui`: screens, composition, retained drafts, controls and platform presentation conditions. Windows and browser present Tuesday's desktop layout; Android presents Tuesday mobile's phone screens from the same components.
 
+## Data display standard
+
+Use visible-range rendering for shared data displays across Windows, browser and Android. This applies to connected board views, embedded boards, tables, search results, inboxes and other data lists. Build rows and cells for the viewport and a small buffer around it. Use one scroll owner for grouped layouts, a variable-height list for mixed row heights, and resolve visible columns before building cells. Keep fixed lanes aligned with their headers.
+
+For displays that load values in windows, reserve geometry from the structure response, request the first visible window when the display opens and prefetch adjacent windows. Show ghost rows for unresolved slots and the reference empty state for confirmed empty results. Keep accepted values visible during refresh and discard stale responses after board, view, query or filter changes.
+
+Keep idle cells lightweight. Mount the full editor for the active cell and key drafts and actions by record and column ID. Preserve keyboard, pointer, touch and accessibility behavior. Check scroll performance with the same fixture in the optimized Release build and record loaded and unresolved results separately.
+
 ## Workflows
 
 - [x] Board list, main table and group headers

@@ -24,6 +24,7 @@ use gpui_kit::{
         checkbox::Checkbox,
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
+        scroll::{Scrollbar, ScrollbarMode},
     },
     div,
     prelude::FluentBuilder,
@@ -36,6 +37,7 @@ mod editor;
 mod files;
 mod gestures;
 mod rename;
+mod row_windows;
 mod status_column;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests;
@@ -94,10 +96,12 @@ pub struct Table {
     automation_events: Vec<Subscription>,
     automation_focus: FocusHandle,
     read: MainTableRead,
+    row_windows: row_windows::RowWindows,
     status: StatusColumn,
     columns: columns::Columns,
     view_filters: ViewFilters,
     filter_dialog: Option<Entity<views::FilterDialog>>,
+    open_filters_after_reload: bool,
     saved_views: Option<Entity<views::ViewsDialog>>,
     views_open: bool,
     filter_focus: FocusHandle,
@@ -171,10 +175,12 @@ impl Table {
             automation_events: Vec::new(),
             automation_focus: cx.focus_handle().tab_stop(true),
             read,
+            row_windows: row_windows::RowWindows::default(),
             status: StatusColumn::new(cx),
             columns,
             view_filters: ViewFilters::default(),
             filter_dialog: None,
+            open_filters_after_reload: false,
             saved_views: None,
             views_open: false,
             filter_focus: cx.focus_handle().tab_stop(true),
@@ -229,12 +235,36 @@ impl Table {
         cx.notify();
     }
 
+    pub(crate) fn cancel_row_windows(&mut self) {
+        self.row_windows.invalidate();
+    }
+
     pub(crate) fn is_name_only(&self) -> bool {
         self.read.is_name_only()
     }
 
     pub(crate) fn is_editable(&self) -> bool {
         self.read.is_editable()
+    }
+
+    fn has_unloaded_rows(&self) -> bool {
+        self.read
+            .groups()
+            .iter()
+            .any(|group| group.items().len() < group.item_count())
+    }
+
+    pub(crate) fn set_column_structure(
+        &mut self,
+        columns: boardcraft_mobile_edit_client::ColumnTable,
+        first_window: Option<row_windows::InitialRows>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.binding
+            .accept_user_presentation(columns.actor_id, columns.user_presentation);
+        self.columns.accepted = Some(columns);
+        self.begin_row_windows(first_window, w, cx);
     }
 
     /// The saved view shown on this board, or the unfiltered table.
@@ -479,7 +509,7 @@ impl Table {
             cx.background_executor()
                 .timer(Duration::from_millis(250))
                 .await;
-            let _ = table.update_in(cx, |table, _, cx| {
+            let _ = table.update_in(cx, |table, w, cx| {
                 table.search_invalid = query.encode_utf16().count() > 240;
                 if !table.search_invalid {
                     table.result_search = query.trim().to_lowercase();
@@ -490,6 +520,9 @@ impl Table {
                     }
                 }
                 table.search_task = None;
+                if table.is_filtering() && table.has_unloaded_rows() && table.read.is_structure() {
+                    table.reload(w, cx);
+                }
                 cx.notify();
             });
         }));
@@ -714,7 +747,7 @@ impl Table {
     fn folded(&self, id: &str, accepted: bool) -> bool {
         self.folds.get(id).copied().unwrap_or(accepted)
     }
-    fn mount(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn mount_rows(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.selection_resolved = false;
         if self.read.is_editable() {
             self.folds.clear();
@@ -733,7 +766,7 @@ impl Table {
         self.drag = Rc::new(RefCell::new(HeadingDrag::new(
             self.read.groups().iter().map(|g| g.id().to_owned().into()),
         )));
-        for group in self.read.groups() {
+        for group in self.read.groups().to_vec() {
             self.row_drags.insert(
                 group.id().into(),
                 Rc::new(RefCell::new(HeadingDrag::new(
@@ -762,47 +795,59 @@ impl Table {
                 );
             }
             for saved in group.items() {
-                let row = self
-                    .rows
-                    .entry(saved.id)
-                    .or_insert_with(|| {
-                        cx.new(|cx| NameRow::new(saved.clone(), self.read.is_editable(), w, cx))
-                    })
-                    .clone();
-                row.update(cx, |r, cx| r.sync(saved, self.read.is_editable(), cx));
-                row.update(cx, |r, cx| {
-                    r.set_presentation(self.presentation, cx);
-                    r.set_blocked(self.host_busy, cx);
-                });
-                self.subscriptions.push(cx.subscribe_in(
-                    &row,
-                    w,
-                    |t, _, intent: &Rename, w, cx| t.rename(intent.clone(), w, cx),
-                ));
-                self.subscriptions.push(cx.subscribe_in(
-                    &row,
-                    w,
-                    |t, _, request: &OpenItemRequest, _, cx| {
-                        let title = t.rows.get(&request.item).map_or_else(String::new, |row| {
-                            row.read(cx).accepted_title().to_owned()
-                        });
-                        cx.emit(OpenItem {
-                            board: t.board,
-                            item: request.item,
-                            title,
-                        });
-                    },
-                ));
-                self.subscriptions
-                    .push(cx.observe(&row, |_, _, cx| cx.notify()));
+                self.retain_name_row(saved, w, cx);
             }
         }
+        cx.notify();
+    }
+    fn mount(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.mount_rows(w, cx);
         #[cfg(not(test))]
-        if !self.read.is_name_only() {
+        if !self.read.is_name_only() && !self.read.is_structure() {
             self.load_status(w, cx);
             self.load_columns(w, cx);
         }
         cx.notify();
+    }
+    fn retain_name_row(
+        &mut self,
+        saved: &boardcraft_mobile_edit_client::SavedItem,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let row = self
+            .rows
+            .entry(saved.id)
+            .or_insert_with(|| {
+                cx.new(|cx| NameRow::new(saved.clone(), self.read.is_editable(), w, cx))
+            })
+            .clone();
+        row.update(cx, |r, cx| r.sync(saved, self.read.is_editable(), cx));
+        row.update(cx, |r, cx| {
+            r.set_presentation(self.presentation, cx);
+            r.set_blocked(self.host_busy, cx);
+        });
+        self.subscriptions
+            .push(cx.subscribe_in(&row, w, |t, _, intent: &Rename, w, cx| {
+                t.rename(intent.clone(), w, cx)
+            }));
+        self.subscriptions.push(cx.subscribe_in(
+            &row,
+            w,
+            |t, _, request: &OpenItemRequest, _, cx| {
+                let title = t
+                    .rows
+                    .get(&request.item)
+                    .map_or_else(String::new, |row| row.read(cx).accepted_title().to_owned());
+                cx.emit(OpenItem {
+                    board: t.board,
+                    item: request.item,
+                    title,
+                });
+            },
+        ));
+        self.subscriptions
+            .push(cx.observe(&row, |_, _, cx| cx.notify()));
     }
     fn busy(&self) -> bool {
         self.host_busy
@@ -856,18 +901,28 @@ impl Table {
         if self.pending || self.rows.values().any(|row| row.read(cx).has_request()) {
             return;
         }
+        self.row_windows.invalidate();
         self.pending = true;
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
             cx.background_executor().clone(),
         );
+        let stage_values = self.read.is_structure() || self.row_windows.used();
         self.request = Some(cx.spawn_in(w, async move |t, cx| {
-            let result = session::table(&binding, board, &executor).await;
+            let result = if stage_values {
+                row_windows::refresh_snapshot(&binding, board, &executor).await
+                    .map(|(read, columns, status)| (read, Some((columns, status))))
+            } else {
+                session::table(&binding, board, &executor).await.map(|read| (read, None))
+            };
             let _ = t.update_in(cx, |t, w, cx| {
                 t.pending = false;
                 match result {
-                    Ok(read) => {
+                    Ok((mut read, staged_values)) => {
+                        for accepted in t.read.groups().iter().flat_map(|group| group.items()) {
+                            read.accept_item_name(accepted);
+                        }
                         t.undo_group = None;
                         for entry in t.entries.values_mut().filter(|e| e.uncertain) {
                             entry.uncertain = false;
@@ -882,7 +937,16 @@ impl Table {
                         t.read = read;
                         t.reconcile = false;
                         t.message = "";
-                        t.mount(w, cx);
+                        if let Some((columns, status)) = staged_values {
+                            t.mount_rows(w, cx);
+                            t.accept_columns(columns, w, cx);
+                            t.status.replace_snapshot(status, cx);
+                        } else {
+                            t.mount(w, cx);
+                        }
+                        if std::mem::take(&mut t.open_filters_after_reload) {
+                            t.open_filters(w, cx);
+                        }
                     }
                     Err(error @ (EditError::PermissionDenied | EditError::Missing)) => cx.emit(AccessLost(error)),
                     Err(e) => t.report(&e, cx),
@@ -922,6 +986,7 @@ impl Table {
         if self.pending || self.reconcile || self.text_pending(cx) {
             return;
         }
+        self.row_windows.invalidate();
         self.pending = true;
         self.message = "";
         let (binding, board, executor) = (
@@ -1080,6 +1145,79 @@ impl Table {
             cx,
         );
     }
+
+    fn select_group(
+        &mut self,
+        group: &str,
+        ids: Vec<Uuid>,
+        checked: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_unloaded_rows() {
+            self.select(ids, checked, w, cx);
+            return;
+        }
+
+        let group = group.to_owned();
+        self.select_from_unresolved(checked, w, cx, move |read| {
+            read.groups()
+                .iter()
+                .find(|g| g.id() == group)
+                .map(|g| g.items().iter().map(|item| item.id).collect())
+                .unwrap_or_default()
+        });
+    }
+
+    fn select_from_unresolved(
+        &mut self,
+        checked: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        resolve: impl FnOnce(&MainTableRead) -> Vec<Uuid> + 'static,
+    ) {
+        if self.busy() {
+            return;
+        }
+        self.row_windows.invalidate();
+        self.pending = true;
+        let (binding, board, executor) = (
+            self.binding.clone(),
+            self.board,
+            cx.background_executor().clone(),
+        );
+        self.request = Some(cx.spawn_in(w, async move |table, cx| {
+            let read = session::table(&binding, board, &executor).await;
+            let _ = table.update_in(cx, |table, w, cx| {
+                table.pending = false;
+                match read {
+                    Ok(read) => {
+                        let same = table.read.revision() == read.revision()
+                            && table.read.view_revision() == read.view_revision();
+                        let ids = resolve(&read);
+                        table.read = read;
+                        table.mount(w, cx);
+                        if same {
+                            table.apply_selection(ids, checked);
+                            table.selection_resolved = true;
+                        } else {
+                            table.message = "Items changed. Review the board and select again.";
+                        }
+                    }
+                    Err(
+                        error @ (EditError::PermissionDenied
+                        | EditError::Missing
+                        | EditError::SessionRejected),
+                    ) => {
+                        cx.emit(AccessLost(error));
+                    }
+                    Err(error) => table.report(&error, cx),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
     fn select(&mut self, ids: Vec<Uuid>, checked: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy() {
             return;
@@ -1149,6 +1287,21 @@ impl Table {
             return;
         }
         if shift && let Some(anchor) = self.anchor {
+            if self.has_unloaded_rows() {
+                self.select_from_unresolved(checked, w, cx, move |read| {
+                    let order: Vec<_> = read
+                        .groups()
+                        .iter()
+                        .flat_map(|group| group.items())
+                        .map(|item| item.id)
+                        .collect();
+                    let a = order.iter().position(|item| *item == anchor);
+                    let b = order.iter().position(|item| *item == id);
+                    a.zip(b)
+                        .map_or_else(Vec::new, |(a, b)| order[a.min(b)..=a.max(b)].to_vec())
+                });
+                return;
+            }
             let order = self.matching_order(cx);
             if let (Some(a), Some(b)) = (
                 order.iter().position(|r| *r == anchor),
@@ -1590,7 +1743,8 @@ impl Render for Table {
                 body = body.child(notice);
             }
             body = body.children(self.column_notices(w, cx));
-            if (!self.result_search.is_empty() || self.view_filters != ViewFilters::default())
+            if !self.has_unloaded_rows()
+                && (!self.result_search.is_empty() || self.view_filters != ViewFilters::default())
                 && self.matching_order(cx).is_empty()
             {
                 body = body.child(
@@ -1653,8 +1807,6 @@ impl Render for Table {
                     .on_prepaint({
                         let table = cx.weak_entity();
                         let scroll = self.scroll.clone();
-                        let compact = self.presentation.is_touch()
-                            || w.viewport_size().width <= gpui_kit::px(700.);
                         let rendered_offset = scroll
                             .offset()
                             .x
@@ -1663,7 +1815,7 @@ impl Render for Table {
                             // A changed extent can reduce the owner's maximum
                             // during this prepaint. Reconcile the frozen lane
                             // on a fresh frame without waiting for user input.
-                            let clamped = compact && rendered_offset != scroll.offset().x;
+                            let clamped = rendered_offset != scroll.offset().x;
                             let _ = table.update(cx, |table, cx| {
                                 let resized = table.board_viewport != Some(bounds.size.width);
                                 if resized {
@@ -1696,6 +1848,38 @@ impl Render for Table {
                             .child(body),
                     ),
             )
+            .children(
+                (!self.presentation.is_touch() && self.inventory.is_none()).then(|| {
+                    Scrollbar::new(&self.scroll)
+                        .id("board-grid-scrollbars")
+                        .mode(ScrollbarMode::Always)
+                }),
+            )
+            .children(self.row_windows.load_failed().then(|| {
+                div()
+                    .id("items-load-error")
+                    .role(Role::Status)
+                    .absolute()
+                    .top_2()
+                    .right_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .bg(cx.theme().popover)
+                    .child("Could not load items.")
+                    .child(
+                        Button::new("retry-items")
+                            .small()
+                            .label("Retry")
+                            .on_click(cx.listener(|table, _, _, cx| {
+                                table.row_windows.retry();
+                                cx.notify();
+                            })),
+                    )
+            }))
             .children(
                 (!self.read.is_name_only()
                     && self.inventory.is_none()

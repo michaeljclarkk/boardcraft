@@ -4,7 +4,7 @@ use boardcraft_mobile_edit_client::{
     ColumnState, ColumnTable, CreateColumn, EditError, FileEntry, FilePage, MAXIMUM_FILE_BYTES,
     MainTableGroup, MainTableRead, NameEdit, RemoveColumnFile, ReorderColumns, SaveAutomationRule,
     SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell, StatusEdit, StatusTable,
-    TableCommand, TypedCell, UploadColumnFile, ViewFilters,
+    TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
     ChangeDecoder, ChangeEvent, ConnectionBoardPage, ConnectionCell, ConnectionItemPage,
@@ -586,6 +586,23 @@ pub(super) async fn read_columns(
     .await?;
     table.checked()
 }
+
+pub(super) async fn column_structure(
+    binding: &str,
+    board: Uuid,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ColumnTable, EditError> {
+    let (table, _) = request::<ColumnTable>(
+        binding,
+        "GET",
+        &format!("/navigation/columns/{board}/structure"),
+        None,
+        executor,
+    )
+    .await?;
+    table.checked_structure()
+}
+
 pub(super) async fn create_column(
     binding: &str,
     board: Uuid,
@@ -943,6 +960,47 @@ pub(super) async fn table(
         meta.manageable,
     )
 }
+
+pub(super) async fn table_structure(
+    binding: &str,
+    board: Uuid,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<MainTableRead, EditError> {
+    let (groups, meta) = request::<Vec<MainTableGroup>>(
+        binding,
+        "GET",
+        &format!("/navigation/boards/{board}/main-table/structure"),
+        None,
+        executor,
+    )
+    .await?;
+    MainTableRead::from_structure_response(
+        groups,
+        meta.revision.ok_or(EditError::Transport)?,
+        meta.view_revision.ok_or(EditError::Transport)?,
+        meta.editable,
+        meta.manageable,
+    )
+}
+
+pub(super) async fn table_window(
+    binding: &str,
+    board: Uuid,
+    offset: usize,
+    limit: usize,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<TableWindow, EditError> {
+    let (window, _) = request::<TableWindow>(
+        binding,
+        "GET",
+        &format!("/navigation/boards/{board}/main-table/window/{offset}/{limit}"),
+        None,
+        executor,
+    )
+    .await?;
+    window.checked(offset, limit)
+}
+
 pub(super) async fn command(
     binding: &str,
     board: Uuid,

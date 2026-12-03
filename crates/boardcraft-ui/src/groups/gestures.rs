@@ -1,15 +1,312 @@
 //! Composition of stock Kit controls with the shared native/wasm drag state.
+use super::columns::ColumnViewport;
 use super::*;
 use crate::BoardRow;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt;
-use gpui_kit::component::{Sizable, button::ButtonVariants, label::Label};
+use gpui_kit::component::{
+    Sizable, VirtualListScrollHandle, button::ButtonVariants, label::Label, v_virtual_list,
+};
 use gpui_kit::{
-    AnyElement, DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, canvas,
+    AnyElement, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element, ElementId,
+    GlobalElementId, InspectorElementId, LayoutId, ListSizingBehavior, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Style, canvas, point, px, relative, size,
 };
 
-// Keep the selection column aligned through the header, item and entry bands.
-// The leading slot gives the existing drag handle its own hit target.
+#[derive(Clone, Copy)]
+enum Band {
+    Heading {
+        group: usize,
+        count: usize,
+    },
+    Columns(usize),
+    Item {
+        group: usize,
+        slot: usize,
+        ordinal: usize,
+        item: Option<Uuid>,
+        editing: bool,
+    },
+    Add(usize),
+    Notice(usize),
+    Summary {
+        group: usize,
+        start: usize,
+        end: usize,
+    },
+    Gap,
+}
+
+#[derive(Default)]
+struct BoardBands {
+    bands: Vec<Band>,
+    sizes: Vec<gpui_kit::Size<Pixels>>,
+    groups: Vec<(usize, Pixels, Pixels)>,
+    focused: Vec<(usize, Pixels)>,
+    height: Pixels,
+}
+
+impl BoardBands {
+    fn push(&mut self, band: Band, height: Pixels) {
+        self.bands.push(band);
+        self.sizes.push(size(px(0.), height));
+        self.height += height;
+    }
+}
+
+/// Kit determines which bands to construct. It follows the interactive
+/// board scroll handle so vertical and horizontal input share one owner.
+struct GroupViewport {
+    table: Entity<Table>,
+    bands: Rc<Vec<Band>>,
+    sizes: Rc<Vec<gpui_kit::Size<Pixels>>>,
+    groups: Vec<(usize, Pixels, Pixels)>,
+    focused: Vec<(usize, Pixels)>,
+    height: Pixels,
+    width: Pixels,
+}
+
+struct GroupFrame {
+    clip: Bounds<Pixels>,
+    children: Vec<AnyElement>,
+    group_drag: Rc<RefCell<HeadingDrag>>,
+    row_drags: Vec<Rc<RefCell<HeadingDrag>>>,
+}
+
+impl Element for GroupViewport {
+    type RequestLayoutState = ();
+    type PrepaintState = GroupFrame;
+
+    fn id(&self) -> Option<ElementId> {
+        Some("group-viewport".into())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let layout = window.request_layout(
+            Style {
+                size: size(relative(1.).into(), self.height.into()),
+                min_size: size(self.width.into(), self.height.into()),
+                flex_shrink: 0.,
+                ..Style::default()
+            },
+            None,
+            cx,
+        );
+        (layout, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let viewport = window.content_mask().bounds;
+        let clip = bounds.intersect(&viewport);
+        let (group_drag, row_drags, tracks, offset) = self.table.read_with(cx, |table, _| {
+            let offset = table.horizontal_offset(window);
+            let tracks = table.column_viewport(viewport.size.width, offset, window);
+            let mut geometry = table.drag.borrow_mut();
+            geometry.clear_layout();
+            geometry.set_viewport(clip);
+            for &(index, top, bottom) in &self.groups {
+                let group = &table.read.groups()[index];
+                if let Some(section) = geometry.section_mut(group.id()) {
+                    let origin = point(bounds.left(), bounds.top() + top);
+                    section.set_heading(Bounds::new(
+                        origin,
+                        size(
+                            bounds.size.width,
+                            window.rem_size()
+                                * if table.presentation.is_touch() {
+                                    2.75
+                                } else {
+                                    2.25
+                                },
+                        ),
+                    ));
+                    section.set_section(Bounds::new(origin, size(bounds.size.width, bottom - top)));
+                }
+            }
+            let row_drags = table.row_drags.values().cloned().collect::<Vec<_>>();
+            for drag in &row_drags {
+                let mut drag = drag.borrow_mut();
+                drag.clear_layout();
+                drag.set_viewport(clip);
+            }
+            (table.drag.clone(), row_drags, Rc::new(tracks), offset)
+        });
+        let mut children = Vec::new();
+        let mut visible = 0..0;
+        if clip.size.height > px(0.) && clip.size.width > px(0.) {
+            let follower = window.with_element_state(
+                global_id.expect("group viewport has an ID"),
+                |state: Option<VirtualListScrollHandle>, _| {
+                    let follower = state.unwrap_or_else(VirtualListScrollHandle::new);
+                    (follower.clone(), follower)
+                },
+            );
+            follower.set_offset(point(px(0.), bounds.top() - clip.top()));
+            let bands = self.bands.clone();
+            let sizes = self.sizes.clone();
+            let tracks = tracks.clone();
+            let visible_slot = Rc::new(RefCell::new(0..0));
+            let range_slot = visible_slot.clone();
+            let mut list = v_virtual_list(
+                self.table.clone(),
+                "visible-bands",
+                self.sizes.clone(),
+                move |table, range, window, cx| {
+                    *range_slot.borrow_mut() = range.clone();
+                    table.observe_visible_ordinals(
+                        bands[range.clone()].iter().filter_map(|band| match band {
+                            Band::Item { ordinal, .. } => Some(*ordinal),
+                            _ => None,
+                        }),
+                        bands[range.clone()].iter().filter_map(|band| match band {
+                            Band::Summary { start, end, .. } => Some(*start..*end),
+                            _ => None,
+                        }),
+                        window,
+                        cx,
+                    );
+                    range
+                        .map(|index| {
+                            table.render_band(
+                                bands[index],
+                                sizes[index].height,
+                                viewport.size.width,
+                                offset,
+                                &tracks,
+                                cx,
+                            )
+                        })
+                        .collect()
+                },
+            )
+            .with_scroll_handle(&follower)
+            .with_sizing_behavior(ListSizingBehavior::Auto)
+            .w(bounds.size.width)
+            .h(clip.size.height)
+            .into_any_element();
+            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                list.prepaint_as_root(
+                    point(bounds.left(), clip.top()),
+                    size(
+                        AvailableSpace::Definite(bounds.size.width),
+                        AvailableSpace::Definite(clip.size.height),
+                    ),
+                    window,
+                    cx,
+                );
+            });
+            visible = visible_slot.borrow().clone();
+            children.push(list);
+        }
+
+        // A clipped editor stays in the dispatch tree while it owns focus.
+        for &(index, top) in &self.focused {
+            if visible.contains(&index) {
+                continue;
+            }
+            let height = self.sizes[index].height;
+            let mut band = self.table.update(cx, |table, cx| {
+                table.render_band(
+                    self.bands[index],
+                    height,
+                    viewport.size.width,
+                    offset,
+                    &tracks,
+                    cx,
+                )
+            });
+            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                band.prepaint_as_root(
+                    point(bounds.left(), bounds.top() + top),
+                    size(
+                        AvailableSpace::Definite(bounds.size.width),
+                        AvailableSpace::Definite(height),
+                    ),
+                    window,
+                    cx,
+                );
+            });
+            children.push(band);
+        }
+
+        if let Some((pointer, title)) = self.table.read_with(cx, |table, _| {
+            let drag = table.drag.borrow();
+            let id = drag.moving_id()?;
+            let group = table.read.groups().iter().find(|group| group.id() == id)?;
+            Some((drag.pointer()?, format!("Moving {}", group.name())))
+        }) {
+            let mut preview = div()
+                .px_2()
+                .bg(cx.theme().popover)
+                .child(title)
+                .into_any_element();
+            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                preview.prepaint_as_root(
+                    pointer,
+                    size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                );
+            });
+            children.push(preview);
+        }
+        GroupFrame {
+            clip,
+            children,
+            group_drag,
+            row_drags,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        frame: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_content_mask(Some(ContentMask { bounds: frame.clip }), |window| {
+            for child in &mut frame.children {
+                child.paint(window, cx);
+            }
+            for drag in std::iter::once(&frame.group_drag).chain(&frame.row_drags) {
+                if let Some(marker) = drag.borrow().marker() {
+                    window.paint_quad(gpui_kit::fill(marker, cx.theme().info));
+                }
+            }
+        });
+    }
+}
+
+fn group_colour(colour: &str, cx: &App) -> gpui_kit::Hsla {
+    colour
+        .strip_prefix('#')
+        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+        .map(|rgb| gpui_kit::rgb(rgb).into())
+        .unwrap_or(cx.theme().foreground)
+}
+
 fn selection_cell() -> gpui_kit::Div {
     div()
         .flex()
@@ -21,77 +318,222 @@ fn selection_cell() -> gpui_kit::Div {
 }
 
 impl Table {
+    pub(super) fn is_filtering(&self) -> bool {
+        !self.result_search.is_empty() || self.view_filters != ViewFilters::default()
+    }
+
+    fn group_visible_ids(&self, index: usize, cx: &App) -> Vec<Uuid> {
+        self.read.groups()[index]
+            .items()
+            .iter()
+            .filter(|item| !self.is_filtering() || self.matches_search(item.id, cx))
+            .map(|item| item.id)
+            .collect()
+    }
+
+    fn board_bands(&self, w: &Window, cx: &App) -> BoardBands {
+        let mut board = BoardBands::default();
+        let name_only = self.read.is_name_only();
+        let touch = self.presentation.is_touch();
+        let rem = w.rem_size();
+        let row_height =
+            rem * if touch { 2.75 } else { 2.25 } + if touch { px(1.) } else { px(0.) };
+        let heading_height = rem * if touch { 2.75 } else { 2.25 };
+        let is_filtering = self.is_filtering() && !self.has_unloaded_rows();
+        let summary = self.has_column_summary();
+        let focused: std::collections::HashSet<_> = self
+            .rows
+            .iter()
+            .filter(|(_, row)| row.read(cx).is_editing())
+            .map(|(item, _)| *item)
+            .chain(
+                self.columns
+                    .text
+                    .iter()
+                    .filter(|(_, cell)| cell.read(cx).is_editing())
+                    .map(|((_, item), _)| *item),
+            )
+            .chain(self.status.editing_items())
+            .collect();
+        let mut ordinal = 0;
+        for (group, g) in self.read.groups().iter().enumerate() {
+            let start = ordinal;
+            ordinal += g.item_count();
+            if is_filtering
+                && !self.view_filters.group_ids.is_empty()
+                && !self.view_filters.group_ids.iter().any(|id| id == g.id())
+            {
+                continue;
+            }
+            if !board.bands.is_empty() {
+                board.push(Band::Gap, rem * 1.5);
+            }
+            let top = board.height;
+            let filtered = is_filtering.then(|| self.group_visible_ids(group, cx));
+            let count = filtered.as_ref().map_or(g.item_count(), Vec::len);
+            if !name_only {
+                board.push(Band::Heading { group, count }, heading_height);
+            }
+            if name_only || !self.folded(g.id(), g.is_collapsed()) {
+                board.push(Band::Columns(group), row_height + px(1.));
+                for slot in 0..count {
+                    let item = if self.read.is_structure() && !is_filtering {
+                        self.loaded_item(start + slot)
+                    } else if let Some(filtered) = &filtered {
+                        filtered.get(slot).copied()
+                    } else {
+                        g.items().get(slot).map(|item| item.id)
+                    };
+                    let editing = item.is_some_and(|item| focused.contains(&item));
+                    if editing {
+                        board.focused.push((board.bands.len(), board.height));
+                    }
+                    board.push(
+                        Band::Item {
+                            group,
+                            slot,
+                            ordinal: start + slot,
+                            item,
+                            editing,
+                        },
+                        row_height,
+                    );
+                }
+                if let Some(entry) = self.entries.get(g.id()) {
+                    if entry.input.read(cx).focus_handle(cx).is_focused(w) {
+                        board.focused.push((board.bands.len(), board.height));
+                    }
+                    board.push(Band::Add(group), row_height);
+                    if !entry.notice.is_empty() {
+                        board.push(Band::Notice(group), rem * 1.5);
+                    }
+                }
+                if summary {
+                    board.push(
+                        Band::Summary {
+                            group,
+                            start,
+                            end: ordinal,
+                        },
+                        row_height,
+                    );
+                }
+            }
+            board.groups.push((group, top, board.height));
+        }
+        board
+    }
+
     pub(super) fn render_groups(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let geometry = self.drag.clone();
-        let scroll = self.scroll.clone();
-        let mut groups = div()
+        let plan = self.board_bands(window, cx);
+        let tracks = self.column_viewport(
+            self.board_viewport.unwrap_or(window.viewport_size().width),
+            0.,
+            window,
+        );
+        let viewport = GroupViewport {
+            table: cx.entity(),
+            bands: Rc::new(plan.bands),
+            sizes: Rc::new(plan.sizes),
+            groups: plan.groups,
+            focused: plan.focused,
+            height: plan.height,
+            width: window.rem_size() * tracks.total_width(),
+        };
+        div()
             .id("physical-groups")
+            .role(Role::Table)
+            .aria_label(self.board_name.clone())
             .relative()
             .flex()
             .flex_col()
-            .gap_6()
-            .on_prepaint(move |bounds, w, _| {
-                geometry.borrow_mut().set_viewport(
-                    bounds
-                        .intersect(&scroll.bounds())
-                        .intersect(&w.visual_viewport_bounds()),
-                )
-            });
-        let name_only = self.read.is_name_only();
-        let touch = self.presentation.is_touch();
-        // Wheel input can overshoot before GPUI clamps during prepaint. Use
-        // that same owner limit now so frozen lanes and scrolled data agree
-        // in the first painted frame, without requiring another action.
-        let horizontal_offset = (-self.scroll.offset().x)
-            .clamp(gpui_kit::px(0.), self.scroll.max_offset().x)
-            / window.rem_size();
-        // The Android renderer currently leaves asset-path SVGs blank. Keep
-        // the same controls and actions visible in the shared touch layout.
-        let text_icons = cfg!(target_os = "android") || touch;
-        for (ix, g) in self.read.groups().iter().enumerate() {
-            if !self.view_filters.group_ids.is_empty()
-                && !self.view_filters.group_ids.iter().any(|id| id == g.id())
-            {
-                continue;
+            .min_w(viewport.width)
+            .child(viewport)
+            .child(self.drag_events(cx))
+    }
+
+    fn group_grid(&self, group: usize, child: impl IntoElement, cx: &App) -> gpui_kit::Div {
+        div()
+            .size_full()
+            .when(!self.read.is_name_only(), |grid| {
+                grid.border_l(gpui_kit::rems(0.375))
+                    .border_color(group_colour(self.read.groups()[group].colour(), cx))
+            })
+            .child(child)
+    }
+
+    fn render_band(
+        &self,
+        band: Band,
+        height: Pixels,
+        width: Pixels,
+        offset: f32,
+        tracks: &ColumnViewport,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match band {
+            Band::Heading { group, count } => self.render_group_heading(group, count, offset, cx),
+            Band::Columns(group) => self.render_group_columns(group, width, offset, tracks, cx),
+            Band::Item {
+                group,
+                slot,
+                item,
+                editing,
+                ..
+            } => {
+                let id = self.read.groups()[group].id();
+                let row = if let Some((item, drag)) = item.zip(self.row_drags.get(id)) {
+                    self.render_item_row(item, drag, height, width, offset, tracks, editing, cx)
+                } else {
+                    self.render_loading_row(id, slot, height, width, offset, tracks, cx)
+                };
+                self.group_grid(group, row, cx).into_any_element()
             }
-            let id = g.id().to_owned();
-            let name = g.name().to_owned();
-            // This user-chosen colour is part of the accepted record, independent of
-            // selection, hover, and drag-feedback tokens.
-            let hue = g
-                .colour()
-                .strip_prefix('#')
-                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                .map(|rgb| gpui_kit::rgb(rgb).into())
-                .unwrap_or(cx.theme().foreground);
-            let collapsed = !name_only && self.folded(&id, g.is_collapsed());
-            let visible_ids: Vec<_> = g
-                .items()
-                .iter()
-                .filter(|item| self.matches_search(item.id, cx))
-                .map(|item| item.id)
-                .collect();
-            // Tuesday counts all selected parents in the physical group, including
-            // rows hidden by search, against the current matched count.
-            let selected = g
-                .items()
-                .iter()
-                .filter(|item| self.selection.contains(&item.id))
-                .count();
-            let mut header = div().flex().min_h_9().items_center().gap_1();
-            let geometry = self.drag.clone();
-            let gid = id.clone();
-            header = header.on_prepaint(move |bounds, _, _| {
-                if let Some(s) = geometry.borrow_mut().section_mut(&gid) {
-                    s.set_heading(bounds);
-                }
-            });
-            let fold_id = id.clone();
-            header = header.child(
+            Band::Add(group) => self.render_add_row(group, width, offset, tracks, cx),
+            Band::Notice(group) => {
+                let id = self.read.groups()[group].id();
+                self.group_grid(group, status(self.entries[id].notice), cx)
+                    .into_any_element()
+            }
+            Band::Summary { group, .. } => {
+                let id = self.read.groups()[group].id();
+                let summary = self.column_summary(id, offset, width, tracks, cx);
+                self.group_grid(group, div().children(summary), cx)
+                    .into_any_element()
+            }
+            Band::Gap => div().h(height).into_any_element(),
+        }
+    }
+
+    fn render_group_heading(
+        &self,
+        ix: usize,
+        count: usize,
+        horizontal_offset: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let g = &self.read.groups()[ix];
+        let id = g.id().to_owned();
+        let name = g.name().to_owned();
+        let hue = group_colour(g.colour(), cx);
+        let collapsed = self.folded(g.id(), g.is_collapsed());
+        let touch = self.presentation.is_touch();
+        let text_icons = cfg!(target_os = "android") || touch;
+        let mut header = div().flex().min_h_9().items_center().gap_1();
+        let geometry = self.drag.clone();
+        let gid = id.clone();
+        header = header.on_prepaint(move |bounds, _, _| {
+            if let Some(s) = geometry.borrow_mut().section_mut(&gid) {
+                s.set_heading(bounds);
+            }
+        });
+        let fold_id = id.clone();
+        header =
+            header.child(
                 Button::new(key(format!("fold-{id}")))
                     .small()
                     .ghost()
@@ -123,550 +565,539 @@ impl Table {
                         t.fold(vec![fold_id.clone()], !collapsed, w, cx)
                     })),
             );
-            let geometry = self.drag.clone();
-            let gid = id.clone();
-            let edit_id = id.clone();
-            header = header.child(
-                div()
-                    .on_prepaint(move |bounds, _, _| {
-                        if let Some(s) = geometry.borrow_mut().section_mut(&gid) {
-                            s.set_name(bounds);
-                        }
-                    })
-                    .child(
-                        Button::new(key(format!("heading-{id}")))
-                            .small()
-                            .ghost()
-                            .accessibility_label(name.clone())
-                            .child(div().text_lg().text_color(hue).child(name.clone()))
-                            .accessibility_id(format!("heading-{id}"))
-                            .disabled(self.busy() || !self.read.is_manageable())
-                            .on_click(cx.listener(move |t, e: &gpui_kit::ClickEvent, w, cx| {
-                                if e.click_count() == 2 || e.is_keyboard() {
-                                    t.open_editor(Kind::Group(Some(edit_id.clone())), w, cx);
-                                }
-                            })),
-                    ),
-            );
-            let count = match visible_ids.len() {
-                0 => "No Items".into(),
-                1 => "1 item".into(),
-                n => format!("{n} items"),
-            };
-            header = header.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(count),
-            );
-            let weak = cx.weak_entity();
-            let menu_id = id.clone();
-            let manageable = self.read.is_manageable();
-            let busy = self.busy();
-            let last = ix + 1 == self.read.groups().len();
-            let group_ids = visible_ids.clone();
-            header = header.child(
-                Button::new(key(format!("group-menu-{id}")))
-                    .small()
-                    .ghost()
-                    .accessibility_label(format!("Group menu for {name}"))
-                    .map(|button| {
-                        if text_icons {
-                            button.child(Label::new("…").id(key(format!("group-menu-glyph-{id}"))))
-                        } else {
-                            button.icon(IconName::Ellipsis)
-                        }
-                    })
-                    .when(touch, |button| {
-                        button
-                            .large()
-                            .min_h(gpui_kit::rems(2.75))
-                            .min_w(gpui_kit::rems(2.75))
-                    })
-                    .accessibility_id(id.clone())
-                    .disabled(busy)
-                    .dropdown_menu(move |menu, _, _| {
-                        let mut menu = menu;
-                        for (label, delta, enabled) in
-                            [("Move group up", -1, ix > 0), ("Move group down", 1, !last)]
-                        {
-                            let weak = weak.clone();
-                            let id = menu_id.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(label)
-                                    .disabled(!manageable || !enabled)
-                                    .on_click(move |_, w, cx| {
-                                        let _ = weak
-                                            .update(cx, |t, cx| t.group_order(&id, delta, w, cx));
-                                    }),
-                            );
-                        }
-                        for label in ["Rename group…", "Change group colour…"] {
-                            let weak = weak.clone();
-                            let id = menu_id.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(label).disabled(!manageable).on_click(
-                                    move |_, w, cx| {
-                                        let _ = weak.update(cx, |t, cx| {
-                                            t.open_editor(Kind::Group(Some(id.clone())), w, cx)
-                                        });
-                                    },
-                                ),
-                            );
-                        }
-                        for all in [false, true] {
-                            let weak = weak.clone();
-                            let id = menu_id.clone();
-                            let label = match (collapsed, all) {
-                                (true, false) => "Expand group",
-                                (true, true) => "Expand all groups",
-                                (false, false) => "Collapse group",
-                                (false, true) => "Collapse all groups",
-                            };
-                            menu =
-                                menu.item(PopupMenuItem::new(label).on_click(move |_, w, cx| {
-                                    let _ = weak.update(cx, |t, cx| {
-                                        let ids = if all {
-                                            t.read
-                                                .groups()
-                                                .iter()
-                                                .map(|g| g.id().to_owned())
-                                                .collect()
-                                        } else {
-                                            vec![id.clone()]
-                                        };
-                                        t.fold(ids, !collapsed, w, cx);
-                                    });
-                                }));
-                        }
-                        let select = weak.clone();
-                        let ids = group_ids.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new("Select all items in group")
-                                .disabled(ids.is_empty())
-                                .on_click(move |_, w, cx| {
-                                    let _ = select
-                                        .update(cx, |t, cx| t.select(ids.clone(), true, w, cx));
-                                }),
-                        );
-                        let weak = weak.clone();
-                        let id = menu_id.clone();
-                        menu.item(
-                            PopupMenuItem::new("Archive group")
-                                .disabled(!manageable)
-                                .on_click(move |_, w, cx| {
-                                    let _ = weak.update(cx, |t, cx| {
-                                        t.submit(
-                                            TableCommand::Group {
-                                                id: id.clone(),
-                                                board_revision: t.read.revision(),
-                                                restore: false,
-                                            },
-                                            None,
-                                            None,
-                                            w,
-                                            cx,
-                                        )
-                                    });
-                                }),
-                        )
-                    }),
-            );
-            let geometry = self.drag.clone();
-            let gid = id.clone();
-            let mut section = div()
-                .id(key(format!("section-{id}")))
-                .role(Role::Group)
-                .aria_label(name.clone())
-                .relative()
-                .flex()
-                .flex_col()
+        let geometry = self.drag.clone();
+        let gid = id.clone();
+        let edit_id = id.clone();
+        header = header.child(
+            div()
                 .on_prepaint(move |bounds, _, _| {
                     if let Some(s) = geometry.borrow_mut().section_mut(&gid) {
-                        s.set_section(bounds);
+                        s.set_name(bounds);
                     }
                 })
-                .children((!name_only).then_some(header));
-            if !collapsed {
-                let ids = visible_ids.clone();
-                // Item and Status retain their shared column lanes while the
-                // table scrolls horizontally in compact windows.
-                let mut grid = div()
-                    .id(key(format!("grid-{id}")))
-                    .role(Role::Table)
-                    .aria_label(name.clone())
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .border_l(gpui_kit::rems(if name_only { 0. } else { 0.375 }))
-                    .border_color(hue)
-                    .child(
-                        div()
-                            .id(key(format!("columns-{id}")))
-                            .role(Role::Row)
-                            .border_t_1()
-                            .border_r_1()
-                            .border_color(cx.theme().border)
-                            .child(
-                                BoardRow::new(
-                                    div()
-                                        .id(key(format!("name-header-{id}")))
-                                        .role(Role::ColumnHeader)
-                                        .flex()
-                                        .flex_1()
-                                        .items_center()
-                                        .justify_center()
-                                        .child("Item"),
-                                )
-                                .header()
-                                .presentation(self.presentation)
-                                .viewport_width(
-                                    self.board_viewport.unwrap_or(window.viewport_size().width),
-                                )
-                                .horizontal_offset(horizontal_offset)
-                                .when(!name_only, |row| self.column_headers(row, &id, cx))
-                                .when(!name_only, |row| {
-                                    row.leading(
-                                        selection_cell()
-                                            .id(key(format!("selection-header-{id}")))
-                                            .role(Role::ColumnHeader)
-                                            .child(
-                                                Checkbox::new(key(format!("check-group-{id}")))
-                                                    .small()
-                                                    .accessibility_label(format!(
-                                                        "Select all items in {name}"
-                                                    ))
-                                                    .checked(
-                                                        !ids.is_empty() && selected == ids.len(),
-                                                    )
-                                                    .indeterminate(
-                                                        selected > 0 && selected < ids.len(),
-                                                    )
-                                                    .disabled(self.busy() || ids.is_empty())
-                                                    .on_change(cx.listener(
-                                                        move |t, checked, w, cx| {
-                                                            t.select(ids.clone(), *checked, w, cx)
-                                                        },
-                                                    )),
-                                            ),
-                                    )
-                                }),
-                            ),
-                    );
-                if let Some(drag) = self.row_drags.get(&id) {
-                    let geometry = drag.clone();
-                    let scroll = self.scroll.clone();
-                    let mut rows = div().flex().flex_col().on_prepaint(move |bounds, w, _| {
-                        geometry.borrow_mut().set_viewport(
-                            bounds
-                                .intersect(&scroll.bounds())
-                                .intersect(&w.visual_viewport_bounds()),
-                        )
-                    });
-                    for item in g
-                        .items()
-                        .iter()
-                        .filter(|item| visible_ids.contains(&item.id))
+                .child(
+                    Button::new(key(format!("heading-{id}")))
+                        .small()
+                        .ghost()
+                        .accessibility_label(name.clone())
+                        .child(div().text_lg().text_color(hue).child(name.clone()))
+                        .accessibility_id(format!("heading-{id}"))
+                        .disabled(self.busy() || !self.read.is_manageable())
+                        .on_click(cx.listener(move |t, e: &gpui_kit::ClickEvent, w, cx| {
+                            if e.click_count() == 2 || e.is_keyboard() {
+                                t.open_editor(Kind::Group(Some(edit_id.clone())), w, cx);
+                            }
+                        })),
+                ),
+        );
+        let count_label = match count {
+            0 => "No Items".into(),
+            1 => "1 item".into(),
+            n => format!("{n} items"),
+        };
+        header = header.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(count_label),
+        );
+        let weak = cx.weak_entity();
+        let menu_id = id.clone();
+        let manageable = self.read.is_manageable();
+        let busy = self.busy();
+        let last = ix + 1 == self.read.groups().len();
+        let group_ids = self.group_visible_ids(ix, cx);
+        header = header.child(
+            Button::new(key(format!("group-menu-{id}")))
+                .small()
+                .ghost()
+                .accessibility_label(format!("Group menu for {name}"))
+                .map(|button| {
+                    if text_icons {
+                        button.child(Label::new("…").id(key(format!("group-menu-glyph-{id}"))))
+                    } else {
+                        button.icon(IconName::Ellipsis)
+                    }
+                })
+                .when(touch, |button| {
+                    button
+                        .large()
+                        .min_h(gpui_kit::rems(2.75))
+                        .min_w(gpui_kit::rems(2.75))
+                })
+                .accessibility_id(id.clone())
+                .disabled(busy)
+                .dropdown_menu(move |menu, _, _| {
+                    let mut menu = menu;
+                    for (label, delta, enabled) in
+                        [("Move group up", -1, ix > 0), ("Move group down", 1, !last)]
                     {
-                        let item_id = item.id;
-                        let Some(name_row) = self.rows.get(&item_id) else {
-                            continue;
+                        let weak = weak.clone();
+                        let id = menu_id.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label)
+                                .disabled(!manageable || !enabled)
+                                .on_click(move |_, w, cx| {
+                                    let _ =
+                                        weak.update(cx, |t, cx| t.group_order(&id, delta, w, cx));
+                                }),
+                        );
+                    }
+                    for label in ["Rename group…", "Change group colour…"] {
+                        let weak = weak.clone();
+                        let id = menu_id.clone();
+                        menu = menu.item(PopupMenuItem::new(label).disabled(!manageable).on_click(
+                            move |_, w, cx| {
+                                let _ = weak.update(cx, |t, cx| {
+                                    t.open_editor(Kind::Group(Some(id.clone())), w, cx)
+                                });
+                            },
+                        ));
+                    }
+                    for all in [false, true] {
+                        let weak = weak.clone();
+                        let id = menu_id.clone();
+                        let label = match (collapsed, all) {
+                            (true, false) => "Expand group",
+                            (true, true) => "Expand all groups",
+                            (false, false) => "Collapse group",
+                            (false, true) => "Collapse all groups",
                         };
-                        let title = name_row.read(cx).accepted_title().to_owned();
-                        let checked = self.selection.contains(&item_id);
-                        let hover = if checked {
-                            cx.theme().list_active
-                        } else {
-                            cx.theme().list_hover
-                        };
-                        let geometry = drag.clone();
-                        let rid = item_id.to_string();
-                        let mut row = div()
-                            .w_full()
-                            .id(key(format!("row-{item_id}")))
-                            .test_support()
-                            .role(Role::Row)
-                            .relative()
-                            .border_r_1()
-                            .hover(move |s| s.bg(hover))
-                            .bg(if checked {
-                                cx.theme().list_active
-                            } else {
-                                cx.theme().background
-                            })
-                            .on_prepaint(move |bounds, _, _| {
-                                if let Some(s) = geometry.borrow_mut().section_mut(&rid) {
-                                    s.set_heading(bounds);
-                                    s.set_section(bounds);
-                                }
+                        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, w, cx| {
+                            let _ = weak.update(cx, |t, cx| {
+                                let ids = if all {
+                                    t.read.groups().iter().map(|g| g.id().to_owned()).collect()
+                                } else {
+                                    vec![id.clone()]
+                                };
+                                t.fold(ids, !collapsed, w, cx);
                             });
-                        let geometry = drag.clone();
-                        let rid = item_id.to_string();
-                        let grip = div()
-                            .on_prepaint(move |bounds, _, _| {
-                                if let Some(s) = geometry.borrow_mut().section_mut(&rid) {
-                                    s.set_name(bounds);
-                                }
-                            })
-                            .child(
-                                Button::new(key(format!("grip-{item_id}")))
-                                    .small()
-                                    .ghost()
-                                    .map(|button| {
-                                        if text_icons {
-                                            button.child(
-                                                Label::new("::")
-                                                    .id(key(format!("grip-glyph-{item_id}"))),
-                                            )
-                                        } else {
-                                            button.icon(IconName::GripVertical)
-                                        }
-                                    })
-                                    .accessibility_label(format!("Drag {title}"))
-                                    .accessibility_id(format!("grip-{item_id}"))
-                                    .disabled(
-                                        self.busy()
-                                            || !self.result_search.is_empty()
-                                            || self.view_filters != ViewFilters::default()
-                                            || !self.read.is_editable()
-                                            || (checked && self.selection.len() > 1),
-                                    ),
-                            );
-                        let leading = selection_cell()
-                            .id(key(format!("selection-cell-{item_id}")))
+                        }));
+                    }
+                    let select = weak.clone();
+                    let selection_group = menu_id.clone();
+                    let ids = group_ids.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new("Select all items in group")
+                            .disabled(count == 0)
+                            .on_click(move |_, w, cx| {
+                                let _ = select.update(cx, |t, cx| {
+                                    t.select_group(&selection_group, ids.clone(), true, w, cx)
+                                });
+                            }),
+                    );
+                    let weak = weak.clone();
+                    let id = menu_id.clone();
+                    menu.item(
+                        PopupMenuItem::new("Archive group")
+                            .disabled(!manageable)
+                            .on_click(move |_, w, cx| {
+                                let _ = weak.update(cx, |t, cx| {
+                                    t.submit(
+                                        TableCommand::Group {
+                                            id: id.clone(),
+                                            board_revision: t.read.revision(),
+                                            restore: false,
+                                        },
+                                        None,
+                                        None,
+                                        w,
+                                        cx,
+                                    )
+                                });
+                            }),
+                    )
+                }),
+        );
+
+        div()
+            .id(key(format!("section-{id}")))
+            .role(Role::Group)
+            .aria_label(name)
+            .h_full()
+            .relative()
+            .left(gpui_kit::rems(horizontal_offset))
+            .child(header)
+            .into_any_element()
+    }
+
+    fn render_group_columns(
+        &self,
+        ix: usize,
+        width: Pixels,
+        horizontal_offset: f32,
+        tracks: &ColumnViewport,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let g = &self.read.groups()[ix];
+        let id = g.id().to_owned();
+        let name = g.name().to_owned();
+        let name_only = self.read.is_name_only();
+        let ids = self.group_visible_ids(ix, cx);
+        let count = if self.has_unloaded_rows() {
+            g.item_count()
+        } else {
+            ids.len()
+        };
+        let selected = g
+            .items()
+            .iter()
+            .filter(|item| self.selection.contains(&item.id))
+            .count();
+        let group = id.clone();
+        self.group_grid(
+            ix,
+            div()
+                .id(key(format!("columns-{id}")))
+                .role(Role::Row)
+                .border_t_1()
+                .border_r_1()
+                .border_color(cx.theme().border)
+                .child(
+                    BoardRow::new(
+                        div()
+                            .id(key(format!("name-header-{id}")))
+                            .role(Role::ColumnHeader)
+                            .test_support()
+                            .flex()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .child("Item"),
+                    )
+                    .header()
+                    .presentation(self.presentation)
+                    .viewport_width(width)
+                    .horizontal_offset(horizontal_offset)
+                    .when(!name_only, |row| self.column_headers(row, &id, tracks, cx))
+                    .when(!name_only, |row| {
+                        row.leading(
+                            selection_cell()
+                                .id(key(format!("selection-header-{id}")))
+                                .role(Role::ColumnHeader)
+                                .child(
+                                    Checkbox::new(key(format!("check-group-{id}")))
+                                        .small()
+                                        .accessibility_label(format!("Select all items in {name}"))
+                                        .checked(count != 0 && selected == count)
+                                        .indeterminate(selected > 0 && selected < count)
+                                        .disabled(self.busy() || count == 0)
+                                        .on_change(cx.listener(move |t, checked, w, cx| {
+                                            t.select_group(&group, ids.clone(), *checked, w, cx)
+                                        })),
+                                ),
+                        )
+                    }),
+                ),
+            cx,
+        )
+        .into_any_element()
+    }
+
+    fn render_add_row(
+        &self,
+        ix: usize,
+        width: Pixels,
+        horizontal_offset: f32,
+        tracks: &ColumnViewport,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let g = &self.read.groups()[ix];
+        let id = g.id().to_owned();
+        let name = g.name();
+        let entry = &self.entries[&id];
+        let group = id.clone();
+        let cancel_id = id.clone();
+        self.group_grid(
+            ix,
+            div()
+                .id(key(format!("add-row-{id}")))
+                .role(Role::Row)
+                .border_r_1()
+                .border_color(cx.theme().border)
+                .capture_key_down(
+                    cx.listener(move |t, event: &gpui_kit::KeyDownEvent, w, cx| {
+                        if event.keystroke.key == "escape"
+                            && !t.busy()
+                            && let Some(entry) = t.entries.get_mut(&cancel_id)
+                        {
+                            entry.input.update(cx, |i, cx| i.set_value("", w, cx));
+                            entry.notice = "";
+                            entry.proposed = Uuid::new_v4();
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(
+                    BoardRow::new(
+                        div()
+                            .id(key(format!("add-cell-{id}")))
                             .role(Role::Cell)
-                            .child(grip)
+                            .flex()
+                            .items_center()
+                            .flex_1()
+                            .min_w_0()
                             .child(
-                                Checkbox::new(key(format!("check-{item_id}")))
+                                Input::new(&entry.input)
+                                    .id(key(format!("add-input-{id}")))
                                     .small()
-                                    .accessibility_label(format!("Select {title}"))
-                                    .checked(checked)
-                                    .disabled(self.busy())
-                                    .on_change(cx.listener(move |t, checked, w, cx| {
-                                        t.select_row(item_id, *checked, w.modifiers().shift, w, cx)
-                                    })),
-                            );
-                        let weak = cx.weak_entity();
-                        let edit_name = name_row.clone();
-                        let editable = self.read.is_editable();
-                        let manageable = self.read.is_manageable();
-                        let activity_title = title.clone();
-                        row = row.child(
-                            BoardRow::new(
-                                div()
-                                    .id(key(format!("name-cell-{item_id}")))
-                                    .role(Role::Cell)
-                                    .test_support()
-                                    .flex()
-                                    .items_center()
+                                    .bordered(false)
                                     .flex_1()
                                     .min_w_0()
-                                    .pr_1()
-                                    .child(name_row.clone())
-                                    .children((!name_only).then(|| {
-                                        Button::new(key(format!("item-menu-{item_id}")))
-                                            .map(|button| {
-                                                if text_icons {
-                                                    button.child(Label::new("…").id(key(format!(
-                                                        "item-menu-glyph-{item_id}"
-                                                    ))))
-                                                } else {
-                                                    button.icon(IconName::Ellipsis)
-                                                }
-                                            })
-                                            .small()
-                                            .ghost()
-                                            .when(touch, |button| {
-                                                button
-                                                    .large()
-                                                    .min_h(gpui_kit::rems(2.75))
-                                                    .min_w(gpui_kit::rems(2.75))
-                                            })
-                                            .accessibility_label(format!(
-                                                "More options for {title}"
-                                            ))
-                                            .accessibility_id(format!("menu-{item_id}"))
-                                            .disabled(self.exact_commands_blocked(cx))
-                                            .dropdown_menu(move |menu, _, _| {
-                                                let edit_name = edit_name.clone();
-                                                let moving = weak.clone();
-                                                let archive = weak.clone();
-                                                let activity = weak.clone();
-                                                let activity_title = activity_title.clone();
-                                                menu.item(
-                                                    PopupMenuItem::new("Edit name")
-                                                        .disabled(!editable)
-                                                        .on_click(move |_, w, cx| {
-                                                            let _ = edit_name
-                                                                .update(cx, |row, cx| {
-                                                                    row.begin_edit(w, cx)
-                                                                });
-                                                        }),
-                                                )
-                                                .item(
-                                                    PopupMenuItem::new("Move to…")
-                                                        .disabled(!editable)
-                                                        .on_click(move |_, w, cx| {
-                                                            let _ = moving.update(cx, |t, cx| {
-                                                                t.open_editor(
-                                                                    Kind::Move(item_id),
-                                                                    w,
-                                                                    cx,
-                                                                )
-                                                            });
-                                                        }),
-                                                )
-                                                .item(PopupMenuItem::new("Activity").on_click(
-                                                    move |_, _, cx| {
-                                                        let _ = activity.update(cx, |t, cx| {
-                                                            cx.emit(OpenActivity {
-                                                                board: t.board,
-                                                                item: item_id,
-                                                                title: activity_title.clone(),
-                                                            });
-                                                        });
-                                                    },
-                                                ))
-                                                .item(
-                                                    PopupMenuItem::new("Archive item…")
-                                                        .disabled(!manageable)
-                                                        .on_click(move |_, w, cx| {
-                                                            let _ = archive.update(cx, |t, cx| {
-                                                                t.open_editor(
-                                                                    Kind::ArchiveRoot(item_id),
-                                                                    w,
-                                                                    cx,
-                                                                )
-                                                            });
-                                                        }),
-                                                )
-                                            })
-                                    })),
+                                    .aria_label(format!("Add item to {name}"))
+                                    .disabled(self.busy() || !self.read.is_editable()),
                             )
-                            .presentation(self.presentation)
-                            .viewport_width(
-                                self.board_viewport.unwrap_or(window.viewport_size().width),
-                            )
-                            .horizontal_offset(horizontal_offset)
-                            .when(!name_only, |row| {
-                                self.column_cells(row.leading(leading), item_id, &title, cx)
-                            }),
-                        );
-                        if let Some((target, after)) = drag.borrow().edge()
-                            && target == item_id.to_string()
-                        {
-                            let line = div()
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .h(gpui_kit::px(1.))
-                                .bg(cx.theme().info);
-                            row = row.child(if after { line.bottom_0() } else { line.top_0() });
-                        }
-                        rows = rows.child(row);
-                    }
-                    grid = grid.child(rows);
-                }
-                if let Some(entry) = self.entries.get(&id) {
-                    let group = id.clone();
-                    let cancel_id = id.clone();
-                    grid = grid.child(
-                        div()
-                            .id(key(format!("add-row-{id}")))
-                            .role(Role::Row)
-                            .border_r_1()
-                            .border_color(cx.theme().border)
-                            .capture_key_down(cx.listener(
-                                move |t, event: &gpui_kit::KeyDownEvent, w, cx| {
-                                    if event.keystroke.key == "escape"
-                                        && !t.busy()
-                                        && let Some(entry) = t.entries.get_mut(&cancel_id)
-                                    {
-                                        entry.input.update(cx, |i, cx| i.set_value("", w, cx));
-                                        entry.notice = "";
-                                        entry.proposed = Uuid::new_v4();
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    }
-                                },
-                            ))
                             .child(
-                                BoardRow::new(
-                                    div()
-                                        .id(key(format!("add-cell-{id}")))
-                                        .role(Role::Cell)
-                                        .flex()
-                                        .items_center()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(
-                                            Input::new(&entry.input)
-                                                .id(key(format!("add-input-{id}")))
-                                                .small()
-                                                .bordered(false)
-                                                .flex_1()
-                                                .min_w_0()
-                                                .aria_label(format!("Add item to {name}"))
-                                                .disabled(self.busy() || !self.read.is_editable()),
-                                        )
-                                        .child(
-                                            Button::new(key(format!("create-{id}")))
-                                                .small()
-                                                .ghost()
-                                                .label("Add item")
-                                                .accessibility_id(id.clone())
-                                                .disabled(self.busy() || !self.read.is_editable())
-                                                .on_click(cx.listener(move |t, _, w, cx| {
-                                                    t.create(&group, w, cx)
-                                                })),
-                                        ),
-                                )
-                                .presentation(self.presentation)
-                                .viewport_width(
-                                    self.board_viewport.unwrap_or(window.viewport_size().width),
-                                )
-                                .horizontal_offset(horizontal_offset)
-                                .map(|row| self.blank_column_cells(row)),
+                                Button::new(key(format!("create-{id}")))
+                                    .small()
+                                    .ghost()
+                                    .label("Add item")
+                                    .accessibility_id(id.clone())
+                                    .disabled(self.busy() || !self.read.is_editable())
+                                    .on_click(
+                                        cx.listener(move |t, _, w, cx| t.create(&group, w, cx)),
+                                    ),
                             ),
-                    );
-                    if !entry.notice.is_empty() {
-                        grid = grid.child(status(entry.notice));
-                    }
+                    )
+                    .presentation(self.presentation)
+                    .viewport_width(width)
+                    .horizontal_offset(horizontal_offset)
+                    .map(|row| self.blank_column_cells(row, tracks)),
+                ),
+            cx,
+        )
+        .into_any_element()
+    }
+    fn horizontal_offset(&self, window: &Window) -> f32 {
+        (-self.scroll.offset().x).clamp(px(0.), self.scroll.max_offset().x) / window.rem_size()
+    }
+
+    fn render_loading_row(
+        &self,
+        group: &str,
+        index: usize,
+        row_height: Pixels,
+        width: Pixels,
+        horizontal_offset: f32,
+        tracks: &ColumnViewport,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = div()
+            .id(("loading-item", index))
+            .role(Role::Cell)
+            .test_support()
+            .flex()
+            .flex_1()
+            .pl_2()
+            .items_center()
+            .child(
+                div()
+                    .h_3()
+                    .w_24()
+                    .rounded_md()
+                    .bg(cx.theme().muted_foreground.opacity(0.24)),
+            );
+        div()
+            .id(key(format!("loading-row-{group}-{index}")))
+            .role(Role::Row)
+            .aria_label("Loading item")
+            .test_support()
+            .h(row_height)
+            .w_full()
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .child(
+                self.blank_column_cells(
+                    BoardRow::new(name)
+                        .presentation(self.presentation)
+                        .viewport_width(width)
+                        .horizontal_offset(horizontal_offset),
+                    tracks,
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn render_item_row(
+        &self,
+        item_id: Uuid,
+        drag: &Rc<RefCell<HeadingDrag>>,
+        row_height: Pixels,
+        width: Pixels,
+        horizontal_offset: f32,
+        tracks: &ColumnViewport,
+        editing: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name_only = self.read.is_name_only();
+        let touch = self.presentation.is_touch();
+        let text_icons = cfg!(target_os = "android") || touch;
+        let Some(name_row) = self.rows.get(&item_id) else {
+            return div().h(row_height).into_any_element();
+        };
+        let title = name_row.read(cx).accepted_title().to_owned();
+        let checked = self.selection.contains(&item_id);
+        let hover = if checked {
+            cx.theme().list_active
+        } else {
+            cx.theme().list_hover
+        };
+        let geometry = drag.clone();
+        let rid = item_id.to_string();
+        let row = div()
+            .w_full()
+            .h(row_height)
+            .id(key(format!("row-{item_id}")))
+            .test_support()
+            .role(Role::Row)
+            .relative()
+            .border_r_1()
+            .hover(move |s| s.bg(hover))
+            .bg(if checked {
+                cx.theme().list_active
+            } else {
+                cx.theme().background
+            })
+            .on_prepaint(move |bounds, _, _| {
+                if let Some(s) = geometry.borrow_mut().section_mut(&rid) {
+                    s.set_heading(bounds);
+                    s.set_section(bounds);
                 }
-                grid = grid.children(self.column_summary(&id, horizontal_offset, window, cx));
-                section = section.child(grid);
-            }
-            groups = groups.child(section);
-        }
-        let drag = self.drag.borrow();
-        if let Some(mark) = drag.marker() {
-            let offset = mark.origin - drag.surface_origin();
-            groups = groups.child(
-                div()
-                    .absolute()
-                    .top(offset.y)
-                    .left(offset.x)
-                    .w(mark.size.width)
-                    .h(mark.size.height)
-                    .bg(cx.theme().info),
+            });
+        let geometry = drag.clone();
+        let rid = item_id.to_string();
+        let grip = div()
+            .on_prepaint(move |bounds, _, _| {
+                if let Some(s) = geometry.borrow_mut().section_mut(&rid) {
+                    s.set_name(bounds);
+                }
+            })
+            .child(
+                Button::new(key(format!("grip-{item_id}")))
+                    .small()
+                    .ghost()
+                    .map(|button| {
+                        if text_icons {
+                            button.child(Label::new("::").id(key(format!("grip-glyph-{item_id}"))))
+                        } else {
+                            button.icon(IconName::GripVertical)
+                        }
+                    })
+                    .accessibility_label(format!("Drag {title}"))
+                    .accessibility_id(format!("grip-{item_id}"))
+                    .disabled(
+                        self.busy()
+                            || !self.result_search.is_empty()
+                            || self.view_filters != ViewFilters::default()
+                            || !self.read.is_editable()
+                            || (checked && self.selection.len() > 1),
+                    ),
             );
-        }
-        if let Some(id) = drag.moving_id()
-            && let Some(group) = self.read.groups().iter().find(|g| g.id() == id)
-            && let Some(pointer) = drag.pointer()
-        {
-            let offset = pointer - drag.surface_origin();
-            groups = groups.child(
-                div()
-                    .absolute()
-                    .top(offset.y)
-                    .left(offset.x)
-                    .px_2()
-                    .bg(cx.theme().popover)
-                    .child(format!("Moving {}", group.name())),
+        let leading = selection_cell()
+            .id(key(format!("selection-cell-{item_id}")))
+            .role(Role::Cell)
+            .child(grip)
+            .child(
+                Checkbox::new(key(format!("check-{item_id}")))
+                    .small()
+                    .accessibility_label(format!("Select {title}"))
+                    .checked(checked)
+                    .disabled(self.busy())
+                    .on_change(cx.listener(move |t, checked, w, cx| {
+                        t.select_row(item_id, *checked, w.modifiers().shift, w, cx)
+                    })),
             );
-        }
-        groups.child(self.drag_events(cx))
+        let weak = cx.weak_entity();
+        let edit_name = name_row.clone();
+        let editable = self.read.is_editable();
+        let manageable = self.read.is_manageable();
+        let activity_title = title.clone();
+        row.child(
+            BoardRow::new(
+                div()
+                    .id(key(format!("name-cell-{item_id}")))
+                    .role(Role::Cell)
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .flex_1()
+                    .min_w_0()
+                    .pr_1()
+                    .child(name_row.clone())
+                    .children((!name_only).then(|| {
+                        Button::new(key(format!("item-menu-{item_id}")))
+                            .map(|button| {
+                                if text_icons {
+                                    button.child(
+                                        Label::new("…")
+                                            .id(key(format!("item-menu-glyph-{item_id}"))),
+                                    )
+                                } else {
+                                    button.icon(IconName::Ellipsis)
+                                }
+                            })
+                            .small()
+                            .ghost()
+                            .when(touch, |button| {
+                                button
+                                    .large()
+                                    .min_h(gpui_kit::rems(2.75))
+                                    .min_w(gpui_kit::rems(2.75))
+                            })
+                            .accessibility_label(format!("More options for {title}"))
+                            .accessibility_id(format!("menu-{item_id}"))
+                            .disabled(self.exact_commands_blocked(cx))
+                            .dropdown_menu(move |menu, _, _| {
+                                let edit_name = edit_name.clone();
+                                let moving = weak.clone();
+                                let archive = weak.clone();
+                                let activity = weak.clone();
+                                let activity_title = activity_title.clone();
+                                menu.item(
+                                    PopupMenuItem::new("Edit name")
+                                        .disabled(!editable)
+                                        .on_click(move |_, w, cx| {
+                                            let _ = edit_name
+                                                .update(cx, |row, cx| row.begin_edit(w, cx));
+                                        }),
+                                )
+                                .item(PopupMenuItem::new("Move to…").disabled(!editable).on_click(
+                                    move |_, w, cx| {
+                                        let _ = moving.update(cx, |t, cx| {
+                                            t.open_editor(Kind::Move(item_id), w, cx)
+                                        });
+                                    },
+                                ))
+                                .item(PopupMenuItem::new("Activity").on_click(move |_, _, cx| {
+                                    let _ = activity.update(cx, |t, cx| {
+                                        cx.emit(OpenActivity {
+                                            board: t.board,
+                                            item: item_id,
+                                            title: activity_title.clone(),
+                                        });
+                                    });
+                                }))
+                                .item(
+                                    PopupMenuItem::new("Archive item…")
+                                        .disabled(!manageable)
+                                        .on_click(move |_, w, cx| {
+                                            let _ = archive.update(cx, |t, cx| {
+                                                t.open_editor(Kind::ArchiveRoot(item_id), w, cx)
+                                            });
+                                        }),
+                                )
+                            })
+                    })),
+            )
+            .presentation(self.presentation)
+            .viewport_width(width)
+            .horizontal_offset(horizontal_offset)
+            .when(!name_only, |row| {
+                self.column_cells(row.leading(leading), tracks, item_id, &title, editing, cx)
+            }),
+        )
+        .into_any_element()
     }
     fn drag_events(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.weak_entity();

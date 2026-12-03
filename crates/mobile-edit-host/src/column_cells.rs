@@ -53,6 +53,7 @@ pub(super) fn route(
         .ok_or(404u16)?;
     enum Action {
         Read,
+        ReadStructure,
         Create(CreateColumn),
         Reorder(ReorderColumns),
         State(Uuid, SetColumnState),
@@ -62,6 +63,7 @@ pub(super) fn route(
     }
     let action = match (req.method(), parts.next(), parts.next(), parts.next()) {
         (&Method::Get, None, None, None) => Action::Read,
+        (&Method::Get, Some("structure"), None, None) => Action::ReadStructure,
         (&Method::Post, None, None, None) => Action::Create(read_json(req)?),
         (&Method::Post, Some("order"), None, None) => Action::Reorder(read_json(req)?),
         (&Method::Post, Some(column), Some("state"), None) => {
@@ -96,7 +98,7 @@ pub(super) fn route(
         &account,
         board,
         match &action {
-            Action::Read => access::Operation::SelectedRead,
+            Action::Read | Action::ReadStructure => access::Operation::SelectedRead,
             Action::Create(_) | Action::Reorder(_) | Action::State(..) | Action::Options(..) => {
                 access::Operation::SelectedOwner
             }
@@ -111,6 +113,17 @@ pub(super) fn route(
             account.id,
             account.role == boardcraft_account::Role::Owner,
         ),
+        Action::ReadStructure => {
+            let columns = store::read_column_structure(&mut tx, board).map_err(error)?;
+            let table = project_table(
+                &mut tx,
+                account.id,
+                account.role == boardcraft_account::Role::Owner,
+                columns,
+                false,
+            )?;
+            serde_json::to_vec(&table).map_err(|_| ApiError::Status(503))
+        }
         Action::Create(input) => {
             let config = input.connection_config.clone();
             let preserve_text = input.preserve_text_on_connect;
@@ -347,7 +360,7 @@ pub(super) fn read_search_table(
     project_table(tx, actor_id, false, table, true)
 }
 
-fn project_table(
+pub(super) fn project_table(
     tx: &mut postgres::Transaction<'_>,
     actor_id: Uuid,
     can_manage: bool,
