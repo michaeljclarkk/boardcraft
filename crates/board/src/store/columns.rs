@@ -34,6 +34,7 @@ pub enum ColumnKind {
     CreationLog,
     LastUpdated,
     AutoNumber,
+    ProgressTracking,
     Button,
     People,
     Dropdown,
@@ -68,6 +69,7 @@ impl ColumnKind {
             Self::CreationLog => "creation_log",
             Self::LastUpdated => "last_updated",
             Self::AutoNumber => "auto_number",
+            Self::ProgressTracking => "progress_tracking",
             Self::Button => "button",
             Self::People => "people",
             Self::Dropdown => "dropdown",
@@ -102,6 +104,7 @@ impl ColumnKind {
             "creation_log" => Ok(Self::CreationLog),
             "last_updated" => Ok(Self::LastUpdated),
             "auto_number" => Ok(Self::AutoNumber),
+            "progress_tracking" => Ok(Self::ProgressTracking),
             "button" => Ok(Self::Button),
             "people" => Ok(Self::People),
             "dropdown" => Ok(Self::Dropdown),
@@ -138,6 +141,7 @@ pub enum CellValue {
     CreationLog(ItemAuditStamp),
     LastUpdated(ItemAuditStamp),
     AutoNumber(String),
+    ProgressTracking(u16),
     Button(String),
     People(Option<PeopleValue>),
     Dropdown(Option<DropdownValue>),
@@ -172,6 +176,7 @@ impl CellValue {
             Self::CreationLog(_) => ColumnKind::CreationLog,
             Self::LastUpdated(_) => ColumnKind::LastUpdated,
             Self::AutoNumber(_) => ColumnKind::AutoNumber,
+            Self::ProgressTracking(_) => ColumnKind::ProgressTracking,
             Self::Button(_) => ColumnKind::Button,
             Self::People(_) => ColumnKind::People,
             Self::Dropdown(_) => ColumnKind::Dropdown,
@@ -214,6 +219,7 @@ impl CellValue {
             Self::ItemId(value) => Some(value),
             Self::CreationLog(value) | Self::LastUpdated(value) => Some(&value.at),
             Self::AutoNumber(value) => Some(value),
+            Self::ProgressTracking(_) => None,
             Self::Button(value) => Some(value),
             Self::People(value) => value
                 .as_ref()
@@ -544,6 +550,7 @@ pub struct BoardColumn {
     pub connection_config: Option<super::connections::ConnectionConfig>,
     pub button: Option<ButtonColumnSettings>,
     pub auto_number: Option<AutoNumberSettings>,
+    pub progress_tracking: Option<ProgressTrackingSettings>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -551,6 +558,17 @@ pub struct AutoNumberSettings {
     pub across_board: bool,
     pub descending: bool,
     pub prefix: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProgressTrackingSettings {
+    pub sources: Vec<ProgressWeight>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgressWeight {
+    pub column_id: Uuid,
+    pub basis_points: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -636,6 +654,7 @@ pub struct CreateColumn {
     pub width: i64,
     pub button: Option<ButtonColumnSettings>,
     pub auto_number: Option<AutoNumberSettings>,
+    pub progress_tracking: Option<ProgressTrackingSettings>,
 }
 
 impl CreateColumn {
@@ -777,7 +796,7 @@ fn read_column_table(
             &format!("SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value,
             to_char(v.date_value,'YYYY-MM-DD'),to_char(v.time_value,'HH24:MI:SS'),v.link_url,v.link_text,
             v.location_address,v.location_latitude,v.location_longitude,
-            to_char(v.timeline_start,'YYYY-MM-DD'),to_char(v.timeline_end,'YYYY-MM-DD'),v.people,v.label_ids
+            to_char(v.timeline_start,'YYYY-MM-DD'),to_char(v.timeline_end,'YYYY-MM-DD'),v.people,v.label_ids,{PROGRESS_VALUE}
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
@@ -1042,6 +1061,51 @@ fn valid_button_settings(button: &ButtonColumnSettings) -> bool {
             .all(u8::is_ascii_hexdigit)
 }
 
+fn progress_settings(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    settings: Option<&ProgressTrackingSettings>,
+) -> Result<(Vec<Uuid>, Vec<i16>), ColumnError> {
+    let status_columns = db
+        .query(
+            "SELECT id FROM board_columns WHERE board_id=$1 AND state=0 AND kind='status' ORDER BY position,id",
+            &[&board.as_uuid()],
+        )?
+        .into_iter()
+        .map(|row| row.get::<_, Uuid>(0))
+        .collect::<Vec<_>>();
+    let Some(settings) = settings else {
+        let count = status_columns.len();
+        let weights = (0..count)
+            .map(|index| (10_000 / count + usize::from(index < 10_000 % count)) as i16)
+            .collect();
+        return Ok((status_columns, weights));
+    };
+
+    let mut seen = HashSet::new();
+    if settings.sources.len() > status_columns.len()
+        || settings.sources.iter().any(|source| {
+            !status_columns.contains(&source.column_id)
+                || !seen.insert(source.column_id)
+                || source.basis_points > 10_000
+        })
+        || (!settings.sources.is_empty()
+            && settings
+                .sources
+                .iter()
+                .map(|source| u32::from(source.basis_points))
+                .sum::<u32>()
+                != 10_000)
+    {
+        return Err(ColumnError::Invalid);
+    }
+    Ok(settings
+        .sources
+        .iter()
+        .map(|source| (source.column_id, source.basis_points as i16))
+        .unzip())
+}
+
 /// Repeated client identity is a read of the original creation, never a second column.
 pub fn create_column(
     db: &mut postgres::Transaction<'_>,
@@ -1076,6 +1140,7 @@ pub fn create_column(
                 | ColumnKind::CreationLog
                 | ColumnKind::LastUpdated
                 | ColumnKind::AutoNumber
+                | ColumnKind::ProgressTracking
                 | ColumnKind::Button
                 | ColumnKind::People
                 | ColumnKind::Dropdown
@@ -1094,6 +1159,7 @@ pub fn create_column(
                 || settings.prefix.contains('\0')
                 || settings.prefix.encode_utf16().count() > 160
         })
+        || (input.progress_tracking.is_some() && input.kind != ColumnKind::ProgressTracking)
     {
         return Err(ColumnError::Invalid);
     }
@@ -1132,11 +1198,18 @@ pub fn create_column(
         if existing.get::<_, &str>(2) != input.kind.as_str() || existing.get::<_, i16>(3) != 0 {
             return Err(ColumnError::Missing);
         }
+        let progress = input
+            .progress_tracking
+            .as_ref()
+            .map(|settings| progress_settings(db, board, Some(settings)))
+            .transpose()?;
         db.execute(
             "UPDATE board_columns SET title=$3,position=$4,width=$5,revision=revision+1,
             auto_number_prefix=COALESCE($6,auto_number_prefix),
             auto_number_across_board=COALESCE($7,auto_number_across_board),
-            auto_number_descending=COALESCE($8,auto_number_descending) WHERE board_id=$1 AND id=$2",
+            auto_number_descending=COALESCE($8,auto_number_descending),
+            progress_sources=COALESCE($9,progress_sources),
+            progress_weights=COALESCE($10,progress_weights) WHERE board_id=$1 AND id=$2",
             &[
                 &board.as_uuid(),
                 &input.id,
@@ -1146,6 +1219,8 @@ pub fn create_column(
                 &auto_number_prefix,
                 &auto_number_across_board,
                 &auto_number_descending,
+                &progress.as_ref().map(|(sources, _)| sources),
+                &progress.as_ref().map(|(_, weights)| weights),
             ],
         )?;
         if let Some(button) = &input.button {
@@ -1175,11 +1250,17 @@ pub fn create_column(
     }
     let button_text = input.button.as_ref().map(|button| button.text.trim());
     let button_color = input.button.as_ref().map(|button| button.color.as_str());
+    let (progress_sources, progress_weights) = if input.kind == ColumnKind::ProgressTracking {
+        progress_settings(db, board, input.progress_tracking.as_ref())?
+    } else {
+        (Vec::new(), Vec::new())
+    };
     db.execute("INSERT INTO board_columns(board_id,id,title,kind,position,width,button_text,button_color,
-        auto_number_prefix,auto_number_across_board,auto_number_descending)
-        VALUES($1,$2,$3,$4,$5,$6,COALESCE($7,'Click me'),COALESCE($8,'#0073ea'),COALESCE($9,''),COALESCE($10,false),COALESCE($11,false))",
+        auto_number_prefix,auto_number_across_board,auto_number_descending,progress_sources,progress_weights)
+        VALUES($1,$2,$3,$4,$5,$6,COALESCE($7,'Click me'),COALESCE($8,'#0073ea'),COALESCE($9,''),COALESCE($10,false),COALESCE($11,false),$12,$13)",
         &[&board.as_uuid(),&input.id,&title,&input.kind.as_str(),&input.position,&input.width,
-          &button_text,&button_color,&auto_number_prefix,&auto_number_across_board,&auto_number_descending])?;
+          &button_text,&button_color,&auto_number_prefix,&auto_number_across_board,&auto_number_descending,
+          &progress_sources,&progress_weights])?;
     db.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
         &[&board.as_uuid()],
@@ -1378,7 +1459,7 @@ fn read_column_definitions(
     let definitions = db
         .query(
             "SELECT id,title,kind,position,width,revision,connected_board_ids,allow_multiple_connections,button_text,button_color,
-                    auto_number_prefix,auto_number_across_board,auto_number_descending FROM board_columns
+                    auto_number_prefix,auto_number_across_board,auto_number_descending,progress_sources,progress_weights FROM board_columns
         WHERE board_id=$1 AND state=$2 ORDER BY position,id",
             &[&board.as_uuid(), &state],
         )?
@@ -1400,6 +1481,12 @@ fn read_column_definitions(
                     prefix: row.get(10),
                     across_board: row.get(11),
                     descending: row.get(12),
+                }),
+                progress_tracking: (kind == ColumnKind::ProgressTracking).then(|| ProgressTrackingSettings {
+                    sources: row.get::<_, Vec<Uuid>>(13).into_iter()
+                        .zip(row.get::<_, Vec<i16>>(14))
+                        .map(|(column_id, weight)| ProgressWeight { column_id, basis_points: weight as u16 })
+                        .collect(),
                 }),
             })
         })
@@ -1445,6 +1532,16 @@ fn read_column_definitions(
     }
     Ok(definitions)
 }
+
+const PROGRESS_VALUE: &str = "CASE WHEN c.kind='progress_tracking' THEN (
+    SELECT COALESCE(sum(weight.basis_points),0)::integer
+    FROM unnest(c.progress_sources,c.progress_weights) AS weight(column_id,basis_points)
+    JOIN board_columns source ON source.id=weight.column_id
+        AND source.board_id=c.board_id AND source.kind='status' AND source.state=0
+    LEFT JOIN item_cells status ON status.column_id=source.id AND status.item_id=i.id
+    JOIN status_labels label ON label.column_id=source.id
+        AND label.key=COALESCE(status.value,'empty') AND label.is_done
+) END";
 
 fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
     let value = match ColumnKind::read(row.get(3))? {
@@ -1521,6 +1618,7 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
                 .map(TagsValue::new),
         ),
         ColumnKind::ItemId => unreachable!(),
+        ColumnKind::ProgressTracking => CellValue::ProgressTracking(row.get::<_, i32>(20) as u16),
         ColumnKind::CreationLog
         | ColumnKind::LastUpdated
         | ColumnKind::AutoNumber
@@ -1571,14 +1669,14 @@ pub fn current_cell(
     }
     let row = db
         .query_opt(
-            "SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value,
+            &format!("SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value,
             to_char(v.date_value,'YYYY-MM-DD'),to_char(v.time_value,'HH24:MI:SS'),v.link_url,v.link_text,
             v.location_address,v.location_latitude,v.location_longitude,
-            to_char(v.timeline_start,'YYYY-MM-DD'),to_char(v.timeline_end,'YYYY-MM-DD'),v.people,v.label_ids
+            to_char(v.timeline_start,'YYYY-MM-DD'),to_char(v.timeline_end,'YYYY-MM-DD'),v.people,v.label_ids,{PROGRESS_VALUE}
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
-        WHERE c.board_id=$1 AND c.id=$2 AND i.id=$3 AND c.state=0 AND i.state=0 AND g.active",
+        WHERE c.board_id=$1 AND c.id=$2 AND i.id=$3 AND c.state=0 AND i.state=0 AND g.active"),
             &[&board.as_uuid(), &column, &item.as_uuid()],
         )?
         .ok_or(ColumnError::Missing)?;
@@ -1899,6 +1997,7 @@ pub fn save_cell(
         | CellValue::CreationLog(_)
         | CellValue::LastUpdated(_)
         | CellValue::AutoNumber(_)
+        | CellValue::ProgressTracking(_)
         | CellValue::Button(_) => {
             return Err(ColumnError::Invalid);
         }
@@ -2124,6 +2223,7 @@ fn scalar_value(
         ColumnKind::CreationLog
         | ColumnKind::LastUpdated
         | ColumnKind::AutoNumber
+        | ColumnKind::ProgressTracking
         | ColumnKind::Button => {
             unreachable!()
         }

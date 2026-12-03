@@ -36,6 +36,7 @@ mod connections;
 mod editor;
 mod files;
 mod gestures;
+mod progress_tracking;
 mod rename;
 mod row_windows;
 mod status_column;

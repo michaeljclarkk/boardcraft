@@ -5,6 +5,14 @@ use boardcraft_mobile_edit_client::{
 };
 use gpui_kit::component::calendar::Date;
 
+pub(crate) fn progress_decimal(points: u32) -> String {
+    match points % 100 {
+        0 => (points / 100).to_string(),
+        part if part % 10 == 0 => format!("{}.{}", points / 100, part / 10),
+        part => format!("{}.{part:02}", points / 100),
+    }
+}
+
 pub(crate) fn audit_caption(
     stamp: &ItemAuditStamp,
     personal: &UserPresentation,
@@ -156,6 +164,7 @@ pub(crate) fn display_cell(
         CellValue::CreationLog(stamp) | CellValue::LastUpdated(stamp) => {
             audit_caption(stamp, personal, with_audit_actor)
         }
+        CellValue::ProgressTracking(points) => format!("{}%", progress_decimal(u32::from(*points))),
         CellValue::ItemId(value) | CellValue::AutoNumber(value) | CellValue::Button(value) => {
             value.clone()
         }
