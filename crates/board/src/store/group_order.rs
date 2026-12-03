@@ -1,7 +1,4 @@
-use super::{
-    BoardId, GROUPED_ROW_LIMIT, ReorderError, reorder::lock_board,
-    selection_move::check_grid_budget,
-};
+use super::{BoardId, GROUPED_ROW_LIMIT, ReorderError, reorder::lock_board};
 use postgres::Transaction;
 use std::collections::HashSet;
 
@@ -23,7 +20,6 @@ pub fn reorder_groups(
     if ids.len() > GROUPED_ROW_LIMIT as usize {
         return Err(ReorderError::TooLarge);
     }
-    check_grid_budget(tx, board)?;
     let rows = tx.query("SELECT id FROM board_groups WHERE board_id=$1 AND active AND NOT deleted ORDER BY id LIMIT $2 FOR UPDATE", &[&board.0, &(GROUPED_ROW_LIMIT + 1)])?;
     if rows.len() > GROUPED_ROW_LIMIT as usize {
         return Err(ReorderError::TooLarge);

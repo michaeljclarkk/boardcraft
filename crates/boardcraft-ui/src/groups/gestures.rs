@@ -841,6 +841,28 @@ impl Table {
                             });
                         }));
                     }
+                    let select = weak.clone();
+                    let selection_group = menu_id.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new("Select all items in group")
+                            .disabled(count == 0)
+                            .on_click(move |_, w, cx| {
+                                let _ = select.update(cx, |t, cx| {
+                                    t.select_visible_group(&selection_group, true, w, cx)
+                                });
+                            }),
+                    );
+                    for label in ["Rename group…", "Change group colour…"] {
+                        let weak = weak.clone();
+                        let id = menu_id.clone();
+                        menu = menu.item(PopupMenuItem::new(label).disabled(!manageable).on_click(
+                            move |_, w, cx| {
+                                let _ = weak.update(cx, |t, cx| {
+                                    t.open_editor(Kind::Group(Some(id.clone())), w, cx)
+                                });
+                            },
+                        ));
+                    }
                     for (label, delta, enabled) in
                         [("Move group up", -1, ix > 0), ("Move group down", 1, !last)]
                     {
@@ -855,28 +877,6 @@ impl Table {
                                 }),
                         );
                     }
-                    for label in ["Rename group…", "Change group colour…"] {
-                        let weak = weak.clone();
-                        let id = menu_id.clone();
-                        menu = menu.item(PopupMenuItem::new(label).disabled(!manageable).on_click(
-                            move |_, w, cx| {
-                                let _ = weak.update(cx, |t, cx| {
-                                    t.open_editor(Kind::Group(Some(id.clone())), w, cx)
-                                });
-                            },
-                        ));
-                    }
-                    let select = weak.clone();
-                    let selection_group = menu_id.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new("Select all items in group")
-                            .disabled(count == 0)
-                            .on_click(move |_, w, cx| {
-                                let _ = select.update(cx, |t, cx| {
-                                    t.select_visible_group(&selection_group, true, w, cx)
-                                });
-                            }),
-                    );
                     let weak = weak.clone();
                     let id = menu_id.clone();
                     menu.item(

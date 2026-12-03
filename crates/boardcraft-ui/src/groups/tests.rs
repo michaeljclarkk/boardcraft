@@ -662,6 +662,97 @@ fn folding_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn reordering_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
+    use boardcraft_mobile_edit_client::{SavedItem, TableWindow};
+
+    let first = Uuid::from_u128(59);
+    let other = Uuid::from_u128(700);
+    let structure = |revision, order: [(&str, usize); 2]| {
+        let groups = order.map(|(id, count)| {
+            json!({"id":id, "name":id, "colour":"#443322", "revision":revision - 6,
+                "collapsed":false, "item_count":count, "items":[]})
+        });
+        let groups = serde_json::from_value(json!(groups)).unwrap();
+        MainTableRead::from_structure_response(groups, revision, 1, true, true).unwrap()
+    };
+    let window = |revision, ids: Vec<u128>| {
+        let mut columns = super::columns::tests::snapshot(240);
+        columns.board_revision = revision;
+        columns.cells.clear();
+        TableWindow {
+            offset: 0,
+            board_revision: revision,
+            view_revision: 1,
+            items: ids
+                .into_iter()
+                .map(|id| SavedItem {
+                    id: Uuid::from_u128(id),
+                    revision: 1,
+                    title: format!("Item {id}"),
+                })
+                .collect(),
+            columns,
+            status: None,
+        }
+    };
+
+    let (handle, table) = visit_read(cx, structure(7, [("work", 501), ("other", 2)]));
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |table, cx| {
+            let initial = window(7, (59..107).collect());
+            table.set_column_structure(initial.columns.clone(), None, w, cx);
+            table.complete_window_in_test(initial, w, cx);
+            table.binding = session::Session::with_group_order_for_tests(
+                structure(8, [("other", 2), ("work", 501)]),
+                window(8, (700..702).chain(59..105).collect()),
+            );
+        });
+        w.render_frame(cx);
+        w.click(format!("check-{first}"), cx);
+        w.click("group-menu-work", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let move_up = w.find_by_label("Move group up");
+        let move_down = w.find_by_label("Move group down");
+        let menu_y = |label| w.find_by_label(label).bounds().top();
+        assert!(menu_y("Collapse all groups") < menu_y("Select all items in group"));
+        assert!(menu_y("Select all items in group") < menu_y("Rename group…"));
+        assert!(menu_y("Rename group…") < menu_y("Change group colour…"));
+        assert!(menu_y("Change group colour…") < move_up.bounds().top());
+        assert!(move_up.bounds().top() < move_down.bounds().top());
+        assert!(move_down.bounds().top() < menu_y("Archive group"));
+        let point = move_down.bounds().center();
+        w.pointer_down(point, MouseButton::Left, cx);
+        w.pointer_up(point, MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let board = table.read(cx);
+        assert!(!board.pending && !board.reconcile);
+        assert!(board.read.is_structure());
+        assert_eq!(board.read.revision(), 8);
+        assert_eq!(board.read.view_revision(), 1);
+        let other_group = &board.read.groups()[0];
+        let work_group = &board.read.groups()[1];
+        assert_eq!((other_group.id(), other_group.item_count()), ("other", 2));
+        assert_eq!((work_group.id(), work_group.item_count()), ("work", 501));
+        assert_eq!(board.loaded_item(0), Some(other));
+        assert_eq!(board.loaded_item(2), Some(first));
+        assert!(w.find("fold-other").bounds().top() < w.find("fold-work").bounds().top());
+        assert_eq!(w.find(format!("check-{first}")).checked(), Some(true));
+        assert_eq!(board.selection, [first]);
+        assert_eq!(board.anchor, Some(first));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn scrolling_an_editing_row_out_and_back_keeps_its_unsaved_name(cx: &mut TestAppContext) {
     let first = Uuid::from_u128(1);
     let items: Vec<_> = (1..=45)

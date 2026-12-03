@@ -56,10 +56,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Add a CSV row to an existing group and read the receipt on an unfiltered board with more than 500 active rows
 - [x] Create an empty group with a chosen name and colour on an unfiltered board with more than 500 active rows
 - [x] Collapse and expand groups on an unfiltered board with more than 500 active rows and reopen the saved state
+- [x] Reorder groups on an unfiltered board with more than 500 active rows while retaining each group's items
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04: Windows moved Proposed Fixes & Features down, Android reopened the new order and moved it back up, and Chrome repeated the round trip. PostgreSQL kept the same group membership, order within groups and item revisions for all 6,581 items. [Workflow register](../docs/workflows.md#2026-12-04--group-reorder-on-large-boards)
 
 2026-12-04: Windows collapsed all 21 groups. Android reopened the saved state, saw the three new groups in order, and expanded the 18-item newsletter group. Chrome read Android's expansion and restored the board's original expanded state. PostgreSQL retained all 6,581 items. [Workflow register](../docs/workflows.md#2026-12-04--group-collapse-and-expand-on-large-boards)
 
