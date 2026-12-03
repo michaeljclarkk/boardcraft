@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Group reorder on large boards
+
+Tuesday's smaller Software Development board disabled Move group up for the first group. Move group down placed Proposed Fixes & Features after Software Errors and kept its four rows. The new order survived a Chrome reload. Move group up restored the initial order.
+
+The previous Boardcraft build rejected Move group up on the unfiltered 6,581-item fixture. With the fix, Windows moved Proposed Fixes & Features below Foundation group recovery check and showed the same seven and four rows. Android reopened the Windows order and restored it using Move group up. Chrome reopened the Android order and repeated both moves on the same board. The table showed the changes without a reload after each save.
+
+PostgreSQL ended at board revision 46 with the original visible group order, one sequential position for each of the 21 groups, and four accepted revision increments on each group. All 6,581 active items had the same IDs, groups, positions and revisions as before the check. Four protected checks covered the 504-item browser and native round trip, a stored Text value, stale and invalid permutations, owner access, rollback and the physical group limit. Three focused GPUI checks covered the reorder with bounded rows, selected-row retention and the shared menu.
+
+Foundation stays at 98%. This check covered Move group up and Move group down on the unfiltered Main table. Live heading drag, large-board filtered reads, the rest of Tuesday's group menu, and the running Tuesday phone comparison remain open.
+
+UI agent `01a23d66-a9c3-7bc2-be21-e8498acddbc6`. Cross-platform agent `01a23d66-bdba-7562-b905-a8389390d76f`.
+
 ## 2026-12-04 — Group collapse and expand on large boards
 
 On Tuesday's smaller Software Development board, the first group menu actions were Collapse group and Collapse all groups. Collapse all kept the group names and item counts visible after a page reload. Opening the first group restored its four rows while the others stayed collapsed. Expand all groups restored the reference fixture's starting presentation.

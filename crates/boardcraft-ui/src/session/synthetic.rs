@@ -21,6 +21,8 @@ struct Unavailable {
     #[cfg(test)]
     fold: Option<(Vec<String>, bool)>,
     #[cfg(test)]
+    group_order: bool,
+    #[cfg(test)]
     formula_column: Option<FormulaColumnTestState>,
     #[cfg(test)]
     mirror: Option<MirrorTestState>,
@@ -410,6 +412,7 @@ impl BoardTransport for Unavailable {
         let table = table.filter(|_| {
             self.group_lifecycle.is_none()
                 && self.fold.is_none()
+                && !self.group_order
                 && (self.root_audit.is_none() || self.item_window.is_none())
         });
         Box::pin(async move { table.ok_or(EditError::Transport) })
@@ -418,6 +421,7 @@ impl BoardTransport for Unavailable {
     fn table_structure(&self, board: Uuid) -> BoardFuture<MainTableRead> {
         if self.group_lifecycle.is_some()
             || self.fold.is_some()
+            || self.group_order
             || (self.root_audit.is_some() && self.item_window.is_some())
         {
             let table = self.table.clone();
@@ -444,6 +448,22 @@ impl BoardTransport for Unavailable {
         })
     }
     fn command(&self, _: Uuid, _command: TableCommand) -> BoardFuture<()> {
+        #[cfg(test)]
+        if self.group_order
+            && let TableCommand::GroupOrder {
+                board_revision,
+                ids,
+            } = &_command
+            && self.table.as_ref().is_some_and(|table| {
+                board_revision.checked_add(1) == Some(table.revision())
+                    && ids
+                        .iter()
+                        .map(String::as_str)
+                        .eq(table.groups().iter().map(|group| group.id()))
+            })
+        {
+            return Box::pin(async { Ok(()) });
+        }
         #[cfg(test)]
         if let Some((groups, fold)) = &self.fold
             && let TableCommand::Fold {
@@ -698,6 +718,17 @@ impl Session {
                 groups.iter().map(|id| (*id).to_owned()).collect(),
                 collapsed,
             )),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_group_order_for_tests(table: MainTableRead, window: TableWindow) -> Self {
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: Some(window.columns.clone()),
+            item_window: Some(window),
+            group_order: true,
             ..Default::default()
         }))
     }

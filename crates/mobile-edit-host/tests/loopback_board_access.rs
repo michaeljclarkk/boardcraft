@@ -5183,6 +5183,10 @@ fn web_group_reorder_requires_current_owner() {
 fn web_group_reorder_checks_active_permutation_and_commit() {
     group_order_checks::permutations();
 }
+#[test]
+fn web_group_reorder_and_native_reversal_preserve_large_board_items() {
+    group_order_checks::large_board();
+}
 
 #[test]
 fn web_group_edit_requires_current_owner() {
