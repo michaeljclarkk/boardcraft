@@ -319,20 +319,16 @@ pub fn replay() {
     check();
     let filler: Vec<_> = (1000..1100).map(Uuid::from_u128).collect();
     db.execute("INSERT INTO board_items(id,board_id,group_id,title,position,state) SELECT id,$1,'g-90','Recovery',1,1 FROM unnest($2::uuid[]) id", &[&SELECTED,&filler]).unwrap();
-    let extra = Snapshot::read(&c.f);
     let many = inventory(&c);
     assert_eq!(many["total"], 102);
     assert_eq!(many["has_more"], true);
     assert_eq!(many["items"].as_array().unwrap().len(), 100);
     assert_eq!(many["items"][99]["id"], json!(filler[98]));
-    rejected(post(67, "restore", &restore), 404);
-    assert_eq!(Snapshot::read(&c.f), extra);
+    assert_eq!(post(67, "restore", &restore).status, 200);
     c.catalog.check_grants(&c.f, true);
     assert!(c.session.present(&c.f));
     db.execute("DELETE FROM board_items WHERE id=ANY($1)", &[&filler])
         .unwrap();
-    check();
-    assert_eq!(post(67, "restore", &restore).status, 200);
     archived.lifecycle(&c.f, c.member, "restore");
     assert_eq!(inventory(&c)["total"], 1);
     // Empty an active group and verify that the left join retains it.

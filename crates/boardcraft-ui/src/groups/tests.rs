@@ -854,7 +854,7 @@ fn board_tools_keep_reload_reachable_when_a_conflict_requires_reconciliation(
             .center();
         w.pointer_down(recovery, MouseButton::Left, cx);
         w.pointer_up(recovery, MouseButton::Left, cx);
-        assert!(table.read(cx).inventory.is_none());
+        assert!(table.read(cx).recovery.is_none());
         w.press("escape", cx);
         assert!(table.read(cx).reconcile);
         assert!(!table.read(cx).pending);

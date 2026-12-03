@@ -1,18 +1,46 @@
 use super::*;
 use std::collections::HashSet;
 
+/// One page of the shared recovery dialog, with an independent group cursor.
+#[derive(Clone, Debug, Default)]
+pub struct RecoveryRequest {
+    pub trash: bool,
+    pub group_cursor: Option<(i64, i64)>,
+    pub item_offset: i32,
+    pub search: String,
+}
+
+impl RecoveryRequest {
+    pub fn path(&self, board: Uuid) -> String {
+        let kind = if self.trash { "trash" } else { "archive" };
+        let mut path = format!(
+            "/navigation/boards/{board}/main-table/{kind}?item_offset={}&search={}",
+            self.item_offset,
+            encode_query(&self.search)
+        );
+        if let Some((revision, offset)) = self.group_cursor {
+            path += &format!("&group_revision={revision}&group_offset={offset}");
+        }
+        path
+    }
+}
+
 /// Bounded server inventory. Baselines and eligibility never come from the grid.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ArchiveRead {
     board_revision: i64,
     can_manage: bool,
     total: i64,
     has_more: bool,
+    #[serde(default)]
+    item_offset: i32,
     items: Vec<ArchivedItem>,
     groups: Vec<ArchivedGroup>,
     next_group_offset: Option<i64>,
+    #[serde(default)]
+    columns: Vec<RecoveryColumn>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ArchivedItem {
     id: Uuid,
     title: String,
@@ -22,23 +50,59 @@ pub struct ArchivedItem {
     effective_state: i32,
     restorable: bool,
     group_active: bool,
+    #[serde(default)]
+    parent_name: Option<String>,
+    #[serde(default)]
+    restore_block_reason: Option<String>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ArchivedGroup {
     id: String,
     name: String,
     revision: i64,
+    #[serde(default)]
+    deleted: bool,
+}
+#[derive(Clone, Debug, Deserialize)]
+pub struct RecoveryColumn {
+    pub id: Uuid,
+    pub title: String,
+    pub kind: String,
 }
 impl ArchiveRead {
     /// Check the same inventory contract for native and asynchronous transports.
     pub fn checked(self, trash: bool, cursor: Option<(i64, i64)>) -> Result<Self, EditError> {
+        self.checked_page(trash, cursor, 0, false)
+    }
+
+    pub fn checked_for(self, request: &RecoveryRequest) -> Result<Self, EditError> {
+        self.checked_page(
+            request.trash,
+            request.group_cursor,
+            request.item_offset,
+            true,
+        )
+    }
+
+    fn checked_page(
+        self,
+        trash: bool,
+        cursor: Option<(i64, i64)>,
+        offset: i32,
+        dialog: bool,
+    ) -> Result<Self, EditError> {
         let mut items = HashSet::new();
         let mut groups = HashSet::new();
+        let mut columns = HashSet::new();
+        let effective_state = if trash { 2 } else { 1 };
+        let count = self.items.len() as i64;
         if self.board_revision < 1
-            || self.total < self.items.len() as i64
-            || self.items.len() > 100
+            || self.item_offset != offset
+            || !(0..=100_000).contains(&offset)
+            || self.total < 0
+            || count != (self.total - i64::from(offset)).clamp(0, 100)
             || self.groups.len() > 100
-            || self.has_more != (self.total > self.items.len() as i64)
+            || self.has_more != (self.total > i64::from(offset) + count)
             || cursor.is_some_and(|(revision, _)| revision != self.board_revision)
             || self
                 .next_group_offset
@@ -47,20 +111,32 @@ impl ArchiveRead {
                 r.id.is_nil()
                     || !items.insert(r.id)
                     || r.revision < 1
-                    || r.effective_state != if trash { 2 } else { 1 }
+                    || r.effective_state != effective_state
                     || !(if trash {
                         &[0, 1, 2, 3][..]
                     } else {
                         &[0, 1, 3][..]
                     })
                     .contains(&r.state)
-                    || (r.group_active && r.state != if trash { 2 } else { 1 })
-                    || r.restorable != (self.can_manage && r.group_active)
+                    || if dialog {
+                        r.restorable != r.restore_block_reason.is_none()
+                            || (r.restorable
+                                && !(self.can_manage
+                                    && r.group_active
+                                    && r.state == effective_state))
+                    } else {
+                        (r.group_active && r.state != effective_state)
+                            || r.restorable != (self.can_manage && r.group_active)
+                    }
             })
             || self
                 .groups
                 .iter()
                 .any(|g| g.id.trim().is_empty() || g.revision < 1 || !groups.insert(&g.id))
+            || self
+                .columns
+                .iter()
+                .any(|c| c.id.is_nil() || c.kind.is_empty() || !columns.insert(c.id))
         {
             return Err(EditError::Transport);
         }
@@ -78,11 +154,17 @@ impl ArchiveRead {
     pub fn has_more(&self) -> bool {
         self.has_more
     }
+    pub fn item_offset(&self) -> i32 {
+        self.item_offset
+    }
     pub fn items(&self) -> &[ArchivedItem] {
         &self.items
     }
     pub fn groups(&self) -> &[ArchivedGroup] {
         &self.groups
+    }
+    pub fn columns(&self) -> &[RecoveryColumn] {
+        &self.columns
     }
     pub fn next_group_offset(&self) -> Option<i64> {
         self.next_group_offset
@@ -97,6 +179,12 @@ impl ArchivedItem {
     }
     pub fn group_name(&self) -> &str {
         &self.group_name
+    }
+    pub fn parent_name(&self) -> Option<&str> {
+        self.parent_name.as_deref()
+    }
+    pub fn restore_block_reason(&self) -> Option<&str> {
+        self.restore_block_reason.as_deref()
     }
     pub fn revision(&self) -> i64 {
         self.revision
@@ -117,6 +205,9 @@ impl ArchivedGroup {
     }
     pub fn revision(&self) -> i64 {
         self.revision
+    }
+    pub fn is_deleted(&self) -> bool {
+        self.deleted
     }
 }
 
@@ -168,12 +259,21 @@ impl EditClient {
         board: Uuid,
         cursor: Option<(i64, i64)>,
     ) -> Result<ArchiveRead, EditError> {
-        self.read_recovery(board, cursor, false)
+        self.read_legacy_recovery(board, cursor, false)
     }
     pub fn read_main_table_trash(&self, board: Uuid) -> Result<ArchiveRead, EditError> {
-        self.read_recovery(board, None, true)
+        self.read_legacy_recovery(board, None, true)
     }
     pub fn read_recovery(
+        &self,
+        board: Uuid,
+        request: RecoveryRequest,
+    ) -> Result<ArchiveRead, EditError> {
+        let (read, _): (ArchiveRead, _) = self.gql_as("GET", &request.path(board), None)?;
+        read.checked_for(&request)
+    }
+
+    fn read_legacy_recovery(
         &self,
         board: Uuid,
         cursor: Option<(i64, i64)>,

@@ -33,10 +33,10 @@ mod main_table;
 pub use group_order::reorder_groups;
 pub use main_table::set_main_table_fold;
 mod lifecycle;
-pub use group_lifecycle::{archived_groups, transition_group};
+pub use group_lifecycle::{archived_groups, recovery_groups, transition_group};
 pub use lifecycle::{
-    ArchivePage, Lifecycle, RootCommand, archive_page, archive_selected_roots,
-    delete_selected_roots, transition_root, trash_page,
+    ArchivePage, Lifecycle, RecoveryColumn, RootCommand, archive_page, archive_selected_roots,
+    delete_selected_roots, recovery_columns, search_recovery_items, transition_root, trash_page,
 };
 mod reorder;
 mod selection_move;

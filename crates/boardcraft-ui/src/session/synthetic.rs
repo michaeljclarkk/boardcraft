@@ -20,6 +20,8 @@ struct RootAuditState {
     item: Uuid,
     archiving: bool,
     recovery: RefCell<Option<ArchiveRead>>,
+    after_restore: Option<ArchiveRead>,
+    restored: Cell<bool>,
 }
 pub(crate) struct ButtonTestState {
     pub(crate) click_ids: RefCell<Vec<Uuid>>,
@@ -123,6 +125,9 @@ impl BoardTransport for Unavailable {
                 _ => false,
             }
         {
+            if !root.archiving {
+                root.restored.set(true);
+            }
             return Box::pin(async { Ok(()) });
         }
         #[cfg(test)]
@@ -148,10 +153,14 @@ impl BoardTransport for Unavailable {
         }
         unavailable()
     }
-    fn recovery(&self, _: Uuid, _: bool, _: Option<(i64, i64)>) -> BoardFuture<ArchiveRead> {
+    fn recovery(&self, _: Uuid, _: RecoveryRequest) -> BoardFuture<ArchiveRead> {
         #[cfg(test)]
         if let Some(root) = &self.root_audit {
-            let response = root.recovery.borrow_mut().take();
+            let response = match (&root.after_restore, root.restored.get()) {
+                (Some(restored), true) => Some(restored.clone()),
+                (Some(_), false) => root.recovery.borrow().clone(),
+                (None, _) => root.recovery.borrow_mut().take(),
+            };
             return Box::pin(async move { response.ok_or(EditError::Transport) });
         }
         unavailable()
@@ -314,6 +323,30 @@ impl Session {
                 item,
                 archiving,
                 recovery: RefCell::new(Some(recovery)),
+                after_restore: None,
+                restored: Cell::new(false),
+            }),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_recovery_restore_for_tests(
+        table: MainTableRead,
+        columns: ColumnTable,
+        item: Uuid,
+        inventory: ArchiveRead,
+        restored_inventory: ArchiveRead,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: Some(columns),
+            root_audit: Some(RootAuditState {
+                item,
+                archiving: false,
+                recovery: RefCell::new(Some(inventory)),
+                after_restore: Some(restored_inventory),
+                restored: Cell::new(false),
             }),
             ..Default::default()
         }))

@@ -598,7 +598,7 @@ fn trash_recovery() {
         Err(EditError::Missing)
     ));
     assert_eq!(Snapshot::read(&c.f), state);
-    // Bounded, ordered inventory and an unlisted target cannot be restored.
+    // The inventory stays bounded. A valid item beyond that page can still be restored.
     c.f.connect()
         .execute(
             "UPDATE board_groups SET active=true WHERE board_id=$1 AND id='g-20'",
@@ -608,22 +608,18 @@ fn trash_recovery() {
     for n in 1000..1101 {
         c.f.connect().execute("INSERT INTO board_items(board_id,id,group_id,title,position,state) VALUES($1,$2,'g-20','Deleted fixture',0,2)",&[&SELECTED,&Uuid::from_u128(n)]).unwrap();
     }
-    state = Snapshot::read(&c.f);
     let page = client.read_main_table_trash(SELECTED).unwrap();
     assert_eq!(page.items().len(), 100);
     assert_eq!(page.total(), 108);
     assert!(page.has_more());
-    assert!(matches!(
-        client.restore_main_table_deleted_item(
-            SELECTED,
-            Uuid::from_u128(1100),
-            Uuid::new_v4(),
-            3,
-            1
-        ),
-        Err(EditError::Missing)
-    ));
-    assert_eq!(Snapshot::read(&c.f), state);
+    let beyond_page = Uuid::from_u128(1100);
+    assert!(page.items().iter().all(|item| item.id() != beyond_page));
+    client
+        .restore_main_table_deleted_item(SELECTED, beyond_page, Uuid::new_v4(), page.revision(), 1)
+        .unwrap();
+    let restored = client.read_main_table_item(SELECTED, beyond_page).unwrap();
+    assert_eq!(restored.revision, 2);
+    assert_eq!(client.read_main_table_trash(SELECTED).unwrap().total(), 107);
 }
 
 fn migration(trash: bool) {

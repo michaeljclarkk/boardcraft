@@ -1560,7 +1560,7 @@ fn mobile_board_actions_open_the_existing_archived_items_inventory(cx: &mut Test
     .unwrap()
     .checked(false, None)
     .unwrap();
-    let (window, _) = visit_with_presentation(
+    let (window, visit) = visit_with_presentation(
         cx,
         Session::with_root_audit_for_tests(
             read(),
@@ -1582,6 +1582,8 @@ fn mobile_board_actions_open_the_existing_archived_items_inventory(cx: &mut Test
         UiPresentation::Mobile,
     );
     cx.update(|cx| cx.set_reduce_motion(true));
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.simulate_window_resize(window, size(px(390.), px(844.)));
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         tap_home_control(w, "mobile-board-more", cx);
@@ -1612,8 +1614,28 @@ fn mobile_board_actions_open_the_existing_archived_items_inventory(cx: &mut Test
             w.find(format!("restore-{item}")).label(),
             Some("Restore item")
         );
-        assert_eq!(w.find("close-inventory").label(), Some("Back to board"));
+        assert_eq!(
+            w.find("recovery-search").label(),
+            Some("Search archived or deleted items")
+        );
         assert!(w.try_find("mobile-board-actions-archived").is_none());
+        workspace.update(cx, |workspace, cx| assert!(workspace.back(w, cx)));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Board));
+        assert!(w.try_find("recovery-search").is_none());
+        assert!(w.try_find("mobile-board-more").is_some());
+        let table = workspace.read(cx).table.clone().unwrap();
+        table.update(cx, |table, cx| table.open_archived_content(w, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("recovery-search").is_some());
     })
     .unwrap();
 }

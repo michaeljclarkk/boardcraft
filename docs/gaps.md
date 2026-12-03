@@ -2,7 +2,7 @@
 
 Updated 2026-12-04. This is the short list of what is not done or not verified. A gap leaves this file when the running app shows it fixed, not when a test passes.
 
-**Board recovery, 2026-12-04.** Root item archive and restore now advance Last updated. The shared inventory still replaces the board. Tuesday keeps the board behind a dialog, focuses item search and includes group and column recovery. Android's board dock also obscures the selected-item actions. [Archive and restore checks](workflows.md#2026-12-04--item-archive-and-restore-audit)
+**Board recovery, 2026-12-04.** The shared dialog keeps the board open, focuses title search and restores items and groups. Imported source IDs and recovery sharing are absent. The running clients showed the Trash tab, while deleted item and column restores still need live checks. The legacy active-grid capacity limit can block recovery on large boards. Android's dock overlaps the selection bar in both apps. [Recovery dialog checks](workflows.md#2026-12-04--archived-and-deleted-content)
 
 ## Data display audit, 2026-12-03
 

@@ -1283,6 +1283,10 @@ pub(crate) struct GqlArchivedItem {
     pub effective_state: i32,
     pub restorable: bool,
     pub group_active: bool,
+    #[serde(default)]
+    pub parent_name: Option<String>,
+    #[serde(default)]
+    pub restore_block_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
@@ -1291,6 +1295,16 @@ pub(crate) struct GqlArchivedGroup {
     pub id: String,
     pub name: String,
     pub revision: i32,
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "RecoveryColumn")]
+pub(crate) struct GqlRecoveryColumn {
+    pub id: Uuid,
+    pub title: String,
+    pub kind: String,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
@@ -1303,6 +1317,10 @@ pub(crate) struct GqlArchiveRead {
     pub items: Vec<GqlArchivedItem>,
     pub groups: Vec<GqlArchivedGroup>,
     pub next_group_offset: Option<i32>,
+    #[serde(default)]
+    pub item_offset: i32,
+    #[serde(default)]
+    pub columns: Vec<GqlRecoveryColumn>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

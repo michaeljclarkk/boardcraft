@@ -91,7 +91,6 @@ pub fn access() {
         ("absent", "restore", 404),
         ("g-90", "restore", 422),
         ("g-30", "archive", 422),
-        ("gone", "restore", 422),
         ("gone", "archive", 422),
     ] {
         rejected(

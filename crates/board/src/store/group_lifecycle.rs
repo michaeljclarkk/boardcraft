@@ -8,6 +8,7 @@ pub struct ArchivedGroup {
     pub name: String,
     pub position: i64,
     pub revision: i64,
+    pub deleted: bool,
 }
 
 pub struct GroupPage {
@@ -23,6 +24,23 @@ pub fn archived_groups(
     board: BoardId,
     cursor: Option<(i64, i64)>,
 ) -> Result<GroupPage, ReorderError> {
+    read_groups(tx, board, cursor, false)
+}
+
+pub fn recovery_groups(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+    cursor: Option<(i64, i64)>,
+) -> Result<GroupPage, ReorderError> {
+    read_groups(tx, board, cursor, true)
+}
+
+fn read_groups(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+    cursor: Option<(i64, i64)>,
+    include_deleted: bool,
+) -> Result<GroupPage, ReorderError> {
     let revision: i64 = tx
         .query_opt(
             "SELECT revision FROM boards WHERE id=$1 FOR SHARE",
@@ -36,7 +54,12 @@ pub fn archived_groups(
         Some((_, n)) => n,
         None => 0,
     };
-    let rows = tx.query("SELECT id,name,position,revision FROM board_groups WHERE board_id=$1 AND NOT active AND NOT deleted ORDER BY position,id LIMIT 101 OFFSET $2", &[&board.0,&offset])?;
+    let rows = tx.query(
+        "SELECT id,name,position,revision,deleted FROM board_groups
+         WHERE board_id=$1 AND NOT active AND ($3 OR NOT deleted)
+         ORDER BY position,id LIMIT 101 OFFSET $2",
+        &[&board.0, &offset, &include_deleted],
+    )?;
     Ok(GroupPage {
         revision,
         next_offset: (rows.len() > 100).then(|| offset + 100),
@@ -48,6 +71,7 @@ pub fn archived_groups(
                 name: r.get(1),
                 position: r.get(2),
                 revision: r.get(3),
+                deleted: r.get(4),
             })
             .collect(),
     })
@@ -75,11 +99,11 @@ pub fn transition_group(
         )?
         .ok_or(ReorderError::Missing)?;
     let active = matches!(action, Lifecycle::Restore);
-    if row.get::<_, bool>(1) || row.get::<_, bool>(0) == active {
+    if row.get::<_, bool>(0) == active || (!active && row.get::<_, bool>(1)) {
         return Err(ReorderError::Invalid);
     }
     tx.execute(
-        "UPDATE board_groups SET active=$3,revision=revision+1 WHERE board_id=$1 AND id=$2",
+        "UPDATE board_groups SET active=$3,deleted=false,revision=revision+1 WHERE board_id=$1 AND id=$2",
         &[&board.0, &group, &active],
     )?;
     if active {

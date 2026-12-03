@@ -852,12 +852,25 @@ impl Query {
         state: String,
         group_revision: Option<i32>,
         group_offset: Option<i32>,
+        item_offset: Option<i32>,
+        search: Option<String>,
     ) -> FieldResult<GqlArchiveRead> {
         let kind = if state.eq_ignore_ascii_case("deleted") || state.eq_ignore_ascii_case("TRASH") {
             "trash"
         } else {
             "archive"
         };
+        if item_offset.is_some() || search.is_some() {
+            return read_recovery_dialog(
+                context,
+                board_id,
+                &state,
+                item_offset.unwrap_or_default(),
+                search.as_deref().unwrap_or_default(),
+                group_revision,
+                group_offset,
+            );
+        }
         let mut tail = format!("/{kind}");
         if kind == "archive"
             && let (Some(revision), Some(offset)) = (group_revision, group_offset)
@@ -866,6 +879,111 @@ impl Query {
         }
         payload(context.call(Method::Get, context.table_path(board_id, &tail), None)?)
     }
+}
+
+fn read_recovery_dialog(
+    context: &GraphqlContext,
+    requested: Uuid,
+    state: &str,
+    item_offset: i32,
+    search: &str,
+    group_revision: Option<i32>,
+    group_offset: Option<i32>,
+) -> FieldResult<GqlArchiveRead> {
+    if context.mode == Mode::Scoped {
+        return Err(status_error(ApiError::Status(404)));
+    }
+    let board = BoardId::new(requested).ok_or_else(|| status_error(ApiError::Status(404)))?;
+    let mut db = context.db.lock().map_err(|_| internal())?;
+    let mut tx = db
+        .build_transaction()
+        .isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .start()
+        .map_err(|_| internal())?;
+    access::authorize(
+        &mut tx,
+        &context.account,
+        board,
+        access::Operation::SelectedRead,
+    )
+    .map_err(|status| status_error(ApiError::from(status)))?;
+
+    let trash = if state.eq_ignore_ascii_case("ARCHIVED") || state.eq_ignore_ascii_case("ARCHIVE") {
+        false
+    } else if state.eq_ignore_ascii_case("DELETED") || state.eq_ignore_ascii_case("TRASH") {
+        true
+    } else {
+        return Err(bad_input());
+    };
+    let cursor = match (group_revision, group_offset) {
+        (None, None) => None,
+        (Some(revision), Some(offset)) => Some((i64::from(revision), i64::from(offset))),
+        _ => return Err(bad_input()),
+    };
+    let recovery_error = |error| {
+        status_error(ApiError::from(crate::order_error(
+            error,
+            requested,
+            "read_recovery_dialog",
+        )))
+    };
+    let groups = store::recovery_groups(&mut tx, board, cursor).map_err(recovery_error)?;
+    let page = store::search_recovery_items(&mut tx, board, trash, item_offset, search)
+        .map_err(recovery_error)?;
+    let columns = store::recovery_columns(&mut tx, board).map_err(recovery_error)?;
+    tx.commit().map_err(|_| internal())?;
+
+    let can_manage = context.account.role == boardcraft_account::Role::Owner;
+    let effective_state = if trash { 2 } else { 1 };
+    let has_more = page.total > i64::from(item_offset) + page.items.len() as i64;
+    let items = page.items.into_iter().map(|item| {
+        let restore_block_reason = if !can_manage {
+            Some("Only the development Owner can restore items.")
+        } else if !item.group_active {
+            Some("Restore this item's group first.")
+        } else if !item.parent_active {
+            Some("Restore this item's parent first.")
+        } else if item.state != effective_state {
+            Some("This item inherits its inactive ancestor's visibility. Restore the ancestor first.")
+        } else {
+            None
+        };
+        Ok(GqlArchivedItem { id: item.id, title: item.title, group_name: item.group_name,
+            revision: i32_revision(item.revision)?, state: item.state, effective_state,
+            restorable: restore_block_reason.is_none(), group_active: item.group_active,
+            parent_name: item.parent_name, restore_block_reason: restore_block_reason.map(str::to_owned),
+        })
+    }).collect::<FieldResult<_>>()?;
+    let groups_out = groups
+        .groups
+        .into_iter()
+        .map(|group| {
+            Ok(GqlArchivedGroup {
+                id: group.id,
+                name: group.name,
+                revision: i32_revision(group.revision)?,
+                deleted: group.deleted,
+            })
+        })
+        .collect::<FieldResult<_>>()?;
+    Ok(GqlArchiveRead {
+        board_revision: i32_revision(page.revision)?,
+        can_manage,
+        total: i32::try_from(page.total).map_err(|_| internal())?,
+        has_more,
+        items,
+        groups: groups_out,
+        next_group_offset: groups.next_offset.map(i32_revision).transpose()?,
+        item_offset,
+        columns: columns
+            .into_iter()
+            .map(|column| GqlRecoveryColumn {
+                id: column.id,
+                title: column.title,
+                kind: column.kind,
+            })
+            .collect(),
+    })
 }
 
 struct Mutation;

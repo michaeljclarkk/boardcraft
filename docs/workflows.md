@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+## 2026-12-04 — Archived and deleted content
+
+Tuesday's recovery dialog focused item search and kept the Demo Tasks board behind it on desktop and Android. Searching for `VENDOR` found zero items and `vendor` found Collect vendor quotes. Restoring the item kept the query and showed the filtered empty state. Archiving Done produced a group row and two inherited archived items with Restore item disabled until the group was restored.
+
+Boardcraft Windows searched for `survey` in the archived Done group, displayed the explanation for its blocked item, and restored the group and both items. Escape closed the dialog and the same board stayed open. The dedicated Pixel closed and reopened recovery with Android Back, archived Collect vendor quotes, restored it with the `vendor` search retained and showed the matching empty state in Trash. The integrated browser found no match for `DRAFT`, found Draft project brief for `project`, retained that search across Archive and Trash, and restored the item. PostgreSQL confirmed the original three To do, two In progress and two Done items, with the original creation stamps and four new State transitions for the two restored items.
+
+The protected GraphQL and five existing recovery checks passed. They covered title search, pagination and restoring outside the first hundred, a stale group cursor, denied access, inherited parent state and deleted group recovery. The focused GPUI checks covered input focus and debounce, retained drafts, Escape, X and Android Back. Windows and the integrated browser release builds and signed Android packaging passed. Imported source-ID search, recovery sharing, live Trash/column restore, exact visual details, and removal of the legacy active-grid capacity limit remain open. The selection dock overlaps the selection bar on both Android apps. Foundation stays at 98%.
+
+Parallel sessions were `/root/auto_number_ui` (`01a23bf0-7861-7e53-9dad-c62dd3ee3659`) and `/root/auto_number_clients` (`01a23bf0-8a82-7ec2-90d8-9fbe47095657`).
+
 ## 2026-12-04 — Item archive and restore audit
 
 Tuesday archived and restored Collect vendor quotes on the Demo Tasks board. The board Activity log showed `State` changing from `Active` to `Archived` and back. The original group and creation stamp remained, and Android Columns showed the new Last updated.

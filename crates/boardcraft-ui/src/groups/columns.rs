@@ -21,7 +21,7 @@ use gpui_kit::{
     },
     rems,
 };
-fn kind_name(kind: ColumnKind) -> &'static str {
+pub(super) fn kind_name(kind: ColumnKind) -> &'static str {
     match kind {
         ColumnKind::Text => "Text",
         ColumnKind::LongText => "Long text",
@@ -5725,6 +5725,7 @@ pub(super) mod tests {
         use boardcraft_mobile_edit_client::ItemAuditStamp;
 
         let (window, table) = visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
         let item = Uuid::from_u128(61);
         let audit = Uuid::from_u128(501);
         let cell = format!("text-cell-{audit}-{item}");
@@ -5810,20 +5811,31 @@ pub(super) mod tests {
             w.render_frame(cx);
             assert!(w.try_find(cell.clone()).is_none());
             assert!(table.read(cx).read.groups()[1].items().is_empty());
-            table.update(cx, |table, cx| table.open_inventory(false, None, w, cx));
+            table.update(cx, |table, cx| {
+                table.binding = session::Session::with_recovery_restore_for_tests(
+                    table_after(9, true),
+                    restored_columns,
+                    item,
+                    inventory_after(8, false),
+                    inventory_after(9, true),
+                );
+                table.open_archived_content(w, cx);
+            });
         })
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, w, cx| {
-            table.update(cx, |table, _| {
-                table.binding = session::Session::with_root_audit_for_tests(
-                    table_after(9, true),
-                    restored_columns,
-                    item,
-                    false,
-                    inventory_after(9, true),
-                );
-            });
+            w.render_frame(cx);
+            assert_eq!(w.find("recovery-search").focused(), Some(true));
+            assert!(w.find("add-input-g-a").visible());
+            w.input("  Sketch  ", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(250));
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
             w.render_frame(cx);
             let restore = format!("restore-{item}");
             assert_eq!(w.find(restore.clone()).label(), Some("Restore item"));
@@ -5836,11 +5848,15 @@ pub(super) mod tests {
             assert!(!model.pending && !model.reconcile);
             assert_eq!(model.read.groups()[1].id(), "g-b");
             assert_eq!(model.read.groups()[1].items()[0].id, item);
-            assert!(model.inventory.as_ref().unwrap().1[0].items().is_empty());
+            w.render_frame(cx);
+            assert_eq!(w.find("recovery-search").value(), Some("  Sketch  "));
+            assert_eq!(
+                w.find("recovery-empty").label(),
+                Some("No archived items match this search.")
+            );
             // Production mount starts this read; the test mount suppresses automatic I/O.
             table.update(cx, |table, cx| table.load_columns(w, cx));
-            w.render_frame(cx);
-            w.click("close-inventory", cx);
+            w.press("escape", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -5858,6 +5874,26 @@ pub(super) mod tests {
                 table.read(cx).accepted_value(audit, item).unwrap().revision,
                 3
             );
+            assert!(table.read(cx).recovery.is_none());
+            table.update(cx, |table, cx| table.open_archived_content(w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("recovery-search").focused(), Some(true));
+            assert_eq!(
+                w.find("recovery-empty").label(),
+                Some("No archived items on this board.")
+            );
+            w.click("close", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(table.read(cx).recovery.is_none());
+            assert!(w.try_find("recovery-search").is_none());
         })
         .unwrap();
     }
