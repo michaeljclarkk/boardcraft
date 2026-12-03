@@ -65,10 +65,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Reorder one root within a group on a large board while keeping its scroll, selection and unrelated drafts
 - [x] Save and review one Status cell on a large board while keeping its scroll, selection and unrelated drafts
 - [x] Page and clear a Status filter on a large board and remove just the edited row when it stops matching
+- [x] Save and clear Text in place on a filtered large board and continue paging with the accepted value
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 — Chrome and Windows saved Venue Text on the filtered board and loaded later results. Android cleared it with Quick find active. Last updated moved in place on Demo Tasks and passed the protected large-board check. PostgreSQL preserved the other item and Text records. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--text-saves-on-a-large-board)
 
 2026-12-04 — Windows, Chrome and Android reached later Status matches and cleared the temporary filter. Each client saved the test Category in place with the filter or search active. PostgreSQL confirmed four item revisions and restored the original value. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--status-filtering-and-saves-on-a-large-board)
 

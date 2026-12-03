@@ -132,13 +132,13 @@ pub(super) async fn read_item_append(
     Ok((next, Some((group, window))))
 }
 
-pub(super) async fn read_status_row(
+pub(super) async fn read_changed_row(
     binding: &session::Session,
     board: Uuid,
     ordinal: usize,
     search: &str,
     filters: &ViewFilters,
-) -> Result<StatusRowRead, EditError> {
+) -> Result<(MainTableRead, TableWindow), EditError> {
     let ((read, columns), row) = futures::try_join!(
         refresh_filtered_structure(binding, board, search, filters),
         session::table_window_with_filters(binding, board, ordinal, 1, search, filters),
@@ -154,7 +154,19 @@ pub(super) async fn read_status_row(
     {
         return Err(EditError::Conflict);
     }
-    Ok(StatusRowRead::Present(read, Box::new(row)))
+    Ok((read, row))
+}
+
+pub(super) async fn read_status_row(
+    binding: &session::Session,
+    board: Uuid,
+    ordinal: usize,
+    search: &str,
+    filters: &ViewFilters,
+) -> Result<StatusRowRead, EditError> {
+    read_changed_row(binding, board, ordinal, search, filters)
+        .await
+        .map(|(layout, row)| StatusRowRead::Present(layout, Box::new(row)))
 }
 
 pub(super) async fn read_status_removal(
@@ -286,7 +298,7 @@ impl Table {
         Some((ordinal, self.window_search().to_owned()))
     }
 
-    pub(super) fn accept_status_row(
+    pub(super) fn accept_changed_row(
         &mut self,
         item: Uuid,
         minimum_revision: i64,

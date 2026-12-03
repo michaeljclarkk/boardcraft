@@ -5855,6 +5855,187 @@ fn web_and_native_filter_bounded_main_table_rows() {
 }
 
 #[test]
+fn web_and_native_read_only_the_edited_text_row_in_a_large_projection() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, MainTableGroup, TableWindow, TypedCell, ViewFilters, gql,
+    };
+    use selection::SELECTED;
+    use serde_json::{Value, json};
+    use uuid::Uuid;
+
+    let case = create::Case::new();
+    let token =
+        boardcraft_account::sign_in(&case.f.schema.config, "reader", &case.password).unwrap();
+    let native = EditClient::with_bearer(case.host.port, token.encoded()).unwrap();
+    let primary = native
+        .read_column_structure(SELECTED)
+        .unwrap()
+        .columns
+        .into_iter()
+        .find(|column| column.kind == ColumnKind::Status)
+        .unwrap()
+        .id;
+    let [notes, last_updated] = [Uuid::new_v4(), Uuid::new_v4()];
+    let items: Vec<_> = (1000..1502).map(Uuid::from_u128).collect();
+    let [item, sibling] = [items[500], items[501]];
+    let mut db = case.f.connect();
+    db.execute(
+        "INSERT INTO board_columns(id,board_id,title,kind,position) VALUES
+         ($1,$3,'Notes','text',20),($2,$3,'Last updated','last_updated',21)",
+        &[&notes, &last_updated, &SELECTED],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position)
+         SELECT id,$1,'g-90','Text review & paging',10+n
+         FROM unnest($2::uuid[]) WITH ORDINALITY AS rows(id,n)",
+        &[&SELECTED, &items],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,value,revision)
+         SELECT $1,$2,id,'done',1 FROM unnest($3::uuid[]) AS rows(id)",
+        &[&SELECTED, &primary, &items],
+    )
+    .unwrap();
+    let other_rows = |db: &mut postgres::Client| -> String {
+        db.query_one(
+            "SELECT md5(string_agg(to_jsonb(i)::text,'' ORDER BY i.id))
+             FROM board_items i WHERE board_id=$1 AND id<>$2",
+            &[&SELECTED, &item],
+        )
+        .unwrap()
+        .get(0)
+    };
+    let unchanged = other_rows(&mut db);
+    let filters = ViewFilters {
+        status_values: vec!["done".into()],
+        ..ViewFilters::default()
+    };
+    let search = "review & paging";
+    let query = filters.main_table_query(search);
+    let browser = |method, path: &str, input: Option<Value>| {
+        let call = gql::translate(method, path, input.as_ref()).unwrap();
+        let reply = case.request(
+            Some(&case.pair),
+            "POST",
+            "/web/api/graphql",
+            &json!({"query":call.document,"variables":call.variables}),
+        );
+        assert_eq!(reply.status, 200);
+        let body: Value = serde_json::from_str(&reply.body).unwrap();
+        (call, body)
+    };
+    let window = |offset| {
+        native
+            .read_main_table_window_with_filters(SELECTED, offset, 1, search, &filters)
+            .unwrap()
+    };
+    let initial = window(500);
+    assert_eq!(initial.items[0].id, item);
+    assert_eq!(initial.items[0].revision, 1);
+    let original_sibling = window(501).items.remove(0);
+    assert_eq!(original_sibling.id, sibling);
+    let mut stamp = initial.search_revision;
+    assert!(stamp.is_some());
+
+    let native_text = "  Native value & notes  ";
+    let browser_text = "  Browser value %_ and notes  ";
+    for (revision, before, text) in [(1, "", native_text), (2, native_text, browser_text)] {
+        let edit = CellEdit {
+            revision,
+            value: CellValue::Text(Some(text.into())),
+        };
+        let saved = if revision == 1 {
+            native.save_cell(SELECTED, notes, item, &edit).unwrap()
+        } else {
+            let (call, body) = browser(
+                "PUT",
+                &format!("/navigation/columns/{SELECTED}/{notes}/{item}"),
+                Some(serde_json::to_value(&edit).unwrap()),
+            );
+            gql::decode::<TypedCell>(&call, &body).unwrap().0
+        };
+        assert_eq!(
+            (saved.item_id, saved.column_id, saved.revision),
+            (item, notes, revision + 1)
+        );
+        assert_eq!(saved.value, edit.value);
+
+        let structure = native
+            .read_main_table_structure_with_filters(SELECTED, search, &filters)
+            .unwrap();
+        assert_eq!(structure.groups()[0].item_count(), items.len());
+        assert_eq!(
+            (structure.revision(), structure.view_revision()),
+            (initial.board_revision, initial.view_revision)
+        );
+        assert_ne!(structure.search_revision(), stamp);
+        stamp = structure.search_revision();
+        let (call, body) = browser(
+            "GET",
+            &format!("/navigation/boards/{SELECTED}/main-table/structure?{query}"),
+            None,
+        );
+        let (_, meta) = gql::decode::<Vec<MainTableGroup>>(&call, &body).unwrap();
+        assert_eq!(meta.search_revision, stamp);
+        let (call, body) = browser(
+            "GET",
+            &format!("/navigation/boards/{SELECTED}/main-table/window/500/1?{query}"),
+            None,
+        );
+        let changed = window(500);
+        let browser_row = gql::decode::<TableWindow>(&call, &body)
+            .unwrap()
+            .0
+            .checked(500, 1)
+            .unwrap();
+        let history = native.item_activity(SELECTED, item).unwrap();
+        // The first edit also records the new cell's two default collections.
+        assert_eq!(history.len(), revision as usize + 2);
+        let entry = history.iter().find(|entry| entry.after == text).unwrap();
+        let latest = &history[0];
+        assert_eq!(
+            (
+                entry.field.as_str(),
+                entry.before.as_str(),
+                entry.after.as_str(),
+                entry.revision,
+                entry.actor_id
+            ),
+            ("Notes", before, text, saved.revision, case.member)
+        );
+        for row in [changed, browser_row] {
+            assert_eq!(row.search_revision, stamp);
+            assert_eq!(
+                (row.items[0].id, row.items[0].revision),
+                (item, saved.revision)
+            );
+            assert!(row.columns.cells.contains(&saved));
+            assert!(row.columns.cells.iter().any(|cell| {
+                cell.item_id == item
+                    && cell.column_id == last_updated
+                    && cell.revision == saved.revision
+                    && matches!(&cell.value, CellValue::LastUpdated(updated)
+                        if updated.at == latest.occurred_at && updated.actor_id == Some(case.member))
+            }));
+        }
+        let neighbor = window(501);
+        assert_eq!(neighbor.items, [original_sibling.clone()]);
+        assert_eq!(neighbor.search_revision, stamp);
+    }
+    assert_eq!(other_rows(&mut db), unchanged);
+    let stored = db.query_one(
+        "SELECT text_value,revision FROM item_cells WHERE board_id=$1 AND column_id=$2 AND item_id=$3",
+        &[&SELECTED, &notes, &item],
+    ).unwrap();
+    assert_eq!(
+        (stored.get::<_, String>(0).as_str(), stored.get::<_, i64>(1)),
+        (browser_text, 3)
+    );
+}
+
+#[test]
 fn web_and_native_select_a_group_beyond_the_loaded_main_table() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, GroupSelection, TagsValue, encode_query,

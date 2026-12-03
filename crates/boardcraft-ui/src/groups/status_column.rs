@@ -1137,7 +1137,7 @@ impl Table {
         let accepted = reread.and_then(|read| {
             match read {
                 row_windows::StatusRowRead::Present(layout, row) => {
-                    self.accept_status_row(target.item, minimum, layout, *row, w, cx)
+                    self.accept_changed_row(target.item, minimum, layout, *row, w, cx)
                 }
                 row_windows::StatusRowRead::Removed(layout, columns, saved) => {
                     self.accept_status_removal(target.item, minimum, layout, columns, saved, cx)
