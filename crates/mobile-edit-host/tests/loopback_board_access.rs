@@ -5931,6 +5931,18 @@ fn web_and_native_read_only_the_edited_text_row_in_a_large_projection() {
             .read_main_table_window_with_filters(SELECTED, offset, 1, search, &filters)
             .unwrap()
     };
+    let browser_window = |offset| {
+        let (call, body) = browser(
+            "GET",
+            &format!("/navigation/boards/{SELECTED}/main-table/window/{offset}/1?{query}"),
+            None,
+        );
+        gql::decode::<TableWindow>(&call, &body)
+            .unwrap()
+            .0
+            .checked(offset, 1)
+            .unwrap()
+    };
     let initial = window(500);
     assert_eq!(initial.items[0].id, item);
     assert_eq!(initial.items[0].revision, 1);
@@ -5949,12 +5961,36 @@ fn web_and_native_read_only_the_edited_text_row_in_a_large_projection() {
         let saved = if revision == 1 {
             native.save_cell(SELECTED, notes, item, &edit).unwrap()
         } else {
-            let (call, body) = browser(
-                "PUT",
-                &format!("/navigation/columns/{SELECTED}/{notes}/{item}"),
-                Some(serde_json::to_value(&edit).unwrap()),
-            );
-            gql::decode::<TypedCell>(&call, &body).unwrap().0
+            let save = |edit| {
+                let (call, body) = browser(
+                    "PUT",
+                    &format!("/navigation/columns/{SELECTED}/{notes}/{item}"),
+                    Some(serde_json::to_value(edit).unwrap()),
+                );
+                gql::decode::<TypedCell>(&call, &body).map(|(cell, _)| cell)
+            };
+            let history = native.item_activity(SELECTED, item).unwrap();
+            db.batch_execute("ALTER TABLE item_activity ADD CONSTRAINT notes_retry CHECK (field <> 'Notes' OR revision <> 3)").unwrap();
+            assert!(save(&edit).is_err());
+            let retry_row = browser_window(500);
+            for row in [&window(500), &retry_row] {
+                assert_eq!(row.search_revision, stamp);
+                assert_eq!((row.items[0].id, row.items[0].revision), (item, 2));
+                assert!(row.columns.cells.iter().any(|cell| {
+                    cell.item_id == item
+                        && cell.column_id == notes
+                        && cell.revision == 2
+                        && cell.value == CellValue::Text(Some(native_text.into()))
+                }));
+            }
+            assert_eq!(native.item_activity(SELECTED, item).unwrap(), history);
+            db.batch_execute("ALTER TABLE item_activity DROP CONSTRAINT notes_retry")
+                .unwrap();
+            save(&CellEdit {
+                revision: retry_row.items[0].revision,
+                value: edit.value.clone(),
+            })
+            .unwrap()
         };
         assert_eq!(
             (saved.item_id, saved.column_id, saved.revision),
@@ -5979,17 +6015,8 @@ fn web_and_native_read_only_the_edited_text_row_in_a_large_projection() {
         );
         let (_, meta) = gql::decode::<Vec<MainTableGroup>>(&call, &body).unwrap();
         assert_eq!(meta.search_revision, stamp);
-        let (call, body) = browser(
-            "GET",
-            &format!("/navigation/boards/{SELECTED}/main-table/window/500/1?{query}"),
-            None,
-        );
         let changed = window(500);
-        let browser_row = gql::decode::<TableWindow>(&call, &body)
-            .unwrap()
-            .0
-            .checked(500, 1)
-            .unwrap();
+        let browser_row = browser_window(500);
         let history = native.item_activity(SELECTED, item).unwrap();
         // The first edit also records the new cell's two default collections.
         assert_eq!(history.len(), revision as usize + 2);

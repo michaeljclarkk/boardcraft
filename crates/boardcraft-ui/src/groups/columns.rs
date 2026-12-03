@@ -502,10 +502,13 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read.is_structure() {
+            cell.update(cx, |cell, _| cell.use_windowed_text_recovery());
+        }
         self.columns.subscriptions.push(cx.subscribe_in(
             &cell,
             w,
-            |table, cell, event: &TextEvent, w, cx| {
+            move |table, cell, event: &TextEvent, w, cx| {
                 match event {
                     TextEvent::Saved => {
                         if let Some(saved) = cell.read(cx).accepted_cell().cloned() {
@@ -524,8 +527,13 @@ impl Table {
                         {
                             columns.cells[index] = snapshot;
                         }
-                        table.columns.refresh_needed = true;
-                        table.refresh_text_board(w, cx);
+                        if !cell.read(cx).uses_windowed_text_recovery() {
+                            table.columns.refresh_needed = true;
+                            table.refresh_text_board(w, cx);
+                        }
+                    }
+                    TextEvent::RetryWindowedText => {
+                        table.retry_windowed_text(id, cell.clone(), w, cx)
                     }
                     TextEvent::AccessLost(error) => cx.emit(AccessLost(*error)),
                     TextEvent::RetryReadFailed(error) => {
@@ -542,6 +550,69 @@ impl Table {
                 cx.notify();
             }));
         self.columns.text.insert(id, cell);
+    }
+
+    fn retry_windowed_text(
+        &mut self,
+        (column, item): (Uuid, Uuid),
+        cell: Entity<TextCell>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((ordinal, accepted)) = self
+            .loaded_item_ordinal(item)
+            .zip(cell.read(cx).accepted_cell())
+        else {
+            cell.update(cx, |cell, cx| {
+                cell.finish_windowed_text_retry(Err(EditError::Missing), w, cx);
+            });
+            return;
+        };
+        let minimum_revision = accepted.revision;
+        let (binding, board) = (self.binding.clone(), self.board);
+        let search = self.window_search().to_owned();
+        let filters = self.view_filters.clone();
+        let projection = self.read.search_revision();
+        self.saves.retain(|task| !task.is_ready());
+        self.saves.push(cx.spawn_in(w, async move |table, cx| {
+            let result =
+                row_windows::read_changed_row(&binding, board, ordinal, &search, &filters).await;
+            let _ = table.update_in(cx, |table, w, cx| {
+                let result = result.and_then(|(layout, window)| {
+                    let current = table.read.search_revision();
+                    if table.board != board
+                        || table.window_search() != search
+                        || table.view_filters != filters
+                        || (current != projection && current != window.search_revision)
+                    {
+                        return Err(EditError::Conflict);
+                    }
+                    let saved = window
+                        .columns
+                        .cells
+                        .iter()
+                        .find(|saved| {
+                            saved.column_id == column
+                                && saved.item_id == item
+                                && saved.value.kind() == ColumnKind::Text
+                                && window
+                                    .items
+                                    .first()
+                                    .is_some_and(|row| saved.revision == row.revision)
+                        })
+                        .cloned()
+                        .ok_or(EditError::Missing)?;
+                    if !table.accept_changed_row(item, minimum_revision, layout, window, w, cx) {
+                        return Err(EditError::Conflict);
+                    }
+                    Ok(saved)
+                });
+                cell.update(cx, |cell, cx| {
+                    cell.finish_windowed_text_retry(result, w, cx)
+                });
+                cx.notify();
+            });
+        }));
     }
 
     pub(super) fn accept_cell_save(
@@ -6179,6 +6250,134 @@ pub(super) mod tests {
         })
         .unwrap();
     }
+    #[gpui_kit::test]
+    fn projected_text_retry_confirms_only_its_row_and_keeps_the_board(cx: &mut TestAppContext) {
+        use boardcraft_mobile_edit_client::SavedItem;
+
+        let (window, table) = super::super::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        let [sibling, item, notes, old_stamp, new_stamp] =
+            [59, 61, 501, 4010, 4011].map(Uuid::from_u128);
+        let groups = serde_json::from_value(serde_json::json!([
+            {"id":"g-a","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":[],"item_count":1},
+            {"id":"g-b","name":"Later","colour":"#443322","revision":1,"collapsed":false,"items":[],"item_count":601}
+        ]))
+        .unwrap();
+        let layout = MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
+        let rows = [(sibling, "Ink"), (item, "Sketch")].map(|(id, title)| SavedItem {
+            id,
+            title: title.into(),
+            revision: 1,
+        });
+        let columns = snapshot(160);
+        let initial = TableWindow {
+            offset: 0,
+            board_revision: 7,
+            view_revision: 1,
+            search_revision: Some(old_stamp),
+            items: rows.to_vec(),
+            columns: columns.clone(),
+            status: None,
+        };
+        let confirmed = TypedCell {
+            column_id: notes,
+            item_id: item,
+            revision: 2,
+            value: CellValue::Text(Some("Retained note".into())),
+        };
+        let recovery = TableWindow {
+            offset: 1,
+            search_revision: Some(new_stamp),
+            items: vec![SavedItem {
+                revision: 2,
+                ..rows[1].clone()
+            }],
+            columns: ColumnTable {
+                cells: vec![confirmed.clone()],
+                ..columns.clone()
+            },
+            ..initial.clone()
+        };
+        let retry = format!("text-retry-{notes}-{item}");
+        let failure = format!("text-failure-{notes}-{item}");
+        cx.update_window(window, |_, w, cx| {
+            w.activate_window();
+            table.update(cx, |table, cx| {
+                table.result_search = "e".into();
+                table.binding = session::Session::unavailable();
+                table.read = layout.clone().with_search_revision(Some(old_stamp));
+                table.set_column_structure(
+                    ColumnTable {
+                        cells: Vec::new(),
+                        ..columns
+                    },
+                    None,
+                    w,
+                    cx,
+                );
+                table.complete_window_in_test(initial, w, cx);
+            });
+            w.render_frame(cx);
+            w.click(format!("check-{sibling}"), cx);
+            w.click("add-input-g-a", cx);
+            w.input("Retained entry draft", cx);
+            w.click(format!("text-cell-{notes}-{item}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.input("Retained note", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let board = table.read(cx);
+            assert!(w.find(failure.clone()).visible());
+            assert_eq!(
+                board.accepted_value(notes, item).unwrap().value,
+                CellValue::Text(None)
+            );
+            assert_eq!(board.read.search_revision(), Some(old_stamp));
+            assert!(!board.reconcile);
+            w.click(retry.clone(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.find("cell-retry-read-error").visible());
+            assert!(w.find(failure.clone()).visible());
+            table.update(cx, |table, _| {
+                table.binding = session::Session::with_search_window_for_tests(
+                    "e",
+                    layout.with_search_revision(Some(new_stamp)),
+                    recovery.columns.clone(),
+                    recovery,
+                );
+            });
+            w.click(retry, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let board = table.read(cx);
+            assert!(w.try_find(failure).is_none());
+            assert_eq!(board.accepted_value(notes, item), Some(&confirmed));
+            assert_eq!(board.read.search_revision(), Some(new_stamp));
+            assert_eq!(board.loaded_item(0), Some(sibling));
+            assert_eq!(board.loaded_item(1), Some(item));
+            assert!(board.selection.contains(&sibling));
+            assert_eq!(
+                w.find("add-input-g-a").value(),
+                Some("Retained entry draft")
+            );
+            assert!(!board.reconcile);
+        })
+        .unwrap();
+    }
+
     #[gpui_kit::test]
     fn projected_text_save_updates_its_audit_cell_and_keeps_paging(cx: &mut TestAppContext) {
         use boardcraft_mobile_edit_client::{ItemAuditStamp, SavedItem};

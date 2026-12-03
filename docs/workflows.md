@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+## 2026-12-04 — Text save recovery on a filtered large board
+
+Tuesday Demo Tasks showed the original Notes on Collect vendor quotes. The normal inline edit and Escape were compared in the prior Text check. Reference disconnect and retry behavior remains unobserved.
+
+With `foundation` active on the 6,582-item board, Chrome attempted a Venue Text save and a retry while the host was stopped. It kept the accepted empty cell, a selected sibling, horizontal pan and the unsent draft. The failed read showed a separate alert. The host restart required Chrome sign-in. The failed Text and unsent entry draft survived. After restoring the test search, selection and horizontal position, Retry change accepted `chrome retry check` in place. Windows then saved `windows retry check` as a connected replacement.
+
+During a second disconnect, Windows attempted `windows offline check` and Android attempted to clear the prior Venue Text. PostgreSQL remained at item revision 16 with `windows retry check`. After reconnection Windows retried and kept its selected sibling, horizontal position and unsent entry draft. Android then read the newer row and retried the clear, retaining the search, horizontal position and sibling selection. The old accepted value stayed visible during the failure and both native clients stayed on the same board. Temporary searches, selections and entry drafts were cleared after the check.
+
+The original empty Text was restored at item revision 18. PostgreSQL recorded four accepted Text changes and no failed attempts. The other items, 4,020 Category cells, 256 Text cells, eight presets, board revision 57 and view revision 4 were preserved. The protected test rejected a write, checked exact revision and activity through the native and browser filtered-row endpoints at offset 500, and verified one accepted retry. The shared GPUI tests covered the original failure after a retry read fails, exact confirmation without another write, stale and mismatched reads, preserved selection and drafts, later paging and existing retry behavior. The row must be present in the loaded view to retry by its current position. Foundation stays at 98%. UI agent `01a23e4c-082a-7662-aaa7-2e1401374ad4`. Cross-platform agent `01a23e4c-1ce8-7852-a95d-84dfd4bee3b8`.
+
 ## 2026-12-04 — Saved views on a large board
 
 Tuesday on Software Development opened Priority View from the desktop tab and the searchable phone Views sheet. The browser showed the view-specific address and selected tab. Both showed No results and returned to Main table. The local 6,582-item Boardcraft copy had seven imported view names with empty supported filter criteria, so one private test preset, Foundation saved view check, was saved with search Error and Category Software Error.
