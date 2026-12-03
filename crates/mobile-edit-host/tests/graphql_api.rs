@@ -354,6 +354,197 @@ fn auto_number_settings_round_trip_through_the_shared_column_operations() {
 }
 
 #[test]
+fn archive_restore_advances_board_audit_and_preserves_item_history() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, CreateColumn, EditClient, EditError,
+    };
+
+    let f = Fixture::with_titles(["First", "Second"]);
+    let actor = f.seed_account("archive-owner", "password", Role::Owner);
+    let workspace = Uuid::new_v4();
+    let mut db = f.connect();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Visible',0,true,false)",
+        &[&workspace, &actor],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_policies(board_id,creator_id,workspace_id,name,position) VALUES($1,$2,$3,'Visible',0)",
+        &[&f.board, &actor, &workspace],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_groups(board_id,id,name,position,active) VALUES($1,'kept','Original group',1,true)",
+        &[&f.board],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_items SET group_id='kept' WHERE board_id=$1 AND id=$2",
+        &[&f.board, &FIRST],
+    )
+    .unwrap();
+
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "archive-owner", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let audit_column = Uuid::new_v4();
+    let state_name_column = Uuid::new_v4();
+    let mut revision = client
+        .read_column_structure(f.board)
+        .unwrap()
+        .board_revision;
+    for (id, kind, title, position) in [
+        (audit_column, ColumnKind::LastUpdated, "Last updated", 1),
+        (state_name_column, ColumnKind::Text, "State", 2),
+    ] {
+        revision = client
+            .create_column(
+                f.board,
+                &CreateColumn {
+                    id,
+                    board_revision: revision,
+                    column_revision: 0,
+                    title: title.into(),
+                    kind,
+                    position,
+                    width: 160,
+                    connection_config: None,
+                    preserve_text_on_connect: false,
+                    button: None,
+                    auto_number: None,
+                    progress_tracking: None,
+                    done_status_labels: None,
+                },
+            )
+            .unwrap()
+            .board_revision;
+    }
+    let saved = client
+        .save_cell(
+            f.board,
+            state_name_column,
+            FIRST,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Text(Some("Retained value".into())),
+            },
+        )
+        .unwrap();
+    let item_history = client.item_activity(f.board, FIRST).unwrap();
+    assert!(
+        item_history
+            .iter()
+            .any(|entry| entry.field == "State" && entry.after == "Retained value")
+    );
+
+    let state_history = |db: &mut postgres::Client, id| {
+        db.query(
+            "SELECT before_value,after_value,revision,actor_id,
+                    to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+             FROM item_activity WHERE board_id=$1 AND item_id=$2 AND field='State' AND column_id IS NULL ORDER BY revision",
+            &[&f.board, &id],
+        ).unwrap().into_iter().map(|row| (
+            row.get::<_, String>(0), row.get::<_, String>(1), row.get::<_, i64>(2),
+            row.get::<_, Uuid>(3), row.get::<_, String>(4),
+        )).collect::<Vec<_>>()
+    };
+    let archive_id = Uuid::new_v4();
+    for _ in 0..2 {
+        client
+            .archive_main_table_item(f.board, FIRST, archive_id, revision, saved.revision, false)
+            .unwrap();
+    }
+    let archived = client.read_main_table_archive(f.board, None).unwrap();
+    let archived_item = archived
+        .items()
+        .iter()
+        .find(|item| item.id() == FIRST)
+        .unwrap();
+    assert_eq!(archived_item.group_name(), "Original group");
+    assert!(archived_item.is_restorable());
+    assert_eq!(
+        client.item_activity(f.board, FIRST),
+        Err(EditError::Missing)
+    );
+    let archive_history = state_history(&mut db, FIRST);
+    assert_eq!(archive_history.len(), 1);
+    assert_eq!(
+        (
+            &archive_history[0].0[..],
+            &archive_history[0].1[..],
+            archive_history[0].2,
+            archive_history[0].3
+        ),
+        ("Active", "Archived", archived_item.revision(), actor)
+    );
+
+    let restore_id = Uuid::new_v4();
+    for _ in 0..2 {
+        client
+            .archive_main_table_item(
+                f.board,
+                FIRST,
+                restore_id,
+                archived.revision(),
+                archived_item.revision(),
+                true,
+            )
+            .unwrap();
+    }
+    let restored = client.read_main_table(f.board).unwrap();
+    let original_group = restored
+        .groups()
+        .iter()
+        .find(|group| group.id() == "kept")
+        .unwrap();
+    assert_eq!(original_group.items()[0].id, FIRST);
+    let history = state_history(&mut db, FIRST);
+    assert_eq!(history.len(), 2);
+    assert_eq!(&history[..1], archive_history.as_slice());
+    assert_eq!(
+        (
+            &history[1].0[..],
+            &history[1].1[..],
+            history[1].2,
+            history[1].3
+        ),
+        (
+            "Archived",
+            "Active",
+            original_group.items()[0].revision,
+            actor
+        )
+    );
+    let columns = client.read_columns(f.board).unwrap();
+    assert!(columns.cells.iter().any(|cell| cell.item_id == FIRST
+        && cell.column_id == state_name_column
+        && cell.value == saved.value));
+    assert!(columns.cells.iter().any(|cell| cell.item_id == FIRST && cell.column_id == audit_column
+        && matches!(&cell.value, CellValue::LastUpdated(stamp)
+            if stamp.at == history[1].4 && stamp.actor_id == Some(actor) && stamp.actor_name == "archive-owner")));
+    assert_eq!(client.item_activity(f.board, FIRST).unwrap(), item_history);
+
+    let selected_id = Uuid::new_v4();
+    for _ in 0..2 {
+        client
+            .archive_main_table_selection(f.board, selected_id, restored.revision(), &[(SECOND, 1)])
+            .unwrap();
+    }
+    let selection_history = state_history(&mut db, SECOND);
+    assert_eq!(selection_history.len(), 1);
+    assert_eq!(
+        (
+            &selection_history[0].0[..],
+            &selection_history[0].1[..],
+            selection_history[0].2,
+            selection_history[0].3
+        ),
+        ("Active", "Archived", 2, actor)
+    );
+}
+
+#[test]
 fn manual_group_moves_refresh_audit_without_appearing_in_item_activity() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, CreateColumn, EditClient, SelectionAction, TableCommand,

@@ -12,6 +12,14 @@ struct Unavailable {
     item_window: Option<TableWindow>,
     #[cfg(test)]
     same_board_move: Option<(Uuid, String, bool)>,
+    #[cfg(test)]
+    root_audit: Option<RootAuditState>,
+}
+#[cfg(test)]
+struct RootAuditState {
+    item: Uuid,
+    archiving: bool,
+    recovery: RefCell<Option<ArchiveRead>>,
 }
 pub(crate) struct ButtonTestState {
     pub(crate) click_ids: RefCell<Vec<Uuid>>,
@@ -95,6 +103,29 @@ impl BoardTransport for Unavailable {
     }
     fn command(&self, _: Uuid, _command: TableCommand) -> BoardFuture<()> {
         #[cfg(test)]
+        if let Some(root) = &self.root_audit
+            && let TableCommand::Root {
+                id,
+                revision,
+                board_revision,
+                action,
+                ..
+            } = &_command
+            && *id == root.item
+            && Some(*board_revision) == self.table.as_ref().map(|table| table.revision() - 1)
+            && match action {
+                boardcraft_mobile_edit_client::RootAction::Archive => {
+                    root.archiving && *revision == 1
+                }
+                boardcraft_mobile_edit_client::RootAction::Restore => {
+                    !root.archiving && *revision == 2
+                }
+                _ => false,
+            }
+        {
+            return Box::pin(async { Ok(()) });
+        }
+        #[cfg(test)]
         if let Some((item, target, selected)) = &self.same_board_move {
             use boardcraft_mobile_edit_client::SelectionAction;
 
@@ -118,6 +149,11 @@ impl BoardTransport for Unavailable {
         unavailable()
     }
     fn recovery(&self, _: Uuid, _: bool, _: Option<(i64, i64)>) -> BoardFuture<ArchiveRead> {
+        #[cfg(test)]
+        if let Some(root) = &self.root_audit {
+            let response = root.recovery.borrow_mut().take();
+            return Box::pin(async move { response.ok_or(EditError::Transport) });
+        }
         unavailable()
     }
     fn name_for_retry(&self, _: Uuid, _: Uuid) -> BoardFuture<SavedItem> {
@@ -259,6 +295,26 @@ impl Session {
             table: Some(table),
             columns: Some(columns),
             same_board_move: Some((item, target.into(), selected)),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_root_audit_for_tests(
+        table: MainTableRead,
+        columns: ColumnTable,
+        item: Uuid,
+        archiving: bool,
+        recovery: ArchiveRead,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: Some(columns),
+            root_audit: Some(RootAuditState {
+                item,
+                archiving,
+                recovery: RefCell::new(Some(recovery)),
+            }),
             ..Default::default()
         }))
     }

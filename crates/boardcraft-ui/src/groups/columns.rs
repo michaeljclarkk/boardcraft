@@ -5719,6 +5719,149 @@ pub(super) mod tests {
         .unwrap();
     }
     #[gpui_kit::test]
+    fn archived_root_restores_in_its_original_group_with_fresh_audit_and_retained_draft(
+        cx: &mut TestAppContext,
+    ) {
+        use boardcraft_mobile_edit_client::ItemAuditStamp;
+
+        let (window, table) = visit(cx);
+        let item = Uuid::from_u128(61);
+        let audit = Uuid::from_u128(501);
+        let cell = format!("text-cell-{audit}-{item}");
+        let table_after = |board_revision, restored| {
+            let sketches = if restored {
+                vec![serde_json::json!({"id":item,"revision":3,"title":"Sketch"})]
+            } else {
+                Vec::new()
+            };
+            let groups = serde_json::from_value(serde_json::json!([
+                {"id":"g-a","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":[
+                    {"id":Uuid::from_u128(59),"revision":1,"title":"Ink"}]},
+                {"id":"g-b","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":sketches}
+            ])).unwrap();
+            MainTableRead::from_response(groups, board_revision, 1, true, true).unwrap()
+        };
+        let inventory_after = |board_revision, restored| {
+            let archived = if restored {
+                Vec::new()
+            } else {
+                vec![
+                    serde_json::json!({"id":item,"title":"Sketch","group_name":"Work","revision":2,
+                    "state":1,"effective_state":1,"restorable":true,"group_active":true}),
+                ]
+            };
+            serde_json::from_value::<ArchiveRead>(serde_json::json!({
+                "board_revision":board_revision,"can_manage":true,"total":archived.len(),
+                "has_more":false,"items":archived,"groups":[],"next_group_offset":null
+            }))
+            .unwrap()
+            .checked(false, None)
+            .unwrap()
+        };
+        let mut read = snapshot(160);
+        read.columns[1].kind = ColumnKind::LastUpdated;
+        read.columns[1].title = "Last updated".into();
+        read.cells.remove(0);
+        let stamp = |actor: &str, date: &str| {
+            CellValue::LastUpdated(ItemAuditStamp {
+                actor_id: Some(read.actor_id),
+                actor_name: actor.into(),
+                at: format!("{date}T00:15:00Z"),
+                local_date: date.into(),
+                local_time: "10:15".into(),
+            })
+        };
+        read.cells[0].value = stamp("Original actor", "2026-11-30");
+        let mut archive_columns = read.clone();
+        archive_columns.board_revision = 8;
+        archive_columns.cells.clear();
+        let mut restored_columns = read.clone();
+        restored_columns.board_revision = 9;
+        restored_columns.cells[0].value = stamp("Restore actor", "2026-12-01");
+        restored_columns.cells[0].revision = 3;
+
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(read, w, cx);
+                table.binding = session::Session::with_root_audit_for_tests(
+                    table_after(8, false),
+                    archive_columns,
+                    item,
+                    true,
+                    inventory_after(8, false),
+                );
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(cell.clone()).label(),
+                Some("Last updated for Sketch: Original actor · 30 November, 2026 at 10:15")
+            );
+            w.click("add-input-g-a", cx);
+            w.input("Retained entry draft", cx);
+            table.update(cx, |table, cx| {
+                table.open_editor(Kind::ArchiveRoot(item), w, cx)
+            });
+            w.render_frame(cx);
+            w.click("confirm", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find(cell.clone()).is_none());
+            assert!(table.read(cx).read.groups()[1].items().is_empty());
+            table.update(cx, |table, cx| table.open_inventory(false, None, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, _| {
+                table.binding = session::Session::with_root_audit_for_tests(
+                    table_after(9, true),
+                    restored_columns,
+                    item,
+                    false,
+                    inventory_after(9, true),
+                );
+            });
+            w.render_frame(cx);
+            let restore = format!("restore-{item}");
+            assert_eq!(w.find(restore.clone()).label(), Some("Restore item"));
+            w.click(restore, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let model = table.read(cx);
+            assert!(!model.pending && !model.reconcile);
+            assert_eq!(model.read.groups()[1].id(), "g-b");
+            assert_eq!(model.read.groups()[1].items()[0].id, item);
+            assert!(model.inventory.as_ref().unwrap().1[0].items().is_empty());
+            // Production mount starts this read; the test mount suppresses automatic I/O.
+            table.update(cx, |table, cx| table.load_columns(w, cx));
+            w.render_frame(cx);
+            w.click("close-inventory", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(cell).label(),
+                Some("Last updated for Sketch: Restore actor · 1 December, 2026 at 10:15")
+            );
+            assert_eq!(
+                w.find("add-input-g-a").value(),
+                Some("Retained entry draft")
+            );
+            assert_eq!(
+                table.read(cx).accepted_value(audit, item).unwrap().revision,
+                3
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
     fn same_board_moves_refresh_the_visible_audit_value_and_retain_the_entry_draft(
         cx: &mut TestAppContext,
     ) {
