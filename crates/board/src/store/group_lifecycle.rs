@@ -1,6 +1,4 @@
-use super::{
-    BoardId, Lifecycle, ReorderError, reorder::lock_board, selection_move::check_grid_budget,
-};
+use super::{BoardId, Lifecycle, MAIN_TABLE_GROUP_LIMIT, ReorderError, reorder::lock_board};
 use postgres::Transaction;
 
 pub struct ArchivedGroup {
@@ -106,8 +104,15 @@ pub fn transition_group(
         "UPDATE board_groups SET active=$3,deleted=false,revision=revision+1 WHERE board_id=$1 AND id=$2",
         &[&board.0, &group, &active],
     )?;
-    if active {
-        check_grid_budget(tx, board)?;
+    if active
+        && tx
+            .query_opt(
+                "SELECT 1 FROM board_groups WHERE board_id=$1 AND active OFFSET $2 LIMIT 1",
+                &[&board.0, &MAIN_TABLE_GROUP_LIMIT],
+            )?
+            .is_some()
+    {
+        return Err(ReorderError::TooLarge);
     }
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",

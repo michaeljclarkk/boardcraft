@@ -17,6 +17,8 @@ struct Unavailable {
     #[cfg(test)]
     root_audit: Option<RootAuditState>,
     #[cfg(test)]
+    group_lifecycle: Option<(String, bool)>,
+    #[cfg(test)]
     formula_column: Option<FormulaColumnTestState>,
     #[cfg(test)]
     mirror: Option<MirrorTestState>,
@@ -403,12 +405,17 @@ impl BoardTransport for Unavailable {
     fn table(&self, _: Uuid) -> BoardFuture<MainTableRead> {
         let table = self.table.clone();
         #[cfg(test)]
-        let table = table.filter(|_| self.root_audit.is_none() || self.item_window.is_none());
+        let table = table.filter(|_| {
+            self.group_lifecycle.is_none()
+                && (self.root_audit.is_none() || self.item_window.is_none())
+        });
         Box::pin(async move { table.ok_or(EditError::Transport) })
     }
     #[cfg(test)]
     fn table_structure(&self, board: Uuid) -> BoardFuture<MainTableRead> {
-        if self.root_audit.is_some() && self.item_window.is_some() {
+        if self.group_lifecycle.is_some()
+            || (self.root_audit.is_some() && self.item_window.is_some())
+        {
             let table = self.table.clone();
             return Box::pin(async move { table.ok_or(EditError::Transport) });
         }
@@ -433,6 +440,19 @@ impl BoardTransport for Unavailable {
         })
     }
     fn command(&self, _: Uuid, _command: TableCommand) -> BoardFuture<()> {
+        #[cfg(test)]
+        if let Some((group, restoring)) = &self.group_lifecycle
+            && let TableCommand::Group {
+                id,
+                restore,
+                board_revision,
+            } = &_command
+            && id == group
+            && restore == restoring
+            && board_revision.checked_add(1) == self.table.as_ref().map(MainTableRead::revision)
+        {
+            return Box::pin(async { Ok(()) });
+        }
         #[cfg(test)]
         if let Some(root) = &self.root_audit
             && let TableCommand::Root {
@@ -642,6 +662,22 @@ impl Session {
     pub(crate) fn with_item_audit_window_for_tests(window: TableWindow) -> Self {
         Self::new(Rc::new(Unavailable {
             item_window: Some(window),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_group_lifecycle_snapshot_for_tests(
+        table: MainTableRead,
+        window: TableWindow,
+        group: &str,
+        restore: bool,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: Some(window.columns.clone()),
+            item_window: Some(window),
+            group_lifecycle: Some((group.into(), restore)),
             ..Default::default()
         }))
     }

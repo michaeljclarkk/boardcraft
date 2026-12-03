@@ -280,3 +280,119 @@ pub fn round_trip() {
     );
     check(&c, &s, true, true);
 }
+
+pub fn large_board_recovery() {
+    use boardcraft_mobile_edit_client::{Credentials, EditClient, RecoveryRequest, TableCommand};
+
+    let c = owner();
+    let filler: Vec<_> = (1000..1600).map(Uuid::from_u128).collect();
+    c.f.connect()
+        .execute(
+            "INSERT INTO board_items(id,board_id,group_id,title,position)
+             SELECT id,$1,'g-20','Other item',n+99 FROM unnest($2::uuid[]) WITH ORDINALITY AS rows(id,n)",
+            &[&SELECTED, &filler],
+        )
+        .unwrap();
+    let native = EditClient::sign_in(
+        c.host.port,
+        Credentials {
+            identifier: "reader".into(),
+            password: c.password.clone(),
+        },
+    )
+    .unwrap();
+    let structure = |revision| {
+        let read = native.read_main_table_structure(SELECTED).unwrap();
+        assert!(read.is_structure());
+        assert_eq!(read.revision(), revision);
+        read.groups()
+            .iter()
+            .map(|group| (group.id().to_owned(), group.item_count()))
+            .collect::<Vec<_>>()
+    };
+    let groups = structure(2);
+    assert_eq!(
+        groups,
+        [("g-20".into(), 601), ("g-90".into(), 3), ("g-10".into(), 0)]
+    );
+    let tail = |revision| {
+        let window = native.read_main_table_window(SELECTED, 600, 4).unwrap();
+        assert_eq!(window.board_revision, revision);
+        window.items
+    };
+    let before = tail(2);
+    assert_eq!(
+        before
+            .iter()
+            .map(|item| item.id.as_u128())
+            .collect::<Vec<_>>(),
+        [1599, 73, 61, 77]
+    );
+    let baseline = Snapshot::read(&c.f);
+    native
+        .submit_table(
+            SELECTED,
+            TableCommand::Group {
+                id: "g-90".into(),
+                board_revision: 2,
+                restore: false,
+            },
+        )
+        .unwrap();
+    let archived = baseline.group_transition(&c.f, "g-90", false);
+    assert_eq!(structure(3), [groups[0].clone(), groups[2].clone()]);
+    assert_eq!(tail(3), before[..1]);
+    let recovery = native
+        .read_recovery(SELECTED, RecoveryRequest::default())
+        .unwrap();
+    assert_eq!(recovery.revision(), 3);
+    assert!(recovery.groups().iter().any(|group| group.id() == "g-90"));
+    assert!(
+        recovery
+            .items()
+            .iter()
+            .any(|item| item.id() == Uuid::from_u128(73) && !item.is_restorable())
+    );
+
+    let restore = TableCommand::Group {
+        id: "g-90".into(),
+        board_revision: recovery.revision(),
+        restore: true,
+    };
+    let restore_in_browser = || {
+        c.request(
+            Some(&c.pair),
+            restore.method(),
+            &format!("{}{}", board(), restore.path()),
+            &restore.body(),
+        )
+    };
+    let result = restore_in_browser();
+    assert_eq!(result.status, 200);
+    restore
+        .acknowledge(SELECTED, &serde_json::from_str(&result.body).unwrap())
+        .unwrap();
+    let restored = archived.group_transition(&c.f, "g-90", true);
+    assert_eq!(structure(4), groups);
+    assert_eq!(tail(4), before);
+    rejected(restore_in_browser(), 409);
+    assert_eq!(Snapshot::read(&c.f), restored);
+
+    for (trash, id) in [(false, 67), (true, 68)] {
+        let page = native
+            .read_recovery(
+                SELECTED,
+                RecoveryRequest {
+                    trash,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(page.groups().iter().all(|group| group.id() != "g-90"));
+        assert!(
+            page.items()
+                .iter()
+                .any(|item| item.id() == Uuid::from_u128(id) && item.is_restorable())
+        );
+    }
+}

@@ -846,6 +846,7 @@ pub struct ItemGroup {
 }
 
 pub const GROUPED_ROW_LIMIT: i64 = 500;
+const MAIN_TABLE_GROUP_LIMIT: i64 = 500;
 
 pub enum GroupReadError {
     Missing,
@@ -938,13 +939,13 @@ pub fn load_main_table_structure(
              WHERE b.id=$1
              GROUP BY g.id,g.name,g.colour,g.revision,g.position,f.group_id,b.revision,v.revision
              ORDER BY g.position,g.id LIMIT $2",
-            &[&board.0, &(GROUPED_ROW_LIMIT + 1)],
+            &[&board.0, &(MAIN_TABLE_GROUP_LIMIT + 1)],
         )
         .map_err(GroupReadError::Database)?;
     let first = rows.first().ok_or(GroupReadError::Missing)?;
     let revision = first.get(5);
     let view_revision = first.get(6);
-    if rows.len() > GROUPED_ROW_LIMIT as usize {
+    if rows.len() > MAIN_TABLE_GROUP_LIMIT as usize {
         return Err(GroupReadError::TooLarge);
     }
     let mut groups = Vec::with_capacity(rows.len());
