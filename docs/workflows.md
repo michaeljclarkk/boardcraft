@@ -1,5 +1,13 @@
 # Workflow and gap register
 
+## 2026-12-04 — Saved views on a large board
+
+Tuesday on Software Development opened Priority View from the desktop tab and the searchable phone Views sheet. The browser showed the view-specific address and selected tab. Both showed No results and returned to Main table. The local 6,582-item Boardcraft copy had seven imported view names with empty supported filter criteria, so one private test preset, Foundation saved view check, was saved with search Error and Category Software Error.
+
+The previous Chrome build failed to load the direct link to that preset. The shared workspace now restores the stored criteria before reading the first bounded page. Chrome opened the direct link with the named tab selected, returned to the Main table address and reopened the named tab. Windows opened the same preset and kept an unsent group draft through both switches, then cleared that test draft without submitting. Android searched for the view in its Views sheet, confirmed the 1,544 count and selected Software Error in Filters, saw the named view's checkmark, and returned to Main table with Quick find cleared.
+
+All three reached Done - For Review after the first 48 matches. Windows exposed the exact St George Bakehouse row `410a48a1-2855-660b-a2b8-d38e1facc02e`; Chrome and Android showed the same later row sequence. PostgreSQL confirmed rank 51, 1,544 total matches, the original seven preset records and the new private preset. The 6,582 items, board revision 57 and view revision 4 were preserved. Focused GPUI checks covered bounded paging, absent presets, stored criteria and draft retention. The imported advanced criteria, settings, view ordering and full presentation remain open. Foundation stays at 98%. UI agent `01a23e3b-14fb-7842-bac2-df5c3bca1352`. Cross-platform agent `01a23e3b-3309-7253-b104-0ac703e16bd2`.
+
 ## 2026-12-04 — Text saves on a large board
 
 Tuesday desktop opened Notes inline on Collect vendor quotes. Escape kept the original text. The same item on Tuesday mobile showed Notes, Creation log and Last updated in Columns. Boardcraft's existing Text field also opened inline.

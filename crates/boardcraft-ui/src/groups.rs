@@ -380,6 +380,41 @@ impl Table {
         self.begin_row_windows(first_window, None, w, cx);
     }
 
+    pub(crate) async fn saved_view_snapshot(
+        binding: &session::Session,
+        board: Uuid,
+        view: &boardcraft_mobile_edit_client::SavedView,
+    ) -> Result<
+        (
+            MainTableRead,
+            Option<ColumnTable>,
+            Option<boardcraft_mobile_edit_client::TableWindow>,
+        ),
+        EditError,
+    > {
+        let search = view.filter.trim();
+        let (read, columns) =
+            row_windows::refresh_filtered_structure(binding, board, search, &view.filters).await?;
+        let first = if let Some(columns) = columns.as_ref().filter(|_| read.is_structure()) {
+            row_windows::first_projection_window(
+                binding,
+                board,
+                search,
+                &view.filters,
+                &read,
+                columns,
+            )
+            .await?
+        } else {
+            None
+        };
+        Ok((read, columns, first))
+    }
+
+    pub(crate) fn replace_view_read(&mut self, read: MainTableRead) {
+        self.read = read;
+    }
+
     /// The saved view shown on this board, or the unfiltered table.
     pub(crate) fn view_label(&self) -> &str {
         self.view_name.as_deref().unwrap_or("Main table")
@@ -1346,9 +1381,11 @@ impl Table {
             || self.time_write_active()
     }
     pub(crate) fn is_busy(&self, cx: &App) -> bool {
-        self.view_actions_blocked(cx)
-            || self.has_entry_draft(cx)
-            || self.automation_panel.as_ref().is_some()
+        self.view_switch_blocked(cx) || self.has_entry_draft(cx)
+    }
+
+    pub(crate) fn view_switch_blocked(&self, cx: &App) -> bool {
+        self.view_actions_blocked(cx) || self.automation_panel.is_some()
     }
     fn report(&mut self, error: &EditError, cx: &mut Context<Self>) {
         self.message = match error {

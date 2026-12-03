@@ -1,6 +1,6 @@
 //! Quick-filter drafts preview into this board visit; saved presets remain host-owned.
 use super::*;
-use boardcraft_mobile_edit_client::{ColumnKind, SavedView, StatusChoice};
+use boardcraft_mobile_edit_client::{ColumnKind, SavedView, StatusChoice, TableWindow};
 use gpui_kit::{
     AnyElement, Hsla,
     base::{Selectable, StyledExt},
@@ -479,6 +479,9 @@ pub(super) struct ViewsDialog {
     writable: bool,
     sheet: bool,
     name: Entity<InputState>,
+    search: Entity<InputState>,
+    scroll: gpui_kit::ScrollHandle,
+    _search_events: Subscription,
     views: Vec<SavedView>,
     pending: bool,
     uncertain: Option<SaveDraft>,
@@ -651,16 +654,22 @@ impl ViewsDialog {
         }
     }
 
-    fn apply(&mut self, view: SavedView, w: &mut Window, cx: &mut Context<Self>) {
+    fn apply(&mut self, view: Uuid, w: &mut Window, cx: &mut Context<Self>) {
         if self.pending {
             return;
         }
-        let id = view.id;
-        let _ = self.owner.update(cx, |table, cx| {
-            table.show_saved_view(&view, w, cx);
-            cx.emit(OpenView(id));
-        });
         self.close(w, cx);
+        let _ = self.owner.update(cx, |_, cx| cx.emit(OpenView(view)));
+    }
+
+    fn open_main_table(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        self.close(w, cx);
+        let _ = self
+            .owner
+            .update(cx, |_, cx| cx.emit(OpenBoard(self.board)));
     }
 }
 
@@ -678,13 +687,61 @@ impl Render for ViewsDialog {
                     }
                 }),
             );
-        if self.views.is_empty() && !self.pending {
-            body = body.child(status("No saved views yet."));
+        let active = self
+            .owner
+            .upgrade()
+            .and_then(|owner| owner.read(cx).view_name.clone());
+        let query = if self.sheet {
+            body = body
+                .child(
+                    Input::new(&self.search)
+                        .id("search-saved-views")
+                        .aria_label("Search views"),
+                )
+                .child(div().font_semibold().child("Board views"));
+            self.search.read(cx).value().trim().to_lowercase()
+        } else {
+            String::new()
+        };
+        let matches = |name: &str| query.is_empty() || name.to_lowercase().contains(&query);
+        let mut choices = div()
+            .id("saved-view-list")
+            .flex()
+            .flex_col()
+            .gap_3()
+            .max_h(gpui_kit::rems(16.))
+            .track_scroll(&self.scroll)
+            .overflow_y_scroll();
+        let main = (self.sheet || active.is_some()) && matches("Main table");
+        if main {
+            choices = choices.child(
+                Button::new("saved-main-table")
+                    .with_size(self.control_size(cx))
+                    .label("Main table")
+                    .w_full()
+                    .selected(active.is_none())
+                    .children(active.is_none().then_some(IconName::Check))
+                    .disabled(self.pending)
+                    .on_click(cx.listener(|dialog, _, w, cx| dialog.open_main_table(w, cx))),
+            );
         }
-        for view in &self.views {
-            let saved = view.clone();
-            body = body.child(
-                Button::new(key(format!("saved-view-{}", view.id)))
+        let mut views = self
+            .views
+            .iter()
+            .filter(|view| matches(&view.name))
+            .peekable();
+        if views.peek().is_none() && !self.pending {
+            if query.is_empty() {
+                choices = choices.child(status("No saved views yet."));
+            } else if !main {
+                choices = choices.child(status("No matching views."));
+            }
+        }
+        for view in views {
+            let id = view.id;
+            let selected = active.as_deref() == Some(view.name.as_str());
+            choices = choices.child(
+                Button::new(key(format!("saved-view-{id}")))
                     .with_size(self.control_size(cx))
                     .label(if view.shared {
                         format!("{} · Shared", view.name)
@@ -692,12 +749,13 @@ impl Render for ViewsDialog {
                         view.name.clone()
                     })
                     .w_full()
+                    .selected(selected)
+                    .children(selected.then_some(IconName::Check))
                     .disabled(self.pending)
-                    .on_click(
-                        cx.listener(move |dialog, _, w, cx| dialog.apply(saved.clone(), w, cx)),
-                    ),
+                    .on_click(cx.listener(move |dialog, _, w, cx| dialog.apply(id, w, cx))),
             );
         }
+        body = body.child(choices);
         if self.writable {
             body = body
                 .child(div().font_semibold().child("Save current view"))
@@ -740,36 +798,69 @@ impl Render for ViewsDialog {
 }
 
 impl Table {
-    /// Show one saved view's search and filters on the accepted table.
-    ///
-    /// The view picker emits [`OpenView`] after calling this; a deep-linked
-    /// destination calls it directly while the board is opening.
     #[cfg(test)]
     pub(crate) fn filters(&self) -> &ViewFilters {
         &self.view_filters
     }
 
-    pub(crate) fn show_saved_view(
+    /// Mount the search, filters and first rows accepted for this saved view.
+    pub(crate) fn mount_saved_view(
         &mut self,
         view: &SavedView,
+        columns: Option<ColumnTable>,
+        first: Option<TableWindow>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.search_task = None;
-        self.search.update(cx, |search, cx| {
-            search.set_value(view.filter.clone(), w, cx)
-        });
-        self.search_task = None;
-        self.result_search = view.filter.trim().to_lowercase();
-        self.search_invalid = false;
-        self.search_failed = false;
-        self.view_filters = view.filters.clone();
-        self.view_name = Some(view.name.clone());
-        self.drag.borrow_mut().cancel();
-        for drag in self.row_drags.values() {
-            drag.borrow_mut().cancel();
+        self.set_accepted_view(Some(view), w, cx);
+        if let Some(columns) = columns {
+            self.mount_snapshot(Some((columns, None)), first, w, cx);
+        } else {
+            self.mount(w, cx);
         }
         cx.notify();
+    }
+
+    pub(crate) fn mount_main_view(
+        &mut self,
+        columns: Option<ColumnTable>,
+        first: Option<row_windows::InitialRows>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_accepted_view(None, w, cx);
+        if let Some(columns) = columns {
+            self.mount_rows(w, cx);
+            self.status.replace_snapshot(None, cx);
+            self.set_column_structure(columns, first, w, cx);
+        } else {
+            self.mount(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn set_accepted_view(
+        &mut self,
+        view: Option<&SavedView>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let query = view.map_or("", |view| view.filter.as_str());
+        self.search_task = None;
+        self.search
+            .update(cx, |search, cx| search.set_value(query.to_owned(), w, cx));
+        self.search_task = None;
+        self.result_search = if self.read.is_structure() {
+            query.trim().to_owned()
+        } else {
+            query.trim().to_lowercase()
+        };
+        self.requested_filters = None;
+        self.search_invalid = false;
+        self.search_failed = false;
+        self.view_filters = view.map_or_else(ViewFilters::default, |view| view.filters.clone());
+        self.view_name = view.map(|view| view.name.clone());
+        self.cancel_result_drag();
     }
 
     pub(super) fn matches_view_filters(&self, id: Uuid) -> bool {
@@ -934,26 +1025,51 @@ impl Table {
         cx.notify();
     }
 
+    pub(crate) fn saved_view_labels(&self, cx: &App) -> Vec<(Uuid, String)> {
+        self.saved_views.as_ref().map_or_else(Vec::new, |dialog| {
+            dialog
+                .read(cx)
+                .views
+                .iter()
+                .map(|view| (view.id, view.name.clone()))
+                .collect()
+        })
+    }
+
     fn saved_views_model(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Entity<ViewsDialog> {
         if let Some(dialog) = &self.saved_views {
             dialog.clone()
         } else {
             let owner = cx.weak_entity();
-            let dialog = cx.new(|cx| ViewsDialog {
-                owner,
-                binding: self.binding.clone(),
-                board: self.board,
-                writable: self.read.is_editable(),
-                sheet: false,
-                name: cx.new(|cx| InputState::new(w, cx).placeholder("View name")),
-                views: Vec::new(),
-                pending: false,
-                uncertain: None,
-                proposed: Uuid::new_v4(),
-                notice: String::new(),
-                generation: Uuid::new_v4(),
-                request: None,
+            let dialog = cx.new(|cx| {
+                let search = cx.new(|cx| InputState::new(w, cx).placeholder("Search views"));
+                let search_events =
+                    cx.subscribe(&search, |dialog: &mut ViewsDialog, _, event, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            dialog.scroll.set_offset(Default::default());
+                            cx.notify();
+                        }
+                    });
+                ViewsDialog {
+                    owner,
+                    binding: self.binding.clone(),
+                    board: self.board,
+                    writable: self.read.is_editable(),
+                    sheet: false,
+                    name: cx.new(|cx| InputState::new(w, cx).placeholder("View name")),
+                    search,
+                    scroll: gpui_kit::ScrollHandle::new(),
+                    _search_events: search_events,
+                    views: Vec::new(),
+                    pending: false,
+                    uncertain: None,
+                    proposed: Uuid::new_v4(),
+                    notice: String::new(),
+                    generation: Uuid::new_v4(),
+                    request: None,
+                }
             });
+            cx.observe(&dialog, |_, _, cx| cx.notify()).detach();
             self.saved_views = Some(dialog.clone());
             dialog
         }
@@ -976,6 +1092,12 @@ impl Table {
         dialog.update(cx, |dialog, cx| {
             dialog.writable = self.read.is_editable();
             dialog.sheet = touch;
+            if touch {
+                dialog
+                    .search
+                    .update(cx, |search, cx| search.set_value("", w, cx));
+            }
+            dialog.scroll.set_offset(Default::default());
             cx.notify();
         });
         #[cfg(not(test))]
@@ -1044,12 +1166,11 @@ impl Table {
                 &executor,
             )
             .await;
-            let _ = table.update_in(cx, |table, w, cx| {
+            let _ = table.update_in(cx, |table, _, cx| {
                 table.pending = false;
                 match result {
                     Ok(view) => {
                         table.message = "";
-                        table.show_saved_view(&view, w, cx);
                         cx.emit(OpenView(view.id));
                     }
                     Err(_) => {
@@ -1228,6 +1349,33 @@ mod tests {
             assert!(table.read(cx).views_open);
             assert!(table.read(cx).busy());
             assert!(w.has_active_sheet(cx));
+            let dialog = table.read(cx).saved_views.clone().unwrap();
+            let recent_id = Uuid::from_u128(700);
+            let archived_id = Uuid::from_u128(701);
+            dialog.update(cx, |dialog, cx| {
+                for (id, name) in [
+                    (recent_id, "Recent sketches"),
+                    (archived_id, "Archived work"),
+                ] {
+                    dialog.views.push(SavedView {
+                        id,
+                        name: name.into(),
+                        filter: String::new(),
+                        shared: false,
+                        owner: Uuid::from_u128(900),
+                        filters: ViewFilters::default(),
+                    });
+                }
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("saved-main-table").is_some());
+            w.click("search-saved-views", cx);
+            w.input("SKETCH", cx);
+            w.render_frame(cx);
+            assert!(w.try_find(format!("saved-view-{recent_id}")).is_some());
+            assert!(w.try_find(format!("saved-view-{archived_id}")).is_none());
+            assert!(w.try_find("saved-main-table").is_none());
             assert!(w.try_find("close-views").is_some());
             w.click("close-views", cx);
             w.render_frame(cx);
@@ -1300,7 +1448,25 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (handle, table) = visit_titles(cx, false, ["Ink", "Sketch"]);
-        let id = Uuid::from_u128(700);
+        let saved = SavedView {
+            id: Uuid::from_u128(700),
+            name: "Blank sketches".into(),
+            filter: "Sketch".into(),
+            shared: true,
+            owner: Uuid::from_u128(900),
+            filters: ViewFilters {
+                include_empty_status: true,
+                ..Default::default()
+            },
+        };
+        let id = saved.id;
+        let opened = Rc::new(RefCell::new(None));
+        let _subscription = cx.update(|cx| {
+            let opened = opened.clone();
+            cx.subscribe(&table, move |_, event: &OpenView, _| {
+                *opened.borrow_mut() = Some(event.0);
+            })
+        });
         cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);
             w.click("board-filter", cx);
@@ -1309,19 +1475,10 @@ mod tests {
             w.press("escape", cx);
             w.click("board-views", cx);
             assert!(w.try_find("save-view").is_none());
+            assert!(w.try_find("saved-main-table").is_none());
             let dialog = table.read(cx).saved_views.clone().unwrap();
             dialog.update(cx, |dialog, cx| {
-                dialog.views.push(SavedView {
-                    id,
-                    name: "Blank sketches".into(),
-                    filter: "Sketch".into(),
-                    shared: true,
-                    owner: Uuid::from_u128(900),
-                    filters: ViewFilters {
-                        include_empty_status: true,
-                        ..Default::default()
-                    },
-                });
+                dialog.views.push(saved.clone());
                 cx.notify();
             });
             w.render_frame(cx);
@@ -1330,6 +1487,11 @@ mod tests {
                 Some("Blank sketches · Shared")
             );
             w.click(format!("saved-view-{id}"), cx);
+            assert!(table.read(cx).result_search.is_empty());
+            assert!(!table.read(cx).views_open);
+            table.update(cx, |table, cx| {
+                table.mount_saved_view(&saved, None, None, w, cx);
+            });
             assert_eq!(table.read(cx).result_search, "sketch");
             assert!(
                 table.read(cx).matching_order(cx).is_empty(),
@@ -1339,8 +1501,10 @@ mod tests {
             assert_eq!(table.read(cx).matching_order(cx), [Uuid::from_u128(61)]);
             w.click("board-views", cx);
             assert!(w.try_find(format!("saved-view-{id}")).is_some());
+            assert_eq!(w.find("saved-main-table").label(), Some("Main table"));
         })
         .unwrap();
+        assert_eq!(*opened.borrow(), Some(id));
     }
 
     #[gpui_kit::test]

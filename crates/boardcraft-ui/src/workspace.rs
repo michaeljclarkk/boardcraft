@@ -40,6 +40,7 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         label::Label,
         menu::{DropdownMenu, PopupMenuItem},
+        tab::Tab,
     },
     div,
     prelude::FluentBuilder,
@@ -696,17 +697,15 @@ impl Workspace {
             }),
         );
         self.events.push(
-            cx.subscribe_in(table, w, |view, _, event: &OpenView, _, cx| {
-                let Some(destination) = view.destination.as_mut() else {
+            cx.subscribe_in(table, w, |view, _, event: &OpenView, w, cx| {
+                let Some(destination) = view.destination else {
                     return;
                 };
-                if destination.view_id == Some(event.0) {
-                    return;
-                }
-                destination.view_id = Some(event.0);
-                let destination = *destination;
-                cx.emit(WorkspaceEvent::BoardChanged(Some(destination)));
-                cx.notify();
+                view.navigate(
+                    Some(BoardDestination::view(destination.board_id, Some(event.0))),
+                    w,
+                    cx,
+                );
             }),
         );
         self.events.push(
@@ -954,7 +953,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_busy(cx) {
+        let switching_views = item.is_none()
+            && matches!(self.page, Page::Board)
+            && self
+                .destination
+                .zip(destination)
+                .is_some_and(|(current, next)| {
+                    current.board_id == next.board_id
+                        && (current.view_id.is_some() || next.view_id.is_some())
+                });
+        let keep_table = switching_views.then(|| self.table.clone()).flatten();
+        let blocked = keep_table.as_ref().map_or_else(
+            || self.is_busy(cx),
+            |table| self.pending || table.read(cx).view_switch_blocked(cx),
+        );
+        if blocked {
             return;
         }
         if self
@@ -1015,23 +1028,35 @@ impl Workspace {
             .push(cx.spawn_in(window, async move |view, cx| {
                 let read_table = async {
                     let board = board?;
-                    if paged {
-                        Some(session::table_structure(&session, board, "").await)
+                    if let Some(id) = view_id {
+                        Some(
+                            async {
+                                let saved = session::list_views(&session, board, &executor)
+                                    .await?
+                                    .into_iter()
+                                    .find(|saved| saved.id == id)
+                                    .ok_or(EditError::Missing)?;
+                                let (read, columns, first) =
+                                    Table::saved_view_snapshot(&session, board, &saved).await?;
+                                Ok((read, columns, Some((saved, first))))
+                            }
+                            .await,
+                        )
+                    } else if paged {
+                        Some(
+                            session::table_structure(&session, board, "")
+                                .await
+                                .map(|(read, columns)| (read, columns, None)),
+                        )
                     } else {
                         Some(
                             session::table(&session, board, &executor)
                                 .await
-                                .map(|read| (read, None)),
+                                .map(|read| (read, None, None)),
                         )
                     }
                 };
                 let (boards, table) = futures::join!(services.list_boards(), read_table);
-                let views = match (board, view_id) {
-                    (Some(board), Some(_)) => {
-                        Some(session::list_views(&session, board, &executor).await)
-                    }
-                    _ => None,
-                };
                 _ = view.update_in(cx, |view, w, cx| {
                     if generation != view.generation {
                         return;
@@ -1053,7 +1078,7 @@ impl Workspace {
                         nav.loaded(Some(&view.boards), board, false, w, cx)
                     });
                     match table {
-                        Some(Ok((read, columns))) => {
+                        Some(Ok((read, columns, saved))) => {
                             let board = board.expect("selected board");
                             let name = view
                                 .boards
@@ -1063,44 +1088,36 @@ impl Workspace {
                                 .to_owned();
                             let session = view.session.clone();
                             let presentation = view.presentation;
-                            let table = cx.new(|cx| {
-                                let mut table = Table::new(
-                                    session,
-                                    board,
-                                    name,
-                                    read,
-                                    gpui_kit::ScrollHandle::new(),
-                                    w,
-                                    cx,
-                                );
-                                table.set_presentation(presentation, cx);
-                                if let Some(columns) = columns {
-                                    table.set_column_structure(columns, first_window, w, cx);
-                                }
+                            let table = if let Some(table) = keep_table {
+                                table.update(cx, |table, cx| {
+                                    table.replace_view_read(read);
+                                    if let Some((saved, first)) = saved {
+                                        table.mount_saved_view(&saved, columns, first, w, cx);
+                                    } else {
+                                        table.mount_main_view(columns, first_window, w, cx);
+                                    }
+                                });
                                 table
-                            });
-                            if let Some(view_id) = view_id {
-                                match views {
-                                    Some(Ok(views)) => {
-                                        let Some(saved) =
-                                            views.into_iter().find(|saved| saved.id == view_id)
-                                        else {
-                                            // An explicit missing or cross-board view never
-                                            // falls back to the unfiltered Main table.
-                                            view.fail(EditError::Missing, cx);
-                                            return;
-                                        };
-                                        table.update(cx, |table, cx| {
-                                            table.show_saved_view(&saved, w, cx)
-                                        });
+                            } else {
+                                cx.new(|cx| {
+                                    let mut table = Table::new(
+                                        session,
+                                        board,
+                                        name,
+                                        read,
+                                        gpui_kit::ScrollHandle::new(),
+                                        w,
+                                        cx,
+                                    );
+                                    table.set_presentation(presentation, cx);
+                                    if let Some((saved, first)) = saved {
+                                        table.mount_saved_view(&saved, columns, first, w, cx);
+                                    } else if let Some(columns) = columns {
+                                        table.set_column_structure(columns, first_window, w, cx);
                                     }
-                                    Some(Err(error)) => {
-                                        view.fail(error, cx);
-                                        return;
-                                    }
-                                    None => {}
-                                }
-                            }
+                                    table
+                                })
+                            };
                             view.attach_table(&table, w, cx);
                             view.table = Some(table.clone());
                             view.page = Page::Board;
@@ -1133,7 +1150,12 @@ impl Workspace {
                                 None => {}
                             }
                         }
-                        Some(Err(error)) => view.fail(error, cx),
+                        Some(Err(error)) => {
+                            view.fail(error, cx);
+                            if view_id.is_some() {
+                                return;
+                            }
+                        }
                         None => {
                             view.table = None;
                             view.page = Page::List;
@@ -2487,6 +2509,48 @@ impl Workspace {
             .update(cx, |nav, cx| nav.set_busy(false, cx));
     }
 
+    fn desktop_board_tabs(&self, cx: &Context<Self>) -> BoardTabs {
+        let tabs = BoardTabs::new();
+        let (Some(destination), Some(table)) = (self.destination, self.table.as_ref()) else {
+            return tabs;
+        };
+        let table = table.read(cx);
+        let mut views = table.saved_view_labels(cx);
+        if let Some(current) = destination.view_id
+            && !views.iter().any(|(id, _)| *id == current)
+        {
+            views.push((current, table.view_label().to_owned()));
+        }
+        let selected = views
+            .iter()
+            .position(|(id, _)| Some(*id) == destination.view_id)
+            .map_or(0, |index| index + 1);
+        let tabs = views.iter().fold(tabs, |tabs, (_, name)| {
+            tabs.tab(Tab::new().label(name.clone()))
+        });
+        tabs.selected_index(selected).on_select(cx.listener(
+            move |workspace, index: &usize, w, cx| {
+                let view_id = if *index == 0 {
+                    None
+                } else {
+                    let Some((id, _)) = views.get(index - 1) else {
+                        return;
+                    };
+                    Some(*id)
+                };
+                if workspace.destination != Some(BoardDestination::board(destination.board_id))
+                    || view_id.is_some()
+                {
+                    workspace.navigate(
+                        Some(BoardDestination::view(destination.board_id, view_id)),
+                        w,
+                        cx,
+                    );
+                }
+            },
+        ))
+    }
+
     fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_busy(cx) {
             return;
@@ -2843,7 +2907,7 @@ impl Render for Workspace {
                     }
                     content = content
                         .child(header)
-                        .children((!name_only).then(BoardTabs::new))
+                        .children((!name_only).then(|| self.desktop_board_tabs(cx)))
                         .children(self.table.clone())
                         .children(self.item_screen.as_ref().map(|screen| {
                             div()

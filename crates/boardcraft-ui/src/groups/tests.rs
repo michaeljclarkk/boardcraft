@@ -2608,7 +2608,7 @@ fn accepted_saved_view_names_the_mobile_view_row(cx: &mut TestAppContext) {
     cx.read(|cx| assert_eq!(table.read(cx).view_label(), "Main table"));
     cx.update_window(window, |_, window, cx| {
         table.update(cx, |table, cx| {
-            table.show_saved_view(
+            table.mount_saved_view(
                 &SavedView {
                     id: Uuid::from_u128(700),
                     name: "Blank sketches".into(),
@@ -2617,6 +2617,8 @@ fn accepted_saved_view_names_the_mobile_view_row(cx: &mut TestAppContext) {
                     owner: Uuid::nil(),
                     filters: ViewFilters::default(),
                 },
+                None,
+                None,
                 window,
                 cx,
             );
