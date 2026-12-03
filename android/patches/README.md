@@ -14,6 +14,8 @@ patched Git tree. The diff is checked out with LF endings on every platform.
 - Route committed Enter/Done through GPUI's focused input action. Single-line
   Text cells now submit and dismiss the keyboard; ordinary text, multiline
   paste, composition updates and user keyboard hiding keep their own paths.
+- Report physical Space with GPUI's `space` key name and retain its literal
+  text value for input fields.
 
 The patch is maintained by boardcraft. It changes no upstream author credit,
 copyright notice, license file or license expression. In particular, the host's
