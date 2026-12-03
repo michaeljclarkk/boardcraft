@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Group creation on large boards
+
+On Tuesday's smaller Software Development board, New item options → New group of items opened Add group with the default name, the colour control and twelve swatches. Saving the named purple group appended it. The running desktop comparison used the same Chrome window for both apps. Boardcraft's GPUI form was shorter than Tuesday's and used its own custom colour picker. The Tuesday phone window remained minimized during this comparison.
+
+Windows, standalone Chrome and the dedicated Pixel each created one empty purple group on the persistent board with 6,581 visible items. Android opened the same editor from Board actions. All three returned to the same board after Save group. Windows saw its group and read back Android's group after a fresh sign-in. Chrome showed all three at the end of the board immediately after its save. PostgreSQL and the cross-client readback confirmed the phone save. The appended groups remained below the Android viewport.
+
+PostgreSQL ended at board revision 39 with 21 active groups and the same 6,581 visible items. Foundation large group Windows, Android group and Chrome group had colour `#a25ddc`, positions 18–20, group revision 1 and no items. Three protected host tests covered a 503-item board, browser and native replays, Owner access and refusal of a 501st active group. Five focused GPUI checks covered the shared phone entry and cancellation, palette order and selection, and existing large-board recovery. The Windows, WASM and Android builds ran on the persistent host.
+
+Foundation stays at 98%. Large-board collapse and expand, filtered reads, the Android viewport readback, and the live mobile comparison remain open. The three test groups remain in the local fixture.
+
+UI agent `01a23d4e-2f1b-7b90-9900-620e4d593020`. Cross-platform agent `01a23d4e-4c73-78d1-8a67-2147134d77b7`.
+
 ## 2026-12-04 — CSV import into a large existing board
 
 Tuesday accepted the one-row CSV through its paste form. Item was selected as the title and Approved was mapped automatically. The receipt showed one addition, and the reference board showed the row in Approved New Feature Development after the import. The available Tuesday fixture was smaller than the Boardcraft fixture.

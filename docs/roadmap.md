@@ -6,7 +6,7 @@ Updated 2026-12-04. This file holds the one task to work on next. The delivery o
 
 ## Next task
 
-**Next — Foundation group creation on large boards.** Create a group on an unfiltered board with more than 500 active rows. Verify its order, name and colour across Windows, Chrome and Android. [Latest verified workflow](workflows.md#2026-12-04--csv-import-into-a-large-existing-board)
+**Next — Foundation group collapse and expand on large boards.** Collapse all groups and expand a group on the same unfiltered 6,581-item board. Verify the retained fold state on Windows, Chrome and Android, and use the collapsed board to check the newly appended groups on Android. [Latest verified workflow](workflows.md#2026-12-04--group-creation-on-large-boards)
 
 **Current owner direction, 2026-12-02 — Mobile is Tuesday mobile's screens, not the desktop layout.** Verified against `../Tuesday/Mobile/Tuesday.Mobile`: native Home (Rise and shine), Chats (Sidekick), My Work, Notifications, the item screen and More, plus the board with a native top bar and dock; More is deprecated into App Settings. `Shell/ShellNavigation.cs` chooses `boardFind` or `writeUpdate`, and `Views/ShellTabBar.xaml` is the five-tab bar shown only on native pages. Each screen is built once in `crates/boardcraft-ui` and presented only on mobile; Windows and browser keep Tuesday's desktop layout from the same shared components, with the board's own mobile conditions inside that shared implementation.
 

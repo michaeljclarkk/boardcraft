@@ -1,4 +1,6 @@
-use super::{BoardId, ReorderError, reorder::lock_board, selection_move::check_grid_budget};
+use super::{
+    BoardId, ReorderError, group_lifecycle::check_active_group_limit, reorder::lock_board,
+};
 use postgres::Transaction;
 use uuid::Uuid;
 
@@ -80,7 +82,7 @@ pub fn create_group(
         SELECT $1,$2,$3,count(*),true,$4 FROM board_groups WHERE board_id=$1 AND active",
         &[&board.0, &id, &name, &colour],
     )?;
-    check_grid_budget(tx, board)?;
+    check_active_group_limit(tx, board)?;
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
         &[&board.0],

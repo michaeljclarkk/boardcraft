@@ -2,6 +2,8 @@
 
 Updated 2026-12-04. This is the short list of what is not done or not verified. A gap leaves this file when the running app shows it fixed, not when a test passes.
 
+**Group creation on large boards, 2026-12-04.** Windows, standalone Chrome and the dedicated Pixel saved groups on the unfiltered 6,581-item board. Chrome and PostgreSQL confirmed the new names, colours and order. Android's readback at the end of the board and Tuesday's phone comparison remain open. The desktop form is shorter than Tuesday's, and the separate GPUI custom colour control still needs comparison. [Group creation checks](workflows.md#2026-12-04--group-creation-on-large-boards)
+
 **Existing-board spreadsheet import, 2026-12-04.** Windows, standalone Chrome and the dedicated Pixel exercised CSV mapping, Add, Skip and durable receipts. Add into an existing group also passed on the unfiltered 6,578-row board. XLSX, browser and Android drag-and-drop, exact wizard geometry and the reference's different placement remain open. TSV and Update passed PostgreSQL checks and still need a live comparison. [Large-board import checks](workflows.md#2026-12-04--csv-import-into-a-large-existing-board) · [Original import checks](workflows.md#2026-12-04--existing-board-csv-import)
 
 **Extract info, 2026-12-04.** Notes → Numbers, no match, retained review and edited save were exercised across Windows, standalone Chrome and the dedicated Pixel. Tuesday's phone confirmed the no-match review and native field actions. Configured AI, other local modes in the running apps, imported values, exact cell alignment and review geometry remain open. [Extract info checks](workflows.md#2026-12-04--extract-info-column)

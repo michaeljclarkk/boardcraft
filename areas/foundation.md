@@ -54,10 +54,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Archive and restore an item on an unfiltered board with more than 500 active rows
 - [x] Restore an archived group and its retained items on an unfiltered board with more than 500 active rows
 - [x] Add a CSV row to an existing group and read the receipt on an unfiltered board with more than 500 active rows
+- [x] Create an empty group with a chosen name and colour on an unfiltered board with more than 500 active rows
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04: Windows, Chrome and Android each created one empty purple group on the same board with 6,581 visible items. Chrome read the three groups at the end of the board and PostgreSQL confirmed the exact names, colour and positions. The Android viewport readback and live Tuesday phone comparison remain open. [Workflow register](../docs/workflows.md#2026-12-04--group-creation-on-large-boards)
 
 2026-12-04: Windows, Chrome and Android each added one checked CSV row to an existing group on a board that started with 6,578 visible items. Chrome reopened Android's receipt. PostgreSQL held three new rows and three completed receipts. [Workflow register](../docs/workflows.md#2026-12-04--csv-import-into-a-large-existing-board)
 

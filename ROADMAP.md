@@ -24,6 +24,8 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+**2026-12-04 — Foundation group creation on large boards.** Windows, standalone Chrome and the dedicated Pixel each saved a purple group on the 6,581-item board. Chrome and PostgreSQL confirmed the three empty groups in the accepted order. Foundation is 98%. UI agent `01a23d4e-2f1b-7b90-9900-620e4d593020`. Cross-platform agent `01a23d4e-4c73-78d1-8a67-2147134d77b7`. [Workflow verification](docs/workflows.md#2026-12-04--group-creation-on-large-boards)
+
 **2026-12-04 — Foundation CSV import into a large existing board.** Windows, the dedicated Pixel and standalone Chrome each added one CSV item to the selected existing group. PostgreSQL retained three distinct checked rows and three completed receipts. Foundation is 98%. UI agent `01a23d42-a77f-7651-b1f6-5cd5494a51ec`. Cross-platform agent `01a23d42-bec6-70a3-b46e-e6e6d5a28da8`. [Workflow verification](docs/workflows.md#2026-12-04--csv-import-into-a-large-existing-board)
 
 **2026-12-04 — Foundation archived group recovery on large boards.** Windows, the dedicated Pixel and standalone Chrome restored the same group and retained item without reloading. Windows also verified Undo. PostgreSQL kept the original item revision and position. Foundation is 98%. UI agent `01a23d37-cdb4-7452-b487-bbf3271cf3f4`. Cross-platform agent `01a23d37-e298-79e0-a1e9-61be2a5bef9c`. [Workflow verification](docs/workflows.md#2026-12-04--archived-group-recovery-on-large-boards)

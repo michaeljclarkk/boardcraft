@@ -1126,6 +1126,17 @@ fn new_item_focuses_existing_entry_and_new_group_menu_opens_real_editor(cx: &mut
         w.render_frame(cx);
         assert!(table.read(cx).editor.is_some());
         assert!(w.try_find("group-name").is_some());
+        let blue = "group-use-colour-#579bfc";
+        let purple = "group-use-colour-#a25ddc";
+        let gray = w.find("group-use-colour-#c4c4c4").bounds().center();
+        let first = w.find(blue).bounds().center();
+        assert!(first.x < gray.x);
+        assert_eq!(first.y, gray.y);
+        assert_eq!(w.find(blue).checked(), Some(true));
+        w.click(purple, cx);
+        w.render_frame(cx);
+        assert_eq!(w.find(purple).checked(), Some(true));
+        assert_eq!(w.find(blue).checked(), Some(false));
         w.press("escape", cx);
     })
     .unwrap();
