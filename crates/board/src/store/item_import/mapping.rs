@@ -8,8 +8,9 @@ use crate::{
         CellValue, ColumnError, ColumnKind, CreateColumn, CreateError, DateValue, PeopleValue,
         ReorderError, SaveError,
         columns::{exact_number, number_can_round, valid_date},
-        create_column, create_group_item, current_cell, current_item, save_cell,
-        selection_move::check_grid_budget,
+        create_column, create_group_item, current_cell, current_item,
+        group_lifecycle::check_active_group_limit,
+        save_cell,
     },
 };
 use postgres::Transaction;
@@ -587,6 +588,13 @@ pub(super) fn apply(
              VALUES($1,$2,'Imported items',0,true,'#579bfc')",
             &[&board.as_uuid(), &group],
         )?;
+        check_active_group_limit(tx, board).map_err(|error| match error {
+            ReorderError::Database(error) => ItemImportError::Database(error),
+            ReorderError::TooLarge => {
+                rejected("This import would exceed the board's active group limit.")
+            }
+            _ => ItemImportError::Conflict(STALE_BOARD.into()),
+        })?;
     }
     if !chosen.is_empty() || !prepared.columns.is_empty() {
         tx.execute(
@@ -713,15 +721,6 @@ pub(super) fn apply(
             automation::apply(tx, board, item, automation::Event::item_created(actor))
                 .map_err(engine_error)?;
         }
-    }
-    if receipt.added > 0 {
-        check_grid_budget(tx, board).map_err(|error| match error {
-            ReorderError::Database(error) => ItemImportError::Database(error),
-            ReorderError::TooLarge => {
-                rejected("This import would exceed the board's active row limit.")
-            }
-            _ => ItemImportError::Conflict(STALE_BOARD.into()),
-        })?;
     }
     Ok(receipt)
 }
