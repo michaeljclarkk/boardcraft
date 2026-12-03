@@ -53,10 +53,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Map CSV items into an existing board and recover the committed receipt without creating duplicates
 - [x] Archive and restore an item on an unfiltered board with more than 500 active rows
 - [x] Restore an archived group and its retained items on an unfiltered board with more than 500 active rows
+- [x] Add a CSV row to an existing group and read the receipt on an unfiltered board with more than 500 active rows
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04: Windows, Chrome and Android each added one checked CSV row to an existing group on a board that started with 6,578 visible items. Chrome reopened Android's receipt. PostgreSQL held three new rows and three completed receipts. [Workflow register](../docs/workflows.md#2026-12-04--csv-import-into-a-large-existing-board)
 
 2026-12-04: Windows, Chrome and Android restored the same archived group on a board with more than 6,500 visible items. Windows Undo restored the same group and PostgreSQL retained the item's original revision and position. Large-board filtered reads and deleted group recovery remain open. [Workflow register](../docs/workflows.md#2026-12-04--archived-group-recovery-on-large-boards)
 

@@ -1871,9 +1871,7 @@ mod tests {
     };
 
     #[gpui_kit::test]
-    fn item_import_requires_title_and_skip_key_and_keeps_mapping_when_back(
-        cx: &mut TestAppContext,
-    ) {
+    fn item_import_validates_mapping_and_keeps_completed_receipt(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let notes = Uuid::from_u128(7);
         let (window, view) = cx.update(|cx| {
@@ -1995,6 +1993,35 @@ mod tests {
                 view.read(cx).configuration.as_ref().unwrap().columns[1].column_id,
                 Some(notes)
             );
+
+            let mut accepted = view.read(cx).record.clone().unwrap();
+            accepted.state = ItemImportState::Completed;
+            accepted.revision += 1;
+            accepted.receipt = Some(boardcraft_mobile_edit_client::ItemImportReceipt {
+                added: 1,
+                updated: 0,
+                skipped: 0,
+            });
+            view.update(cx, |view, cx| view.accept_result(accepted.clone(), w, cx));
+            w.render_frame(cx);
+            assert_eq!(w.find("item-import-done").label(), Some("Done"));
+
+            w.click("item-import-another", cx);
+            w.render_frame(cx);
+            w.click("item-import-show-recent", cx);
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(format!("item-import-recent-{}", accepted.id))
+                    .label(),
+                Some("pasted-items.csv · completed")
+            );
+
+            view.update(cx, |view, cx| {
+                view.accept_loaded(accepted.clone(), None, w, cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find("item-import-done").label(), Some("Done"));
+            assert_eq!(view.read(cx).recent, [accepted]);
         })
         .unwrap();
     }

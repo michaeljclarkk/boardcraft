@@ -1032,6 +1032,141 @@ fn item_import_keeps_private_uploads_and_replays_a_browser_apply_receipt() {
 }
 
 #[test]
+fn item_import_adds_to_an_existing_group_beyond_the_legacy_grid_limit() {
+    use boardcraft_mobile_edit_client::{
+        CellValue, EditClient, ItemImportColumn, ItemImportConfig, ItemImportDuplicates,
+        ItemImportReceipt, ItemImportRecord, ItemImportState, gql,
+    };
+
+    let f = Fixture::with_titles(["Review", "Existing"]);
+    let owner = f.seed_account("import-owner", "password", Role::Owner);
+    f.set_creator(owner);
+    let workspace = Uuid::new_v4();
+    let approved = Uuid::new_v4();
+    let mut db = f.connect();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES ($1,$2,'Open',0,true,true)",
+        &[&workspace, &owner],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_policies SET workspace_id=$2,name='Planning',position=0 WHERE board_id=$1",
+        &[&f.board, &workspace],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,position,title)
+         SELECT gen_random_uuid(),$1,'main',n+100,'Existing '||n FROM generate_series(1,500) n",
+        &[&f.board],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position) VALUES ($1,$2,'Approved','checkbox',1)",
+        &[&f.board, &approved],
+    )
+    .unwrap();
+
+    let board = BoardId::new(f.board).unwrap();
+    let host = Host::start_with_navigation(&f.schema.config, board).unwrap();
+    let token = sign_in(&f.schema.config, "import-owner", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let before = client.read_main_table_structure(f.board).unwrap();
+    assert_eq!(before.groups()[0].item_count(), 502);
+    let id = Uuid::new_v4();
+    let uploaded = client
+        .upload_item_import(f.board, id, "add.csv", b"Item,Approved\nImported,yes")
+        .unwrap();
+    let config = ItemImportConfig {
+        board_revision: before.revision(),
+        group_id: Some("main".into()),
+        header_row: 1,
+        item_name_index: 0,
+        duplicates: ItemImportDuplicates::Add,
+        match_column_id: "$name".into(),
+        columns: vec![ItemImportColumn {
+            source_index: 1,
+            column_id: Some(approved),
+            create_column: false,
+            date_format: "iso".into(),
+            number_format: "dot".into(),
+            people: Vec::new(),
+        }],
+    };
+    let ready = client
+        .validate_item_import(f.board, id, uploaded.revision, &config)
+        .unwrap();
+    assert_eq!(ready.state, ItemImportState::Ready);
+
+    let web = Host::start_web_api(&f.schema.config, board).unwrap();
+    let origin = format!("http://127.0.0.1:{}", web.port);
+    let login = send(
+        web.port,
+        "POST",
+        "/web/api/session",
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({ "identifier": "import-owner", "password": "password" }).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.unwrap();
+    let cookie = cookie.split(';').next().unwrap();
+    let apply_path = format!(
+        "/navigation/item-imports/{}/{id}/apply?revision={}",
+        f.board, ready.revision
+    );
+    let call = gql::translate("POST", &apply_path, None).unwrap();
+    let reply = send(
+        web.port,
+        "POST",
+        "/web/api/graphql",
+        &[
+            ("Origin", &origin),
+            ("Boardcraft-Web", &binding),
+            ("Cookie", cookie),
+        ],
+        &json!({ "query": call.document, "variables": call.variables }).to_string(),
+    );
+    assert_eq!(reply.status, 200);
+    let (completed, _): (ItemImportRecord, _) =
+        gql::decode_item_import(&call, &json_body(&reply)).unwrap();
+    assert_eq!(completed.state, ItemImportState::Completed);
+    assert_eq!(
+        completed.receipt,
+        Some(ItemImportReceipt {
+            added: 1,
+            updated: 0,
+            skipped: 0
+        })
+    );
+    assert_eq!(
+        client
+            .apply_item_import(f.board, id, ready.revision)
+            .unwrap(),
+        completed
+    );
+
+    let after = client.read_main_table_structure(f.board).unwrap();
+    assert_eq!(
+        (after.revision(), after.groups().len()),
+        (before.revision() + 1, 1)
+    );
+    assert_eq!(after.groups()[0].id(), "main");
+    assert_eq!(after.groups()[0].item_count(), 503);
+    let tail = client.read_main_table_window(f.board, 501, 3).unwrap();
+    assert_eq!(tail.board_revision, after.revision());
+    let [previous, imported] = tail.items.as_slice() else {
+        panic!("expected the previous final row and the new item");
+    };
+    assert_eq!(previous.title, "Existing 500");
+    assert_eq!(imported.title, "Imported");
+    assert!(tail.columns.cells.iter().any(|cell| {
+        cell.item_id == imported.id
+            && cell.column_id == approved
+            && cell.value == CellValue::Checkbox(Some(true))
+    }));
+}
+
+#[test]
 fn extraction_suggests_without_writing_and_requires_current_revisions_to_save() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, ColumnSaveError, CreateColumn, EditClient, EditError,

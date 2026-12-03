@@ -2,7 +2,7 @@
 
 Updated 2026-12-04. This is the short list of what is not done or not verified. A gap leaves this file when the running app shows it fixed, not when a test passes.
 
-**Existing-board spreadsheet import, 2026-12-04.** CSV mapping, Add, Skip and durable receipts were exercised on Windows, standalone Chrome and the dedicated Pixel. XLSX, browser and Android drag-and-drop, the active row limit and exact wizard geometry remain open. TSV and Update passed PostgreSQL checks and still need a live comparison. [Import checks](workflows.md#2026-12-04--existing-board-csv-import)
+**Existing-board spreadsheet import, 2026-12-04.** Windows, standalone Chrome and the dedicated Pixel exercised CSV mapping, Add, Skip and durable receipts. Add into an existing group also passed on the unfiltered 6,578-row board. XLSX, browser and Android drag-and-drop, exact wizard geometry and the reference's different placement remain open. TSV and Update passed PostgreSQL checks and still need a live comparison. [Large-board import checks](workflows.md#2026-12-04--csv-import-into-a-large-existing-board) · [Original import checks](workflows.md#2026-12-04--existing-board-csv-import)
 
 **Extract info, 2026-12-04.** Notes → Numbers, no match, retained review and edited save were exercised across Windows, standalone Chrome and the dedicated Pixel. Tuesday's phone confirmed the no-match review and native field actions. Configured AI, other local modes in the running apps, imported values, exact cell alignment and review geometry remain open. [Extract info checks](workflows.md#2026-12-04--extract-info-column)
 

@@ -104,19 +104,26 @@ pub fn transition_group(
         "UPDATE board_groups SET active=$3,deleted=false,revision=revision+1 WHERE board_id=$1 AND id=$2",
         &[&board.0, &group, &active],
     )?;
-    if active
-        && tx
-            .query_opt(
-                "SELECT 1 FROM board_groups WHERE board_id=$1 AND active OFFSET $2 LIMIT 1",
-                &[&board.0, &MAIN_TABLE_GROUP_LIMIT],
-            )?
-            .is_some()
-    {
-        return Err(ReorderError::TooLarge);
+    if active {
+        check_active_group_limit(tx, board)?;
     }
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
         &[&board.0],
     )?;
+    Ok(())
+}
+
+pub(super) fn check_active_group_limit(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+) -> Result<(), ReorderError> {
+    let overflow = tx.query_opt(
+        "SELECT 1 FROM board_groups WHERE board_id=$1 AND active OFFSET $2 LIMIT 1",
+        &[&board.0, &MAIN_TABLE_GROUP_LIMIT],
+    )?;
+    if overflow.is_some() {
+        return Err(ReorderError::TooLarge);
+    }
     Ok(())
 }

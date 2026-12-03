@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — CSV import into a large existing board
+
+Tuesday accepted the one-row CSV through its paste form. Item was selected as the title and Approved was mapped automatically. The receipt showed one addition, and the reference board showed the row in Approved New Feature Development after the import. The available Tuesday fixture was smaller than the Boardcraft fixture.
+
+Boardcraft started with 6,578 visible items. Windows and standalone Chrome used the shared CSV text form, and the dedicated Pixel loaded the same CSV from Downloads. Each selected the existing Foundation group recovery check group and Add as new items. Each receipt reported one added, zero updated and zero skipped. Done revealed the new row without a manual reload. Chrome reopened Android's accepted receipt before starting its own import.
+
+PostgreSQL ended at revision 36 with 6,581 visible items. The three completed receipts had revision 3 and matched three distinct checked rows in the selected group. The protected checks covered a 502-row destination group, Chrome apply, native replay and a bounded read of the new row. The GPUI checks covered title and duplicate validation, preserving the completed receipt and reopening it without duplicating the receipt list entry.
+
+Foundation stays at 98%. This check covered Add on the unfiltered Main table. XLSX, drag-and-drop, live TSV and Update, large-board filtered reads, imported source provenance and the different reference placement remain open. The three verification rows remain in the fixture.
+
+UI agent `01a23d42-a77f-7651-b1f6-5cd5494a51ec`. Cross-platform agent `01a23d42-bec6-70a3-b46e-e6e6d5a28da8`.
+
 ## 2026-12-04 — Archived group recovery on large boards
 
 On Tuesday's local Software Development fixture, the test group and its retained item disappeared together on Archive group. Both Undo and Restore from Archived & deleted content returned them to their original order. Recovering the item independently was disabled while its group was archived. This comparison used the smaller local reference board.
