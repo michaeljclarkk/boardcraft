@@ -31,6 +31,7 @@ pub enum ColumnKind {
     CreationLog,
     LastUpdated,
     AutoNumber,
+    ProgressTracking,
     Button,
     People,
     Dropdown,
@@ -381,6 +382,19 @@ pub struct AutoNumberSettings {
     pub prefix: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgressTrackingSettings {
+    pub sources: Vec<ProgressWeight>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgressWeight {
+    pub column_id: String,
+    pub basis_points: u16,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ButtonOutcome {
@@ -408,6 +422,8 @@ pub struct BoardColumn {
     pub button: Option<ButtonColumnSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_number: Option<AutoNumberSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_tracking: Option<ProgressTrackingSettings>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -437,6 +453,7 @@ pub enum CellValue {
     CreationLog(ItemAuditStamp),
     LastUpdated(ItemAuditStamp),
     AutoNumber(String),
+    ProgressTracking(u16),
     Button(String),
     People(Option<PeopleValue>),
     Dropdown(Option<DropdownValue>),
@@ -459,7 +476,7 @@ impl<'de> Deserialize<'de> for CellValue {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Payload {
-            Files(u64),
+            Unsigned(u64),
             Text(String),
             Checkbox(bool),
             Date(DateValue),
@@ -489,7 +506,10 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::ConnectBoards, Payload::ConnectBoards(value)) => {
                 Ok(Self::ConnectBoards(value))
             }
-            (ColumnKind::Files, Payload::Files(value)) => Ok(Self::Files(value)),
+            (ColumnKind::Files, Payload::Unsigned(value)) => Ok(Self::Files(value)),
+            (ColumnKind::ProgressTracking, Payload::Unsigned(value)) if value <= 10_000 => {
+                Ok(Self::ProgressTracking(value as u16))
+            }
             (ColumnKind::Text, Payload::Text(value)) => Ok(Self::Text(Some(value))),
             (ColumnKind::LongText, Payload::Text(value)) => Ok(Self::LongText(Some(value))),
             (ColumnKind::Status, Payload::Text(value)) => Ok(Self::Status(Some(value))),
@@ -584,6 +604,7 @@ impl CellValue {
             Self::CreationLog(_) => ColumnKind::CreationLog,
             Self::LastUpdated(_) => ColumnKind::LastUpdated,
             Self::AutoNumber(_) => ColumnKind::AutoNumber,
+            Self::ProgressTracking(_) => ColumnKind::ProgressTracking,
             Self::Button(_) => ColumnKind::Button,
             Self::People(_) => ColumnKind::People,
             Self::Dropdown(_) => ColumnKind::Dropdown,
@@ -618,6 +639,7 @@ impl CellValue {
             Self::ItemId(value) => Some(value.as_str()),
             Self::CreationLog(value) | Self::LastUpdated(value) => Some(&value.actor_name),
             Self::AutoNumber(value) => Some(value.as_str()),
+            Self::ProgressTracking(_) => None,
             Self::Button(value) => Some(value.as_str()),
             Self::People(value) => value
                 .as_ref()
@@ -783,6 +805,7 @@ impl TypedCell {
                 CellValue::ItemId(value) => !value.is_empty() && Uuid::parse_str(value).is_ok(),
                 CellValue::CreationLog(_) | CellValue::LastUpdated(_) => true,
                 CellValue::AutoNumber(_) => true,
+                CellValue::ProgressTracking(value) => *value <= 10_000,
                 CellValue::Button(_) => true,
                 CellValue::People(Some(value)) => valid_people(value),
                 CellValue::Dropdown(Some(value)) => valid_dropdown(value),
@@ -1050,6 +1073,24 @@ impl ColumnTable {
                     && settings.prefix.encode_utf16().count() <= 160
             })
         };
+        let valid_progress_tracking = |column: &BoardColumn| {
+            column.progress_tracking.as_ref().is_none_or(|settings| {
+                let mut seen = HashSet::new();
+                column.kind == ColumnKind::ProgressTracking
+                    && settings.sources.len() <= 200
+                    && settings.sources.iter().all(|source| {
+                        Uuid::parse_str(&source.column_id)
+                            .is_ok_and(|id| !id.is_nil() && seen.insert(id))
+                    })
+                    && (settings.sources.is_empty()
+                        || settings
+                            .sources
+                            .iter()
+                            .map(|source| u32::from(source.basis_points))
+                            .sum::<u32>()
+                            == 10_000)
+            })
+        };
         if self.actor_id.is_nil()
             || !(0..=i64::from(i32::MAX)).contains(&self.user_presentation.revision)
             || self.board_revision < 1
@@ -1058,6 +1099,7 @@ impl ColumnTable {
                     || !valid_connections(column)
                     || !valid_button(column)
                     || !valid_auto_number(column)
+                    || !valid_progress_tracking(column)
                     || column.revision < 1
                     || !(48..=800).contains(&column.width)
                     || columns.insert(column.id, column.kind).is_some()
@@ -1067,6 +1109,7 @@ impl ColumnTable {
                     || !valid_connections(column)
                     || !valid_button(column)
                     || !valid_auto_number(column)
+                    || !valid_progress_tracking(column)
                     || column.revision < 1
                     || !(48..=800).contains(&column.width)
                     || columns.insert(column.id, column.kind).is_some()
@@ -1102,6 +1145,8 @@ pub struct CreateColumn {
     pub button: Option<ButtonColumnSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_number: Option<AutoNumberSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_tracking: Option<ProgressTrackingSettings>,
 }
 
 impl CreateColumn {
@@ -1350,6 +1395,7 @@ mod tests {
             preserve_text_on_connect: false,
             button: None,
             auto_number: None,
+            progress_tracking: None,
         }
         .with_button(settings.clone());
         assert_eq!(request.button, Some(settings));
@@ -1584,6 +1630,7 @@ mod tests {
                 connected_boards: Vec::new(),
                 button: None,
                 auto_number: None,
+                progress_tracking: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -1660,6 +1707,7 @@ mod tests {
                 connected_boards: Vec::new(),
                 button: None,
                 auto_number: None,
+                progress_tracking: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2647,6 +2695,7 @@ mod tests {
                 connected_boards: Vec::new(),
                 button: None,
                 auto_number: None,
+                progress_tracking: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2722,6 +2771,7 @@ mod tests {
                 connected_boards: Vec::new(),
                 button: None,
                 auto_number: None,
+                progress_tracking: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2895,6 +2945,7 @@ mod tests {
                 connected_boards: Vec::new(),
                 button: None,
                 auto_number: None,
+                progress_tracking: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2975,6 +3026,7 @@ mod tests {
                 connected_boards: Vec::new(),
                 button: None,
                 auto_number: None,
+                progress_tracking: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),

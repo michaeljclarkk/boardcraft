@@ -3912,6 +3912,7 @@ impl TextCell {
                 ColumnKind::ItemId
                     | ColumnKind::CreationLog
                     | ColumnKind::LastUpdated
+                    | ColumnKind::ProgressTracking
                     | ColumnKind::AutoNumber
             ) {
                 self.editable = false;
@@ -4208,6 +4209,20 @@ impl TextCell {
             .refine_style(style)
             .into_any_element();
         }
+        if let CellValue::ProgressTracking(points) = value {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .refine_style(style)
+                .child(super::progress_tracking::bar(
+                    key(format!("progress-cell-{}-{item}", column.id)),
+                    column.title.clone(),
+                    *points,
+                    cx,
+                ))
+                .into_any_element();
+        }
         let kind = value.kind();
         let caption = match value {
             CellValue::Date(value) => date_summary(value.as_ref(), personal),
@@ -4333,6 +4348,7 @@ impl TextCell {
                 | ColumnKind::ItemId
                 | ColumnKind::CreationLog
                 | ColumnKind::LastUpdated
+                | ColumnKind::ProgressTracking
                 | ColumnKind::AutoNumber
                 | ColumnKind::Button
         ) || self.editing
@@ -12993,6 +13009,16 @@ impl Render for TextCell {
                 &self.name,
                 stamp,
                 &self.binding.user_presentation(),
+                cx,
+            ));
+        }
+        if let Some(CellValue::ProgressTracking(points)) =
+            self.accepted.as_ref().map(|cell| &cell.value)
+        {
+            return lane.child(super::progress_tracking::bar(
+                key(format!("progress-cell-{}-{}", self.column, self.item)),
+                self.title.clone(),
+                *points,
                 cx,
             ));
         }

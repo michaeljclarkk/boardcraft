@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+## 2026-12-03 — Progress tracking
+
+Tuesday and Boardcraft used the persistent Demo Tasks board. The reference browser opened Progress tracking with equal Status and Priority weights. It rejected a 112.5% total, retained the draft and accepted 62.5% and 37.5%. On Tuesday Android, those weights appeared in Column settings and the completed row showed 63% on the board and 62.5% in Columns, with the hint to change the selected Status values.
+
+Boardcraft Android created the same weights after an invalid total and showed the completed row and group at 63% and the item detail at 62.5% with the same hint. Windows reopened the settings, redistributed the two weights to 50% and saved them. In the integrated browser, changing Collect vendor quotes to Done updated the open row to 50% and its three-item group to 17%. Restoring To Do returned both to 0%. The browser saved the original 62.5% and 37.5% weights, and Android reopened them. PostgreSQL confirmed revision 3, the two exact weights, and zero stored tracker cells.
+
+The matched Boardcraft fixture's Done flag was set in PostgreSQL for the comparison because the Status settings control is still missing. Both fixtures' original completion flags were restored. PostgreSQL and protected GraphQL checks passed for fixed default weights, exact reads, invalid selections, hidden sources and rejected value writes. The shared GPUI checks exercised the settings draft, read-only rows and summaries, and the exact mobile detail. An Android rebuild confirmed that invalid local weights retain the draft without showing a board-reload action.
+
+Status completion control and defaults, sort/filter, named deleted sources, copy/import, exact settings and progress bar geometry, and live refresh across clients remain open. Foundation is 96%. Parallel sessions were `/root/auto_number_ui` (`01a23bf0-7861-7e53-9dad-c62dd3ee3659`) and `/root/auto_number_clients` (`01a23bf0-8a82-7ec2-90d8-9fbe47095657`).
+
 ## 2026-12-03 — Creation log and Last updated
 
 On the persistent Demo Tasks board, the reference and Boardcraft Android item screens showed `25 November, 2026 at 09:44` for Creation log on Draft project brief, its own latest edit time for Last updated, and the same read-only hint below each field. Windows showed the full actor and time with each audit value. The reference fixture actor was Alex, and the Boardcraft fixture actor was admin. The untouched Kickoff meeting with stakeholders row used its creation stamp for both fields.

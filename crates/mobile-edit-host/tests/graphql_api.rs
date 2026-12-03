@@ -297,6 +297,7 @@ fn auto_number_settings_round_trip_through_the_shared_column_operations() {
         preserve_text_on_connect: false,
         button: None,
         auto_number: None,
+        progress_tracking: None,
     };
     let created = client.create_column(f.board, &draft).unwrap();
     let definition = created
@@ -349,6 +350,191 @@ fn auto_number_settings_round_trip_through_the_shared_column_operations() {
         )
         .unwrap();
     assert_eq!(hidden.hidden_columns[0].auto_number, draft.auto_number);
+}
+
+#[test]
+fn progress_tracking_round_trips_weights_and_bounded_derived_values() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, ColumnState, CreateColumn, EditClient, EditError,
+        ProgressTrackingSettings, ProgressWeight, SetColumnState,
+    };
+
+    let f = Fixture::with_titles(["First", "Second"]);
+    let owner = f.seed_account("progress-owner", "password", Role::Owner);
+    let workspace = Uuid::new_v4();
+    let second_status = Uuid::new_v4();
+    let mut db = f.connect();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Visible',0,true,false)",
+        &[&workspace, &owner],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_policies(board_id,creator_id,workspace_id,name,position) VALUES($1,$2,$3,'Visible',0)",
+        &[&f.board, &owner, &workspace],
+    )
+    .unwrap();
+    let first_status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1 AND kind='status'",
+            &[&f.board],
+        )
+        .unwrap()
+        .get(0);
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position) VALUES($1,$2,'Second status','status',1)",
+        &[&f.board, &second_status],
+    )
+    .unwrap();
+
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "progress-owner", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let column_id = Uuid::new_v4();
+    let mut draft = CreateColumn {
+        id: column_id,
+        board_revision: client
+            .read_column_structure(f.board)
+            .unwrap()
+            .board_revision,
+        column_revision: 0,
+        title: "Progress tracking".into(),
+        kind: ColumnKind::ProgressTracking,
+        position: 2,
+        width: 160,
+        connection_config: None,
+        preserve_text_on_connect: false,
+        button: None,
+        auto_number: None,
+        progress_tracking: None,
+    };
+    let weights = |a, b| {
+        Some(ProgressTrackingSettings {
+            sources: vec![
+                ProgressWeight {
+                    column_id: first_status.to_string(),
+                    basis_points: a,
+                },
+                ProgressWeight {
+                    column_id: second_status.to_string(),
+                    basis_points: b,
+                },
+            ],
+        })
+    };
+    let created = client.create_column(f.board, &draft).unwrap();
+    let definition = created
+        .columns
+        .iter()
+        .find(|column| column.id == column_id)
+        .unwrap();
+    assert_eq!(definition.progress_tracking, weights(5_000, 5_000));
+    draft.board_revision = created.board_revision;
+    draft.column_revision = definition.revision;
+    draft.progress_tracking = weights(6_043, 3_957);
+    let configured = client.create_column(f.board, &draft).unwrap();
+    let first = configured
+        .cells
+        .iter()
+        .find(|cell| cell.column_id == first_status && cell.item_id == FIRST)
+        .unwrap();
+    let set_done = |db: &mut postgres::Client, is_done: bool| {
+        db.execute(
+            "UPDATE status_labels SET is_done=$2 WHERE column_id=$1 AND key='done'",
+            &[&first_status, &is_done],
+        )
+        .unwrap();
+    };
+    set_done(&mut db, false);
+    client
+        .save_cell(
+            f.board,
+            first_status,
+            FIRST,
+            &CellEdit {
+                revision: first.revision,
+                value: CellValue::Status(Some("done".into())),
+            },
+        )
+        .unwrap();
+    assert!(
+        client
+            .read_columns(f.board)
+            .unwrap()
+            .cells
+            .iter()
+            .any(|cell| cell.column_id == column_id
+                && cell.item_id == FIRST
+                && cell.value == CellValue::ProgressTracking(0))
+    );
+    set_done(&mut db, true);
+
+    let first_window = client.read_main_table_window(f.board, 0, 1).unwrap();
+    assert_eq!(first_window.columns.columns, configured.columns);
+    let progress = first_window
+        .columns
+        .cells
+        .iter()
+        .find(|cell| cell.column_id == column_id)
+        .unwrap();
+    assert_eq!(
+        (progress.item_id, &progress.value),
+        (FIRST, &CellValue::ProgressTracking(6_043))
+    );
+    let second_window = client.read_main_table_window(f.board, 1, 1).unwrap();
+    assert!(
+        second_window
+            .columns
+            .cells
+            .iter()
+            .any(|cell| cell.column_id == column_id
+                && cell.item_id == SECOND
+                && cell.value == CellValue::ProgressTracking(0))
+    );
+    assert!(
+        client
+            .read_columns(f.board)
+            .unwrap()
+            .cells
+            .contains(progress)
+    );
+    assert_eq!(
+        client.save_cell(
+            f.board,
+            column_id,
+            FIRST,
+            &CellEdit {
+                revision: progress.revision,
+                value: CellValue::ProgressTracking(10_000),
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    );
+    let hidden_source = client
+        .set_column_state(
+            f.board,
+            first_status,
+            &SetColumnState {
+                board_revision: first_window.board_revision,
+                state: ColumnState::Hidden,
+            },
+        )
+        .unwrap();
+    let tracker = hidden_source
+        .columns
+        .iter()
+        .find(|column| column.id == column_id)
+        .unwrap();
+    assert_eq!(tracker.progress_tracking, draft.progress_tracking);
+    assert!(
+        hidden_source
+            .cells
+            .iter()
+            .any(|cell| cell.column_id == column_id
+                && cell.item_id == FIRST
+                && cell.value == CellValue::ProgressTracking(0))
+    );
 }
 
 #[test]
@@ -424,6 +610,7 @@ fn audit_columns_project_viewer_local_stamps_and_keep_legacy_text() {
                     preserve_text_on_connect: false,
                     button: None,
                     auto_number: None,
+                    progress_tracking: None,
                 },
             )
             .unwrap()

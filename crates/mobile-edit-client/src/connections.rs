@@ -460,6 +460,7 @@ mod tests {
                     connected_boards: vec![],
                     button: None,
                     auto_number: None,
+                    progress_tracking: None,
                 }],
                 hidden_columns: vec![],
                 cells: vec![TypedCell {

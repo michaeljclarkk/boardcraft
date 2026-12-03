@@ -5,8 +5,9 @@ use boardcraft_mobile_edit_client::{
     AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellEdit, CellValue, ColumnKind,
     ColumnState, ColumnTable, CountryValue, CreateColumn, DateValue, DocValue, DropdownOption,
     DropdownValue, EmailValue, ItemAuditStamp, LinkValue, LocationValue, PeopleValue, PhoneValue,
-    ReorderColumns, SaveDropdownOptions, SetColumnState, TagsValue, TimelineValue, TypedCell,
-    UserDateFormat, UserPresentation, UserTimeFormat, VoteValue,
+    ProgressTrackingSettings, ProgressWeight, ReorderColumns, SaveDropdownOptions, SetColumnState,
+    TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
+    VoteValue,
 };
 use postgres::Client;
 use std::collections::{HashMap, HashSet};
@@ -170,6 +171,10 @@ pub(super) fn route(
                     descending: settings.descending,
                     prefix: settings.prefix,
                 }),
+                progress_tracking: input
+                    .progress_tracking
+                    .map(to_progress_tracking)
+                    .transpose()?,
             };
             if let Some(config) = config {
                 store::configure_connections(
@@ -466,6 +471,7 @@ pub(super) fn project_table(
                     .button
                     .map(|button| ButtonColumnSettings::new(button.text, button.color)),
                 auto_number: column.auto_number.map(auto_number_settings),
+                progress_tracking: column.progress_tracking.map(from_progress_tracking),
                 labels: column
                     .labels
                     .into_iter()
@@ -516,6 +522,7 @@ pub(super) fn project_table(
                     .button
                     .map(|button| ButtonColumnSettings::new(button.text, button.color)),
                 auto_number: column.auto_number.map(auto_number_settings),
+                progress_tracking: column.progress_tracking.map(from_progress_tracking),
                 labels: column
                     .labels
                     .into_iter()
@@ -538,6 +545,35 @@ fn auto_number_settings(settings: store::AutoNumberSettings) -> AutoNumberSettin
         across_board: settings.across_board,
         descending: settings.descending,
         prefix: settings.prefix,
+    }
+}
+
+fn to_progress_tracking(
+    settings: ProgressTrackingSettings,
+) -> Result<store::ProgressTrackingSettings, ApiError> {
+    let sources = settings
+        .sources
+        .into_iter()
+        .map(|source| {
+            Ok::<_, u16>(store::ProgressWeight {
+                column_id: Uuid::parse_str(&source.column_id).map_err(|_| 422u16)?,
+                basis_points: source.basis_points,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(store::ProgressTrackingSettings { sources })
+}
+
+fn from_progress_tracking(settings: store::ProgressTrackingSettings) -> ProgressTrackingSettings {
+    ProgressTrackingSettings {
+        sources: settings
+            .sources
+            .into_iter()
+            .map(|source| ProgressWeight {
+                column_id: source.column_id.to_string(),
+                basis_points: source.basis_points,
+            })
+            .collect(),
     }
 }
 
@@ -706,7 +742,9 @@ fn values(value: &store::CellValue) -> Vec<String> {
             .flat_map(|value| value.voters().iter().cloned())
             .collect(),
         store::CellValue::ItemId(value) => vec![value.clone()],
-        store::CellValue::CreationLog(_) | store::CellValue::LastUpdated(_) => Vec::new(),
+        store::CellValue::CreationLog(_)
+        | store::CellValue::LastUpdated(_)
+        | store::CellValue::ProgressTracking(_) => Vec::new(),
         store::CellValue::AutoNumber(value) => vec![value.clone()],
         store::CellValue::Button(value) => vec![value.clone()],
         store::CellValue::People(value) => value
@@ -750,6 +788,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::CreationLog => store::ColumnKind::CreationLog,
         ColumnKind::LastUpdated => store::ColumnKind::LastUpdated,
         ColumnKind::AutoNumber => store::ColumnKind::AutoNumber,
+        ColumnKind::ProgressTracking => store::ColumnKind::ProgressTracking,
         ColumnKind::Button => store::ColumnKind::Button,
         ColumnKind::People => store::ColumnKind::People,
         ColumnKind::Dropdown => store::ColumnKind::Dropdown,
@@ -783,6 +822,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::CreationLog => ColumnKind::CreationLog,
         store::ColumnKind::LastUpdated => ColumnKind::LastUpdated,
         store::ColumnKind::AutoNumber => ColumnKind::AutoNumber,
+        store::ColumnKind::ProgressTracking => ColumnKind::ProgressTracking,
         store::ColumnKind::Button => ColumnKind::Button,
         store::ColumnKind::People => ColumnKind::People,
         store::ColumnKind::Dropdown => ColumnKind::Dropdown,
@@ -860,7 +900,9 @@ fn to_value(value: CellValue) -> Result<store::CellValue, ApiError> {
             value.map(|value| store::VoteValue::new(value.voters().to_vec())),
         ),
         CellValue::ItemId(value) => store::CellValue::ItemId(value),
-        CellValue::CreationLog(_) | CellValue::LastUpdated(_) => return Err(422.into()),
+        CellValue::CreationLog(_) | CellValue::LastUpdated(_) | CellValue::ProgressTracking(_) => {
+            return Err(422.into());
+        }
         CellValue::AutoNumber(value) => store::CellValue::AutoNumber(value),
         CellValue::Button(value) => store::CellValue::Button(value),
         CellValue::People(value) => store::CellValue::People(
@@ -952,6 +994,7 @@ fn from_value(value: store::CellValue, actor: Uuid, audit: &AuditPresentation) -
         store::CellValue::CreationLog(value) => CellValue::CreationLog(audit.stamp(value)),
         store::CellValue::LastUpdated(value) => CellValue::LastUpdated(audit.stamp(value)),
         store::CellValue::AutoNumber(value) => CellValue::AutoNumber(value),
+        store::CellValue::ProgressTracking(value) => CellValue::ProgressTracking(value),
         store::CellValue::Button(value) => CellValue::Button(value),
         store::CellValue::People(value) => {
             CellValue::People(value.map(|value| PeopleValue::new(value.people().to_vec())))

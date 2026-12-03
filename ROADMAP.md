@@ -16,13 +16,15 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
-**Foundation and Database, 2026-12-03.** Michael resumed work toward verified 100%. Auto number and the Creation log and Last updated workflows brought Foundation to 95%. Continue with Progress tracking. [Next task](docs/roadmap.md#next-task)
+**Foundation and Database, 2026-12-03.** Michael resumed work toward verified 100%. Auto number, the Creation log and Last updated workflows, and Progress tracking brought Foundation to 96%. Continue with Status completion settings. [Next task](docs/roadmap.md#next-task)
 
 **Runtime direction, 2026-12-02:** Michael requested the full boardcraft app on a separate Pixel from now on, not a fixture on the old regular emulator. Boardcraft now uses Pixel10 AVD `Tuesday_Test_Pixel_16G`/`emulator-5556` (historical name), alongside Tuesday on `Tuesday_Test_Pixel_10_API_36_1`/`emulator-5554`. The persistent application remains at5085. The runbook records this as the default Android target; this runtime/documentation request does not resume port implementation.
 
 **Owner acceptance and stop, 2026-12-02.** Michael personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: Tuesday mobile does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+**2026-12-03 — Foundation Progress tracking.** Android created a tracker with 62.5% Status and 37.5% Priority, Windows redistributed the weights, and the browser restored the exact pair. The browser Status edit recalculated the open row and group. PostgreSQL showed the accepted weights at revision 3 and zero stored tracker cells. Foundation is 96%. [Workflow verification and agent sessions](docs/workflows.md#2026-12-03--progress-tracking)
 
 **2026-12-03 — Foundation Creation log and Last updated.** Windows and browser name edits and an Android Status edit refreshed Last updated on the open board. The original creation stamps and fixture values were verified, and Tuesday and Boardcraft both showed localized read-only stamps on the native item screen. Foundation is 95%. Both agent sessions, the checks and the remaining gaps are in the [workflow register](docs/workflows.md#2026-12-03--creation-log-and-last-updated).
 

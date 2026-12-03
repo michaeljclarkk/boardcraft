@@ -57,6 +57,8 @@ pub(crate) enum GqlColumnKind {
     LastUpdated,
     #[graphql(name = "auto_number")]
     AutoNumber,
+    #[graphql(name = "progress_tracking")]
+    ProgressTracking,
     #[graphql(name = "button")]
     Button,
     #[graphql(name = "people")]
@@ -516,6 +518,19 @@ pub(crate) struct GqlAutoNumberSettings {
     pub prefix: String,
 }
 
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ProgressTrackingSettings")]
+pub(crate) struct GqlProgressTrackingSettings {
+    pub sources: Vec<GqlProgressWeight>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ProgressWeight")]
+pub(crate) struct GqlProgressWeight {
+    pub column_id: String,
+    pub basis_points: i32,
+}
+
 /// One typed payload from the shared `CellValue` union.
 #[derive(Clone, Debug, GraphQLObject)]
 #[graphql(name = "TextCellValue")]
@@ -551,6 +566,12 @@ impl GqlItemAuditStamp {
 #[graphql(name = "FilesCellValue")]
 pub(crate) struct GqlFilesCellValue {
     pub count: i32,
+}
+
+#[derive(Clone, Debug, GraphQLObject)]
+#[graphql(name = "ProgressTrackingCellValue")]
+pub(crate) struct GqlProgressTrackingCellValue {
+    pub basis_points: i32,
 }
 
 #[derive(Clone, Debug, GraphQLObject)]
@@ -646,6 +667,7 @@ pub(crate) struct GqlTagsCellValue {
 pub(crate) enum GqlCellPayload {
     Text(GqlTextCellValue),
     Files(GqlFilesCellValue),
+    ProgressTracking(GqlProgressTrackingCellValue),
     Checkbox(GqlCheckboxCellValue),
     Date(GqlDateCellValue),
     Link(GqlLinkCellValue),
@@ -728,6 +750,15 @@ fn payload(kind: GqlColumnKind, value: Value) -> Result<GqlCellPayload, String> 
                 .map(|count| i32::try_from(count).unwrap_or(i32::MAX))
                 .ok_or_else(|| "files cell value".to_owned())?,
         }),
+        GqlColumnKind::ProgressTracking => {
+            GqlCellPayload::ProgressTracking(GqlProgressTrackingCellValue {
+                basis_points: value
+                    .as_i64()
+                    .filter(|points| (0..=10_000).contains(points))
+                    .map(|points| points as i32)
+                    .ok_or_else(|| "progress tracking cell value".to_owned())?,
+            })
+        }
         GqlColumnKind::Checkbox => GqlCellPayload::Checkbox(GqlCheckboxCellValue {
             checked: value
                 .as_bool()
@@ -768,6 +799,8 @@ pub(crate) struct GqlBoardColumn {
     pub button: Option<GqlButtonColumnSettings>,
     #[serde(default)]
     pub auto_number: Option<GqlAutoNumberSettings>,
+    #[serde(default)]
+    pub progress_tracking: Option<GqlProgressTrackingSettings>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

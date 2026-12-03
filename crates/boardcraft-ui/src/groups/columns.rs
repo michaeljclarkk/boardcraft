@@ -1,6 +1,7 @@
 //! Ordered board columns and the shared Add a column workflow.
 use super::connections::{ConnectionPicker, ConnectionSettings};
 use super::files::FilesCell;
+use super::progress_tracking::{self, ProgressDraft};
 use super::text_cell::{TextCell, TextEvent};
 use super::*;
 use boardcraft_mobile_edit_client::{
@@ -43,6 +44,7 @@ fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::ItemId => "Item ID",
         ColumnKind::CreationLog => "Creation log",
         ColumnKind::LastUpdated => "Last updated",
+        ColumnKind::ProgressTracking => "Progress tracking",
         ColumnKind::AutoNumber => "Auto number",
         ColumnKind::Button => "Button",
         ColumnKind::People => "People",
@@ -60,6 +62,10 @@ fn valid_button_color(color: &str) -> bool {
         && color.as_bytes()[1..]
             .iter()
             .all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn derived_kind(kind: ColumnKind, with_progress: bool) -> bool {
+    kind == ColumnKind::LastUpdated || (with_progress && kind == ColumnKind::ProgressTracking)
 }
 
 // Source settings order includes unported kinds as disabled choices.
@@ -96,7 +102,7 @@ const SETTINGS_COLUMN_TYPES: [(&str, Option<ColumnKind>); 35] = [
     ("Button", Some(ColumnKind::Button)),
     ("Auto number", Some(ColumnKind::AutoNumber)),
     ("Vote", Some(ColumnKind::Vote)),
-    ("Progress tracking", None),
+    ("Progress tracking", Some(ColumnKind::ProgressTracking)),
     ("Mirror", None),
     ("Tags", Some(ColumnKind::Tags)),
 ];
@@ -291,6 +297,7 @@ impl Table {
                     | CellValue::ItemId(_)
                     | CellValue::CreationLog(_)
                     | CellValue::LastUpdated(_)
+                    | CellValue::ProgressTracking(_)
                     | CellValue::AutoNumber(_)
                     | CellValue::Button(_)
                     | CellValue::People(_)
@@ -344,6 +351,7 @@ impl Table {
                             | ColumnKind::ItemId
                             | ColumnKind::CreationLog
                             | ColumnKind::LastUpdated
+                            | ColumnKind::ProgressTracking
                             | ColumnKind::AutoNumber
                             | ColumnKind::Button
                             | ColumnKind::People
@@ -517,6 +525,7 @@ impl Table {
             return;
         }
         columns.cells[index] = saved.clone();
+        let with_progress = saved.value.kind() == ColumnKind::Status;
         let Some(mut row) = self
             .read
             .groups()
@@ -530,7 +539,7 @@ impl Table {
         if row.revision.checked_add(1) != Some(saved.revision) {
             if saved.revision > row.revision {
                 self.columns.refresh_needed = true;
-                self.refresh_item_audit(saved.item_id, saved.revision, w, cx);
+                self.refresh_item_derived(saved.item_id, saved.revision, with_progress, w, cx);
             }
             return;
         }
@@ -542,10 +551,9 @@ impl Table {
             .iter_mut()
             .filter(|cell| cell.item_id == saved.item_id && cell.revision < saved.revision)
         {
-            if matches!(
-                other.value,
-                CellValue::ConnectBoards(_) | CellValue::LastUpdated(_)
-            ) {
+            if other.value.kind() == ColumnKind::ConnectBoards
+                || derived_kind(other.value.kind(), true)
+            {
                 continue;
             }
             other.revision = saved.revision;
@@ -561,27 +569,25 @@ impl Table {
                 editor.sync(&row, self.read.is_editable(), cx)
             });
         }
-        self.refresh_item_audit(saved.item_id, saved.revision, w, cx);
+        self.refresh_item_derived(saved.item_id, saved.revision, with_progress, w, cx);
     }
 
-    pub(super) fn refresh_item_audit(
+    pub(super) fn refresh_item_derived(
         &mut self,
         item: Uuid,
         revision: i64,
+        with_progress: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(columns) = &self.columns.accepted else {
             return;
         };
-        let Some(ordinal) = self.audit_item_ordinal(item) else {
-            return;
-        };
         if revision < 2
             || columns.actor_id.is_nil()
             || columns.board_revision != self.read.revision()
             || !columns.columns.iter().any(|column| {
-                column.kind == ColumnKind::LastUpdated
+                derived_kind(column.kind, with_progress)
                     && self
                         .accepted_value(column.id, item)
                         .is_none_or(|cell| cell.revision < revision)
@@ -589,6 +595,9 @@ impl Table {
         {
             return;
         }
+        let Some(ordinal) = self.loaded_item_ordinal(item) else {
+            return;
+        };
         let (binding, board, actor, board_revision, view_revision) = (
             self.binding.clone(),
             self.board,
@@ -610,13 +619,13 @@ impl Table {
                     return;
                 }
                 if let Ok(window) = result {
-                    table.accept_item_audit(item, revision, ordinal, window, cx);
+                    table.accept_item_derived(item, revision, ordinal, with_progress, window, cx);
                 }
             });
         }));
     }
 
-    fn audit_item_ordinal(&self, item: Uuid) -> Option<usize> {
+    fn loaded_item_ordinal(&self, item: Uuid) -> Option<usize> {
         if self.read.is_structure() {
             self.row_windows.item_ordinal(item)
         } else {
@@ -628,11 +637,12 @@ impl Table {
         }
     }
 
-    fn accept_item_audit(
+    fn accept_item_derived(
         &mut self,
         item: Uuid,
         saved_revision: i64,
         ordinal: usize,
+        with_progress: bool,
         window: TableWindow,
         cx: &mut Context<Self>,
     ) {
@@ -652,7 +662,7 @@ impl Table {
             return;
         };
         if window.offset != ordinal
-            || self.audit_item_ordinal(item) != Some(ordinal)
+            || self.loaded_item_ordinal(item) != Some(ordinal)
             || window.board_revision != self.read.revision()
             || window.view_revision != self.read.view_revision()
             || read_item.id != item
@@ -671,11 +681,13 @@ impl Table {
         for cell in window.columns.cells.into_iter().filter(|cell| {
             cell.item_id == item
                 && cell.revision == read_item.revision
-                && matches!(cell.value, CellValue::LastUpdated(_))
+                && derived_kind(cell.value.kind(), with_progress)
         }) {
-            let Some(column) = columns.columns.iter().find(|column| {
-                column.id == cell.column_id && column.kind == ColumnKind::LastUpdated
-            }) else {
+            let Some(column) = columns
+                .columns
+                .iter()
+                .find(|column| column.id == cell.column_id && column.kind == cell.value.kind())
+            else {
                 continue;
             };
             let id = (cell.column_id, item);
@@ -893,6 +905,7 @@ impl Table {
                     | ColumnKind::Date
                     | ColumnKind::Week
                     | ColumnKind::Vote
+                    | ColumnKind::ProgressTracking
             )
         })
     }
@@ -981,6 +994,7 @@ impl Table {
                 | ColumnKind::ItemId
                 | ColumnKind::CreationLog
                 | ColumnKind::LastUpdated
+                | ColumnKind::ProgressTracking
                 | ColumnKind::AutoNumber
                 | ColumnKind::Button
                 | ColumnKind::People
@@ -1439,6 +1453,24 @@ impl Table {
                 let vote = if votes == 1 { "vote" } else { "votes" };
                 let voter = if unique == 1 { "voter" } else { "voters" };
                 cell = cell.child(format!("{votes} {vote} · {unique} {voter}"));
+            } else if values_loaded && column.kind == ColumnKind::ProgressTracking {
+                let (sum, count) = items.clone().fold((0_u64, 0_u64), |(sum, count), item| {
+                    let points = match self
+                        .summary_value(column.id, item.id, cx)
+                        .map(|cell| &cell.value)
+                    {
+                        Some(CellValue::ProgressTracking(points)) => u64::from(*points),
+                        _ => 0,
+                    };
+                    (sum + points, count + 1)
+                });
+                let average = (sum + count / 2).checked_div(count).unwrap_or(0) as u16;
+                cell = cell.child(progress_tracking::bar(
+                    key(format!("group-progress-{group}-{}", column.id)),
+                    format!("{} group progress", column.title),
+                    average,
+                    cx,
+                ));
             } else if values_loaded && matches!(column.kind, ColumnKind::Date | ColumnKind::Week) {
                 let format = self.binding.user_presentation().date_format;
                 let summary = if column.kind == ColumnKind::Week {
@@ -1901,6 +1933,8 @@ impl Table {
         let creation_log_popup = popup.clone();
         let last_updated_owner = owner.clone();
         let last_updated_popup = popup.clone();
+        let progress_owner = owner.clone();
+        let progress_popup = popup.clone();
         let auto_number_owner = owner.clone();
         let auto_number_popup = popup.clone();
         let button_owner = owner.clone();
@@ -2673,6 +2707,42 @@ impl Table {
                         )
                 },
             )
+            .when(
+                !query.is_empty() && "progress tracking".contains(&query),
+                |picker| {
+                    picker
+                        .child(
+                            div()
+                                .id("progress-tracking-column-section")
+                                .role(Role::Heading)
+                                .aria_label("More columns")
+                                .test_support()
+                                .text_sm()
+                                .child("More columns"),
+                        )
+                        .child(
+                            Button::new("choose-progress-tracking-column")
+                                .label("Progress tracking")
+                                .w_full()
+                                .on_click(move |_, w, cx| {
+                                    let _ =
+                                        progress_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                                    let _ = progress_owner.update(cx, |table, cx| {
+                                        table.open_column_form(w, cx);
+                                        if let Some(editor) = &table.columns.editor {
+                                            editor.update(cx, |editor, cx| {
+                                                editor.choose_kind(
+                                                    ColumnKind::ProgressTracking,
+                                                    w,
+                                                    cx,
+                                                )
+                                            });
+                                        }
+                                    });
+                                }),
+                        )
+                },
+            )
             .when(!query.is_empty() && "button".contains(&query), |picker| {
                 picker
                     .child(
@@ -2836,6 +2906,7 @@ impl Table {
                     && !"item id".contains(&query)
                     && !"creation log".contains(&query)
                     && !"last updated".contains(&query)
+                    && !"progress tracking".contains(&query)
                     && !"auto number".contains(&query)
                     && !"button".contains(&query)
                     && !"people".contains(&query)
@@ -3505,6 +3576,7 @@ pub(super) struct ColumnEditor {
     auto_number_scope: Entity<SelectState<Vec<&'static str>>>,
     auto_number_order: Entity<SelectState<Vec<&'static str>>>,
     auto_number_prefix: Entity<InputState>,
+    pub(super) progress: Option<ProgressDraft>,
     button_text: Entity<InputState>,
     button_color: Entity<ColorPickerState>,
     button_color_value: String,
@@ -3522,7 +3594,7 @@ pub(super) struct ColumnEditor {
     _inputs: Vec<Subscription>,
 }
 impl ColumnEditor {
-    fn interaction_busy(&self) -> bool {
+    pub(super) fn interaction_busy(&self) -> bool {
         self.busy || self.automation_busy
     }
 
@@ -3603,6 +3675,7 @@ impl ColumnEditor {
             auto_number_scope,
             auto_number_order,
             auto_number_prefix,
+            progress: None,
             button_text,
             button_color,
             button_color_value,
@@ -3683,6 +3756,11 @@ impl ColumnEditor {
             .update(cx, |input, cx| input.set_value(name, w, cx));
         self.width
             .update(cx, |input, cx| input.set_value(width, w, cx));
+        if accepted.kind == ColumnKind::ProgressTracking {
+            self.progress
+                .get_or_insert_with(ProgressDraft::default)
+                .prepare(accepted.progress_tracking.as_ref(), snapshot, w, cx);
+        }
         if accepted.kind == ColumnKind::AutoNumber {
             let auto_number = accepted.auto_number.clone().unwrap_or_default();
             self.auto_number_scope.update(cx, |select, cx| {
@@ -3731,6 +3809,11 @@ impl ColumnEditor {
         }
         let changed = self.kind != kind;
         self.kind = kind;
+        if kind == ColumnKind::ProgressTracking && self.progress.is_none() {
+            let mut progress = ProgressDraft::default();
+            progress.prepare(None, &self.snapshot, w, cx);
+            self.progress = Some(progress);
+        }
         if kind == ColumnKind::ConnectBoards && changed {
             self.connections
                 .update(cx, |settings, cx| settings.prepare(None, w, cx));
@@ -3763,7 +3846,7 @@ impl ColumnEditor {
             prefix: self.auto_number_prefix.read(cx).value().to_string(),
         }
     }
-    fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.interaction_busy() || self.uncertain || self.name.read(cx).value().trim().is_empty()
         {
             return;
@@ -3794,6 +3877,21 @@ impl ColumnEditor {
                 text,
                 self.button_color_value.clone(),
             ))
+        } else {
+            None
+        };
+        let progress_tracking = if self.kind == ColumnKind::ProgressTracking {
+            let Some(draft) = &self.progress else {
+                return;
+            };
+            match draft.settings(&self.snapshot, cx) {
+                Ok(settings) => Some(settings),
+                Err(message) => {
+                    self.error = Some(message.into());
+                    cx.notify();
+                    return;
+                }
+            }
         } else {
             None
         };
@@ -3831,6 +3929,7 @@ impl ColumnEditor {
                 && self.preserve_text_on_connect,
             button,
             auto_number: (self.kind == ColumnKind::AutoNumber).then(|| self.auto_number_draft(cx)),
+            progress_tracking,
         };
         let (binding, board, executor) = (
             self.binding.clone(),
@@ -3925,6 +4024,13 @@ impl ColumnEditor {
                         == Some(&self.connections.read(cx).config()))
                 && (self.kind != ColumnKind::AutoNumber
                     || column.auto_number.clone().unwrap_or_default() == self.auto_number_draft(cx))
+                && (self.kind != ColumnKind::ProgressTracking
+                    || self
+                        .progress
+                        .as_ref()
+                        .and_then(|draft| draft.settings(&read, cx).ok())
+                        .as_ref()
+                        == column.progress_tracking.as_ref())
                 && (self.kind != ColumnKind::Button
                     || column.button.as_ref()
                         == Some(&ButtonColumnSettings::new(
@@ -4482,6 +4588,28 @@ impl Render for ColumnEditor {
                             )
                     },
                 )
+                .when(
+                    !query.is_empty() && "progress tracking".contains(&query),
+                    |picker| {
+                        picker
+                            .child(
+                                div()
+                                    .id("progress-tracking-column-section")
+                                    .role(Role::Heading)
+                                    .aria_label("More columns")
+                                    .test_support()
+                                    .text_sm()
+                                    .child("More columns"),
+                            )
+                            .child(
+                                Button::new("choose-progress-tracking-column")
+                                    .label("Progress tracking")
+                                    .on_click(cx.listener(|editor, _, w, cx| {
+                                        editor.choose_kind(ColumnKind::ProgressTracking, w, cx)
+                                    })),
+                            )
+                    },
+                )
                 .when(!query.is_empty() && "button".contains(&query), |picker| {
                     picker
                         .child(
@@ -4592,6 +4720,7 @@ impl Render for ColumnEditor {
                         && !"item id".contains(&query)
                         && !"creation log".contains(&query)
                         && !"last updated".contains(&query)
+                        && !"progress tracking".contains(&query)
                         && !"auto number".contains(&query)
                         && !"button".contains(&query)
                         && !"people".contains(&query)
@@ -4658,6 +4787,7 @@ impl Render for ColumnEditor {
                         Some(ColumnKind::People) => IconName::User,
                         Some(ColumnKind::Date | ColumnKind::Timeline | ColumnKind::Week) => IconName::Calendar,
                         Some(ColumnKind::Number | ColumnKind::AutoNumber | ColumnKind::ItemId) => IconName::Asterisk,
+                        Some(ColumnKind::ProgressTracking) => IconName::Activity,
                         Some(ColumnKind::Files | ColumnKind::Doc) => IconName::File,
                         Some(ColumnKind::ConnectBoards | ColumnKind::Link) => IconName::ExternalLink,
                         Some(ColumnKind::Checkbox | ColumnKind::Status) => IconName::Check,
@@ -4690,6 +4820,16 @@ impl Render for ColumnEditor {
             })
             .child("Width (pixels)")
             .child(input(&self.width, "column-width", "Width (pixels)"));
+        if self.kind == ColumnKind::ProgressTracking
+            && let Some(progress) = &self.progress
+        {
+            body = body.child(progress.render(
+                &self.snapshot,
+                self.interaction_busy(),
+                self.presentation.is_touch(),
+                cx,
+            ));
+        }
         if self.kind == ColumnKind::AutoNumber {
             for (id, label, state) in [
                 (
@@ -4788,11 +4928,16 @@ impl Render for ColumnEditor {
                         .text_color(cx.theme().danger)
                         .child(error.clone()),
                 )
-                .child(
-                    Button::new("column-review")
-                        .label("Review latest board")
-                        .disabled(self.interaction_busy())
-                        .on_click(cx.listener(|editor, _, w, cx| editor.review(w, cx))),
+                .when(
+                    self.kind != ColumnKind::ProgressTracking || self.uncertain,
+                    |feedback| {
+                        feedback.child(
+                            Button::new("column-review")
+                                .label("Review latest board")
+                                .disabled(self.interaction_busy())
+                                .on_click(cx.listener(|editor, _, w, cx| editor.review(w, cx))),
+                        )
+                    },
                 )
         });
         if let Some(latest) = &self.latest {
@@ -4895,6 +5040,7 @@ pub(super) mod tests {
                     connected_boards: Vec::new(),
                     button: None,
                     auto_number: None,
+                    progress_tracking: None,
                 },
                 BoardColumn {
                     id: Uuid::from_u128(501),
@@ -4908,6 +5054,7 @@ pub(super) mod tests {
                     connected_boards: Vec::new(),
                     button: None,
                     auto_number: None,
+                    progress_tracking: None,
                 },
             ],
             cells: [59, 61]
@@ -5464,6 +5611,105 @@ pub(super) mod tests {
             assert_eq!(
                 table.accepted_value(note, item).unwrap().value,
                 CellValue::Text(Some("Keep this accepted note".into()))
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn progress_tracking_settings_retain_exact_weights_and_calculated_cells_are_read_only(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = visit(cx);
+        let status = Uuid::from_u128(500);
+        let priority = Uuid::from_u128(501);
+        let tracker = Uuid::from_u128(502);
+        let ink = Uuid::from_u128(59);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(window, |_, w, cx| {
+            let mut read = snapshot(160);
+            read.columns[1].title = "Priority".into();
+            read.columns[1].kind = ColumnKind::Status;
+            read.cells.clear();
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            w.input("progress tracking", cx);
+            w.click("choose-progress-tracking-column", cx);
+            let first = format!("progress-weight-{status}");
+            let second = format!("progress-weight-{priority}");
+            assert_eq!(w.find(first.clone()).value(), Some("50"));
+            assert_eq!(w.find(second.clone()).value(), Some("50"));
+            w.click(first.clone(), cx);
+            w.press("secondary-a", cx);
+            w.input("62.5", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let first = format!("progress-weight-{status}");
+            let second = format!("progress-weight-{priority}");
+            assert_eq!(
+                w.find("progress-weight-total").label(),
+                Some("112.5% of 100%")
+            );
+            w.click("column-create", cx);
+            assert!(
+                w.find("column-save-error")
+                    .label()
+                    .unwrap()
+                    .contains("weights totaling 100%")
+            );
+            assert_eq!(w.find(first).value(), Some("62.5"));
+            w.click(second, cx);
+            w.press("secondary-a", cx);
+            w.input("37.5", cx);
+            let editor = table.read(cx).columns.editor.as_ref().unwrap().read(cx);
+            let settings = editor
+                .progress
+                .as_ref()
+                .unwrap()
+                .settings(&editor.snapshot, cx)
+                .unwrap();
+            assert_eq!(
+                settings
+                    .sources
+                    .iter()
+                    .map(|source| source.basis_points)
+                    .collect::<Vec<_>>(),
+                [6250, 3750]
+            );
+            w.click("progress-equal-weights", cx);
+            assert_eq!(
+                w.find(format!("progress-weight-{status}")).value(),
+                Some("50")
+            );
+            w.click("column-cancel", cx);
+            let mut read = snapshot(160);
+            read.columns[1].id = tracker;
+            read.columns[1].title = "Progress tracking".into();
+            read.columns[1].kind = ColumnKind::ProgressTracking;
+            read.columns[1].progress_tracking = Some(settings);
+            read.cells[0].column_id = tracker;
+            read.cells[0].value = CellValue::ProgressTracking(6250);
+            read.cells.truncate(1);
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(format!("progress-cell-{tracker}-{ink}")).role(),
+                Some(Role::ProgressIndicator)
+            );
+            assert_eq!(
+                w.find(format!("group-progress-g-a-{tracker}")).label(),
+                Some("Progress tracking group progress")
+            );
+            assert_eq!(
+                table.read(cx).accepted_value(tracker, ink).unwrap().value,
+                CellValue::ProgressTracking(6250)
             );
         })
         .unwrap();
@@ -7017,6 +7263,7 @@ pub(super) mod tests {
                 connected_boards: Vec::new(),
                 button: None,
                 auto_number: None,
+                progress_tracking: None,
             });
             editor.update(cx, |editor, cx| {
                 editor.uncertain = true;

@@ -154,6 +154,7 @@ fn field_icon(kind: ColumnKind) -> IconName {
         ColumnKind::Date | ColumnKind::Timeline | ColumnKind::Week => IconName::Calendar,
         ColumnKind::Status | ColumnKind::Checkbox | ColumnKind::Vote => IconName::Check,
         ColumnKind::Number | ColumnKind::AutoNumber | ColumnKind::ItemId => IconName::Asterisk,
+        ColumnKind::ProgressTracking => IconName::Activity,
         ColumnKind::People => IconName::User,
         ColumnKind::Dropdown | ColumnKind::Tags => IconName::ChevronDown,
         ColumnKind::ConnectBoards | ColumnKind::Link => IconName::ExternalLink,

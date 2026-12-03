@@ -425,10 +425,16 @@ impl ItemScreen {
                         !self.desktop
                             && matches!(
                                 column.kind,
-                                ColumnKind::CreationLog | ColumnKind::LastUpdated
+                                ColumnKind::CreationLog
+                                    | ColumnKind::LastUpdated
+                                    | ColumnKind::ProgressTracking
                             ),
                         |field| {
-                            let notice = "This column is read-only here.";
+                            let notice = if column.kind == ColumnKind::ProgressTracking {
+                                "Change the selected Status values to update progress."
+                            } else {
+                                "This column is read-only here."
+                            };
                             field.child(
                                 div()
                                     .id(SharedString::from(format!(
@@ -1182,6 +1188,7 @@ mod tests {
             connected_boards: Vec::new(),
             button: None,
             auto_number: None,
+            progress_tracking: None,
         };
         let columns = ColumnTable {
             actor_id: actor,
@@ -1310,6 +1317,29 @@ mod tests {
 
     fn field_id(id: u128) -> String {
         format!("mobile-item-value-{}", Uuid::from_u128(id))
+    }
+
+    #[gpui_kit::test]
+    fn mobile_item_progress_tracking_keeps_exact_percentage_and_read_only_reason(
+        cx: &mut TestAppContext,
+    ) {
+        let mut read = snapshot();
+        read.columns.columns[1].kind = ColumnKind::ProgressTracking;
+        read.columns.columns[1].title = "Progress tracking".into();
+        read.columns.cells[1].value = CellValue::ProgressTracking(6250);
+        let (window, _) = visit(cx, Fixture::new([Ok(read)]));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(field_id(NOTES)).label(), Some("62.5%"));
+            assert_eq!(
+                window
+                    .find(format!("mobile-item-read-only-{}", Uuid::from_u128(NOTES)))
+                    .label(),
+                Some("Change the selected Status values to update progress.")
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 95
+percent: 96
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -40,10 +40,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Persist native Connect boards settings and complete selections with bounded masked reads, field conflicts and immediate shared editing
 - [x] Persist Auto number scope, order and prefix, and derive read-only sibling ranks before paging
 - [x] Derive Creation log and Last updated from persisted actors and activity, and refresh the edited row after saving
+- [x] Persist exact Progress tracking weights and derive read-only row and group values from Status completion flags
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-03: Progress tracking stores the configured Status sources and exact weights. The shared settings and derived values were exercised on the persistent Demo Tasks board in Windows, the integrated browser and the dedicated Pixel. The completion flag for the test board was prepared directly in Boardcraft's database and restored after comparison. [Workflow register](../docs/workflows.md#2026-12-03--progress-tracking)
 
 2026-12-03: Creation log and Last updated now show the stored actor and local time, with the creation stamp as the fallback before a later qualifying edit. A saved name or Status edit updates the visible audit value on the same board, and the native item screen shows the full stamp and read-only hint. The [workflow register](../docs/workflows.md#2026-12-03--creation-log-and-last-updated) records the verification and remaining audit gaps.
 
