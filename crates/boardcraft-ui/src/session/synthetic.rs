@@ -20,6 +20,15 @@ struct Unavailable {
     formula_column: Option<FormulaColumnTestState>,
     #[cfg(test)]
     mirror: Option<MirrorTestState>,
+    #[cfg(test)]
+    time_tracking: Option<TimeTrackingTestState>,
+}
+
+#[cfg(test)]
+struct TimeTrackingTestState {
+    history: RefCell<TrackedHistory>,
+    changes: RefCell<VecDeque<(ChangeTimeSession, TimeSessionOutcome, TrackedHistory)>>,
+    retry: Cell<Option<(boardcraft_mobile_edit_client::TimeSessionAction, Uuid)>>,
 }
 
 #[cfg(test)]
@@ -85,6 +94,74 @@ impl AutomationTransport for Unavailable {
     }
 }
 impl BoardTransport for Unavailable {
+    #[cfg(test)]
+    fn time_tracking_history(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        offset: u32,
+    ) -> BoardFuture<TrackedHistory> {
+        let history = self
+            .time_tracking
+            .as_ref()
+            .filter(|_| offset == 0)
+            .map(|state| state.history.borrow().clone());
+        Box::pin(async move { history.ok_or(EditError::Transport) })
+    }
+
+    #[cfg(test)]
+    fn change_time_session(
+        &self,
+        _: Uuid,
+        item: Uuid,
+        column: Uuid,
+        input: ChangeTimeSession,
+    ) -> BoardFuture<TimeSessionOutcome> {
+        let Some(state) = &self.time_tracking else {
+            return unavailable();
+        };
+        let mut changes = state.changes.borrow_mut();
+        let Some((expected, _, _)) = changes.front() else {
+            return unavailable();
+        };
+        if expected.action != input.action
+            || expected.expected_revision != input.expected_revision
+            || expected.start != input.start
+            || expected.end != input.end
+            || input.session_id.is_nil()
+            || (!expected.session_id.is_nil() && expected.session_id != input.session_id)
+            || state
+                .retry
+                .get()
+                .is_some_and(|(action, id)| action == input.action && id != input.session_id)
+        {
+            return unavailable();
+        }
+        let (_, mut outcome, mut history) =
+            changes.pop_front().expect("checked Time tracking response");
+        if let TimeSessionOutcome::Accepted(cell) = &mut outcome {
+            if cell.item_id != item || cell.column_id != column {
+                return unavailable();
+            }
+            if let CellValue::TimeTracking(value) = &mut cell.value
+                && value.running_id == Some(Uuid::nil())
+            {
+                value.running_id = Some(input.session_id);
+            }
+            state.retry.set(None);
+        } else {
+            state.retry.set(Some((input.action, input.session_id)));
+        }
+        for session in &mut history.sessions {
+            if session.id.is_nil() {
+                session.id = input.session_id;
+            }
+        }
+        state.history.replace(history);
+        Box::pin(async move { Ok(outcome) })
+    }
+
     #[cfg(test)]
     fn mirror_choices(&self, _: Uuid, _: Uuid) -> BoardFuture<Vec<MirrorBoardChoice>> {
         let choices = self.mirror.as_ref().map(|mirror| mirror.choices.clone());
@@ -460,6 +537,21 @@ impl Session {
                 choices,
                 preview,
                 saved,
+            }),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_time_tracking_for_tests(
+        initial_history: TrackedHistory,
+        changes: Vec<(ChangeTimeSession, TimeSessionOutcome, TrackedHistory)>,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            time_tracking: Some(TimeTrackingTestState {
+                history: RefCell::new(initial_history),
+                changes: RefCell::new(changes.into()),
+                retry: Cell::new(None),
             }),
             ..Default::default()
         }))

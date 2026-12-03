@@ -19,9 +19,9 @@ use boardcraft_mobile_edit_client::{
     UploadColumnFile, ViewFilters, WorkspaceDetails,
 };
 use boardcraft_mobile_edit_client::{
-    ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview, GlobalSearchInput,
-    GlobalSearchPage, MirrorBoardChoice, SaveBoardConnections, SavedGlobalSearch, SearchHome,
-    SearchScopeChoicePage,
+    ChangeTimeSession, ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
+    GlobalSearchInput, GlobalSearchPage, MirrorBoardChoice, SaveBoardConnections,
+    SavedGlobalSearch, SearchHome, SearchScopeChoicePage, TimeSessionOutcome, TrackedHistory,
 };
 use futures::future::LocalBoxFuture;
 use gpui_kit::BackgroundExecutor;
@@ -232,6 +232,25 @@ impl AutomationTransport for NativeSessionTransport {
 }
 
 impl BoardTransport for NativeSessionTransport {
+    fn time_tracking_history(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        offset: u32,
+    ) -> BoardFuture<TrackedHistory> {
+        self.request(move |client| client.time_tracking_history(board, item, column, offset))
+    }
+
+    fn change_time_session(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        input: ChangeTimeSession,
+    ) -> BoardFuture<TimeSessionOutcome> {
+        self.request(move |client| client.change_time_session(board, item, column, &input))
+    }
     fn mirror_choices(
         &self,
         board: Uuid,

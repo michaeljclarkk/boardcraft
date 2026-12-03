@@ -648,6 +648,239 @@ fn mirror_reads_and_edits_only_authorized_linked_targets() {
 }
 
 #[test]
+fn time_tracking_preserves_history_revisions_and_rule_messages() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ChangeTimeSession, ColumnKind, ColumnState, CreateColumn, EditClient,
+        EditError, SetColumnState, TimeSessionAction, TimeSessionOutcome,
+    };
+
+    let f = Fixture::with_titles(["Track this", "Other"]);
+    let owner = f.seed_account("timer-owner", "password", Role::Owner);
+    f.seed_account("timer-viewer", "password", Role::Viewer);
+    let workspace = Uuid::new_v4();
+    let column = Uuid::new_v4();
+    let mut db = f.connect();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Visible',0,true,true)",
+        &[&workspace, &owner],
+    ).unwrap();
+    db.execute(
+        "INSERT INTO board_policies(board_id,creator_id,workspace_id,name,position,kind) VALUES($1,$2,$3,'Work',0,'main')",
+        &[&f.board, &owner, &workspace],
+    ).unwrap();
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let owner_token = sign_in(&f.schema.config, "timer-owner", "password").unwrap();
+    let viewer_token = sign_in(&f.schema.config, "timer-viewer", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, owner_token.encoded()).unwrap();
+    let viewer = EditClient::with_bearer(host.port, viewer_token.encoded()).unwrap();
+    let table = client
+        .create_column(
+            f.board,
+            &CreateColumn {
+                id: column,
+                board_revision: client
+                    .read_column_structure(f.board)
+                    .unwrap()
+                    .board_revision,
+                column_revision: 0,
+                title: "Timer".into(),
+                kind: ColumnKind::TimeTracking,
+                position: 1,
+                width: 160,
+                connection_config: None,
+                preserve_text_on_connect: false,
+                button: None,
+                auto_number: None,
+                progress_tracking: None,
+                done_status_labels: None,
+                formula: None,
+                mirror: None,
+            },
+        )
+        .unwrap();
+    let cell = |table: boardcraft_mobile_edit_client::ColumnTable| {
+        table
+            .cells
+            .into_iter()
+            .find(|cell| cell.item_id == FIRST && cell.column_id == column)
+            .unwrap()
+    };
+    let read_value = |value| {
+        let CellValue::TimeTracking(value) = value else {
+            panic!("typed Time tracking value")
+        };
+        value
+    };
+    let accepted = |outcome| {
+        let TimeSessionOutcome::Accepted(cell) = outcome else {
+            panic!("accepted timer change: {outcome:?}")
+        };
+        cell
+    };
+    let baseline = cell(table);
+    assert_eq!(read_value(baseline.value).completed_seconds, 0);
+    let change = |input: &ChangeTimeSession| {
+        client
+            .change_time_session(f.board, FIRST, column, input)
+            .unwrap()
+    };
+    let session_id = Uuid::new_v4();
+    let mut draft = ChangeTimeSession {
+        session_id,
+        action: TimeSessionAction::Start,
+        expected_revision: 0,
+        start: None,
+        end: None,
+    };
+    assert_eq!(
+        viewer.change_time_session(f.board, FIRST, column, &draft),
+        Err(EditError::PermissionDenied)
+    );
+    let started = accepted(change(&draft));
+    assert_eq!(started.revision, baseline.revision + 1);
+    assert_eq!(accepted(change(&draft)), started);
+    let running = read_value(started.value);
+    assert_eq!(running.running_id, Some(session_id));
+    assert!(running.running_since.as_deref().unwrap().ends_with('Z'));
+    assert_eq!(
+        change(&ChangeTimeSession {
+            session_id: Uuid::new_v4(),
+            ..draft.clone()
+        }),
+        TimeSessionOutcome::Rejected("The timer is already running. Refresh to see it.".into())
+    );
+    let history = || {
+        viewer
+            .time_tracking_history(f.board, FIRST, column, 0)
+            .unwrap()
+            .sessions
+    };
+    let running_entry = &history()[0];
+    assert_eq!(
+        (
+            running_entry.id,
+            running_entry.actor_id,
+            running_entry.actor_name.as_str()
+        ),
+        (session_id, owner, "timer-owner")
+    );
+    assert_eq!(running_entry.ended_at, None);
+
+    draft.action = TimeSessionAction::Stop;
+    let stopped = accepted(change(&draft));
+    assert_eq!(stopped.revision, started.revision + 1);
+    assert_eq!(accepted(change(&draft)), stopped);
+    assert_eq!(read_value(stopped.value.clone()).running_id, None);
+    assert_eq!(history()[0].revision, running_entry.revision + 1);
+    assert_eq!(
+        client.save_cell(
+            f.board,
+            column,
+            FIRST,
+            &CellEdit {
+                revision: stopped.revision,
+                value: stopped.value.clone()
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    );
+
+    draft.session_id = Uuid::new_v4();
+    draft.action = TimeSessionAction::Add;
+    draft.start = Some("2020-01-01T00:00:00.125Z".into());
+    draft.end = Some("2019-01-01T00:00:00Z".into());
+    assert_eq!(
+        change(&draft),
+        TimeSessionOutcome::Rejected(
+            "Choose a start and end in the past, in chronological order.".into()
+        )
+    );
+    draft.end = Some("2020-01-01T00:01:00.125Z".into());
+    let added = accepted(change(&draft));
+    assert_eq!(added.revision, stopped.revision + 1);
+    assert_eq!(
+        read_value(added.value.clone()).completed_seconds,
+        read_value(stopped.value).completed_seconds + 60
+    );
+    assert_eq!(accepted(change(&draft)), added);
+    let manual = history()
+        .into_iter()
+        .find(|entry| entry.id == draft.session_id)
+        .unwrap();
+    assert!(manual.edited);
+    assert!(manual.started_at.ends_with(".125000Z"));
+
+    draft.action = TimeSessionAction::Edit;
+    draft.end = Some("2020-01-01T00:02:00.125Z".into());
+    assert_eq!(
+        change(&draft),
+        TimeSessionOutcome::Rejected(
+            "Review the latest completed session before changing it.".into()
+        )
+    );
+    draft.expected_revision = manual.revision;
+    let edited = accepted(change(&draft));
+    assert_eq!(edited.revision, added.revision + 1);
+    draft.action = TimeSessionAction::Remove;
+    draft.expected_revision += 1;
+    let removed = accepted(change(&draft));
+    assert_eq!(removed.revision, edited.revision + 1);
+    assert_eq!(accepted(change(&draft)), removed);
+
+    db.execute(
+        "INSERT INTO time_tracking_sessions(id,board_id,item_id,column_id,actor_id,started_at,ended_at)
+         SELECT gen_random_uuid(),$1,$2,$3,$4,'1900-01-01T00:00:00Z','2000-01-01T00:00:00Z' FROM generate_series(1,51)",
+        &[&f.board, &FIRST, &column, &owner],
+    ).unwrap();
+    let first = viewer
+        .time_tracking_history(f.board, FIRST, column, 0)
+        .unwrap();
+    let second = viewer
+        .time_tracking_history(f.board, FIRST, column, 50)
+        .unwrap();
+    assert_eq!((first.sessions.len(), first.has_more), (50, true));
+    assert_eq!((second.sessions.len(), second.has_more), (2, false));
+    assert!(
+        !second
+            .sessions
+            .iter()
+            .any(|entry| first.sessions.iter().any(|first| first.id == entry.id))
+    );
+    let total: i64 = db.query_one("SELECT floor(sum(EXTRACT(EPOCH FROM ended_at-started_at)))::bigint FROM time_tracking_sessions WHERE board_id=$1 AND item_id=$2 AND column_id=$3", &[&f.board, &FIRST, &column]).unwrap().get(0);
+    let window = client
+        .read_main_table_window(f.board, 0, 1)
+        .unwrap()
+        .columns;
+    assert!(total > i64::from(i32::MAX));
+    assert_eq!(read_value(cell(window).value).completed_seconds, total);
+
+    let captured: i64 = db
+        .query_one(
+            "SELECT count(*) FROM item_activity WHERE board_id=$1 AND item_id=$2 AND column_id=$3",
+            &[&f.board, &FIRST, &column],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(captured, 5);
+    assert!(viewer.item_activity(f.board, FIRST).unwrap().is_empty());
+    client
+        .set_column_state(
+            f.board,
+            column,
+            &SetColumnState {
+                board_revision: client
+                    .read_column_structure(f.board)
+                    .unwrap()
+                    .board_revision,
+                state: ColumnState::Deleted,
+            },
+        )
+        .unwrap();
+    assert!(viewer.item_activity(f.board, FIRST).unwrap().is_empty());
+}
+
+#[test]
 fn formula_save_preserves_scope_results_and_exact_graphql_rejections() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, ColumnSaveError, ColumnState, CreateColumn, EditClient,

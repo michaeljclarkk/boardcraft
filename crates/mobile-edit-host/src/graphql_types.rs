@@ -63,6 +63,8 @@ pub(crate) enum GqlColumnKind {
     Formula,
     #[graphql(name = "mirror")]
     Mirror,
+    #[graphql(name = "time_tracking")]
+    TimeTracking,
     #[graphql(name = "button")]
     Button,
     #[graphql(name = "people")]
@@ -669,6 +671,34 @@ pub(crate) struct GqlMirrorCellValue {
     pub issue: Option<String>,
 }
 
+#[derive(Clone, Debug, GraphQLObject)]
+#[graphql(name = "TimeTrackingCellValue")]
+pub(crate) struct GqlTimeTrackingCellValue {
+    /// Decimal text carries the exact total beyond GraphQL Int's range.
+    pub completed_seconds: String,
+    pub running_since: Option<String>,
+    pub running_id: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "TrackedSession")]
+pub(crate) struct GqlTrackedSession {
+    pub id: Uuid,
+    pub actor_id: Uuid,
+    pub actor_name: String,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub revision: i32,
+    pub edited: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "TrackedHistory")]
+pub(crate) struct GqlTrackedHistory {
+    pub sessions: Vec<GqlTrackedSession>,
+    pub has_more: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "MirroredValue")]
 pub(crate) struct GqlMirroredValue {
@@ -777,6 +807,7 @@ pub(crate) enum GqlCellPayload {
     ProgressTracking(GqlProgressTrackingCellValue),
     Formula(GqlFormulaCellValue),
     Mirror(GqlMirrorCellValue),
+    TimeTracking(GqlTimeTrackingCellValue),
     Checkbox(GqlCheckboxCellValue),
     Date(GqlDateCellValue),
     Link(GqlLinkCellValue),
@@ -870,6 +901,15 @@ fn payload(kind: GqlColumnKind, value: Value) -> Result<GqlCellPayload, String> 
         }
         GqlColumnKind::Formula => GqlCellPayload::Formula(read(value, "formula")?),
         GqlColumnKind::Mirror => GqlCellPayload::Mirror(read(value, "mirror")?),
+        GqlColumnKind::TimeTracking => {
+            let tracked: boardcraft_mobile_edit_client::TimeTrackingValue =
+                read(value, "time tracking")?;
+            GqlCellPayload::TimeTracking(GqlTimeTrackingCellValue {
+                completed_seconds: tracked.completed_seconds.to_string(),
+                running_since: tracked.running_since,
+                running_id: tracked.running_id,
+            })
+        }
         GqlColumnKind::Checkbox => GqlCellPayload::Checkbox(GqlCheckboxCellValue {
             checked: value
                 .as_bool()

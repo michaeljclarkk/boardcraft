@@ -84,6 +84,7 @@ pub struct ItemScreen {
     desktop_close_label: &'static str,
     work_column: Option<Uuid>,
     request: Option<Task<()>>,
+    time_tick: Option<Task<()>>,
     generation: u64,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -115,6 +116,7 @@ impl ItemScreen {
             desktop_close_label: "Back to My Work",
             work_column: None,
             request: None,
+            time_tick: None,
             generation: 0,
             focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
@@ -177,6 +179,11 @@ impl ItemScreen {
                 screen.loading = false;
                 match result {
                     Ok(preview) => {
+                        if preview.columns.cells.iter().any(|cell| matches!(&cell.value, boardcraft_mobile_edit_client::CellValue::TimeTracking(value) if value.running_since.is_some())) {
+                            screen.time_tick.get_or_insert_with(|| crate::groups::timer_tick(cx));
+                        } else {
+                            screen.time_tick = None;
+                        }
                         screen.preview = Some(preview);
                         screen.message = SharedString::default();
                         screen.failed = false;
@@ -442,6 +449,7 @@ impl ItemScreen {
                                     | ColumnKind::ProgressTracking
                                     | ColumnKind::Formula
                                     | ColumnKind::Mirror
+                                    | ColumnKind::TimeTracking
                             ),
                         |field| {
                             let notice = match column.kind {
@@ -453,6 +461,9 @@ impl ItemScreen {
                                 }
                                 ColumnKind::Mirror => {
                                     "Open the Mirror cell on the board to edit a linked value."
+                                }
+                                ColumnKind::TimeTracking => {
+                                    "Open the board timer to start, pause or edit sessions."
                                 }
                                 _ => "This column is read-only here.",
                             };
@@ -1346,6 +1357,36 @@ mod tests {
 
     fn field_id(id: u128) -> String {
         format!("mobile-item-value-{}", Uuid::from_u128(id))
+    }
+
+    #[gpui_kit::test]
+    fn mobile_item_time_tracking_shows_the_running_state_and_board_hint(cx: &mut TestAppContext) {
+        use boardcraft_mobile_edit_client::TimeTrackingValue;
+
+        let mut read = snapshot();
+        read.columns.columns[1].kind = ColumnKind::TimeTracking;
+        read.columns.columns[1].title = "Time tracking".into();
+        read.columns.cells[1].value = CellValue::TimeTracking(TimeTrackingValue {
+            completed_seconds: 14,
+            running_since: Some("2099-01-01T00:00:00Z".into()),
+            running_id: Some(Uuid::from_u128(999)),
+        });
+        let (window, _) = visit(cx, Fixture::new([Ok(read)]));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(field_id(NOTES)).label(),
+                Some("00:00:14 (running)")
+            );
+            assert_eq!(
+                window
+                    .find(format!("mobile-item-read-only-{}", Uuid::from_u128(NOTES)))
+                    .label(),
+                Some("Open the board timer to start, pause or edit sessions.")
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

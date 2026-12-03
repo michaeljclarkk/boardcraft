@@ -8,12 +8,52 @@ use boardcraft_mobile_edit_client::{
     ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
-    ChangeDecoder, ChangeEvent, ConnectionBoardPage, ConnectionCell, ConnectionItemPage,
-    ConnectionPreview, MirrorBoardChoice, SaveBoardConnections, checked_mirror_choices,
+    ChangeDecoder, ChangeEvent, ChangeTimeSession, ConnectionBoardPage, ConnectionCell,
+    ConnectionItemPage, ConnectionPreview, MirrorBoardChoice, SaveBoardConnections,
+    TimeSessionOutcome, TrackedHistory, checked_mirror_choices,
 };
 use futures::{FutureExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
+
+pub(super) async fn time_tracking_history(
+    binding: &str,
+    board: Uuid,
+    item: Uuid,
+    column: Uuid,
+    offset: u32,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<TrackedHistory, EditError> {
+    let (history, _): (TrackedHistory, _) = request(
+        binding,
+        "GET",
+        &format!("/navigation/columns/{board}/{column}/{item}/time-sessions?offset={offset}"),
+        None,
+        executor,
+    )
+    .await?;
+    history.checked()
+}
+
+pub(super) async fn change_time_session(
+    binding: &str,
+    board: Uuid,
+    item: Uuid,
+    column: Uuid,
+    input: &ChangeTimeSession,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<TimeSessionOutcome, EditError> {
+    let (outcome, _) = request_with_decoder(
+        binding,
+        "POST",
+        &format!("/navigation/columns/{board}/{column}/{item}/time-sessions"),
+        body(input)?,
+        executor,
+        boardcraft_mobile_edit_client::gql::decode_time_session,
+    )
+    .await?;
+    outcome.checked(item, column)
+}
 
 pub(super) async fn mirror_choices(
     binding: &str,

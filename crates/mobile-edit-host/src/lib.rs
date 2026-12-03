@@ -73,6 +73,7 @@ enum ApiError {
     ButtonAutomationRequired,
     FormulaInvalid(String),
     MirrorInvalid(String),
+    TimeTrackingRejected(u16, &'static str),
 }
 
 impl From<u16> for ApiError {
@@ -112,6 +113,7 @@ impl ApiError {
             Self::ButtonAutomationRequired => (422, Some("button_automation_required")),
             Self::FormulaInvalid(_) => (422, Some("formula_invalid")),
             Self::MirrorInvalid(_) => (422, Some("mirror_invalid")),
+            Self::TimeTrackingRejected(status, _) => (*status, Some("time_tracking_rejected")),
         }
     }
 }

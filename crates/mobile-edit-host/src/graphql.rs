@@ -826,6 +826,23 @@ impl Query {
         )?)
     }
 
+    fn time_tracking_history(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+        column_id: Uuid,
+        offset: Option<i32>,
+    ) -> FieldResult<GqlTrackedHistory> {
+        payload(context.call(
+            Method::Get,
+            format!(
+                "/navigation/columns/{board_id}/{column_id}/{item_id}/time-sessions?offset={}",
+                offset.unwrap_or(0)
+            ),
+            None,
+        )?)
+    }
+
     fn connection_items(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -1253,6 +1270,20 @@ impl Mutation {
         )?)
     }
 
+    fn change_time_session(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+        column_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlTypedCell> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/columns/{board_id}/{column_id}/{item_id}/time-sessions"),
+            &input,
+        )?)
+    }
+
     /// The accepted Status cell value.
     fn save_status_cell(
         context: &GraphqlContext,
@@ -1538,6 +1569,7 @@ fn status_error(error: ApiError) -> FieldError<DefaultScalarValue> {
         (ApiError::FormulaInvalid(message) | ApiError::MirrorInvalid(message), _) => {
             message.as_str()
         }
+        (ApiError::TimeTrackingRejected(_, message), _) => message,
         (_, 401) => "Sign in to continue.",
         (_, 403) => "This action is not available.",
         (_, 404) => "This record is unavailable.",

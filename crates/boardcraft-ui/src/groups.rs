@@ -45,6 +45,7 @@ mod status_column;
 mod tests;
 mod text_cell;
 mod views;
+pub(crate) use columns::time_tracking::timer_tick;
 use editor::{Editor, Kind, Phase};
 use rename::FailedRename;
 use status_column::StatusColumn;
@@ -418,6 +419,9 @@ impl Table {
             return true;
         }
         if self.dismiss_mirror(w, cx) {
+            return true;
+        }
+        if self.dismiss_time_history(w, cx) {
             return true;
         }
         if self.dismiss_connections(w, cx) {
@@ -895,6 +899,7 @@ impl Table {
             || self.has_name_work(cx)
             || self.text_work(cx)
             || self.mirror_write_active(cx)
+            || self.time_write_active()
     }
     pub(crate) fn is_busy(&self, cx: &App) -> bool {
         self.view_actions_blocked(cx)

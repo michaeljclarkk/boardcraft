@@ -40,6 +40,12 @@ fn local_offset() -> Option<i32> {
     Some(-(offset as i32))
 }
 
+fn local_offset_at(instant_ms: i64) -> Option<i32> {
+    let instant = web_sys::js_sys::Date::new(&JsValue::from_f64(instant_ms as f64));
+    let offset = instant.get_timezone_offset();
+    offset.is_finite().then_some(-(offset as i32))
+}
+
 /// `prefers-color-scheme`, so an account's `system` theme follows the browser.
 fn platform_appearance() -> Option<bool> {
     let query = web_sys::window()?
@@ -305,6 +311,7 @@ impl Shell {
             .with_file_picker(crate::file_picker::pick)
             .with_local_clock(local_clock)
             .with_local_offset(local_offset)
+            .with_local_offset_at(local_offset_at)
             .with_platform_appearance(platform_appearance)
             .with_external_url_opener(open_external_url);
         let session = if has_screen_color_picker() {

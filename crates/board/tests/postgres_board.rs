@@ -23,6 +23,100 @@ fn reconnect(config: &Config, schema: &str) -> Client {
 }
 
 #[test]
+fn time_tracking_sums_fractional_periods_before_rounding_after_reconnect() {
+    use store::{CellValue, ChangeTimeSession, ColumnKind, TimeSessionAction};
+
+    let config = test_config();
+    let schema = format!("time_tracking_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let item = ItemId::new(Uuid::new_v4()).unwrap();
+    let column = Uuid::new_v4();
+    let actor = Uuid::new_v4();
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Timed work").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+
+    let mut tx = db.transaction().unwrap();
+    let structure = store::read_column_structure(&mut tx, board).unwrap();
+    store::create_column(
+        &mut tx,
+        board,
+        &store::CreateColumn {
+            id: column,
+            board_revision: structure.board_revision,
+            column_revision: 0,
+            title: "Time tracking".into(),
+            kind: ColumnKind::TimeTracking,
+            position: 1,
+            width: 160,
+            button: None,
+            auto_number: None,
+            progress_tracking: None,
+            formula: None,
+            mirror: None,
+            done_status_labels: None,
+        },
+    )
+    .unwrap();
+    for second in ["00", "01"] {
+        let input = ChangeTimeSession {
+            session_id: Uuid::new_v4(),
+            action: TimeSessionAction::Add,
+            expected_revision: 0,
+            start: Some(format!("2020-04-01T12:00:{second}+10:00")),
+            end: Some(format!("2020-04-01T12:00:{second}.600+10:00")),
+        };
+        store::change_time_session(&mut tx, board, item, column, actor, "Owner", &input).unwrap();
+    }
+    tx.commit().unwrap();
+
+    let mut reopened = reconnect(&config, &schema);
+    let window = store::read_column_window(&mut reopened, board, &[item.as_uuid()]).unwrap();
+    let cell = window
+        .cells
+        .iter()
+        .find(|cell| cell.column_id == column)
+        .unwrap();
+    assert_eq!(cell.revision, 3);
+    let CellValue::TimeTracking(value) = &cell.value else {
+        panic!("expected timer summary")
+    };
+    assert_eq!(value.completed_seconds, 1);
+    assert_eq!(value.running_id, None);
+    let history = store::read_time_tracking_history(&mut reopened, board, item, column, 0).unwrap();
+    assert_eq!(history.sessions.len(), 2);
+    assert!(!history.has_more);
+    assert_eq!(
+        history.sessions[0].started_at,
+        "2020-04-01T02:00:01.000000Z"
+    );
+    assert_eq!(
+        history.sessions[0].ended_at.as_deref(),
+        Some("2020-04-01T02:00:01.600000Z")
+    );
+    assert_eq!(history.sessions[0].actor_id, actor);
+    assert!(history.sessions[0].edited);
+    assert_eq!(
+        reopened
+            .query_one(
+                "SELECT count(*) FROM item_cells WHERE column_id=$1",
+                &[&column]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn connections_settings_selection_noops_conflicts_unavailable_and_rollback() {
     use store::{ConnectionConfig, ConnectionError, SaveBoardConnections};
     let config = test_config();

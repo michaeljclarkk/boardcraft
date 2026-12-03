@@ -2,13 +2,14 @@
 use crate::{ApiError, ApiResult, access, read_json, read_json_limit};
 use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use boardcraft_mobile_edit_client::{
-    AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellEdit, CellValue, ColumnKind,
-    ColumnState, ColumnTable, CountryValue, CreateColumn, DateValue, DocValue, DropdownOption,
-    DropdownValue, EmailValue, FormulaScope, FormulaSettings, FormulaValue, ItemAuditStamp,
-    LinkValue, LocationValue, MirrorBoardChoice, MirrorColumnChoice, MirrorNumbers, MirrorSettings,
-    MirrorTarget, MirrorValue, MirroredValue, PeopleValue, PhoneValue, ProgressTrackingSettings,
-    ProgressWeight, ReorderColumns, SaveDropdownOptions, SetColumnState, StatusCompletionLabel,
-    TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
+    AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellEdit, CellValue, ChangeTimeSession,
+    ColumnKind, ColumnState, ColumnTable, CountryValue, CreateColumn, DateValue, DocValue,
+    DropdownOption, DropdownValue, EmailValue, FormulaScope, FormulaSettings, FormulaValue,
+    ItemAuditStamp, LinkValue, LocationValue, MirrorBoardChoice, MirrorColumnChoice, MirrorNumbers,
+    MirrorSettings, MirrorTarget, MirrorValue, MirroredValue, PeopleValue, PhoneValue,
+    ProgressTrackingSettings, ProgressWeight, ReorderColumns, SaveDropdownOptions, SetColumnState,
+    StatusCompletionLabel, TagsValue, TimeSessionAction, TimeTrackingValue, TimelineValue,
+    TrackedHistory, TrackedSession, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
     VoteValue,
 };
 use postgres::Client;
@@ -49,6 +50,12 @@ pub(super) fn route(
     actor: Result<access::Actor, u16>,
 ) -> ApiResult<ApiError> {
     let actor = actor?;
+    let (path, query) = path
+        .split_once('?')
+        .map_or((path, None), |(path, query)| (path, Some(query)));
+    if query.is_some() && !path.ends_with("/time-sessions") {
+        return Err(404.into());
+    }
     let mut parts = path.trim_start_matches("/navigation/columns/").split('/');
     let board = parts
         .next()
@@ -59,6 +66,8 @@ pub(super) fn route(
         Read,
         ReadStructure,
         MirrorChoices(Uuid),
+        TimeHistory(Uuid, ItemId),
+        ChangeTime(Uuid, ItemId, ChangeTimeSession),
         Create(CreateColumn),
         Reorder(ReorderColumns),
         State(Uuid, SetColumnState),
@@ -71,6 +80,23 @@ pub(super) fn route(
         (&Method::Get, Some("structure"), None, None) => Action::ReadStructure,
         (&Method::Get, Some(connection), Some("mirror-choices"), None) => {
             Action::MirrorChoices(connection.parse().map_err(|_| 404u16)?)
+        }
+        (&Method::Get, Some(column), Some(item), Some("time-sessions"))
+            if parts.next().is_none() =>
+        {
+            Action::TimeHistory(
+                column.parse().map_err(|_| 404u16)?,
+                item.parse().ok().and_then(ItemId::new).ok_or(404u16)?,
+            )
+        }
+        (&Method::Post, Some(column), Some(item), Some("time-sessions"))
+            if query.is_none() && parts.next().is_none() =>
+        {
+            Action::ChangeTime(
+                column.parse().map_err(|_| 404u16)?,
+                item.parse().ok().and_then(ItemId::new).ok_or(404u16)?,
+                read_json(req)?,
+            )
         }
         (&Method::Post, None, None, None) => Action::Create(read_json(req)?),
         (&Method::Post, Some("order"), None, None) => Action::Reorder(read_json(req)?),
@@ -106,14 +132,16 @@ pub(super) fn route(
         &account,
         board,
         match &action {
-            Action::Read | Action::ReadStructure | Action::MirrorChoices(_) => {
-                access::Operation::SelectedRead
-            }
+            Action::Read
+            | Action::ReadStructure
+            | Action::MirrorChoices(_)
+            | Action::TimeHistory(..) => access::Operation::SelectedRead,
             Action::Create(_) | Action::Reorder(_) | Action::State(..) | Action::Options(..) => {
                 access::Operation::SelectedOwner
             }
-            Action::Save(..) => access::Operation::SelectedWrite,
-            Action::Run(..) => access::Operation::SelectedWrite,
+            Action::Save(..) | Action::Run(..) | Action::ChangeTime(..) => {
+                access::Operation::SelectedWrite
+            }
         },
     )?;
     let body = match action {
@@ -138,6 +166,53 @@ pub(super) fn route(
         Action::MirrorChoices(connection) => {
             let choices = read_mirror_choices(&mut tx, board, account.id, connection)?;
             serde_json::to_vec(&choices).map_err(|_| ApiError::Status(503))
+        }
+        Action::TimeHistory(column, item) => {
+            let offset = match query {
+                None => 0,
+                Some(query) => query
+                    .strip_prefix("offset=")
+                    .and_then(|offset| offset.parse::<i32>().ok())
+                    .and_then(|offset| u32::try_from(offset).ok())
+                    .ok_or(ApiError::TimeTrackingRejected(
+                        422,
+                        "Choose a valid session offset.",
+                    ))?,
+            };
+            let history = read_time_history(&mut tx, board, item, column, offset)?;
+            serde_json::to_vec(&history).map_err(|_| ApiError::Status(503))
+        }
+        Action::ChangeTime(column, item, input) => {
+            let actor_name = crate::history_actor_name(&mut tx, account.id)?;
+            let change = store::ChangeTimeSession {
+                session_id: input.session_id,
+                action: match input.action {
+                    TimeSessionAction::Start => store::TimeSessionAction::Start,
+                    TimeSessionAction::Stop => store::TimeSessionAction::Stop,
+                    TimeSessionAction::Add => store::TimeSessionAction::Add,
+                    TimeSessionAction::Edit => store::TimeSessionAction::Edit,
+                    TimeSessionAction::Remove => store::TimeSessionAction::Remove,
+                },
+                expected_revision: input.expected_revision,
+                start: input.start,
+                end: input.end,
+            };
+            let cell = store::change_time_session(
+                &mut tx,
+                board,
+                item,
+                column,
+                account.id,
+                &actor_name,
+                &change,
+            )
+            .map_err(time_tracking_error)?;
+            serde_json::to_vec(&cell_with_actor(
+                cell,
+                account.id,
+                &AuditPresentation::default(),
+            ))
+            .map_err(|_| ApiError::Status(503))
         }
         Action::Create(input) => {
             let config = input.connection_config.clone();
@@ -343,6 +418,54 @@ pub(super) fn route(
     }?;
     tx.commit().map_err(|_| 503u16)?;
     Ok((body, None))
+}
+
+fn read_time_history(
+    tx: &mut postgres::Transaction<'_>,
+    board: BoardId,
+    item: ItemId,
+    column: Uuid,
+    offset: u32,
+) -> Result<TrackedHistory, ApiError> {
+    let history = store::read_time_tracking_history(tx, board, item, column, offset)
+        .map_err(time_tracking_error)?;
+    let ids: Vec<_> = history
+        .sessions
+        .iter()
+        .map(|session| session.actor_id)
+        .collect();
+    let names = account_names(tx, &ids)?;
+    Ok(TrackedHistory {
+        sessions: history
+            .sessions
+            .into_iter()
+            .map(|session| TrackedSession {
+                id: session.id,
+                actor_id: session.actor_id,
+                actor_name: names
+                    .get(&session.actor_id)
+                    .cloned()
+                    .unwrap_or_else(|| "Unknown source person".into()),
+                started_at: session.started_at,
+                ended_at: session.ended_at,
+                revision: session.revision,
+                edited: session.edited,
+            })
+            .collect(),
+        has_more: history.has_more,
+    })
+}
+
+fn time_tracking_error(error: store::TimeTrackingError) -> ApiError {
+    match error {
+        store::TimeTrackingError::Missing(message) => ApiError::TimeTrackingRejected(404, message),
+        store::TimeTrackingError::Invalid(message) => ApiError::TimeTrackingRejected(422, message),
+        store::TimeTrackingError::Conflict(message) => ApiError::TimeTrackingRejected(409, message),
+        store::TimeTrackingError::Database(error) => {
+            log::error!("time tracking sqlstate={:?}", error.code());
+            ApiError::Status(503)
+        }
+    }
 }
 
 fn table(
@@ -775,6 +898,21 @@ struct AuditPresentation {
     timestamps: HashMap<String, (String, String)>,
 }
 
+fn account_names(
+    tx: &mut postgres::Transaction<'_>,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, String>, ApiError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    Ok(tx
+        .query("SELECT id,username FROM accounts WHERE id=ANY($1)", &[&ids])
+        .map_err(|_| 503u16)?
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect())
+}
+
 impl AuditPresentation {
     fn load(
         tx: &mut postgres::Transaction<'_>,
@@ -797,15 +935,7 @@ impl AuditPresentation {
             return Ok(Self::default());
         }
         let actor_ids: Vec<_> = actor_ids.into_iter().collect();
-        let names = tx
-            .query(
-                "SELECT id,username FROM accounts WHERE id=ANY($1)",
-                &[&actor_ids],
-            )
-            .map_err(|_| 503u16)?
-            .into_iter()
-            .map(|row| (row.get(0), row.get(1)))
-            .collect();
+        let names = account_names(tx, &actor_ids)?;
         let stamps: Vec<_> = stamps.into_iter().collect();
         let timestamps = tx.query(
             "WITH viewer_zone AS (
@@ -938,7 +1068,8 @@ fn values(value: &store::CellValue) -> Vec<String> {
         | store::CellValue::LastUpdated(_)
         | store::CellValue::ProgressTracking(_)
         | store::CellValue::Formula(_)
-        | store::CellValue::Mirror(_) => Vec::new(),
+        | store::CellValue::Mirror(_)
+        | store::CellValue::TimeTracking(_) => Vec::new(),
         store::CellValue::AutoNumber(value) => vec![value.clone()],
         store::CellValue::Button(value) => vec![value.clone()],
         store::CellValue::People(value) => value
@@ -985,6 +1116,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::ProgressTracking => store::ColumnKind::ProgressTracking,
         ColumnKind::Formula => store::ColumnKind::Formula,
         ColumnKind::Mirror => store::ColumnKind::Mirror,
+        ColumnKind::TimeTracking => store::ColumnKind::TimeTracking,
         ColumnKind::Button => store::ColumnKind::Button,
         ColumnKind::People => store::ColumnKind::People,
         ColumnKind::Dropdown => store::ColumnKind::Dropdown,
@@ -1021,6 +1153,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::ProgressTracking => ColumnKind::ProgressTracking,
         store::ColumnKind::Formula => ColumnKind::Formula,
         store::ColumnKind::Mirror => ColumnKind::Mirror,
+        store::ColumnKind::TimeTracking => ColumnKind::TimeTracking,
         store::ColumnKind::Button => ColumnKind::Button,
         store::ColumnKind::People => ColumnKind::People,
         store::ColumnKind::Dropdown => ColumnKind::Dropdown,
@@ -1102,7 +1235,8 @@ fn to_value(value: CellValue) -> Result<store::CellValue, ApiError> {
         | CellValue::LastUpdated(_)
         | CellValue::ProgressTracking(_)
         | CellValue::Formula(_)
-        | CellValue::Mirror(_) => {
+        | CellValue::Mirror(_)
+        | CellValue::TimeTracking(_) => {
             return Err(422.into());
         }
         CellValue::AutoNumber(value) => store::CellValue::AutoNumber(value),
@@ -1220,6 +1354,11 @@ fn from_value(value: store::CellValue, actor: Uuid, audit: &AuditPresentation) -
             number_result: value.number_result,
             done_only: value.done_only,
             issue: value.issue,
+        }),
+        store::CellValue::TimeTracking(value) => CellValue::TimeTracking(TimeTrackingValue {
+            completed_seconds: value.completed_seconds,
+            running_since: value.running_since,
+            running_id: value.running_id,
         }),
         store::CellValue::Button(value) => CellValue::Button(value),
         store::CellValue::People(value) => {

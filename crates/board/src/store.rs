@@ -23,6 +23,10 @@ pub use columns::{
     read_mirror_column_choices, read_mirror_connection_boards, read_search_columns,
     read_user_presentation, reorder_columns, save_cell, save_dropdown_options,
 };
+pub use columns::{
+    ChangeTimeSession, TimeSessionAction, TimeTrackingError, TimeTrackingValue, TrackedHistory,
+    TrackedSession, change_time_session, read_time_tracking_history,
+};
 pub use files::{
     FileEntry, FileError, FilePage, RemoveColumnFile, UploadColumnFile, read_file, read_files,
     remove_file, upload_file,
@@ -611,6 +615,15 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
     {
         tx.batch_execute(include_str!("../migrations/0057_mirror_columns.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (57)", &[])?;
+    }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=58", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!(
+            "../migrations/0058_time_tracking_sessions.sql"
+        ))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (58)", &[])?;
     }
     tx.commit()
 }

@@ -1641,6 +1641,87 @@ fn mobile_board_actions_open_the_existing_archived_items_inventory(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn time_tracking_history_takes_focus_and_dismisses_before_board_search(cx: &mut TestAppContext) {
+    use boardcraft_mobile_edit_client::ColumnTable;
+
+    let item = Uuid::from_u128(59);
+    let column = Uuid::from_u128(501);
+    let trigger = format!("time-tracking-history-{column}-{item}");
+    let destination = BoardDestination::board(Uuid::from_u128(201));
+    let (window, visit) = visit_with(
+        cx,
+        Session::with_snapshot_for_tests(read_open()),
+        Some(destination),
+    );
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let search_focus = cx
+        .update_window(window, |_, w, cx| {
+            let table = workspace.read(cx).table.clone().unwrap();
+            let columns = ColumnTable {
+                actor_id: Uuid::from_u128(601),
+                user_presentation: Default::default(),
+                board_revision: 1,
+                can_manage: true,
+                columns: vec![
+                    serde_json::from_value(serde_json::json!({
+                        "id": column, "title": "Time tracking", "kind": "time_tracking",
+                        "position": 1, "width": 160, "revision": 1
+                    }))
+                    .unwrap(),
+                ],
+                hidden_columns: Vec::new(),
+                cells: Vec::new(),
+            };
+            table.update(cx, |table, cx| {
+                table.set_column_structure(columns, None, w, cx);
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.click("board-search-input", cx);
+            w.input("Review", cx);
+            w.render_frame(cx);
+            assert_eq!(w.find("board-search-input").focused(), Some(true));
+            let search_focus = w.focused(cx).unwrap();
+            w.click(trigger.clone(), cx);
+            search_focus
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("time-session-add").focused(), Some(true));
+        assert_eq!(w.find("board-search-input").focused(), Some(false));
+        w.click("time-session-add", cx);
+        w.click("time-session-cancel", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("time-session-add").focused(), Some(true));
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("time-session-add").is_none());
+        assert_eq!(w.find("board-search-input").focused(), Some(true));
+        w.click(trigger, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("time-session-add").focused(), Some(true));
+        // Native accessibility may return focus behind the open dialog.
+        search_focus.focus(w, cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("board-search-input").focused(), Some(true));
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("time-session-add").is_none());
+        assert_eq!(workspace.read(cx).destination(), Some(destination));
+        assert!(matches!(workspace.read(cx).page, Page::Board));
+        assert_eq!(w.find("board-search-input").value(), Some("Review"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn mobile_board_chrome_keeps_back_title_overflow_and_omits_desktop_tools(cx: &mut TestAppContext) {
     let (window, visit) = visit_with_presentation(
         cx,

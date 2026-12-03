@@ -87,6 +87,32 @@ impl AutomationTransport for BrowserSessionTransport {
     }
 }
 impl BoardTransport for BrowserSessionTransport {
+    fn time_tracking_history(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        offset: u32,
+    ) -> BoardFuture<TrackedHistory> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::time_tracking_history(&s.binding, board, item, column, offset, &s.executor)
+                .await
+        })
+    }
+
+    fn change_time_session(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        input: ChangeTimeSession,
+    ) -> BoardFuture<TimeSessionOutcome> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::change_time_session(&s.binding, board, item, column, &input, &s.executor).await
+        })
+    }
     fn mirror_choices(
         &self,
         board: Uuid,

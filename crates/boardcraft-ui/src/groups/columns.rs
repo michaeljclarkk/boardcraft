@@ -1,6 +1,7 @@
 //! Ordered board columns and the shared Add a column workflow.
 mod formula;
 mod mirror;
+pub(super) mod time_tracking;
 
 use super::connections::{ConnectionPicker, ConnectionSettings};
 use super::files::FilesCell;
@@ -50,6 +51,7 @@ pub(super) fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::ProgressTracking => "Progress tracking",
         ColumnKind::Formula => "Formula",
         ColumnKind::Mirror => "Mirror",
+        ColumnKind::TimeTracking => "Time tracking",
         ColumnKind::AutoNumber => "Auto number",
         ColumnKind::Button => "Button",
         ColumnKind::People => "People",
@@ -104,7 +106,7 @@ const SETTINGS_COLUMN_TYPES: [(&str, Option<ColumnKind>); 35] = [
     ("Item ID", Some(ColumnKind::ItemId)),
     ("Creation log", Some(ColumnKind::CreationLog)),
     ("Last updated", Some(ColumnKind::LastUpdated)),
-    ("Time tracking", None),
+    ("Time tracking", Some(ColumnKind::TimeTracking)),
     ("Button", Some(ColumnKind::Button)),
     ("Auto number", Some(ColumnKind::AutoNumber)),
     ("Vote", Some(ColumnKind::Vote)),
@@ -125,6 +127,7 @@ pub(super) struct Columns {
     mirror: Option<Entity<mirror::Cell>>,
     mirror_read_sequence: u64,
     mirror_reads: HashMap<Uuid, u64>,
+    timers: time_tracking::Timers,
     pub(super) editor: Option<Entity<ColumnEditor>>,
     pub(super) picker: Option<String>,
     pub(super) menu: Option<(String, Uuid)>,
@@ -161,6 +164,7 @@ impl Columns {
             mirror: None,
             mirror_read_sequence: 0,
             mirror_reads: HashMap::new(),
+            timers: time_tracking::Timers::default(),
             editor: None,
             picker: None,
             menu: None,
@@ -314,6 +318,7 @@ impl Table {
                     | CellValue::ProgressTracking(_)
                     | CellValue::Formula(_)
                     | CellValue::Mirror(_)
+                    | CellValue::TimeTracking(_)
                     | CellValue::AutoNumber(_)
                     | CellValue::Button(_)
                     | CellValue::People(_)
@@ -412,6 +417,7 @@ impl Table {
         self.columns.order_error = false;
         self.columns.state_error = false;
         self.columns.accepted = Some(read);
+        self.sync_time_tick(cx);
         self.sync_open_mirror(None, true, cx);
         self.load_secondary_status_palettes(w, cx);
         self.configure_text_cells(cx);
@@ -861,7 +867,7 @@ impl Table {
                 .any(|cell| cell.read(cx).has_work())
     }
     pub(super) fn exact_commands_blocked(&self, cx: &App) -> bool {
-        self.busy() || self.text_pending(cx)
+        self.busy() || self.text_pending(cx) || self.time_write_active()
     }
     pub(super) fn refresh_text_board(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.columns.refresh_needed
@@ -1012,6 +1018,7 @@ impl Table {
                     formula::cell(column, item, self.accepted_value(column.id, item), cx)
                 }
                 ColumnKind::Mirror => mirror::cell(self, column, item, name, cx),
+                ColumnKind::TimeTracking => time_tracking::cell(self, column, item, name, cx),
                 ColumnKind::Text
                 | ColumnKind::LongText
                 | ColumnKind::Number
@@ -1975,6 +1982,8 @@ impl Table {
         let progress_popup = popup.clone();
         let mirror_owner = owner.clone();
         let mirror_popup = popup.clone();
+        let time_tracking_owner = owner.clone();
+        let time_tracking_popup = popup.clone();
         let auto_number_owner = owner.clone();
         let auto_number_popup = popup.clone();
         let button_owner = owner.clone();
@@ -2798,6 +2807,28 @@ impl Table {
                         )
                 },
             )
+            .when(
+                !query.is_empty() && "time tracking".contains(&query),
+                |picker| {
+                    picker.child(div().text_sm().child("More columns")).child(
+                        Button::new("choose-time-tracking-column")
+                            .label("Time tracking")
+                            .w_full()
+                            .on_click(move |_, w, cx| {
+                                let _ = time_tracking_popup
+                                    .update(cx, |popup, cx| popup.dismiss(w, cx));
+                                let _ = time_tracking_owner.update(cx, |table, cx| {
+                                    table.open_column_form(w, cx);
+                                    if let Some(editor) = &table.columns.editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.choose_kind(ColumnKind::TimeTracking, w, cx)
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+                },
+            )
             .when(!query.is_empty() && "mirror".contains(&query), |picker| {
                 picker.child(div().text_sm().child("More columns")).child(
                     Button::new("choose-mirror-column")
@@ -2964,6 +2995,7 @@ impl Table {
                     && !"checkbox".contains(&query)
                     && !"formula".contains(&query)
                     && !"mirror".contains(&query)
+                    && !"time tracking".contains(&query)
                     && !"rating".contains(&query)
                     && !"color picker".contains(&query)
                     && !"long text".contains(&query)
@@ -4801,6 +4833,18 @@ impl Render for ColumnEditor {
                             )
                     },
                 )
+                .when(
+                    !query.is_empty() && "time tracking".contains(&query),
+                    |picker| {
+                        picker.child(div().text_sm().child("More columns")).child(
+                            Button::new("choose-time-tracking-column")
+                                .label("Time tracking")
+                                .on_click(cx.listener(|editor, _, w, cx| {
+                                    editor.choose_kind(ColumnKind::TimeTracking, w, cx)
+                                })),
+                        )
+                    },
+                )
                 .when(!query.is_empty() && "mirror".contains(&query), |picker| {
                     picker.child(div().text_sm().child("More columns")).child(
                         Button::new("choose-mirror-column")
@@ -4905,6 +4949,7 @@ impl Render for ColumnEditor {
                         && !"checkbox".contains(&query)
                         && !"formula".contains(&query)
                         && !"mirror".contains(&query)
+                        && !"time tracking".contains(&query)
                         && !"rating".contains(&query)
                         && !"color picker".contains(&query)
                         && !"long text".contains(&query)
@@ -5002,6 +5047,7 @@ impl Render for ColumnEditor {
                         Some(ColumnKind::Date | ColumnKind::Timeline | ColumnKind::Week) => IconName::Calendar,
                         Some(ColumnKind::Number | ColumnKind::Formula | ColumnKind::AutoNumber | ColumnKind::ItemId) => IconName::Asterisk,
                         Some(ColumnKind::ProgressTracking) => IconName::Activity,
+                        Some(ColumnKind::TimeTracking) => IconName::Clock,
                         Some(ColumnKind::Files | ColumnKind::Doc) => IconName::File,
                         Some(ColumnKind::ConnectBoards | ColumnKind::Link) => IconName::ExternalLink,
                         Some(ColumnKind::Checkbox | ColumnKind::Status) => IconName::Check,
