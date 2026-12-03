@@ -10,6 +10,8 @@ struct Unavailable {
     buttons: Option<Rc<ButtonTestState>>,
     #[cfg(test)]
     item_window: Option<TableWindow>,
+    #[cfg(test)]
+    same_board_move: Option<(Uuid, String, bool)>,
 }
 pub(crate) struct ButtonTestState {
     pub(crate) click_ids: RefCell<Vec<Uuid>>,
@@ -91,7 +93,28 @@ impl BoardTransport for Unavailable {
                 .ok_or(EditError::Transport)
         })
     }
-    fn command(&self, _: Uuid, _: TableCommand) -> BoardFuture<()> {
+    fn command(&self, _: Uuid, _command: TableCommand) -> BoardFuture<()> {
+        #[cfg(test)]
+        if let Some((item, target, selected)) = &self.same_board_move {
+            use boardcraft_mobile_edit_client::SelectionAction;
+
+            let confirmed = match _command {
+                TableCommand::Move {
+                    id,
+                    group,
+                    revision,
+                } => !selected && id == *item && group == *target && revision == 1,
+                TableCommand::Selection {
+                    items,
+                    action: SelectionAction::Move(group),
+                    ..
+                } => *selected && items == [(*item, 1)] && group == *target,
+                _ => false,
+            };
+            if confirmed {
+                return Box::pin(async { Ok(()) });
+            }
+        }
         unavailable()
     }
     fn recovery(&self, _: Uuid, _: bool, _: Option<(i64, i64)>) -> BoardFuture<ArchiveRead> {
@@ -220,6 +243,22 @@ impl Session {
     pub(crate) fn with_item_audit_window_for_tests(window: TableWindow) -> Self {
         Self::new(Rc::new(Unavailable {
             item_window: Some(window),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_same_board_move_for_tests(
+        table: MainTableRead,
+        columns: ColumnTable,
+        item: Uuid,
+        target: &str,
+        selected: bool,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: Some(columns),
+            same_board_move: Some((item, target.into(), selected)),
             ..Default::default()
         }))
     }

@@ -354,6 +354,173 @@ fn auto_number_settings_round_trip_through_the_shared_column_operations() {
 }
 
 #[test]
+fn manual_group_moves_refresh_audit_without_appearing_in_item_activity() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, CreateColumn, EditClient, SelectionAction, TableCommand,
+    };
+
+    let f = Fixture::with_titles(["First", "Second"]);
+    let actor = f.seed_account("move-editor", "password", Role::Owner);
+    let workspace = Uuid::new_v4();
+    let mut db = f.connect();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Visible',0,true,false)",
+        &[&workspace, &actor],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_policies(board_id,creator_id,workspace_id,name,position) VALUES($1,$2,$3,'Visible',0)",
+        &[&f.board, &actor, &workspace],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_groups(board_id,id,name,position,active) VALUES($1,'target','Next group',1,true)",
+        &[&f.board],
+    )
+    .unwrap();
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "move-editor", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let audit_column = Uuid::new_v4();
+    let text_column = Uuid::new_v4();
+    let mut revision = client
+        .read_column_structure(f.board)
+        .unwrap()
+        .board_revision;
+    for (id, kind, title, position) in [
+        (audit_column, ColumnKind::LastUpdated, "Last updated", 1),
+        (text_column, ColumnKind::Text, "GroupId", 2),
+    ] {
+        revision = client
+            .create_column(
+                f.board,
+                &CreateColumn {
+                    id,
+                    board_revision: revision,
+                    column_revision: 0,
+                    title: title.into(),
+                    kind,
+                    position,
+                    width: 160,
+                    connection_config: None,
+                    preserve_text_on_connect: false,
+                    button: None,
+                    auto_number: None,
+                    progress_tracking: None,
+                    done_status_labels: None,
+                },
+            )
+            .unwrap()
+            .board_revision;
+    }
+    let written = client
+        .save_cell(
+            f.board,
+            text_column,
+            SECOND,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Text(Some("Column edit".into())),
+            },
+        )
+        .unwrap();
+    let text_history = client.item_activity(f.board, SECOND).unwrap();
+    assert!(
+        text_history
+            .iter()
+            .any(|entry| entry.field == "GroupId" && entry.after == "Column edit")
+    );
+
+    let stamp = |item| {
+        client
+            .read_columns(f.board)
+            .unwrap()
+            .cells
+            .into_iter()
+            .find_map(|cell| {
+                if cell.column_id == audit_column
+                    && cell.item_id == item
+                    && let CellValue::LastUpdated(stamp) = cell.value
+                {
+                    Some(stamp)
+                } else {
+                    None
+                }
+            })
+            .unwrap()
+    };
+    let group_history = |db: &mut postgres::Client, item| {
+        db.query(
+            "SELECT before_value,after_value,revision,actor_id,actor_name,
+                    to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+             FROM item_activity WHERE board_id=$1 AND item_id=$2 AND field='GroupId' AND column_id IS NULL",
+            &[&f.board, &item],
+        ).unwrap().into_iter().map(|row| (
+            row.get::<_, String>(0), row.get::<_, String>(1), row.get::<_, i64>(2),
+            row.get::<_, Uuid>(3), row.get::<_, String>(4), row.get::<_, String>(5),
+        )).collect::<Vec<_>>()
+    };
+
+    let created = stamp(FIRST);
+    let moved = client
+        .move_main_table_item(f.board, FIRST, "target", 1)
+        .unwrap();
+    let direct = group_history(&mut db, FIRST);
+    assert_eq!(direct.len(), 1);
+    assert_eq!(
+        (
+            &direct[0].0[..],
+            &direct[0].1[..],
+            direct[0].2,
+            direct[0].3,
+            &direct[0].4[..]
+        ),
+        ("main", "target", moved.revision, actor, "move-editor")
+    );
+    let accepted = stamp(FIRST);
+    assert_eq!(
+        (&accepted.at, accepted.actor_id, &accepted.actor_name),
+        (&direct[0].5, Some(actor), &direct[0].4)
+    );
+    assert!(accepted.at > created.at);
+    assert!(client.item_activity(f.board, FIRST).unwrap().is_empty());
+
+    let unchanged = client
+        .move_main_table_item(f.board, FIRST, "target", moved.revision)
+        .unwrap();
+    assert_eq!(unchanged, moved);
+    let selection = TableCommand::Selection {
+        operation: Uuid::new_v4(),
+        board_revision: client
+            .read_main_table_structure(f.board)
+            .unwrap()
+            .revision(),
+        items: vec![(FIRST, moved.revision), (SECOND, written.revision)],
+        action: SelectionAction::Move("target".into()),
+    };
+    client.submit_table(f.board, selection.clone()).unwrap();
+    let selected = group_history(&mut db, SECOND);
+    assert_eq!(selected.len(), 1);
+    assert_eq!(
+        (
+            &selected[0].0[..],
+            &selected[0].1[..],
+            selected[0].2,
+            selected[0].3
+        ),
+        ("main", "target", written.revision + 1, actor)
+    );
+    assert_eq!(stamp(SECOND).at, selected[0].5);
+    assert_eq!(stamp(FIRST), accepted);
+    client.submit_table(f.board, selection).unwrap();
+    assert_eq!(group_history(&mut db, FIRST), direct);
+    assert_eq!(group_history(&mut db, SECOND), selected);
+    assert!(client.item_activity(f.board, FIRST).unwrap().is_empty());
+    assert_eq!(client.item_activity(f.board, SECOND).unwrap(), text_history);
+}
+
+#[test]
 fn status_completion_selection_round_trips_without_changing_labels_or_cells() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, CreateColumn, EditClient,

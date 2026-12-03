@@ -30,7 +30,7 @@ use wire::WireRequest;
 
 use boardcraft_account::Token;
 use boardcraft_board::{
-    BoardId, ItemId, RenameError, automation,
+    BoardId, ItemId, RenameError, automation, history,
     store::{self, SaveError, StoredItem},
     views,
 };
@@ -1168,9 +1168,11 @@ fn handle(
         Action::SelectionMove(draft) => {
             let d = draft?;
             let items: Vec<_> = d.items.into_iter().map(|r| (r.id, r.revision)).collect();
+            let actor_name = history_actor_name(&mut tx, account.id)?;
             let affected = store::move_selected_items(
                 &mut tx,
                 account.id,
+                &actor_name,
                 board,
                 &store::SelectionMove {
                     operation: d.operation_id,
@@ -1278,6 +1280,23 @@ fn handle(
                 }
             })?;
             if previous != draft.group_id {
+                let actor_name = history_actor_name(&mut tx, account.id)?;
+                history::record_group_moves(
+                    &mut tx,
+                    board,
+                    account.id,
+                    &actor_name,
+                    &draft.group_id,
+                    &[item.as_uuid()],
+                    std::slice::from_ref(&previous),
+                )
+                .map_err(|err| {
+                    order_error(
+                        store::ReorderError::Database(err),
+                        requested,
+                        "record_group_moves",
+                    )
+                })?;
                 automation::apply(
                     &mut tx,
                     board,
@@ -1327,11 +1346,8 @@ fn handle(
         }
         Action::Rename(item, edit) => {
             let edit = edit?;
-            let actor_name: String = tx
-                .query_one("SELECT username FROM accounts WHERE id=$1", &[&account.id])
-                .map_err(|_| 503u16)?
-                .get(0);
-            let (mut saved, changed, before) = boardcraft_board::history::rename_item(
+            let actor_name = history_actor_name(&mut tx, account.id)?;
+            let (mut saved, changed, before) = history::rename_item(
                 &mut tx,
                 board,
                 item,
@@ -1439,6 +1455,13 @@ struct ViewDraft {
     filter: String,
     #[serde(default)]
     filters: boardcraft_mobile_edit_client::ViewFilters,
+}
+
+fn history_actor_name(tx: &mut postgres::Transaction<'_>, actor: Uuid) -> Result<String, u16> {
+    Ok(tx
+        .query_one("SELECT username FROM accounts WHERE id=$1", &[&actor])
+        .map_err(|_| 503u16)?
+        .get(0))
 }
 
 fn order_error(err: store::ReorderError, board: Uuid, op: &str) -> u16 {

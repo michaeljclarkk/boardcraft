@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+## 2026-12-04 — Item move audit
+
+On Tuesday's Demo Tasks board, moving Collect vendor quotes from To do to In progress and back advanced Last updated. The board Activity log showed both `GroupId` changes with the group names, and the item's Activity Log had no entries for those native moves. The reference Pixel displayed the resulting full timestamp in Columns.
+
+Boardcraft Windows moved the same item via its row menu and the open table changed Last updated from 3 December at 23:54 to 4 December at 00:18. The integrated browser returned it using the selection bar's Move to. Android moved it out and back, showed Just now on the reshaped table, and displayed `4 December, 2026 at 00:20` in Columns with the original Creation log. PostgreSQL confirmed the four ordered transitions and actor at revisions 8–11, original group restored and unchanged creation time. The existing shared column read refreshes the audit value after the group read settles.
+
+Protected GraphQL and the three existing selection-move checks passed for actual group changes, selected mixed groups, same-group no-op and replay. Structural moves stay out of the item Activity Log while a real column named GroupId stays visible. The GPUI regression drove both move confirmations and verified that the accepted column read refreshed Last updated and preserved an unrelated entry draft. Foundation is 98%. Board Activity presentation, cross-board/subitem moves, archive/restore audit and imported history remain open.
+
+Parallel sessions were `/root/auto_number_ui` (`01a23bf0-7861-7e53-9dad-c62dd3ee3659`) and `/root/auto_number_clients` (`01a23bf0-8a82-7ec2-90d8-9fbe47095657`).
+
 ## 2026-12-04 — Status completion settings
 
 The reference desktop and Android settings show Labels that count as done beneath Width, in the active label order. The default label is managed separately. On Boardcraft's persistent Demo Tasks fixture, Android saved Done and showed the Done rows and group move from 0% to 63%. Windows reopened that choice, added To Do, and showed both groups at 63% on the same board. The final Android build reopened both choices in the compact checkbox row. The rebuilt browser reopened both selections and saved the empty set, returning both groups to 0% without reopening. This restored the original fixture settings. PostgreSQL showed Status definition revision 5 with no selected completion labels and the same three To Do, two In Progress and two Done item cells.

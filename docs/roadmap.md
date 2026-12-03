@@ -6,7 +6,7 @@ Updated 2026-12-04. This file holds the one task to work on next. The delivery o
 
 ## Next task
 
-**Next — Foundation item move history.** Record the accepted group change with the move and show it in the item's Activity and Last updated on the same persistent board. Compare moving the same item and returning it to its original group. [Latest verified workflow](workflows.md#2026-12-04--status-completion-settings)
+**Next — Foundation archive and restore audit.** Confirm the reference behavior, then capture the accepted item state changes and show the restored item's Last updated on the matched board. [Latest verified workflow](workflows.md#2026-12-04--item-move-audit)
 
 **Current owner direction, 2026-12-02 — Mobile is Tuesday mobile's screens, not the desktop layout.** Verified against `../Tuesday/Mobile/Tuesday.Mobile`: native Home (Rise and shine), Chats (Sidekick), My Work, Notifications, the item screen and More, plus the board with a native top bar and dock; More is deprecated into App Settings. `Shell/ShellNavigation.cs` chooses `boardFind` or `writeUpdate`, and `Views/ShellTabBar.xaml` is the five-tab bar shown only on native pages. Each screen is built once in `crates/boardcraft-ui` and presented only on mobile; Windows and browser keep Tuesday's desktop layout from the same shared components, with the board's own mobile conditions inside that shared implementation.
 

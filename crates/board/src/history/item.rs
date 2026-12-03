@@ -14,6 +14,28 @@ pub struct Entry {
     pub before: String,
     pub after: String,
     pub revision: i64,
+    pub column_id: Option<Uuid>,
+}
+
+/// Record actual group changes using the row revision accepted by the move.
+pub fn record_group_moves(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+    actor_id: Uuid,
+    actor_name: &str,
+    destination: &str,
+    items: &[Uuid],
+    previous_groups: &[String],
+) -> Result<(), postgres::Error> {
+    tx.execute(
+        "INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,occurred_at,field,before_value,after_value)
+         SELECT item.board_id,item.id,item.revision,$4,$5,statement_timestamp(),'GroupId',previous.group_id,$6
+         FROM unnest($2::uuid[],$3::text[]) AS previous(item_id,group_id)
+         JOIN board_items item ON item.board_id=$1 AND item.id=previous.item_id
+         WHERE previous.group_id<>$6 AND item.group_id=$6",
+        &[&board.as_uuid(), &items, &previous_groups, &actor_id, &actor_name, &destination],
+    )?;
+    Ok(())
 }
 
 /// Save the scalar value and its human-readable activity in the caller's transaction.
@@ -438,6 +460,6 @@ pub fn entries(
     board: BoardId,
     item: ItemId,
 ) -> Result<Vec<Entry>, postgres::Error> {
-    tx.query("SELECT actor_id,actor_name,to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),field,before_value,after_value,revision,id
-        FROM item_activity WHERE board_id=$1 AND item_id=$2 ORDER BY revision DESC,occurred_at DESC,id", &[&board.as_uuid(),&item.as_uuid()])?.into_iter().map(|r| Ok(Entry{id:r.try_get(7)?,actor_id:r.try_get(0)?,actor_name:r.try_get(1)?,occurred_at:r.try_get(2)?,field:r.try_get(3)?,before:r.try_get(4)?,after:r.try_get(5)?,revision:r.try_get(6)?})).collect()
+    tx.query("SELECT actor_id,actor_name,to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),field,before_value,after_value,revision,id,column_id
+        FROM item_activity WHERE board_id=$1 AND item_id=$2 ORDER BY revision DESC,occurred_at DESC,id", &[&board.as_uuid(),&item.as_uuid()])?.into_iter().map(|r| Ok(Entry{id:r.try_get(7)?,actor_id:r.try_get(0)?,actor_name:r.try_get(1)?,occurred_at:r.try_get(2)?,field:r.try_get(3)?,before:r.try_get(4)?,after:r.try_get(5)?,revision:r.try_get(6)?,column_id:r.try_get(8)?})).collect()
 }
