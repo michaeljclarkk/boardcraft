@@ -2,15 +2,20 @@
 use super::*;
 use boardcraft_mobile_edit_client::{
     BoardColumn, CellValue, ColumnKind, ColumnTable, ConnectionBoardChoice, ConnectionCell,
-    ConnectionConfig, ConnectionItemChoice, ConnectionLink, SaveBoardConnections, TypedCell,
+    ConnectionConfig, ConnectionItemChoice, ConnectionItemPage, ConnectionLink,
+    SaveBoardConnections, TypedCell,
 };
 use gpui_kit::{
     AnyElement, ScrollHandle,
     base::{StyledExt, actions::Cancel},
-    component::{FocusableExt, Selectable, button::ButtonVariants, popover::Popover},
+    component::{
+        FocusableExt, Selectable, VirtualListScrollHandle, button::ButtonVariants, popover::Popover,
+    },
     rems,
 };
+mod picker_rows;
 mod preview;
+use picker_rows::PickerRows;
 use preview::LinkedItemPreview;
 
 pub(super) enum ConnectionEvent {
@@ -32,8 +37,11 @@ pub(super) struct ConnectionPicker {
     selected: Vec<ConnectionLink>,
     latest: Option<ConnectionCell>,
     choices: Vec<ConnectionItemChoice>,
+    next_offset: u32,
+    page: CandidatePage,
     target: Option<Uuid>,
     search: Entity<InputState>,
+    query: String,
     connected_only: bool,
     editable: bool,
     configurable: bool,
@@ -43,21 +51,29 @@ pub(super) struct ConnectionPicker {
     open: bool,
     hovered: bool,
     loading: bool,
-    searching: bool,
     busy: bool,
     failed: bool,
     error: Option<String>,
-    search_error: bool,
-    more: bool,
     generation: u64,
     focus: FocusHandle,
-    scroll: ScrollHandle,
+    results_focus: FocusHandle,
+    scroll: VirtualListScrollHandle,
+    rows: Option<PickerRows>,
     reader: Option<Task<()>>,
     finder: Option<Task<()>>,
     request: Option<Task<()>>,
     linked_preview: Option<Entity<LinkedItemPreview>>,
     _search: Subscription,
     _focus: Vec<Subscription>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CandidatePage {
+    Idle,
+    Loading,
+    More,
+    Complete,
+    Failed,
 }
 
 fn failure(error: EditError) -> &'static str {
@@ -92,9 +108,13 @@ impl ConnectionPicker {
             unreachable!("connection cells only")
         };
         let search = cx.new(|cx| InputState::new(w, cx).placeholder("Search or add item"));
-        let events = cx.subscribe_in(&search, w, |picker, _, event, w, cx| {
-            if matches!(event, InputEvent::Change) {
-                picker.find(false, w, cx);
+        let events = cx.subscribe_in(&search, w, |picker, search, event, w, cx| {
+            if picker.open && matches!(event, InputEvent::Change) {
+                let query = search.read(cx).value();
+                if picker.query.as_str() != query.as_ref() {
+                    picker.query = query.to_string();
+                    picker.restart_search(true, w, cx);
+                }
             }
         });
         let focus = cx.focus_handle().tab_stop(true);
@@ -105,6 +125,15 @@ impl ConnectionPicker {
         let owner = cx.weak_entity();
         let blurred = w.on_focus_out(&focus, cx, move |_, _, cx| {
             let _ = owner.update(cx, |_, cx| cx.notify());
+        });
+        let results_focus = cx.focus_handle();
+        let result_blurred = cx.on_focus_lost(w, |picker, w, cx| {
+            // Culling the focused row leaves its viewport as the closest mounted focus target.
+            if picker.open
+                && w.focus_lost_restore_target(cx).as_ref() == Some(&picker.results_focus)
+            {
+                picker.results_focus.focus(w, cx);
+            }
         });
         Self {
             binding,
@@ -117,11 +146,14 @@ impl ConnectionPicker {
             selected: Vec::new(),
             latest: None,
             choices: Vec::new(),
+            next_offset: 0,
+            page: CandidatePage::Idle,
             target: column
                 .connection_config
                 .as_ref()
                 .and_then(|c| c.board_ids.first().copied()),
             search,
+            query: String::new(),
             connected_only: false,
             editable: false,
             configurable: false,
@@ -131,21 +163,20 @@ impl ConnectionPicker {
             open: false,
             hovered: false,
             loading: false,
-            searching: false,
             busy: false,
             failed: false,
             error: None,
-            search_error: false,
-            more: false,
             generation: 0,
             focus,
-            scroll: ScrollHandle::new(),
+            results_focus,
+            scroll: VirtualListScrollHandle::new(),
+            rows: None,
             reader: None,
             finder: None,
             request: None,
             linked_preview: None,
             _search: events,
-            _focus: vec![focused, blurred],
+            _focus: vec![focused, blurred, result_blurred],
         }
     }
     pub(super) fn configure(
@@ -156,6 +187,10 @@ impl ConnectionPicker {
         blocked: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.open && self.editable && !editable {
+            self.connected_only = true;
+            self.reset_search();
+        }
         self.presentation = presentation;
         self.editable = editable;
         self.configurable = configurable;
@@ -206,15 +241,16 @@ impl ConnectionPicker {
         self.open = true;
         self.connected_only = !self.editable;
         self.loaded = None;
-        self.selected.clear();
+        self.selected.clone_from(&self.preview.links);
         self.latest = None;
         self.error = None;
+        self.query.clear();
         self.search.update(cx, |input, cx| {
             input.set_value("", w, cx);
             input.focus(w, cx);
         });
         self.load(w, cx);
-        self.find(false, w, cx);
+        self.restart_search(false, w, cx);
         cx.notify();
     }
     pub(super) fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -230,8 +266,7 @@ impl ConnectionPicker {
         if !self.pending() {
             self.open = false;
             self.reader = None;
-            self.finder = None;
-            self.generation += 1;
+            self.reset_search();
             self.focus.focus(w, cx);
         }
         cx.notify();
@@ -243,11 +278,15 @@ impl ConnectionPicker {
         }
         self.loading = true;
         self.error = None;
+        self.rows = None;
         let (binding, board, column, item) =
             (self.binding.clone(), self.board, self.column.id, self.item);
         self.reader = Some(cx.spawn_in(w, async move |picker, cx| {
             let result = binding.connection_cell(board, column, item).await;
             let _ = picker.update(cx, |picker, cx| {
+                if !picker.open || !picker.available {
+                    return;
+                }
                 picker.loading = false;
                 match result {
                     Ok(cell) => {
@@ -257,62 +296,103 @@ impl ConnectionPicker {
                     }
                     Err(error) => picker.fail(error, cx),
                 }
+                picker.rows = None;
                 cx.notify();
             });
         }));
         cx.notify();
     }
-    fn find(&mut self, append: bool, w: &mut Window, cx: &mut Context<Self>) {
+    fn reset_search(&mut self) {
         self.generation += 1;
-        let generation = self.generation;
         self.finder = None;
-        self.search_error = false;
-        if !append {
-            self.choices.clear();
-            self.more = false;
+        self.choices.clear();
+        self.next_offset = 0;
+        self.page = CandidatePage::Idle;
+        self.rows = None;
+        self.scroll.set_offset(gpui_kit::Point::default());
+    }
+
+    fn restart_search(&mut self, debounce: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.reset_search();
+        self.request_page(debounce, w, cx);
+        cx.notify();
+    }
+
+    fn request_page(&mut self, debounce: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.target else { return };
+        if !self.open
+            || !self.available
+            || !self.editable
+            || self.connected_only
+            || matches!(self.page, CandidatePage::Loading | CandidatePage::Complete)
+        {
+            return;
         }
-        let Some(target) = self.target else {
-            self.searching = false;
+        if self.query.encode_utf16().count() > 240 {
+            self.page = CandidatePage::Failed;
+            self.rows = None;
             cx.notify();
             return;
-        };
-        if self.connected_only || !self.editable {
-            self.searching = false;
-            cx.notify();
-            return;
         }
-        let search = self.search.read(cx).value().to_string();
-        if search.encode_utf16().count() > 240 {
-            self.search_error = true;
-            self.searching = false;
-            cx.notify();
-            return;
-        }
-        self.searching = true;
-        let offset = if append { self.choices.len() as u32 } else { 0 };
+        let generation = self.generation;
+        let search = self.query.clone();
+        self.page = CandidatePage::Loading;
+        self.rows = None;
+        let offset = self.next_offset;
         let (binding, board, column) = (self.binding.clone(), self.board, self.column.id);
         self.finder = Some(cx.spawn_in(w, async move |picker, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(200))
-                .await;
+            if debounce {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+            }
             let result = binding
                 .connection_items(board, column, target, search, offset)
                 .await;
             let _ = picker.update(cx, |picker, cx| {
-                if generation != picker.generation {
-                    return;
-                }
-                picker.searching = false;
-                match result {
-                    Ok(page) => {
-                        picker.choices.extend(page.items);
-                        picker.more = page.has_more;
-                    }
-                    Err(_) => picker.search_error = true,
-                }
-                cx.notify();
+                picker.accept_page(generation, offset, result, cx);
             });
         }));
+        cx.notify();
+    }
+    fn accept_page(
+        &mut self,
+        generation: u64,
+        offset: u32,
+        result: Result<ConnectionItemPage, EditError>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.open
+            || !self.available
+            || generation != self.generation
+            || self.page != CandidatePage::Loading
+            || offset != self.next_offset
+        {
+            return;
+        }
+        self.page = match result {
+            Ok(page) => {
+                // Offset tracks server rows, including duplicates if rows moved between reads.
+                self.next_offset += page.items.len() as u32;
+                let mut ids = self
+                    .choices
+                    .iter()
+                    .map(|choice| choice.id)
+                    .collect::<std::collections::HashSet<_>>();
+                self.choices.extend(
+                    page.items
+                        .into_iter()
+                        .filter(|choice| ids.insert(choice.id)),
+                );
+                if page.has_more {
+                    CandidatePage::More
+                } else {
+                    CandidatePage::Complete
+                }
+            }
+            Err(_) => CandidatePage::Failed,
+        };
+        self.rows = None;
         cx.notify();
     }
     fn toggle(&mut self, choice: ConnectionItemChoice, w: &mut Window, cx: &mut Context<Self>) {
@@ -370,6 +450,7 @@ impl ConnectionPicker {
             next.iter().map(|link| link.item_id).collect(),
         );
         self.selected = next.clone();
+        self.rows = None;
         self.busy = true;
         self.failed = false;
         self.error = None;
@@ -404,6 +485,7 @@ impl ConnectionPicker {
                         picker.preview = cell.clone();
                         picker.loaded = Some(cell);
                         picker.latest = None;
+                        picker.rows = None;
                         cx.emit(ConnectionEvent::Changed);
                     }
                     Err(error) => {
@@ -436,9 +518,8 @@ impl ConnectionPicker {
         }));
         cx.notify();
     }
-    fn content(&self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn content(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let touch = self.presentation.is_touch();
-        let disabled = self.selection_disabled();
         let width = (w.viewport_size().width - w.rem_size() * 1.5).min(w.rem_size() * 25.);
         let mut body = div()
             .id("connection-picker")
@@ -455,8 +536,6 @@ impl ConnectionPicker {
             .w(width)
             .min_w_0()
             .max_h((w.viewport_size().height - w.rem_size() * 3.).min(w.rem_size() * 31.25))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .p_4()
             .capture_action(cx.listener(|picker, _: &Cancel, w, cx| {
                 picker.cancel(w, cx);
@@ -569,7 +648,7 @@ impl ConnectionPicker {
                                     .on_click(move |_, w, cx| {
                                         let _ = owner.update(cx, |picker, cx| {
                                             picker.target = Some(id);
-                                            picker.find(false, w, cx);
+                                            picker.restart_search(false, w, cx);
                                         });
                                     }),
                             );
@@ -627,7 +706,7 @@ impl ConnectionPicker {
                             .selected(self.connected_only)
                             .on_click(cx.listener(|picker, _, w, cx| {
                                 picker.connected_only = !picker.connected_only;
-                                picker.find(false, w, cx);
+                                picker.restart_search(false, w, cx);
                             })),
                     )
                 }),
@@ -690,6 +769,7 @@ impl ConnectionPicker {
                                 picker.failed = false;
                                 picker.error = None;
                                 picker.latest = None;
+                                picker.rows = None;
                                 cx.notify();
                             })),
                     ),
@@ -725,254 +805,7 @@ impl ConnectionPicker {
                     ),
             );
         }
-        let query = self.search.read(cx).value().to_lowercase();
-        let mut results = div().flex().flex_col().flex_shrink_0().min_h(rems(9.375));
-        if self.connected_only || (query.is_empty() && !self.selected.is_empty()) {
-            let mut linked = div().flex().flex_col().mb(rems(1.375)).child(
-                div()
-                    .text_sm()
-                    .font_weight(gpui_kit::FontWeight::NORMAL)
-                    .text_color(cx.theme().muted_foreground)
-                    .mb(rems(0.875))
-                    .child("Connected items"),
-            );
-            let shown = self
-                .selected
-                .iter()
-                .filter(|link| link.item_name.to_lowercase().contains(&query))
-                .collect::<Vec<_>>();
-            for link in &shown {
-                let id = link.item_id;
-                let opener = w
-                    .use_keyed_state(
-                        key(format!("connection-preview-opener-{id}")),
-                        cx,
-                        |_, cx| cx.focus_handle().tab_stop(true),
-                    )
-                    .read(cx)
-                    .clone();
-                let link = (*link).clone();
-                let name = link.item_name.clone();
-                linked = linked.child(
-                    div()
-                        .id(key(format!("connection-linked-{id}")))
-                        .test_support()
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .gap(rems(0.375))
-                        .my(rems(0.125))
-                        .pl(rems(0.9375))
-                        .pr(rems(0.375))
-                        .min_h(rems(if touch { 2.75 } else { 2. }))
-                        .bg(cx.theme().muted)
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .left_0()
-                                .w(rems(0.3125))
-                                .bg(cx.theme().info),
-                        )
-                        .child(
-                            Button::new(key(format!("connection-preview-open-{id}")))
-                                .ghost()
-                                .small()
-                                .track_focus(&opener)
-                                .flex_1()
-                                .min_w_0()
-                                .justify_start()
-                                .px_0()
-                                .accessibility_label(format!("Preview {}", name))
-                                .disabled(!link.available || self.pending())
-                                .when(touch, |button| button.min_h(rems(2.75)))
-                                .child(div().truncate().child(name.clone()))
-                                .on_click(cx.listener(move |picker, _, w, cx| {
-                                    picker.open_preview(link.clone(), opener.clone(), w, cx);
-                                })),
-                        )
-                        .when(self.editable, |row| {
-                            row.child(
-                                Button::new(key(format!("connection-remove-{id}")))
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::Close)
-                                    .accessibility_label(format!("Remove connection to {}", name))
-                                    .disabled(disabled)
-                                    .on_click(cx.listener(move |picker, _, w, cx| {
-                                        if picker.selection_disabled() {
-                                            return;
-                                        }
-                                        let next = picker
-                                            .selected
-                                            .iter()
-                                            .filter(|link| link.item_id != id)
-                                            .cloned()
-                                            .collect();
-                                        picker.save(next, false, w, cx);
-                                    })),
-                            )
-                        }),
-                );
-            }
-            if shown.is_empty() && !self.loading {
-                linked = linked.child("No connected items match your search.");
-            }
-            results = results.child(linked);
-        }
-        if !self.connected_only {
-            results = results.child(
-                div()
-                    .text_sm()
-                    .font_weight(gpui_kit::FontWeight::NORMAL)
-                    .text_color(cx.theme().muted_foreground)
-                    .mb(rems(0.875))
-                    .child("All items"),
-            );
-            if self.search_error {
-                results = results.child("Could not search items.").child(
-                    Button::new("connection-retry-search")
-                        .label("Retry search")
-                        .on_click(cx.listener(|picker, _, w, cx| picker.find(false, w, cx))),
-                );
-            }
-            let mut groups = Vec::new();
-            for choice in &self.choices {
-                if !groups.contains(&choice.group_id) {
-                    groups.push(choice.group_id.clone());
-                }
-            }
-            for group in groups {
-                let Some(first) = self.choices.iter().find(|choice| choice.group_id == group)
-                else {
-                    continue;
-                };
-                // Group colors are board data, not application palette literals.
-                let color = first
-                    .group_color
-                    .strip_prefix('#')
-                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                    .map(|color| gpui_kit::rgb(color).into())
-                    .unwrap_or(cx.theme().foreground);
-                let mut section = div().flex().flex_col().mb_4().child(
-                    div()
-                        .id(key(format!("connection-group-{group}")))
-                        .test_support()
-                        .text_size(rems(1.))
-                        .font_weight(gpui_kit::FontWeight::NORMAL)
-                        .mb_3()
-                        .text_color(color)
-                        .child(first.group_name.clone()),
-                );
-                for choice in self
-                    .choices
-                    .iter()
-                    .filter(|choice| choice.group_id == group)
-                {
-                    let checked = self.selected.iter().any(|link| link.item_id == choice.id);
-                    let row_disabled = disabled || (!checked && self.selected.len() >= 100);
-                    let choice = choice.clone();
-                    let row_height = rems(if touch { 2.75 } else { 2.25 });
-                    section = section.child(
-                        // One full-width stock Checkbox owns pointer and keyboard activation.
-                        // The stripe and label/divider are presentation only, never handlers.
-                        div()
-                            .id(key(format!("connection-result-{}", choice.id)))
-                            .test_support()
-                            .relative()
-                            .h(row_height)
-                            .flex_shrink_0()
-                            .mb(rems(0.125))
-                            .child(
-                                Checkbox::new(key(format!("connection-choice-{}", choice.id)))
-                                    .accessibility_label(choice.name.clone())
-                                    .checked(checked)
-                                    .disabled(row_disabled)
-                                    .relative()
-                                    .w_full()
-                                    .min_w_0()
-                                    .h(row_height)
-                                    .items_center()
-                                    .gap_2()
-                                    .pl(rems(0.8125))
-                                    .pr_0()
-                                    .border_1()
-                                    .border_color(cx.theme().border)
-                                    .rounded(rems(0.1875))
-                                    .when(checked, |row| row.bg(cx.theme().info.opacity(0.12)))
-                                    .when(!row_disabled && !checked, |row| {
-                                        row.hover(|style| style.bg(cx.theme().muted))
-                                    })
-                                    .child(
-                                        div()
-                                            .h(row_height - rems(0.125))
-                                            .flex()
-                                            .items_center()
-                                            .min_w_0()
-                                            .px_3()
-                                            .text_size(rems(0.8125))
-                                            .font_medium()
-                                            .child(div().truncate().child(choice.name.clone())),
-                                    )
-                                    .on_click(cx.listener(move |picker, _, w, cx| {
-                                        picker.toggle(choice.clone(), w, cx)
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .top_0()
-                                    .right_0()
-                                    .bottom_0()
-                                    .rounded(rems(0.1875))
-                                    .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .left_0()
-                                            .top_0()
-                                            .bottom_0()
-                                            .w(rems(0.375))
-                                            .bg(color),
-                                    )
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .left(rems(2.3125))
-                                            .top(rems(0.0625))
-                                            .bottom(rems(0.0625))
-                                            .border_l_1()
-                                            .border_color(cx.theme().border),
-                                    ),
-                            ),
-                    );
-                }
-                results = results.child(section);
-            }
-            if self.searching {
-                results = results.child("Searching items…");
-            } else if self.choices.is_empty() && !self.search_error {
-                results = results.child(if self.target.is_some() {
-                    "No matching items."
-                } else {
-                    "Choose a board in Boards settings to connect items."
-                });
-            }
-            if self.more {
-                results = results.child(
-                    Button::new("connection-more")
-                        .label("Load more items")
-                        .disabled(self.searching || self.pending())
-                        .on_click(cx.listener(|picker, _, w, cx| picker.find(true, w, cx))),
-                );
-            }
-        }
-        if self.loading {
-            results = results.child("Loading linked items…");
-        }
-        body = body.child(results);
+        body = body.child(self.result_list(w, cx));
         if self.busy {
             body = body.child(
                 div()
@@ -1473,16 +1306,244 @@ mod tests {
             picker.reader = None;
             picker.finder = None;
             picker.loading = false;
-            picker.searching = false;
             picker.loaded = Some(ConnectionCell::new(4, 2, vec![link(801, "Ink")], 1, false));
             picker.selected = vec![link(801, "Ink")];
             picker.choices = vec![choice(801, "Ink"), choice(802, "Sketch")];
+            picker.page = CandidatePage::Complete;
+            picker.rows = None;
             picker.error = None;
             cx.notify();
         });
     }
     pub(super) fn trigger() -> String {
         format!("connection-cell-{}-{}", ids().0, ids().1)
+    }
+
+    #[gpui_kit::test]
+    fn connections_picker_culls_linked_and_candidate_rows_and_retries_the_boundary(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let row_id = |id| format!("connection-choice-{}", Uuid::from_u128(id));
+        let scroll = |distance| {
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(distance)))
+        };
+        let picker = cx
+            .update_window(window, |_, w, cx| {
+                table.update(cx, |table, cx| table.accept_columns(snapshot(true), w, cx));
+                w.render_frame(cx);
+                w.click(trigger(), cx);
+                let picker = table.read(cx).columns.connections[&ids()].clone();
+                ready(&picker, cx);
+                picker.update(cx, |picker, cx| {
+                    let links: Vec<_> = (1_000..1_036)
+                        .map(|id| link(id, &format!("Candidate {id}")))
+                        .collect();
+                    picker.loaded = Some(ConnectionCell::new(4, 2, links.clone(), 36, false));
+                    picker.selected = links;
+                    picker.choices = (1_000..1_050)
+                        .map(|id| {
+                            let mut item = choice(id, &format!("Candidate {id}"));
+                            if id >= 1_020 {
+                                item.group_id = "reserve".into();
+                                item.group_name = "Reserve".into();
+                            }
+                            item
+                        })
+                        .collect();
+                    picker.page = CandidatePage::More;
+                    picker.next_offset = 50;
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                assert!(
+                    w.find(format!("connection-linked-{}", Uuid::from_u128(1_000)))
+                        .visible()
+                );
+                assert!(
+                    w.try_find(format!("connection-linked-{}", Uuid::from_u128(1_035)))
+                        .is_none()
+                );
+                assert!(w.try_find(row_id(1_000)).is_none());
+
+                w.scroll("connection-results", scroll(-1_350.), cx);
+                assert!(
+                    w.try_find(format!("connection-linked-{}", Uuid::from_u128(1_000)))
+                        .is_none()
+                );
+                assert!(w.find("connection-group-work").visible());
+                assert_eq!(w.find(row_id(1_000)).checked(), Some(true));
+                assert!(w.try_find(row_id(1_049)).is_none());
+                assert!(picker.read(cx).page == CandidatePage::More);
+
+                w.scroll("connection-results", scroll(-5_000.), cx);
+                assert!(w.find(row_id(1_049)).visible());
+                assert!(w.try_find(row_id(1_000)).is_none());
+                picker
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(window, |_, w, cx| {
+            assert!(picker.read(cx).page == CandidatePage::Failed);
+            assert_eq!(picker.read(cx).next_offset, 50);
+            assert_eq!(picker.read(cx).choices.len(), 50);
+            w.render_frame(cx);
+            w.scroll("connection-results", scroll(-600.), cx);
+            assert!(w.find("connection-search-error").visible());
+            w.click("connection-retry-search", cx);
+            picker.update(cx, |picker, cx| {
+                assert!(picker.page == CandidatePage::Loading);
+                picker.finder = None;
+                let candidates = (1_050..1_060)
+                    .map(|id| {
+                        let mut item = choice(id, &format!("Candidate {id}"));
+                        item.group_id = "reserve".into();
+                        item.group_name = "Reserve".into();
+                        item
+                    })
+                    .collect();
+                picker.accept_page(
+                    picker.generation,
+                    50,
+                    Ok(ConnectionItemPage::new(candidates, false, 50)),
+                    cx,
+                );
+            });
+            w.render_frame(cx);
+            assert!(w.try_find(row_id(1_059)).is_none());
+            w.scroll("connection-results", scroll(-600.), cx);
+            assert!(w.find(row_id(1_059)).visible());
+            assert!(w.try_find("connection-group-reserve").is_none());
+            assert!(w.try_find("connection-retry-search").is_none());
+            w.click(row_id(1_059), cx);
+            assert!(picker.read(cx).busy);
+            assert_eq!(picker.read(cx).selected.len(), 37);
+            assert_eq!(picker.read(cx).selected[0].item_id, Uuid::from_u128(1_000));
+            assert_eq!(picker.read(cx).selected[36].item_id, Uuid::from_u128(1_059));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn connections_picker_rejects_old_search_results_and_dismisses_with_escape(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let picker = cx
+            .update_window(window, |_, w, cx| {
+                table.update(cx, |table, cx| table.accept_columns(snapshot(true), w, cx));
+                w.render_frame(cx);
+                w.click(trigger(), cx);
+                let picker = table.read(cx).columns.connections[&ids()].clone();
+                assert!(picker.read(cx).page == CandidatePage::Loading);
+                w.render_frame(cx);
+                assert!(w.find(("connection-unresolved-row", 0usize)).visible());
+                assert!(w.try_find("connection-no-matches").is_none());
+                ready(&picker, cx);
+                w.click("connection-search", cx);
+                assert_eq!(w.find("connection-search").focused(), Some(true));
+                w.input("a", cx);
+                picker
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let previous = cx
+            .update_window(window, |_, w, cx| {
+                let previous = picker.read(cx).generation;
+                assert_eq!(picker.read(cx).query, "a");
+                w.input("b", cx);
+                previous
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            picker.update(cx, |picker, cx| {
+                assert_eq!(picker.query, "ab");
+                picker.accept_page(
+                    previous,
+                    0,
+                    Ok(ConnectionItemPage::new(
+                        vec![choice(803, "Stale")],
+                        false,
+                        0,
+                    )),
+                    cx,
+                );
+                assert!(picker.choices.is_empty());
+                assert_eq!(picker.selected, vec![link(801, "Ink")]);
+            });
+            w.render_frame(cx);
+            assert!(w.find("connection-searching").visible());
+            assert!(w.try_find("connection-no-matches").is_none());
+            let current = picker.read(cx).generation;
+            picker.update(cx, |picker, cx| {
+                picker.finder = None;
+                picker.accept_page(
+                    current,
+                    0,
+                    Ok(ConnectionItemPage::new(Vec::new(), false, 0)),
+                    cx,
+                );
+            });
+            w.render_frame(cx);
+            assert!(w.find("connection-no-matches").visible());
+            assert!(w.try_find(("connection-unresolved-row", 0usize)).is_none());
+            w.press("escape", cx);
+            assert!(!picker.read(cx).open);
+            assert_eq!(w.find(trigger()).focused(), Some(true));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn connections_picker_escape_after_scrolling_focused_checkbox(cx: &mut TestAppContext) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let picker = cx
+            .update_window(window, |_, w, cx| {
+                table.update(cx, |table, cx| table.accept_columns(snapshot(true), w, cx));
+                w.render_frame(cx);
+                w.click(trigger(), cx);
+                let picker = table.read(cx).columns.connections[&ids()].clone();
+                ready(&picker, cx);
+                picker.update(cx, |picker, cx| {
+                    picker.choices = (1000..1050)
+                        .map(|id| choice(id, &format!("Candidate {id}")))
+                        .collect();
+                    cx.notify();
+                });
+                picker
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("connection-search", cx);
+            let choice = format!("connection-choice-{}", Uuid::from_u128(1000));
+            for _ in 0..12 {
+                if w.find(choice.clone()).focused() == Some(true) {
+                    break;
+                }
+                w.press("tab", cx);
+            }
+            assert_eq!(w.find(choice.clone()).focused(), Some(true));
+            w.scroll(
+                "connection-results",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(-5_000.),
+                )),
+                cx,
+            );
+            assert!(w.try_find(choice).is_none());
+            w.press("escape", cx);
+            assert!(!picker.read(cx).open);
+            assert_eq!(w.find(trigger()).focused(), Some(true));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -1542,6 +1603,14 @@ mod tests {
             assert!(picker.read(cx).failed);
             assert_eq!(w.find("connection-settings").disabled(), Some(true));
             assert_eq!(w.find("connection-close").disabled(), Some(true));
+            w.scroll(
+                "connection-results",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(-500.),
+                )),
+                cx,
+            );
             assert_eq!(
                 w.find("connection-choice-00000000-0000-0000-0000-000000000322")
                     .checked(),
@@ -1558,6 +1627,18 @@ mod tests {
                 assert!(table.dismiss_top(w, cx));
             });
             assert!(picker.read(cx).open);
+            w.click("connection-retry-save", cx);
+            assert!(picker.read(cx).busy);
+            assert_eq!(
+                picker.read(cx).selected,
+                vec![link(801, "Ink"), link(802, "Sketch")]
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(picker.read(cx).failed);
             w.click("connection-filter", cx);
             assert!(picker.read(cx).connected_only);
             w.click("connection-discard", cx);
@@ -1714,6 +1795,11 @@ impl Table {
                     && matches!(accepted.value, CellValue::ConnectBoards(_))
             }) {
                 cell.update(cx, |cell, cx| {
+                    if cell.available && cell.open {
+                        cell.reader = None;
+                        cell.loading = false;
+                        cell.reset_search();
+                    }
                     cell.available = false;
                     cx.notify();
                 });
@@ -1732,9 +1818,26 @@ impl Table {
             );
             if let Some(cell) = self.columns.connections.get(&id) {
                 cell.update(cx, |cell, cx| {
+                    let changed = !cell.available
+                        || cell.column.revision != column.revision
+                        || cell.column.connection_config != column.connection_config
+                        || cell.column.connected_boards != column.connected_boards;
                     cell.available = true;
                     cell.column = column.clone();
                     cell.name = name;
+                    if changed {
+                        let targets = column
+                            .connection_config
+                            .as_ref()
+                            .map_or(&[][..], |config| config.board_ids.as_slice());
+                        if !cell.target.is_some_and(|target| targets.contains(&target)) {
+                            cell.target = targets.first().copied();
+                        }
+                        if cell.open {
+                            cell.restart_search(false, w, cx);
+                            cell.load(w, cx);
+                        }
+                    }
                     if !cell.open
                         && let CellValue::ConnectBoards(preview) = &accepted.value
                     {
