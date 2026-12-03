@@ -63,6 +63,7 @@ fn connections_settings_selection_noops_conflicts_unavailable_and_rollback() {
         position: 1,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let allowed = [board.as_uuid(), other.as_uuid()];
     let mut rejected = db.transaction().unwrap();
@@ -824,6 +825,7 @@ fn hour_upgrade_preserves_minute_text_and_atomic_history() {
         position: 11,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -1124,6 +1126,7 @@ fn phone_upgrade_keeps_raw_number_country_and_atomic_history() {
         position: 10,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -1483,6 +1486,7 @@ fn email_upgrade_preserves_nullable_labels_nfc_and_atomic_history() {
         position: 9,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -1872,6 +1876,7 @@ fn link_upgrade_retains_exact_pairs_nullable_history_and_atomic_recovery() {
         position: 8,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -2313,6 +2318,7 @@ fn color_picker_upgrade_exact_case_and_failed_transactions_preserve_cells() {
         position: 7,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -2693,6 +2699,7 @@ fn rating_upgrade_validates_whole_stars_and_preserves_existing_cells() {
         position: 6,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -2950,6 +2957,7 @@ fn rating_scale_acknowledgements_and_failed_commits_preserve_durable_values() {
             position: 1,
             width: 160,
             button: None,
+            auto_number: None,
         },
     )
     .unwrap();
@@ -3215,6 +3223,7 @@ fn long_text_upgrade_multiline_and_empty_values_preserve_cells_and_history() {
         position: 5,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -3421,6 +3430,7 @@ fn long_text_utf16_history_boundaries_and_commit_failures_are_atomic() {
             position: 1,
             width: 160,
             button: None,
+            auto_number: None,
         },
     )
     .unwrap();
@@ -3925,6 +3935,7 @@ fn date_pair_calendar_history_reconnect_and_rollback_are_atomic() {
                 width: 160,
                 kind: ColumnKind::Date,
                 button: None,
+                auto_number: None,
             },
         )
         .unwrap();
@@ -4171,6 +4182,7 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
         position: 2,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &input).unwrap();
@@ -4668,6 +4680,7 @@ fn checkbox_upgrade_preserves_populated_scalars_and_records_nullable_values_atom
         position,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     let input = definition(checkbox, "Checkbox", 1, 3);
@@ -4951,6 +4964,7 @@ fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
         position: 7,
         width: 240,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &input).unwrap();
@@ -5201,6 +5215,7 @@ fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
         position: 7,
         width: 300,
         button: None,
+        auto_number: None,
     };
     store::create_column(&mut tx, board, &update).unwrap();
     store::create_column(&mut tx, board, &input).unwrap(); // old creation never overwrites the update
@@ -5438,6 +5453,7 @@ fn country_upgrade_preserves_pairs_and_atomic_history() {
         position: 1,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -6012,6 +6028,7 @@ fn button_click_receipts_replay_without_repeating_effects_or_revisions() {
             position: 1,
             width: 160,
             button: None,
+            auto_number: None,
         },
     )
     .unwrap();
@@ -6287,6 +6304,7 @@ fn week_requires_monday_and_preserves_date_history_atomically() {
         position: 2,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -6443,6 +6461,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
         position: 1,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -6499,6 +6518,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
         position: 1,
         width: 240,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &settings).unwrap();
@@ -6535,6 +6555,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
                 position: 1,
                 width: 160,
                 button: None,
+                auto_number: None,
             }
         ),
         Err(ColumnError::Conflict)
@@ -6552,6 +6573,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
                 position: 1,
                 width: 240,
                 button: None,
+                auto_number: None,
             }
         ),
         Err(ColumnError::Missing)
@@ -6569,6 +6591,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
                 position: 1,
                 width: 240,
                 button: None,
+                auto_number: None,
             }
         ),
         Err(ColumnError::Invalid)
@@ -6594,6 +6617,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
             position: 0,
             width: 200,
             button: None,
+            auto_number: None,
         },
     )
     .unwrap();
@@ -6646,6 +6670,7 @@ fn column_reorder_swaps_positions_and_rejects_stale_or_partial_lists() {
                 position,
                 width: 160,
                 button: None,
+                auto_number: None,
             },
         )
         .unwrap();
@@ -6748,6 +6773,7 @@ fn column_delete_hides_the_column_and_keeps_values_and_history_for_restore() {
             position: 1,
             width: 160,
             button: None,
+            auto_number: None,
         },
     )
     .unwrap();
@@ -6941,6 +6967,7 @@ fn location_keeps_exact_address_coordinates_and_atomic_history() {
         position: 1,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -7081,6 +7108,7 @@ fn timeline_keeps_start_end_and_atomic_history() {
         position: 1,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -7205,6 +7233,7 @@ fn world_clock_keeps_recognized_zones_and_atomic_history() {
         position: 1,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -7313,6 +7342,7 @@ fn doc_keeps_title_and_content_and_atomic_history() {
         position: 1,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -7430,6 +7460,7 @@ fn vote_keeps_voters_and_atomic_history() {
         position: 1,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -7535,6 +7566,7 @@ fn item_id_columns_read_the_item_identity_and_reject_writes() {
         position: 1,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -7617,6 +7649,7 @@ fn audit_columns_read_creation_and_last_update_and_reject_writes() {
             position: 2 + index as i64,
             width: 160,
             button: None,
+            auto_number: None,
         };
         let mut tx = db.transaction().unwrap();
         store::create_column(&mut tx, board, &definition).unwrap();
@@ -7657,8 +7690,8 @@ fn audit_columns_read_creation_and_last_update_and_reject_writes() {
 }
 
 #[test]
-fn auto_number_reads_group_rank_and_rejects_writes() {
-    use store::{CellValue, ColumnError, ColumnKind, CreateColumn};
+fn auto_number_settings_rank_active_siblings_before_paging() {
+    use store::{AutoNumberSettings, CellValue, ColumnError, ColumnKind, CreateColumn};
     let config = test_config();
     let schema = format!("auto_number_cells_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
@@ -7671,11 +7704,36 @@ fn auto_number_reads_group_rank_and_rejects_writes() {
     let board = BoardId::new(Uuid::from_u128(2_381)).unwrap();
     let sketch = ItemId::new(Uuid::from_u128(2_382)).unwrap();
     let ink = ItemId::new(Uuid::from_u128(2_383)).unwrap();
+    let draft = ItemId::new(Uuid::from_u128(2_384)).unwrap();
+    let proof = ItemId::new(Uuid::from_u128(2_385)).unwrap();
+    let print = ItemId::new(Uuid::from_u128(2_386)).unwrap();
     let mut seed = Board::new(board);
     seed.add_item(sketch, "Sketch").unwrap();
     seed.add_item(ink, "Ink").unwrap();
+    seed.add_item(draft, "Draft").unwrap();
+    seed.add_item(proof, "Proof").unwrap();
+    seed.add_item(print, "Print").unwrap();
     store::create_board(&mut db, &seed).unwrap();
-    let definition = CreateColumn {
+    db.execute(
+        "INSERT INTO board_groups(board_id,id,name,position,active) VALUES($1,'second','Second',1,true)",
+        &[&board.as_uuid()],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_items SET parent_item_id=$3 WHERE board_id=$1 AND id=ANY($2)",
+        &[
+            &board.as_uuid(),
+            &vec![draft.as_uuid(), proof.as_uuid()],
+            &sketch.as_uuid(),
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_items SET group_id='second' WHERE board_id=$1 AND id=$2",
+        &[&board.as_uuid(), &print.as_uuid()],
+    )
+    .unwrap();
+    let mut definition = CreateColumn {
         id: Uuid::from_u128(2_399),
         board_revision: 1,
         column_revision: 0,
@@ -7684,21 +7742,42 @@ fn auto_number_reads_group_rank_and_rejects_writes() {
         position: 1,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
     tx.commit().unwrap();
     let read = store::read_columns(&mut db, board).unwrap();
-    let numbers: Vec<String> = read
-        .cells
-        .iter()
-        .filter(|cell| cell.column_id == definition.id)
-        .filter_map(|cell| match &cell.value {
-            CellValue::AutoNumber(value) => Some(value.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(numbers, vec!["1".to_owned(), "2".to_owned()]);
+    let column_id = definition.id;
+    let ranks = |table: &store::ColumnTable| {
+        table
+            .cells
+            .iter()
+            .filter(|cell| cell.column_id == column_id)
+            .map(|cell| {
+                let CellValue::AutoNumber(value) = &cell.value else {
+                    panic!("expected Auto number")
+                };
+                (cell.item_id, value.clone())
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert_eq!(
+        read.columns.last().unwrap().auto_number,
+        Some(AutoNumberSettings::default())
+    );
+    assert_eq!(
+        ranks(&read),
+        [
+            (sketch, "1"),
+            (ink, "2"),
+            (draft, "1"),
+            (proof, "2"),
+            (print, "1")
+        ]
+        .map(|(item, value)| (item.as_uuid(), value.to_owned()))
+        .into()
+    );
     let mut tx = db.transaction().unwrap();
     assert!(matches!(
         store::save_cell(
@@ -7712,6 +7791,79 @@ fn auto_number_reads_group_rank_and_rejects_writes() {
         Err(ColumnError::Invalid)
     ));
     tx.rollback().unwrap();
+
+    definition.board_revision = read.board_revision;
+    definition.column_revision = read.columns.last().unwrap().revision;
+    definition.auto_number = Some(AutoNumberSettings {
+        across_board: true,
+        descending: true,
+        prefix: " P- ".into(),
+    });
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    tx.commit().unwrap();
+    let mut db = reconnect(&config, &schema);
+    let page = store::read_column_window(
+        &mut db,
+        board,
+        &[ink.as_uuid(), proof.as_uuid(), print.as_uuid()],
+    )
+    .unwrap();
+    let accepted = page.columns.last().unwrap();
+    assert_eq!(accepted.auto_number, definition.auto_number);
+    assert_eq!(
+        ranks(&page),
+        [(ink, " P- 2"), (proof, " P- 1"), (print, " P- 1")]
+            .map(|(item, value)| (item.as_uuid(), value.to_owned()))
+            .into()
+    );
+
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::create_column(&mut tx, board, &definition),
+        Err(ColumnError::Conflict)
+    ));
+    tx.rollback().unwrap();
+    definition.board_revision = page.board_revision;
+    definition.column_revision = accepted.revision;
+    definition.auto_number.as_mut().unwrap().prefix = "😀".repeat(81);
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::create_column(&mut tx, board, &definition),
+        Err(ColumnError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    // A legacy client can rename the column without overwriting its options.
+    definition.title = "Rank".into();
+    definition.auto_number = None;
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &definition).unwrap();
+    tx.commit().unwrap();
+
+    db.execute(
+        "UPDATE board_items SET state=1 WHERE board_id=$1 AND id=$2",
+        &[&board.as_uuid(), &sketch.as_uuid()],
+    )
+    .unwrap();
+    let reopened = store::read_columns(&mut db, board).unwrap();
+    assert_eq!(
+        reopened.columns.last().unwrap().auto_number,
+        accepted.auto_number
+    );
+    assert_eq!(
+        ranks(&reopened),
+        [(ink, " P- 2"), (print, " P- 1")]
+            .map(|(item, value)| (item.as_uuid(), value.to_owned()))
+            .into()
+    );
+    let written: i64 = db
+        .query_one(
+            "SELECT count(*) FROM item_cells WHERE column_id=$1",
+            &[&column_id],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(written, 0);
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
@@ -7744,6 +7896,7 @@ fn button_reads_settings_and_rejects_writes() {
         position: 1,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -7782,6 +7935,7 @@ fn button_reads_settings_and_rejects_writes() {
         position: 1,
         width: 160,
         button: Some(custom.clone()),
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &update).unwrap();
@@ -7809,6 +7963,7 @@ fn button_reads_settings_and_rejects_writes() {
         position: 1,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &preserve).unwrap();
@@ -7849,6 +8004,7 @@ fn button_reads_settings_and_rejects_writes() {
         position: 1,
         width: 160,
         button: Some(boundary.clone()),
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &boundary_update).unwrap();
@@ -7901,6 +8057,7 @@ fn button_reads_settings_and_rejects_writes() {
             position: 1,
             width: 160,
             button: Some(invalid),
+            auto_number: None,
         };
         let mut tx = db.transaction().unwrap();
         assert!(matches!(
@@ -7925,6 +8082,7 @@ fn button_reads_settings_and_rejects_writes() {
         position: 1,
         width: 160,
         button: Some(ButtonColumnSettings::new("Stale".into(), "#abcdef".into())),
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     assert!(matches!(
@@ -7947,6 +8105,7 @@ fn button_reads_settings_and_rejects_writes() {
         position: 1,
         width: 160,
         button: Some(ButtonColumnSettings::default()),
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     assert!(matches!(
@@ -8043,6 +8202,7 @@ fn tags_keep_freeform_values_clear_noops_validation_and_atomic_history() {
             position: 1,
             width: 160,
             button: None,
+            auto_number: None,
         },
     )
     .unwrap();
@@ -8265,6 +8425,7 @@ fn dropdown_keeps_selected_options_and_atomic_history() {
         position: 1,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -8372,6 +8533,7 @@ fn dropdown_options_save_rewrites_archives_and_keeps_cells() {
             position: 1,
             width: 160,
             button: None,
+            auto_number: None,
         },
     )
     .unwrap();
@@ -8513,6 +8675,7 @@ fn people_keeps_assigned_members_and_atomic_history() {
         position: 1,
         width: 160,
         button: None,
+        auto_number: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();

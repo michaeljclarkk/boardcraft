@@ -47,11 +47,11 @@ pub use automation::{
     AutomationRun, AutomationTrigger, AutomationTriggerKind, RuleDisposition, SaveAutomationRule,
 };
 pub use columns::{
-    BoardColumn, ButtonColumnSettings, ButtonOutcome, CellEdit, CellValue, ColumnKind, ColumnState,
-    ColumnTable, CountryValue, CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue,
-    EmailValue, LinkValue, LocationValue, PeopleValue, PhoneValue, ReorderColumns,
-    SaveDropdownOptions, SetColumnState, TagsValue, TimelineValue, TypedCell, UserDateFormat,
-    UserPresentation, UserTimeFormat, VoteValue, sum_number_texts,
+    AutoNumberSettings, BoardColumn, ButtonColumnSettings, ButtonOutcome, CellEdit, CellValue,
+    ColumnKind, ColumnState, ColumnTable, CountryValue, CreateColumn, DateValue, DocValue,
+    DropdownOption, DropdownValue, EmailValue, LinkValue, LocationValue, PeopleValue, PhoneValue,
+    ReorderColumns, SaveDropdownOptions, SetColumnState, TagsValue, TimelineValue, TypedCell,
+    UserDateFormat, UserPresentation, UserTimeFormat, VoteValue, sum_number_texts,
 };
 pub use connections::{
     ConnectionBoardChoice, ConnectionBoardPage, ConnectionCell, ConnectionConfig,

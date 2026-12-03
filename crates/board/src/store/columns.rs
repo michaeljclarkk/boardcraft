@@ -543,6 +543,14 @@ pub struct BoardColumn {
     pub labels: Vec<DropdownOption>,
     pub connection_config: Option<super::connections::ConnectionConfig>,
     pub button: Option<ButtonColumnSettings>,
+    pub auto_number: Option<AutoNumberSettings>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutoNumberSettings {
+    pub across_board: bool,
+    pub descending: bool,
+    pub prefix: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -620,6 +628,7 @@ pub struct CreateColumn {
     pub position: i64,
     pub width: i64,
     pub button: Option<ButtonColumnSettings>,
+    pub auto_number: Option<AutoNumberSettings>,
 }
 
 impl CreateColumn {
@@ -887,35 +896,30 @@ fn read_column_table(
             }
         }
     }
-    if columns
+    let mut auto_numbers = columns
         .iter()
-        .any(|column| column.kind == ColumnKind::AutoNumber)
-    {
-        let settings: Vec<(Uuid, String, bool, bool)> = db
-            .query(
-                "SELECT id, auto_number_prefix, auto_number_across_board, auto_number_descending
-                 FROM board_columns
-                 WHERE board_id=$1 AND kind='auto_number' AND state=0",
-                &[&board.as_uuid()],
-            )?
-            .into_iter()
-            .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
-            .collect();
+        .filter_map(|column| Some((column.id, column.auto_number.as_ref()?)))
+        .peekable();
+    if auto_numbers.peek().is_some() {
         let ranked_scope = if item_ids.is_some() {
-            "WHERE id=ANY($2)"
+            "AND id=ANY($2)"
         } else {
             ""
         };
         let ranked: Vec<(Uuid, i64, i64, i64, i64, i64)> = db
             .query(
                 &format!("SELECT * FROM (SELECT i.id,i.revision,
-                        row_number() over (partition by i.group_id order by i.position, i.created_at, i.id),
-                        count(*) over (partition by i.group_id),
-                        row_number() over (order by g.position, g.id, i.position, i.created_at, i.id),
-                        count(*) over ()
+                        row_number() over (partition by i.group_id, i.parent_item_id order by i.position, i.created_at, i.id),
+                        count(*) over (partition by i.group_id, i.parent_item_id),
+                        row_number() over (partition by i.parent_item_id order by g.position, g.id, i.position, i.created_at, i.id),
+                        count(*) over (partition by i.parent_item_id) AS board_size
                  FROM board_items i
                  JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
-                 WHERE i.board_id=$1 AND i.state=0 AND g.active) ranked {ranked_scope}"),
+                 WHERE i.board_id=$1 AND i.state=0 AND g.active
+                   AND (i.parent_item_id IS NULL OR EXISTS (
+                       SELECT 1 FROM board_items parent
+                       WHERE (parent.board_id,parent.id)=(i.board_id,i.parent_item_id)
+                         AND parent.state=0))) ranked WHERE board_size <= 20000 {ranked_scope}"),
                 row_params,
             )?
             .into_iter()
@@ -930,24 +934,23 @@ fn read_column_table(
                 )
             })
             .collect();
-        for (column_id, prefix, across_board, descending) in settings {
+        for (column_id, settings) in auto_numbers {
             for (item_id, revision, group_number, group_size, board_number, board_size) in &ranked {
-                let index = if across_board {
-                    *board_number
+                let (index, total) = if settings.across_board {
+                    (*board_number, *board_size)
                 } else {
-                    *group_number
+                    (*group_number, *group_size)
                 };
-                let total = if across_board {
-                    *board_size
+                let number = if settings.descending {
+                    total + 1 - index
                 } else {
-                    *group_size
+                    index
                 };
-                let number = if descending { total + 1 - index } else { index };
                 cells.push(TypedCell {
                     column_id,
                     item_id: *item_id,
                     revision: *revision,
-                    value: CellValue::AutoNumber(format!("{prefix}{number}")),
+                    value: CellValue::AutoNumber(format!("{}{number}", settings.prefix)),
                     stored_revision: None,
                     created: false,
                 });
@@ -1058,6 +1061,11 @@ pub fn create_column(
         || input.button.as_ref().is_some_and(|button| {
             input.kind != ColumnKind::Button || !valid_button_settings(button)
         })
+        || input.auto_number.as_ref().is_some_and(|settings| {
+            input.kind != ColumnKind::AutoNumber
+                || settings.prefix.contains('\0')
+                || settings.prefix.encode_utf16().count() > 160
+        })
     {
         return Err(ColumnError::Invalid);
     }
@@ -1068,6 +1076,18 @@ pub fn create_column(
         )?
         .ok_or(ColumnError::Missing)?
         .get(0);
+    let auto_number_prefix = input
+        .auto_number
+        .as_ref()
+        .map(|settings| settings.prefix.as_str());
+    let auto_number_across_board = input
+        .auto_number
+        .as_ref()
+        .map(|settings| settings.across_board);
+    let auto_number_descending = input
+        .auto_number
+        .as_ref()
+        .map(|settings| settings.descending);
     if let Some(existing) = db.query_opt(
         "SELECT board_id,revision,kind,state FROM board_columns WHERE id=$1",
         &[&input.id],
@@ -1084,8 +1104,22 @@ pub fn create_column(
         if existing.get::<_, &str>(2) != input.kind.as_str() || existing.get::<_, i16>(3) != 0 {
             return Err(ColumnError::Missing);
         }
-        db.execute("UPDATE board_columns SET title=$3,position=$4,width=$5,revision=revision+1 WHERE board_id=$1 AND id=$2",
-            &[&board.as_uuid(),&input.id,&title,&input.position,&input.width])?;
+        db.execute(
+            "UPDATE board_columns SET title=$3,position=$4,width=$5,revision=revision+1,
+            auto_number_prefix=COALESCE($6,auto_number_prefix),
+            auto_number_across_board=COALESCE($7,auto_number_across_board),
+            auto_number_descending=COALESCE($8,auto_number_descending) WHERE board_id=$1 AND id=$2",
+            &[
+                &board.as_uuid(),
+                &input.id,
+                &title,
+                &input.position,
+                &input.width,
+                &auto_number_prefix,
+                &auto_number_across_board,
+                &auto_number_descending,
+            ],
+        )?;
         if let Some(button) = &input.button {
             db.execute(
                 "UPDATE board_columns SET button_text=$3,button_color=$4 WHERE board_id=$1 AND id=$2",
@@ -1113,8 +1147,11 @@ pub fn create_column(
     }
     let button_text = input.button.as_ref().map(|button| button.text.trim());
     let button_color = input.button.as_ref().map(|button| button.color.as_str());
-    db.execute("INSERT INTO board_columns(board_id,id,title,kind,position,width,button_text,button_color) VALUES($1,$2,$3,$4,$5,$6,COALESCE($7,'Click me'),COALESCE($8,'#0073ea'))",
-        &[&board.as_uuid(),&input.id,&title,&input.kind.as_str(),&input.position,&input.width,&button_text,&button_color])?;
+    db.execute("INSERT INTO board_columns(board_id,id,title,kind,position,width,button_text,button_color,
+        auto_number_prefix,auto_number_across_board,auto_number_descending)
+        VALUES($1,$2,$3,$4,$5,$6,COALESCE($7,'Click me'),COALESCE($8,'#0073ea'),COALESCE($9,''),COALESCE($10,false),COALESCE($11,false))",
+        &[&board.as_uuid(),&input.id,&title,&input.kind.as_str(),&input.position,&input.width,
+          &button_text,&button_color,&auto_number_prefix,&auto_number_across_board,&auto_number_descending])?;
     db.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
         &[&board.as_uuid()],
@@ -1312,7 +1349,8 @@ fn read_column_definitions(
 ) -> Result<Vec<BoardColumn>, ColumnError> {
     let definitions = db
         .query(
-            "SELECT id,title,kind,position,width,revision,connected_board_ids,allow_multiple_connections,button_text,button_color FROM board_columns
+            "SELECT id,title,kind,position,width,revision,connected_board_ids,allow_multiple_connections,button_text,button_color,
+                    auto_number_prefix,auto_number_across_board,auto_number_descending FROM board_columns
         WHERE board_id=$1 AND state=$2 ORDER BY position,id",
             &[&board.as_uuid(), &state],
         )?
@@ -1330,6 +1368,11 @@ fn read_column_definitions(
                 connection_config: (row.get::<_, &str>(2) == "connect_boards").then(|| super::connections::ConnectionConfig::new(row.get(6),row.get(7))),
                 button: (kind == ColumnKind::Button)
                     .then(|| ButtonColumnSettings::new(row.get(8), row.get(9))),
+                auto_number: (kind == ColumnKind::AutoNumber).then(|| AutoNumberSettings {
+                    prefix: row.get(10),
+                    across_board: row.get(11),
+                    descending: row.get(12),
+                }),
             })
         })
         .collect::<Result<Vec<_>, ColumnError>>()?;

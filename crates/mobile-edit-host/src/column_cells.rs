@@ -2,11 +2,11 @@
 use crate::{ApiError, ApiResult, access, read_json, read_json_limit};
 use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use boardcraft_mobile_edit_client::{
-    BoardColumn, ButtonColumnSettings, CellEdit, CellValue, ColumnKind, ColumnState, ColumnTable,
-    CountryValue, CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue, EmailValue,
-    LinkValue, LocationValue, PeopleValue, PhoneValue, ReorderColumns, SaveDropdownOptions,
-    SetColumnState, TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
-    UserTimeFormat, VoteValue,
+    AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellEdit, CellValue, ColumnKind,
+    ColumnState, ColumnTable, CountryValue, CreateColumn, DateValue, DocValue, DropdownOption,
+    DropdownValue, EmailValue, LinkValue, LocationValue, PeopleValue, PhoneValue, ReorderColumns,
+    SaveDropdownOptions, SetColumnState, TagsValue, TimelineValue, TypedCell, UserDateFormat,
+    UserPresentation, UserTimeFormat, VoteValue,
 };
 use postgres::Client;
 use tiny_http::Method;
@@ -164,6 +164,11 @@ pub(super) fn route(
                 width: input.width,
                 button: button
                     .map(|button| store::ButtonColumnSettings::new(button.text, button.color)),
+                auto_number: input.auto_number.map(|settings| store::AutoNumberSettings {
+                    across_board: settings.across_board,
+                    descending: settings.descending,
+                    prefix: settings.prefix,
+                }),
             };
             if let Some(config) = config {
                 store::configure_connections(
@@ -457,6 +462,7 @@ pub(super) fn project_table(
                 button: column
                     .button
                     .map(|button| ButtonColumnSettings::new(button.text, button.color)),
+                auto_number: column.auto_number.map(auto_number_settings),
                 labels: column
                     .labels
                     .into_iter()
@@ -506,6 +512,7 @@ pub(super) fn project_table(
                 button: column
                     .button
                     .map(|button| ButtonColumnSettings::new(button.text, button.color)),
+                auto_number: column.auto_number.map(auto_number_settings),
                 labels: column
                     .labels
                     .into_iter()
@@ -523,6 +530,14 @@ pub(super) fn project_table(
             .collect(),
     })
 }
+fn auto_number_settings(settings: store::AutoNumberSettings) -> AutoNumberSettings {
+    AutoNumberSettings {
+        across_board: settings.across_board,
+        descending: settings.descending,
+        prefix: settings.prefix,
+    }
+}
+
 fn cell_with_actor(cell: store::TypedCell, actor: Uuid) -> TypedCell {
     TypedCell {
         column_id: cell.column_id,

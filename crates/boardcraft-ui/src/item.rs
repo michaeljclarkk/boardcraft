@@ -1157,6 +1157,7 @@ mod tests {
             connection_config: None,
             connected_boards: Vec::new(),
             button: None,
+            auto_number: None,
         };
         let columns = ColumnTable {
             actor_id: actor,

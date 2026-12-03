@@ -256,6 +256,102 @@ fn main_table_window_returns_only_requested_active_rows_in_physical_order() {
 }
 
 #[test]
+fn auto_number_settings_round_trip_through_the_shared_column_operations() {
+    use boardcraft_mobile_edit_client::{
+        AutoNumberSettings, CellValue, ColumnKind, ColumnState, CreateColumn, EditClient,
+        SetColumnState,
+    };
+
+    let f = Fixture::with_titles(["First", "Second"]);
+    let actor = f.seed_account("number-owner", "password", Role::Owner);
+    f.set_creator(actor);
+    let workspace = Uuid::new_v4();
+    let mut db = f.connect();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES ($1,$2,'Visible',0,true,false)",
+        &[&workspace, &actor],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_policies SET workspace_id=$2,name='Visible',position=0 WHERE board_id=$1",
+        &[&f.board, &workspace],
+    )
+    .unwrap();
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "number-owner", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let column = Uuid::new_v4();
+    let mut draft = CreateColumn {
+        id: column,
+        board_revision: client
+            .read_column_structure(f.board)
+            .unwrap()
+            .board_revision,
+        column_revision: 0,
+        title: "Auto number".into(),
+        kind: ColumnKind::AutoNumber,
+        position: 1,
+        width: 160,
+        connection_config: None,
+        preserve_text_on_connect: false,
+        button: None,
+        auto_number: None,
+    };
+    let created = client.create_column(f.board, &draft).unwrap();
+    let definition = created
+        .columns
+        .iter()
+        .find(|entry| entry.id == column)
+        .unwrap();
+    assert_eq!(definition.auto_number, Some(AutoNumberSettings::default()));
+
+    draft.board_revision = created.board_revision;
+    draft.column_revision = definition.revision;
+    draft.auto_number = Some(AutoNumberSettings {
+        across_board: true,
+        descending: true,
+        prefix: "  🪵- ".into(),
+    });
+    let saved = client.create_column(f.board, &draft).unwrap();
+    let reopened = client.read_column_structure(f.board).unwrap();
+    assert_eq!(reopened.columns, saved.columns);
+    assert_eq!(
+        reopened
+            .columns
+            .iter()
+            .find(|entry| entry.id == column)
+            .unwrap()
+            .auto_number,
+        draft.auto_number
+    );
+    let window = client.read_main_table_window(f.board, 0, 1).unwrap();
+    assert_eq!(window.columns.columns, reopened.columns);
+    assert_eq!(
+        window
+            .columns
+            .cells
+            .iter()
+            .find(|cell| cell.column_id == column)
+            .unwrap()
+            .value,
+        CellValue::AutoNumber("  🪵- 2".into())
+    );
+
+    let hidden = client
+        .set_column_state(
+            f.board,
+            column,
+            &SetColumnState {
+                board_revision: saved.board_revision,
+                state: ColumnState::Hidden,
+            },
+        )
+        .unwrap();
+    assert_eq!(hidden.hidden_columns[0].auto_number, draft.auto_number);
+}
+
+#[test]
 fn graphql_mutation_uses_the_fixture_path_contract() {
     let f = Fixture::start();
     let login = Uuid::new_v4().to_string();

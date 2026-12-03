@@ -4,18 +4,19 @@ use super::files::FilesCell;
 use super::text_cell::{TextCell, TextEvent};
 use super::*;
 use boardcraft_mobile_edit_client::{
-    BoardColumn, ButtonColumnSettings, CellValue, ColumnKind, ColumnState, ColumnTable,
-    CreateColumn, DropdownOption, ReorderColumns, SaveDropdownOptions, SetColumnState, TypedCell,
-    UserDateFormat,
+    AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellValue, ColumnKind, ColumnState,
+    ColumnTable, CreateColumn, DropdownOption, ReorderColumns, SaveDropdownOptions, SetColumnState,
+    TypedCell, UserDateFormat,
 };
 use gpui_kit::{
     AnyElement, Hsla, ScrollHandle, StyleRefinement,
     component::{
-        Colorize, Selectable,
+        Colorize, IndexPath, Selectable,
         button::{ButtonCustomVariant, ButtonVariants},
         color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
         popover::{Popover, PopoverState},
         scroll::ScrollableElement,
+        select::{Select, SelectState},
     },
     rems,
 };
@@ -3342,6 +3343,9 @@ impl Render for ColumnRemoval {
     }
 }
 
+const AUTO_NUMBER_SCOPE: [&str; 2] = ["Within each group", "Across the board"];
+const AUTO_NUMBER_ORDER: [&str; 2] = ["Ascending", "Descending"];
+
 pub(super) struct ColumnEditor {
     owner: WeakEntity<Table>,
     binding: session::Session,
@@ -3355,6 +3359,9 @@ pub(super) struct ColumnEditor {
     focus: FocusHandle,
     name: Entity<InputState>,
     width: Entity<InputState>,
+    auto_number_scope: Entity<SelectState<Vec<&'static str>>>,
+    auto_number_order: Entity<SelectState<Vec<&'static str>>>,
+    auto_number_prefix: Entity<InputState>,
     button_text: Entity<InputState>,
     button_color: Entity<ColorPickerState>,
     button_color_value: String,
@@ -3387,6 +3394,13 @@ impl ColumnEditor {
     ) -> Self {
         let name = cx.new(|cx| InputState::new(w, cx).default_value("Text"));
         let width = cx.new(|cx| InputState::new(w, cx).default_value("160"));
+        let auto_number_scope = cx
+            .new(|cx| SelectState::new(AUTO_NUMBER_SCOPE.to_vec(), Some(IndexPath::new(0)), w, cx));
+        let auto_number_order = cx
+            .new(|cx| SelectState::new(AUTO_NUMBER_ORDER.to_vec(), Some(IndexPath::new(0)), w, cx));
+        let auto_number_prefix = cx.new(|cx| {
+            InputState::new(w, cx).validate(|prefix, _| prefix.encode_utf16().count() <= 160)
+        });
         let button_text = cx.new(|cx| InputState::new(w, cx).default_value("Click me"));
         let button_color_value = ButtonColumnSettings::default().color;
         let button_color = cx.new(|cx| {
@@ -3399,19 +3413,20 @@ impl ColumnEditor {
         let connections = cx.new(|cx| {
             ConnectionSettings::new(binding.clone(), board, presentation.is_touch(), w, cx)
         });
-        let mut inputs: Vec<Subscription> = [&name, &width, &button_text, &search]
-            .into_iter()
-            .map(|input| {
-                cx.subscribe_in(input, w, |editor, _, event, w, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) && !editor.choosing {
-                        editor.save(w, cx);
-                        cx.stop_propagation();
-                    } else {
-                        cx.notify();
-                    }
+        let mut inputs: Vec<Subscription> =
+            [&name, &width, &auto_number_prefix, &button_text, &search]
+                .into_iter()
+                .map(|input| {
+                    cx.subscribe_in(input, w, |editor, _, event, w, cx| {
+                        if matches!(event, InputEvent::PressEnter { .. }) && !editor.choosing {
+                            editor.save(w, cx);
+                            cx.stop_propagation();
+                        } else {
+                            cx.notify();
+                        }
+                    })
                 })
-            })
-            .collect();
+                .collect();
         inputs.push(
             cx.subscribe_in(&button_color, w, |editor, _, event, w, cx| {
                 if let ColorPickerEvent::Change(Some(color)) = event {
@@ -3442,6 +3457,9 @@ impl ColumnEditor {
             focus: cx.focus_handle(),
             name,
             width,
+            auto_number_scope,
+            auto_number_order,
+            auto_number_prefix,
             button_text,
             button_color,
             button_color_value,
@@ -3522,6 +3540,25 @@ impl ColumnEditor {
             .update(cx, |input, cx| input.set_value(name, w, cx));
         self.width
             .update(cx, |input, cx| input.set_value(width, w, cx));
+        if accepted.kind == ColumnKind::AutoNumber {
+            let auto_number = accepted.auto_number.clone().unwrap_or_default();
+            self.auto_number_scope.update(cx, |select, cx| {
+                select.set_selected_index(
+                    Some(IndexPath::new(auto_number.across_board.into())),
+                    w,
+                    cx,
+                );
+            });
+            self.auto_number_order.update(cx, |select, cx| {
+                select.set_selected_index(
+                    Some(IndexPath::new(auto_number.descending.into())),
+                    w,
+                    cx,
+                );
+            });
+            self.auto_number_prefix
+                .update(cx, |input, cx| input.set_value(auto_number.prefix, w, cx));
+        }
         self.button_text
             .update(cx, |input, cx| input.set_value(button.text, w, cx));
         self.button_color_value = button.color.clone();
@@ -3573,6 +3610,15 @@ impl ColumnEditor {
             self.name.update(cx, |input, cx| input.focus(w, cx));
         }
         cx.notify();
+    }
+    fn auto_number_draft(&self, cx: &App) -> AutoNumberSettings {
+        AutoNumberSettings {
+            across_board: self.auto_number_scope.read(cx).selected_value()
+                == Some(&AUTO_NUMBER_SCOPE[1]),
+            descending: self.auto_number_order.read(cx).selected_value()
+                == Some(&AUTO_NUMBER_ORDER[1]),
+            prefix: self.auto_number_prefix.read(cx).value().to_string(),
+        }
     }
     fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.interaction_busy() || self.uncertain || self.name.read(cx).value().trim().is_empty()
@@ -3641,6 +3687,7 @@ impl ColumnEditor {
             preserve_text_on_connect: self.kind == ColumnKind::ConnectBoards
                 && self.preserve_text_on_connect,
             button,
+            auto_number: (self.kind == ColumnKind::AutoNumber).then(|| self.auto_number_draft(cx)),
         };
         let (binding, board, executor) = (
             self.binding.clone(),
@@ -3733,6 +3780,8 @@ impl ColumnEditor {
                 && (self.kind != ColumnKind::ConnectBoards
                     || column.connection_config.as_ref()
                         == Some(&self.connections.read(cx).config()))
+                && (self.kind != ColumnKind::AutoNumber
+                    || column.auto_number.clone().unwrap_or_default() == self.auto_number_draft(cx))
                 && (self.kind != ColumnKind::Button
                     || column.button.as_ref()
                         == Some(&ButtonColumnSettings::new(
@@ -4498,6 +4547,32 @@ impl Render for ColumnEditor {
             })
             .child("Width (pixels)")
             .child(input(&self.width, "column-width", "Width (pixels)"));
+        if self.kind == ColumnKind::AutoNumber {
+            for (id, label, state) in [
+                (
+                    "column-auto-number-scope",
+                    "Number items",
+                    &self.auto_number_scope,
+                ),
+                ("column-auto-number-order", "Order", &self.auto_number_order),
+            ] {
+                body = body.child(label).child(
+                    div().h(rems(2.625)).child(
+                        Select::new(state)
+                            .id(id)
+                            .accessibility_label(label)
+                            .disabled(self.interaction_busy())
+                            .h_full()
+                            .when(self.presentation.is_touch(), |select| select.large()),
+                    ),
+                );
+            }
+            body = body.child("Prefix").child(input(
+                &self.auto_number_prefix,
+                "column-auto-number-prefix",
+                "Prefix",
+            ));
+        }
         if self.kind == ColumnKind::Button {
             let button_color = Hsla::parse_hex(&self.button_color_value)
                 .unwrap_or_else(|_| Hsla::parse_hex("#0073ea").unwrap());
@@ -4586,7 +4661,16 @@ impl Render for ColumnEditor {
             body=body.child(div().id("column-latest").flex().flex_col().gap_2()
                 .child(format!("Latest board revision: {}. Review the accepted names below before applying your retained draft.",latest.board_revision))
                 .child(latest.columns.iter().map(|column|column.title.as_str()).collect::<Vec<_>>().join(" · "))
-                .children(latest.columns.iter().find(|column|column.id==self.id).map(|column|format!("Accepted column: {} · {} · Width {} pixels · Revision {}{}",column.title,kind_name(column.kind),column.width,column.revision,column.button.as_ref().map_or_else(String::new, |button| format!(" · Button text: {} · Color: {}",button.text,button.color)))))
+                .children(latest.columns.iter().find(|column|column.id==self.id).map(|column| {
+                    let mut accepted = format!("Accepted column: {} · {} · Width {} pixels · Revision {}", column.title, kind_name(column.kind), column.width, column.revision);
+                    if let Some(button) = &column.button {
+                        accepted.push_str(&format!(" · Button text: {} · Color: {}", button.text, button.color));
+                    }
+                    if let Some(settings) = &column.auto_number {
+                        accepted.push_str(&format!(" · {} · {} · Prefix: {:?}", AUTO_NUMBER_SCOPE[usize::from(settings.across_board)], AUTO_NUMBER_ORDER[usize::from(settings.descending)], settings.prefix));
+                    }
+                    accepted
+                }))
                 .child(Button::new("column-use-revision").label("Keep my draft and use this revision").disabled(self.interaction_busy() || incompatible).on_click(cx.listener(|editor,_,_,cx|{if editor.latest.as_ref().is_some_and(|read|read.columns.iter().any(|column|column.id==editor.id && !editor.review_kind_compatible(column.kind))){return;}if let Some(read)=editor.latest.take(){editor.column_revision=read.columns.iter().find(|column|column.id==editor.id).map_or(0,|column|column.revision);editor.snapshot=read;editor.uncertain=false;editor.error=None;cx.notify();}}))));
         }
         div()
@@ -4667,6 +4751,7 @@ pub(super) mod tests {
                     connection_config: None,
                     connected_boards: Vec::new(),
                     button: None,
+                    auto_number: None,
                 },
                 BoardColumn {
                     id: Uuid::from_u128(501),
@@ -4679,6 +4764,7 @@ pub(super) mod tests {
                     connection_config: None,
                     connected_boards: Vec::new(),
                     button: None,
+                    auto_number: None,
                 },
             ],
             cells: [59, 61]
@@ -5100,10 +5186,20 @@ pub(super) mod tests {
             w.input("auto number", cx);
             w.click("choose-auto-number-column", cx);
             assert_eq!(w.find("column-name").value(), Some("Auto number"));
+            assert_eq!(
+                w.find("column-auto-number-scope").value(),
+                Some("Within each group")
+            );
+            assert_eq!(
+                w.find("column-auto-number-order").value(),
+                Some("Ascending")
+            );
+            assert_eq!(w.find("column-auto-number-prefix").value(), Some(""));
             w.click("column-cancel", cx);
             let mut read = snapshot(160);
             read.columns[1].kind = ColumnKind::AutoNumber;
             read.columns[1].title = "Auto number".into();
+            read.columns[1].auto_number = Some(AutoNumberSettings::default());
             read.cells[0].value = CellValue::AutoNumber("2".into());
             table.update(cx, |table, cx| table.accept_columns(read, w, cx));
         })
@@ -5115,6 +5211,102 @@ pub(super) mod tests {
                 w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),
                 Some("Auto number for Ink: 2")
             );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn auto_number_settings_keep_exact_draft_until_accepted(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(1100.), gpui_kit::px(950.)),
+        );
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            w.input("auto number", cx);
+            w.click("choose-auto-number-column", cx);
+            w.within("column-auto-number-scope").click("input", cx);
+            assert_eq!(w.find("column-auto-number-scope").expanded(), Some(true));
+            w.press("down", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("column-auto-number-scope").value(),
+                Some("Across the board")
+            );
+            w.within("column-auto-number-order").click("input", cx);
+            assert_eq!(w.find("column-auto-number-order").expanded(), Some(true));
+            w.press("down", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let (column_id, draft) = cx
+            .update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                assert_eq!(
+                    w.find("column-auto-number-order").value(),
+                    Some("Descending")
+                );
+
+                let editor = table.read(cx).columns.editor.clone().unwrap();
+                let long = "a".repeat(159);
+                editor
+                    .read(cx)
+                    .auto_number_prefix
+                    .clone()
+                    .update(cx, |input, cx| input.set_value(long.clone(), w, cx));
+                w.render_frame(cx);
+                w.click("column-auto-number-prefix", cx);
+                w.press("end", cx);
+                w.input("😀", cx);
+                assert_eq!(
+                    w.find("column-auto-number-prefix").value(),
+                    Some(long.as_str())
+                );
+                w.press("secondary-a", cx);
+                w.input("  P- ", cx);
+                let draft = AutoNumberSettings {
+                    across_board: true,
+                    descending: true,
+                    prefix: "  P- ".into(),
+                };
+                assert_eq!(editor.read(cx).auto_number_draft(cx), draft);
+
+                let mut accepted = snapshot(160);
+                let column = &mut accepted.columns[1];
+                column.id = editor.read(cx).id;
+                column.kind = ColumnKind::AutoNumber;
+                column.title = "Auto number".into();
+                column.auto_number = Some(AutoNumberSettings::default());
+                accepted.cells.clear();
+                editor.update(cx, |editor, cx| {
+                    editor.accept_review(accepted.clone(), w, cx)
+                });
+                w.render_frame(cx);
+                assert_eq!(w.find("column-save-error").role(), Some(Role::Alert));
+                assert_eq!(editor.read(cx).auto_number_draft(cx), draft);
+
+                accepted.columns[1].auto_number = Some(draft.clone());
+                editor.update(cx, |editor, cx| {
+                    editor.accept_review(accepted.clone(), w, cx)
+                });
+                assert!(table.read(cx).columns.editor.is_none());
+                (accepted.columns[1].id, draft)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| table.open_column_settings(column_id, w, cx));
+            w.render_frame(cx);
+            let reopened = table.read(cx).columns.editor.clone().unwrap();
+            assert_eq!(reopened.read(cx).auto_number_draft(cx), draft);
         })
         .unwrap();
     }
@@ -6533,6 +6725,7 @@ pub(super) mod tests {
                 connection_config: None,
                 connected_boards: Vec::new(),
                 button: None,
+                auto_number: None,
             });
             editor.update(cx, |editor, cx| {
                 editor.uncertain = true;
