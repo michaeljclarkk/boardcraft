@@ -2415,8 +2415,9 @@ impl Render for Table {
         for failure in &self.failed_renames {
             body = body.child(self.rename_notice(failure, cx));
         }
-        if let Some(notice) = self.status_notice(cx) {
-            body = body.child(notice);
+        let mut status_notice = self.status_notice(cx);
+        if !self.read.is_structure() {
+            body = body.children(status_notice.take());
         }
         body = body.children(self.column_notices(w, cx));
         if self.is_filtering() && !self.has_unloaded_rows() && self.match_count(cx) == 0 {
@@ -2484,6 +2485,15 @@ impl Render for Table {
             .flex_col()
             .size_full()
             .min_h_0()
+            .children(status_notice.map(|notice| {
+                div()
+                    .flex_none()
+                    .w_full()
+                    .pl(gpui_kit::rems(left_inset))
+                    .pr(gpui_kit::rems(right_inset))
+                    .pb_1()
+                    .child(notice)
+            }))
             .child(
                 div()
                     .id("content-scroll")

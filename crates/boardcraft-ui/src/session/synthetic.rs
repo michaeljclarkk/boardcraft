@@ -31,6 +31,8 @@ struct Unavailable {
     #[cfg(test)]
     windowed_command: Option<(TableCommand, Result<(), EditError>)>,
     #[cfg(test)]
+    windowed_status: Option<WindowedStatusTest>,
+    #[cfg(test)]
     selected_rows: Vec<SavedItem>,
     #[cfg(test)]
     formula_column: Option<FormulaColumnTestState>,
@@ -42,6 +44,28 @@ struct Unavailable {
     dependency: Option<DependencyTestState>,
     #[cfg(test)]
     extraction: Option<ExtractionTestState>,
+}
+
+#[cfg(test)]
+struct WindowedStatusTest {
+    column: Uuid,
+    item: Uuid,
+    edit: StatusEdit,
+    result: Result<StatusCell, EditError>,
+    writes: Rc<Cell<usize>>,
+}
+
+#[cfg(test)]
+impl WindowedStatusTest {
+    fn write(&self, column: Uuid, item: Uuid, edit: &StatusEdit) -> Result<StatusCell, EditError> {
+        assert_eq!(
+            (column, item, edit.revision),
+            (self.column, self.item, self.edit.revision)
+        );
+        assert_eq!(edit.value, self.edit.value);
+        self.writes.set(self.writes.get() + 1);
+        self.result.clone()
+    }
 }
 
 #[cfg(test)]
@@ -346,6 +370,28 @@ impl BoardTransport for Unavailable {
         _edit: CellEdit,
     ) -> BoardFuture<TypedCell> {
         #[cfg(test)]
+        if let Some(test) = &self.windowed_status {
+            let CellValue::Status(value) = &_edit.value else {
+                return unavailable();
+            };
+            let result = test.write(
+                _column,
+                _item,
+                &StatusEdit {
+                    revision: _edit.revision,
+                    value: value.clone(),
+                },
+            );
+            return Box::pin(async move {
+                result.map(|accepted| TypedCell {
+                    column_id: _column,
+                    item_id: accepted.item_id,
+                    revision: accepted.revision,
+                    value: CellValue::Status(accepted.value),
+                })
+            });
+        }
+        #[cfg(test)]
         if let Some(mirror) = &self.mirror
             && mirror.preview.board_id == _board
             && mirror.saved.column_id == _column
@@ -424,6 +470,7 @@ impl BoardTransport for Unavailable {
                 && self.fold.is_none()
                 && !self.group_order
                 && self.windowed_command.is_none()
+                && self.windowed_status.is_none()
                 && (self.root_audit.is_none() || self.item_window.is_none())
         });
         Box::pin(async move { table.ok_or(EditError::Transport) })
@@ -438,6 +485,7 @@ impl BoardTransport for Unavailable {
             || self.fold.is_some()
             || self.group_order
             || self.windowed_command.is_some()
+            || self.windowed_status.is_some()
             || (self.root_audit.is_some() && self.item_window.is_some())
         {
             let table = self.table.clone();
@@ -651,7 +699,18 @@ impl BoardTransport for Unavailable {
     fn read_status(&self, _: Uuid) -> BoardFuture<StatusTable> {
         unavailable()
     }
-    fn set_status(&self, _: Uuid, _: Uuid, _: Uuid, _: StatusEdit) -> BoardFuture<StatusCell> {
+    fn set_status(
+        &self,
+        _: Uuid,
+        _column: Uuid,
+        _item: Uuid,
+        _edit: StatusEdit,
+    ) -> BoardFuture<StatusCell> {
+        #[cfg(test)]
+        if let Some(test) = &self.windowed_status {
+            let result = test.write(_column, _item, &_edit);
+            return Box::pin(async move { result });
+        }
         unavailable()
     }
     fn read_status_labels(&self, _: Uuid, _: Uuid) -> BoardFuture<StatusLabels> {
@@ -862,6 +921,30 @@ impl Session {
             item_window: Some(window),
             selected_rows,
             windowed_command: Some((expected, result)),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_windowed_status_for_tests(
+        table: MainTableRead,
+        window: TableWindow,
+        expected: (Uuid, Uuid, StatusEdit),
+        result: Result<StatusCell, EditError>,
+        writes: Rc<Cell<usize>>,
+    ) -> Self {
+        let (column, item, edit) = expected;
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: Some(window.columns.clone()),
+            item_window: Some(window),
+            windowed_status: Some(WindowedStatusTest {
+                column,
+                item,
+                edit,
+                result,
+                writes,
+            }),
             ..Default::default()
         }))
     }

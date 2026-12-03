@@ -1902,6 +1902,168 @@ fn status_cell_known_revision_clear_history_and_recovery() {
     assert_eq!(fresh.read_status(SELECTED).unwrap().cells, rows);
     assert_eq!(fresh.item_activity(SELECTED, ink).unwrap(), entries);
 }
+
+#[test]
+fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
+    use boardcraft_mobile_edit_client::{CellValue, ColumnKind, StatusCell, TableWindow, gql};
+    use selection::SELECTED;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let case = create::Case::new();
+    let token =
+        boardcraft_account::sign_in(&case.f.schema.config, "reader", &case.password).unwrap();
+    let native = EditClient::with_bearer(case.host.port, token.encoded()).unwrap();
+    let primary = native
+        .read_column_structure(SELECTED)
+        .unwrap()
+        .columns
+        .into_iter()
+        .find(|column| column.kind == ColumnKind::Status)
+        .unwrap()
+        .id;
+    let secondary = Uuid::new_v4();
+    let progress = Uuid::new_v4();
+    let filler: Vec<_> = (1000..1501).map(Uuid::from_u128).collect();
+    let mut db = case.f.connect();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position)
+         SELECT id,$1,'g-90','Review item',10+n FROM unnest($2::uuid[]) WITH ORDINALITY AS rows(id,n)",
+        &[&SELECTED, &filler],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_columns(id,board_id,title,kind,position)
+         VALUES($1,$2,'Review status','status',1)",
+        &[&secondary, &SELECTED],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_columns(id,board_id,title,kind,position,progress_sources,progress_weights)
+         VALUES($1,$2,'Progress','progress_tracking',2,ARRAY[$3::uuid],ARRAY[10000]::smallint[])",
+        &[&progress, &SELECTED, &primary],
+    )
+    .unwrap();
+    for (column, final_value) in [(primary, "done"), (secondary, "stuck")] {
+        let definition = json!({
+            "trigger":{"kind":"column_changed","column_id":column,"value":"working"},
+            "conditions":[],
+            "actions":[{"kind":"change_status","column_id":column,"value":final_value}],
+        })
+        .to_string();
+        db.execute(
+            "INSERT INTO automations(id,board_id,name,trigger,action,enabled,created_by,definition)
+             VALUES($1,$2,$3,'When Status changes','Change Status',true,$4,$5::text::jsonb)",
+            &[
+                &Uuid::new_v4(),
+                &SELECTED,
+                &final_value,
+                &case.member,
+                &definition,
+            ],
+        )
+        .unwrap();
+    }
+
+    let structure = native.read_main_table_structure(SELECTED).unwrap();
+    let count = structure.groups()[0].item_count();
+    assert!(count > 500);
+    let offset = count - 2;
+    let item = filler[500];
+    let initial = native.read_main_table_window(SELECTED, offset, 2).unwrap();
+    let saved = native
+        .set_status(SELECTED, primary, item, 1, Some("working".into()))
+        .unwrap();
+    assert_eq!(
+        (saved.item_id, saved.revision, saved.value.as_deref()),
+        (item, 2, Some("done"))
+    );
+
+    let secondary_path = format!("/web/api/navigation/status/{SELECTED}/{secondary}/{item}");
+    let browser = |method, path: &str, body: &serde_json::Value| {
+        case.request(Some(&case.pair), method, path, body)
+    };
+    let reply = browser(
+        "PUT",
+        &secondary_path,
+        &json!({"revision":2,"value":"working"}),
+    );
+    assert_eq!(reply.status, 200);
+    let saved: StatusCell = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(
+        (saved.item_id, saved.revision, saved.value.as_deref()),
+        (item, 3, Some("stuck"))
+    );
+
+    let window = native.read_main_table_window(SELECTED, offset, 2).unwrap();
+    let read = gql::translate(
+        "GET",
+        &format!("/navigation/boards/{SELECTED}/main-table/window/{offset}/2"),
+        None,
+    )
+    .unwrap();
+    let reply = browser(
+        "POST",
+        "/web/api/graphql",
+        &json!({"query":read.document,"variables":read.variables}),
+    );
+    assert_eq!(reply.status, 200);
+    let (browser_window, _): (TableWindow, _) =
+        gql::decode(&read, &serde_json::from_str(&reply.body).unwrap()).unwrap();
+    let browser_window = browser_window.checked(offset, 2).unwrap();
+    for updated in [&window, &browser_window] {
+        assert_eq!(updated.board_revision, initial.board_revision);
+        assert_eq!(updated.view_revision, initial.view_revision);
+        assert_eq!(updated.items[0], initial.items[0]);
+        assert_eq!((updated.items[1].id, updated.items[1].revision), (item, 3));
+        for (column, value) in [
+            (primary, CellValue::Status(Some("done".into()))),
+            (secondary, CellValue::Status(Some("stuck".into()))),
+            (progress, CellValue::ProgressTracking(10_000)),
+        ] {
+            assert!(updated.columns.cells.iter().any(|cell| cell.item_id == item
+                && cell.column_id == column
+                && cell.revision == 3
+                && cell.value == value));
+        }
+    }
+
+    let history = native.item_activity(SELECTED, item).unwrap();
+    assert_eq!(
+        history
+            .iter()
+            .map(|entry| (
+                &*entry.field,
+                &*entry.before,
+                &*entry.after,
+                entry.revision,
+                &*entry.actor_name
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("Review status", "", "Stuck", 3, "reader"),
+            ("Status", "", "Done", 2, "reader")
+        ]
+    );
+    db.batch_execute(
+        "ALTER TABLE item_activity ADD CHECK (field <> 'Review status' OR after_value <> 'Done')",
+    )
+    .unwrap();
+    assert_eq!(
+        browser(
+            "PUT",
+            &secondary_path,
+            &json!({"revision":3,"value":"done"})
+        )
+        .status,
+        503
+    );
+    let after_failure = native.read_main_table_window(SELECTED, offset, 2).unwrap();
+    assert_eq!(after_failure.items, window.items);
+    assert_eq!(after_failure.columns.cells, window.columns.cells);
+    assert_eq!(native.item_activity(SELECTED, item).unwrap(), history);
+}
+
 #[path = "fixture/caller.rs"]
 mod caller;
 

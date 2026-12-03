@@ -114,6 +114,30 @@ pub(super) async fn read_item_append(
     Ok((next, Some((group, window))))
 }
 
+pub(super) async fn read_status_row(
+    binding: &session::Session,
+    board: Uuid,
+    ordinal: usize,
+    search: &str,
+) -> Result<(MainTableRead, TableWindow), EditError> {
+    let ((read, columns), row) = futures::try_join!(
+        refresh_structure(binding, board, search),
+        session::table_window(binding, board, ordinal, 1, search),
+    )?;
+    let columns = columns.ok_or(EditError::Transport)?;
+    if row.offset != ordinal
+        || row.items.len() != 1
+        || row.board_revision != read.revision()
+        || row.view_revision != read.view_revision()
+        || row.search_revision != read.search_revision()
+        || row.columns.actor_id != columns.actor_id
+        || row.columns.board_revision != read.revision()
+    {
+        return Err(EditError::Conflict);
+    }
+    Ok((read, row))
+}
+
 pub(super) async fn search_snapshot(
     binding: &session::Session,
     board: Uuid,
@@ -215,6 +239,65 @@ impl RowWindows {
 }
 
 impl Table {
+    pub(super) fn status_row_query(&self, item: Uuid) -> Option<(usize, String)> {
+        if !self.read.is_structure() {
+            return None;
+        }
+        let ordinal = self.row_windows.item_ordinal(item)?;
+        Some((ordinal, self.window_search().to_owned()))
+    }
+
+    pub(super) fn accept_status_row(
+        &mut self,
+        item: Uuid,
+        minimum_revision: i64,
+        layout: MainTableRead,
+        window: TableWindow,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let [saved] = window.items.as_slice() else {
+            return false;
+        };
+        let current = self
+            .read
+            .groups()
+            .iter()
+            .flat_map(|group| group.items())
+            .find(|row| row.id == item);
+        if current.is_none_or(|row| saved.revision < row.revision.max(minimum_revision))
+            || saved.id != item
+            || self.loaded_item(window.offset) != Some(item)
+            || window.board_revision != self.read.revision()
+            || window.view_revision != self.read.view_revision()
+            || window.search_revision != layout.search_revision()
+            || self.columns.accepted.as_ref().is_some_and(|columns| {
+                window.columns.actor_id != columns.actor_id
+                    || window.columns.board_revision != columns.board_revision
+            })
+        {
+            return false;
+        }
+        let previous_search_revision = self.read.search_revision();
+        if !self.read.accept_item_update(&layout) {
+            return false;
+        }
+        if previous_search_revision != self.read.search_revision() {
+            self.row_windows.invalidate();
+        }
+        self.read.accept_item_name(saved);
+        if let Some(selected) = self.selection_records.get_mut(&item) {
+            selected.clone_from(saved);
+        }
+        if let Some(editor) = self.rows.get(&item) {
+            editor.update(cx, |editor, cx| {
+                editor.sync(saved, self.read.is_editable(), cx)
+            });
+        }
+        self.accept_window_cells(window.columns, window.status, w, cx);
+        true
+    }
+
     pub(super) fn reordered_rows(
         &self,
         group: &str,
