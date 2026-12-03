@@ -2,10 +2,10 @@
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
     ColumnSaveError, ColumnState, ColumnTable, CreateColumn, EditError, FileEntry, FilePage,
-    MAXIMUM_FILE_BYTES, MainTableGroup, MainTableRead, NameEdit, RecoveryRequest, RemoveColumnFile,
-    ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView, SetColumnState,
-    StatusCell, StatusEdit, StatusTable, TableCommand, TableWindow, TypedCell, UploadColumnFile,
-    ViewFilters,
+    GroupSelection, MAXIMUM_FILE_BYTES, MainTableGroup, MainTableRead, NameEdit, RecoveryRequest,
+    RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SavedItem,
+    SavedView, SetColumnState, StatusCell, StatusEdit, StatusTable, TableCommand, TableWindow,
+    TypedCell, UploadColumnFile, ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
     ChangeDecoder, ChangeEvent, ChangeTimeSession, ConnectionBoardPage, ConnectionCell,
@@ -1285,6 +1285,28 @@ pub(super) async fn table_window(
     )
     .await?;
     window.checked(offset, limit)
+}
+
+pub(super) async fn group_selection(
+    binding: &str,
+    board: Uuid,
+    group: &str,
+    search: &str,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<GroupSelection, EditError> {
+    let (selection, _) = request::<GroupSelection>(
+        binding,
+        "GET",
+        &format!(
+            "/navigation/boards/{board}/main-table/group-selection?group={}&search={}",
+            boardcraft_mobile_edit_client::encode_query(group),
+            boardcraft_mobile_edit_client::encode_query(search),
+        ),
+        None,
+        executor,
+    )
+    .await?;
+    selection.checked(group, search)
 }
 
 pub(super) async fn command(

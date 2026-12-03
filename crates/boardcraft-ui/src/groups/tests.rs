@@ -1666,6 +1666,116 @@ fn newest_search_wins_and_invalid_length_preserves_the_last_results(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn group_checkbox_selects_unloaded_roots_and_keeps_other_selections(cx: &mut TestAppContext) {
+    use boardcraft_mobile_edit_client::{GroupSelection, SavedItem, TableWindow};
+
+    let item = |id: u128| SavedItem {
+        id: Uuid::from_u128(id),
+        revision: 1,
+        title: format!("Item {id}"),
+    };
+    let outside = item(1).id;
+    let first = item(59).id;
+    let descendant = item(60).id;
+    let roots: Vec<_> = std::iter::once(item(59))
+        .chain((105..165).map(item))
+        .collect();
+    let unloaded = roots.last().unwrap().id;
+    let selected = std::iter::once(outside)
+        .chain(roots.iter().map(|item| item.id))
+        .collect::<Vec<_>>();
+    let binding = |board_revision| {
+        session::Session::with_group_selection_for_tests(Ok(GroupSelection {
+            group_id: "work".into(),
+            board_revision,
+            view_revision: 1,
+            search_revision: None,
+            items: roots.clone(),
+        }))
+    };
+    let groups = serde_json::from_value(json!([
+        {"id":"outside","name":"Outside","colour":"#443322","revision":1,
+            "collapsed":false,"item_count":1,"items":[]},
+        {"id":"work","name":"Work","colour":"#a25ddc","revision":1,
+            "collapsed":false,"item_count":503,"items":[]}
+    ]))
+    .unwrap();
+    let read = MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
+    let (handle, table) = visit_read(cx, read);
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |board, cx| {
+            let mut columns = super::columns::tests::snapshot(240);
+            columns.board_revision = 7;
+            columns.cells.clear();
+            board.set_column_structure(columns.clone(), None, w, cx);
+            board.complete_window_in_test(
+                TableWindow {
+                    offset: 0,
+                    board_revision: 7,
+                    view_revision: 1,
+                    search_revision: None,
+                    items: std::iter::once(item(1))
+                        .chain((59..106).map(item))
+                        .collect(),
+                    columns,
+                    status: None,
+                },
+                w,
+                cx,
+            );
+            board.binding = binding(8);
+        });
+        w.render_frame(cx);
+        w.click(format!("check-{outside}"), cx);
+        w.click("check-group-work", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        let board = table.read(cx);
+        assert_eq!(board.selection, [outside]);
+        assert!(board.message.contains("Items changed"));
+        table.update(cx, |board, _| board.binding = binding(7));
+        w.render_frame(cx);
+        w.click("check-group-work", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        let board = table.read(cx);
+        assert_eq!(board.selection, selected);
+        assert!(board.selection_records.contains_key(&unloaded));
+        assert!(board.loaded_item(48).is_none());
+        assert!(board.read.is_structure());
+        assert_eq!(board.read.groups()[1].items().len(), 47);
+        w.render_frame(cx);
+        assert_eq!(w.find("check-group-work").checked(), Some(true));
+        assert_eq!(w.find(format!("check-{first}")).checked(), Some(true));
+        assert_eq!(w.find(format!("check-{descendant}")).checked(), Some(false));
+        w.click("move-selected", cx);
+        w.render_frame(cx);
+        assert!(table.read(cx).editor.is_some());
+        assert_ne!(w.find("confirm").disabled(), Some(true));
+        w.click("cancel", cx);
+        w.render_frame(cx);
+        w.click("check-group-work", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        let board = table.read(cx);
+        assert_eq!(board.selection, [outside]);
+        assert!(board.selection_records.is_empty());
+        w.render_frame(cx);
+        assert_eq!(w.find("check-group-work").checked(), Some(false));
+        assert_eq!(w.find(format!("check-{outside}")).checked(), Some(true));
+        w.click("clear-selected", cx);
+        assert!(table.read(cx).selection.is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn filtered_group_selection_keeps_hidden_rows_and_reference_header_count(cx: &mut TestAppContext) {
     let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
     let ink = Uuid::from_u128(59);

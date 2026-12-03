@@ -5467,6 +5467,188 @@ fn web_and_native_find_items_beyond_the_loaded_main_table() {
 }
 
 #[test]
+fn web_and_native_select_a_group_beyond_the_loaded_main_table() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, GroupSelection, TagsValue, encode_query,
+    };
+    use selection::{HIDDEN, SELECTED, selected_rows};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let case = create::Case::new();
+    let token =
+        boardcraft_account::sign_in(&case.f.schema.config, "reader", &case.password).unwrap();
+    let native = EditClient::with_bearer(case.host.port, token.encoded()).unwrap();
+    let scoped = EditClient::with_bearer(case.f.host.port, token.encoded()).unwrap();
+    let group = "g-90";
+    let late = Uuid::from_u128(2001);
+    let filler: Vec<_> = (1000..1501).map(Uuid::from_u128).collect();
+    let mut db = case.f.connect();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position)
+         SELECT id,$1,$2,'Earlier item',10+n FROM unnest($3::uuid[]) WITH ORDINALITY AS rows(id,n)",
+        &[&SELECTED, &group, &filler],
+    )
+    .unwrap();
+    for (id, position, state, parent) in [
+        (late, 1000_i64, 0_i32, None),
+        (Uuid::from_u128(2002), 1001, 1, None),
+        (Uuid::from_u128(2003), 1002, 0, Some(late)),
+    ] {
+        db.execute(
+            "INSERT INTO board_items(id,board_id,group_id,title,position,state,parent_item_id)
+             VALUES($1,$2,$3,'Later item',$4,$5,$6)",
+            &[&id, &SELECTED, &group, &position, &state, &parent],
+        )
+        .unwrap();
+    }
+    let column = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO board_columns(id,board_id,title,kind,position) VALUES($1,$2,'Tags','tags',2)",
+        &[&column, &SELECTED],
+    )
+    .unwrap();
+    let tagged = native
+        .save_cell(
+            SELECTED,
+            column,
+            late,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Tags(Some(TagsValue::new(vec!["Turquoise".into()]))),
+            },
+        )
+        .unwrap();
+
+    let browser_path = |board, group, term| {
+        format!(
+            "/web/api/navigation/boards/{board}/main-table/group-selection?group={}&search={}",
+            encode_query(group),
+            encode_query(term),
+        )
+    };
+    use create::rejected;
+    rejected(
+        case.request(
+            None,
+            "GET",
+            &browser_path(SELECTED, group, ""),
+            &json!(null),
+        ),
+        401,
+    );
+    rejected(
+        case.request(
+            Some(&case.pair),
+            "GET",
+            &browser_path(HIDDEN, group, ""),
+            &json!(null),
+        ),
+        403,
+    );
+    assert!(matches!(
+        scoped.read_group_selection(case.f.board, "main", ""),
+        Err(EditError::Missing)
+    ));
+    assert!(matches!(
+        native.read_group_selection(SELECTED, "g-30", ""),
+        Err(EditError::Missing)
+    ));
+
+    let unfiltered = native.read_group_selection(SELECTED, group, "").unwrap();
+    let expected: Vec<_> = selected_rows()
+        .into_iter()
+        .map(|item| item.id)
+        .chain(filler)
+        .chain([late])
+        .collect();
+    assert_eq!(
+        unfiltered
+            .items
+            .iter()
+            .map(|item| item.id)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!(unfiltered.search_revision.is_none());
+    assert_eq!(unfiltered.items.last().unwrap().revision, tagged.revision);
+    assert!(
+        native
+            .read_group_selection(SELECTED, "g-10", "")
+            .unwrap()
+            .items
+            .is_empty()
+    );
+
+    let search = "  #tUrQuOiSe  ";
+    let structure = native
+        .read_main_table_structure_with_search(SELECTED, search)
+        .unwrap();
+    let filtered = native
+        .read_group_selection(SELECTED, group, search)
+        .unwrap();
+    assert_eq!(structure.revision(), filtered.board_revision);
+    assert_eq!(structure.view_revision(), filtered.view_revision);
+    assert!(filtered.search_revision.is_some());
+    assert_eq!(structure.search_revision(), filtered.search_revision);
+    assert_eq!(
+        filtered.items,
+        unfiltered.items[unfiltered.items.len() - 1..]
+    );
+    for (term, read) in [("", &unfiltered), (search, &filtered)] {
+        let reply = case.request(
+            Some(&case.pair),
+            "GET",
+            &browser_path(SELECTED, group, term),
+            &json!(null),
+        );
+        assert_eq!(reply.status, 200);
+        let wire: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+        assert_eq!(wire["items"][0].as_object().unwrap().len(), 3);
+        assert!(wire.get("columns").is_none());
+        let browser = serde_json::from_value::<GroupSelection>(wire)
+            .unwrap()
+            .checked(group, term)
+            .unwrap();
+        assert_eq!(browser.items, read.items);
+        assert_eq!(browser.search_revision, read.search_revision);
+    }
+
+    let remaining = i32::try_from(GroupSelection::MAX_ITEMS - unfiltered.items.len()).unwrap();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position)
+         SELECT gen_random_uuid(),$1,$2,'Overflow item',2000+n FROM generate_series(1,$3::int) n",
+        &[&SELECTED, &group, &remaining],
+    )
+    .unwrap();
+    assert_eq!(
+        native
+            .read_group_selection(SELECTED, group, "")
+            .unwrap()
+            .items
+            .len(),
+        GroupSelection::MAX_ITEMS,
+    );
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position)
+         VALUES(gen_random_uuid(),$1,$2,'Overflow item',2001+$3::int)",
+        &[&SELECTED, &group, &remaining],
+    )
+    .unwrap();
+    assert!(matches!(
+        native.read_group_selection(SELECTED, group, ""),
+        Err(EditError::InvalidDraft)
+    ));
+    assert_eq!(
+        native
+            .read_group_selection(SELECTED, group, search)
+            .unwrap()
+            .items,
+        filtered.items
+    );
+}
+
+#[test]
 fn web_reorder_requires_current_access_and_anchor() {
     reorder_checks::access();
 }

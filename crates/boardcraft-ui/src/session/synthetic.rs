@@ -13,6 +13,8 @@ struct Unavailable {
     #[cfg(test)]
     item_window: Option<TableWindow>,
     #[cfg(test)]
+    group_selection: Option<Result<GroupSelection, EditError>>,
+    #[cfg(test)]
     expected_search: Option<String>,
     #[cfg(test)]
     same_board_move: Option<(Uuid, String, bool)>,
@@ -477,6 +479,15 @@ impl BoardTransport for Unavailable {
             .cloned();
         Box::pin(async move { row.ok_or(EditError::Missing) })
     }
+    #[cfg(test)]
+    fn group_selection(&self, _: Uuid, group: &str, search: &str) -> BoardFuture<GroupSelection> {
+        let result = self
+            .group_selection
+            .clone()
+            .unwrap_or(Err(EditError::Transport))
+            .and_then(|selection| selection.checked(group, search));
+        Box::pin(async move { result })
+    }
     fn command(&self, _: Uuid, _command: TableCommand) -> BoardFuture<()> {
         #[cfg(test)]
         if let Some((expected, result)) = &self.windowed_command {
@@ -750,6 +761,16 @@ impl Session {
     pub(crate) fn with_item_audit_window_for_tests(window: TableWindow) -> Self {
         Self::new(Rc::new(Unavailable {
             item_window: Some(window),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_group_selection_for_tests(
+        selection: Result<GroupSelection, EditError>,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            group_selection: Some(selection),
             ..Default::default()
         }))
     }

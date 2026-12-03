@@ -1048,6 +1048,16 @@ pub(crate) struct GqlMainTableWindow {
     pub status: Option<GqlStatusTable>,
 }
 
+#[derive(GraphQLObject)]
+#[graphql(name = "GroupSelection")]
+pub(crate) struct GqlGroupSelection {
+    pub group_id: String,
+    pub board_revision: i32,
+    pub view_revision: i32,
+    pub search_revision: Option<Uuid>,
+    pub items: Vec<GqlSavedItem>,
+}
+
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "StatusChoice")]
 pub(crate) struct GqlStatusChoice {

@@ -4,9 +4,9 @@ pub use boardcraft_mobile_edit_client::ItemImportError;
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
     CellValue, ChangeTimeSession, ColumnTable, CreateColumn, DirectoryUser, EditError, FileEntry,
-    FilePage, MainTableRead, NameEdit, RecoveryRequest, RemoveColumnFile, ReorderColumns,
-    SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell,
-    StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
+    FilePage, GroupSelection, MainTableRead, NameEdit, RecoveryRequest, RemoveColumnFile,
+    ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView, SetColumnState,
+    StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
     TableWindow, TimeSessionOutcome, TrackedHistory, TypedCell, UploadColumnFile, UserPresentation,
     UserTimeFormat, ViewFilters,
 };
@@ -267,6 +267,9 @@ pub trait BoardTransport: AutomationTransport {
         Box::pin(async { Ok(None) })
     }
     fn table_window(&self, _: Uuid, _: usize, _: usize, _: &str) -> BoardFuture<TableWindow> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn group_selection(&self, _: Uuid, _: &str, _: &str) -> BoardFuture<GroupSelection> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn table_item(&self, board: Uuid, item: Uuid) -> BoardFuture<SavedItem> {
@@ -937,6 +940,17 @@ pub(crate) async fn table_item(
     item: Uuid,
 ) -> Result<SavedItem, EditError> {
     binding.transport.table_item(board, item).await
+}
+pub(crate) async fn group_selection(
+    binding: &Session,
+    board: Uuid,
+    group: &str,
+    search: &str,
+) -> Result<GroupSelection, EditError> {
+    binding
+        .transport
+        .group_selection(board, group, search)
+        .await
 }
 pub(crate) async fn command(
     binding: &Session,

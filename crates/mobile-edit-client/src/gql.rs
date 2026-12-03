@@ -330,6 +330,11 @@ fn build(
         ("GET", ["navigation", "boards", board, "main-table", "window", offset, limit]) => {
             main_table_window_call(board, offset, limit, query.get("search"))
         }
+        ("GET", ["navigation", "boards", board, "main-table", "group-selection"]) => Ok(Call {
+            field: "groupSelection",
+            document: "query($boardId:UUID!,$groupId:String!,$search:String){groupSelection(boardId:$boardId,groupId:$groupId,search:$search){groupId boardRevision viewRevision searchRevision items{id title revision}}}".into(),
+            variables: json!({"boardId": board, "groupId": query.required("group")?, "search": query.get("search")}),
+        }),
         ("GET", ["navigation", "boards", board, "main-table", kind]) if matches!(*kind, "archive" | "trash") => {
             let state = if *kind == "trash" { "DELETED" } else { "ARCHIVED" };
             if query.get("item_offset").is_some() || query.get("search").is_some() {
