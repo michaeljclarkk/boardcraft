@@ -1087,6 +1087,97 @@ pub fn load_main_table_group_selection(
     Ok((first.get(0), first.get(1), items))
 }
 
+pub enum SelectionRangeError {
+    Missing,
+    DifferentParents,
+    TooLarge,
+    Database(Error),
+}
+
+/// Resolve both endpoints and the intervening active rows in display order.
+pub fn load_main_table_range_selection(
+    client: &mut impl postgres::GenericClient,
+    board: BoardId,
+    anchor: ItemId,
+    target: ItemId,
+    search: &str,
+) -> Result<(i64, i64, Vec<StoredItem>), SelectionRangeError> {
+    use SelectionRangeError::*;
+    const LIMIT: i64 = 10_000;
+    let version = client
+        .query_opt(
+            "SELECT b.revision,coalesce(v.revision,1) FROM boards b
+             LEFT JOIN main_tables v ON v.board_id=b.id WHERE b.id=$1",
+            &[&board.0],
+        )
+        .map_err(Database)?
+        .ok_or(Missing)?;
+    let endpoints = client
+        .query(
+            "SELECT i.id,i.parent_item_id FROM board_items i
+             JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) AND g.active
+             WHERE i.board_id=$1 AND i.id=ANY($2) AND i.state=0",
+            &[&board.0, &vec![anchor.0, target.0]],
+        )
+        .map_err(Database)?;
+    let expected = if anchor == target { 1 } else { 2 };
+    if endpoints.len() != expected {
+        return Err(Missing);
+    }
+    let parent: Option<uuid::Uuid> = endpoints[0].get(1);
+    if endpoints
+        .iter()
+        .any(|row| row.get::<_, Option<uuid::Uuid>>(1) != parent)
+    {
+        return Err(DifferentParents);
+    }
+    let rows = client
+        .query(
+            format!(
+                "WITH ordered AS (
+                     SELECT i.id,i.title,i.revision,count(*) OVER (PARTITION BY g.id) AS group_count,
+                            row_number() OVER (ORDER BY
+                                CASE WHEN $5::uuid IS NULL THEN g.position END,
+                                CASE WHEN $5::uuid IS NULL THEN g.id END,
+                                i.position,i.created_at NULLS FIRST,i.id) AS ordinal
+                     FROM board_items i
+                     JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) AND g.active
+                     WHERE i.board_id=$1 AND i.state=0 AND i.parent_item_id IS NOT DISTINCT FROM $5
+                       AND ($5::uuid IS NOT NULL OR {MAIN_TABLE_SEARCH_MATCH})
+                       AND ($5::uuid IS NULL OR EXISTS (
+                           SELECT 1 FROM board_items p JOIN board_groups pg
+                             ON (pg.board_id,pg.id)=(p.board_id,p.group_id) AND pg.active
+                           WHERE p.board_id=$1 AND p.id=$5 AND p.state=0))
+                 ), bounds AS (
+                     SELECT min(ordinal) AS first,max(ordinal) AS last,count(*) AS found
+                     FROM ordered WHERE id IN ($3,$4)
+                 )
+                 SELECT id,title,revision,group_count FROM ordered,bounds
+                 WHERE found=$6 AND ordinal BETWEEN first AND last ORDER BY ordinal LIMIT $7"
+            )
+            .as_str(),
+            &[&board.0, &search, &anchor.0, &target.0, &parent, &(expected as i64), &(LIMIT + 1)],
+        )
+        .map_err(Database)?;
+    if rows.is_empty() {
+        return Err(Missing);
+    }
+    if rows.len() > LIMIT as usize
+        || (parent.is_none() && rows.iter().any(|row| row.get::<_, i64>(3) > LIMIT))
+    {
+        return Err(TooLarge);
+    }
+    let items = rows
+        .iter()
+        .map(|row| StoredItem {
+            id: ItemId(row.get(0)),
+            title: row.get(1),
+            revision: row.get(2),
+        })
+        .collect();
+    Ok((version.get(0), version.get(1), items))
+}
+
 #[derive(Debug)]
 pub enum SaveError {
     Rejected(RenameError),

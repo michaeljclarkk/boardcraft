@@ -61,6 +61,7 @@ fn reason(error: &EditError) -> &'static str {
         | EditError::ConnectionTextConfirmation
         | EditError::DependencyCycle
         | EditError::DependencyExists
+        | EditError::SelectionParent
         | EditError::NumberFormat
         | EditError::NumberInexact
         | EditError::LinkFormat

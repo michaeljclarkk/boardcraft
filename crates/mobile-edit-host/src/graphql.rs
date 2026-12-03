@@ -723,6 +723,72 @@ impl Query {
         })
     }
 
+    fn range_selection(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        anchor_id: Uuid,
+        target_id: Uuid,
+        search: Option<String>,
+    ) -> FieldResult<GqlRangeSelection> {
+        if context.mode == Mode::Scoped {
+            return Err(status_error(ApiError::Status(404)));
+        }
+        let board = BoardId::new(board_id).ok_or_else(|| status_error(ApiError::Status(404)))?;
+        let anchor = ItemId::new(anchor_id).ok_or_else(bad_input)?;
+        let target = ItemId::new(target_id).ok_or_else(bad_input)?;
+        let search = main_table_search(search.as_deref())?;
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        let mut tx = db
+            .build_transaction()
+            .isolation_level(postgres::IsolationLevel::RepeatableRead)
+            .start()
+            .map_err(|_| internal())?;
+        access::authorize(
+            &mut tx,
+            &context.account,
+            board,
+            access::Operation::SelectedRead,
+        )
+        .map_err(|status| status_error(ApiError::from(status)))?;
+        let (board_revision, view_revision, items) = store::load_main_table_range_selection(
+            &mut tx, board, anchor, target, search,
+        )
+        .map_err(|error| match error {
+            store::SelectionRangeError::Missing => status_error(ApiError::Status(404)),
+            store::SelectionRangeError::DifferentParents => FieldError::new(
+                "Shift-select between parent items, or between subitems of the same parent.",
+                graphql_value!({ "http": 422, "code": "selection_parent" }),
+            ),
+            store::SelectionRangeError::TooLarge => FieldError::new(
+                "Select up to 10,000 items at a time.",
+                graphql_value!({ "http": 422 }),
+            ),
+            store::SelectionRangeError::Database(_) => internal(),
+        })?;
+        let search_revision =
+            store::main_table_search_revision(&mut tx, board, search).map_err(|_| internal())?;
+        tx.commit().map_err(|_| internal())?;
+        let items = items
+            .into_iter()
+            .map(|item| {
+                Ok(GqlSavedItem {
+                    id: item.id.as_uuid(),
+                    title: item.title,
+                    revision: i32_revision(item.revision)?,
+                    group_id: None,
+                })
+            })
+            .collect::<FieldResult<_>>()?;
+        Ok(GqlRangeSelection {
+            anchor_id,
+            target_id,
+            board_revision: i32_revision(board_revision)?,
+            view_revision: i32_revision(view_revision)?,
+            search_revision,
+            items,
+        })
+    }
+
     /// One accepted row, refreshed after a realtime event.
     fn main_table_item(
         context: &GraphqlContext,

@@ -1776,6 +1776,127 @@ fn group_checkbox_selects_unloaded_roots_and_keeps_other_selections(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn shift_selects_unloaded_rows_in_display_order_and_can_clear_the_range(cx: &mut TestAppContext) {
+    use boardcraft_mobile_edit_client::{RangeSelection, SavedItem, TableWindow};
+    use gpui_kit::{Modifiers, ScrollDelta, point};
+
+    let item = |id: u128| SavedItem {
+        id: Uuid::from_u128(id),
+        revision: 1,
+        title: format!("Item {id}"),
+    };
+    let outside = item(1).id;
+    let target = item(2).id;
+    let anchor = item(97).id;
+    let unloaded = item(49).id;
+    let range = (2..=97).map(item).collect::<Vec<_>>();
+    let selected = std::iter::once(outside)
+        .chain(range.iter().map(|item| item.id))
+        .collect::<Vec<_>>();
+    let binding = |board_revision| {
+        session::Session::with_range_selection_for_tests(Ok(RangeSelection {
+            anchor_id: anchor,
+            target_id: target,
+            board_revision,
+            view_revision: 1,
+            search_revision: None,
+            items: range.clone(),
+        }))
+    };
+    let groups = serde_json::from_value(json!([
+        {"id":"outside","name":"Outside","colour":"#443322","revision":1,
+            "collapsed":false,"item_count":1,"items":[]},
+        {"id":"work","name":"Work","colour":"#a25ddc","revision":1,
+            "collapsed":false,"item_count":503,"items":[]}
+    ]))
+    .unwrap();
+    let read = MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
+    let (handle, table) = visit_read(cx, read);
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |board, cx| {
+            let mut columns = super::columns::tests::snapshot(240);
+            columns.board_revision = 7;
+            columns.cells.clear();
+            board.set_column_structure(columns.clone(), None, w, cx);
+            for offset in [0usize, 96] {
+                let first = offset as u128 + 1;
+                board.complete_window_in_test(
+                    TableWindow {
+                        offset,
+                        board_revision: 7,
+                        view_revision: 1,
+                        search_revision: None,
+                        items: (first..first + 48).map(item).collect(),
+                        columns: columns.clone(),
+                        status: None,
+                    },
+                    w,
+                    cx,
+                );
+            }
+            board.binding = binding(8);
+        });
+        w.render_frame(cx);
+        w.click(format!("check-{outside}"), cx);
+        let height = w.find(format!("row-{target}")).bounds().size.height;
+        w.scroll(
+            "content-scroll",
+            ScrollDelta::Pixels(point(px(0.), -height * 95.)),
+            cx,
+        );
+        w.click(format!("check-{anchor}"), cx);
+        w.scroll(
+            "content-scroll",
+            ScrollDelta::Pixels(point(px(0.), height * 95.)),
+            cx,
+        );
+        w.click_with_modifiers(format!("check-{target}"), Modifiers::shift(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        let board = table.read(cx);
+        assert_eq!(board.selection, [outside, anchor]);
+        assert_eq!(board.anchor, Some(anchor));
+        assert!(board.message.contains("Items changed"));
+        table.update(cx, |board, _| board.binding = binding(7));
+        w.render_frame(cx);
+        w.click_with_modifiers(format!("check-{target}"), Modifiers::shift(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        let board = table.read(cx);
+        assert_eq!(board.selection, selected);
+        assert_eq!(board.anchor, Some(anchor));
+        assert!(board.selection_records.contains_key(&unloaded));
+        assert!(board.loaded_item(48).is_none());
+        assert!(board.read.is_structure());
+        w.render_frame(cx);
+        assert_eq!(w.find(format!("check-{target}")).checked(), Some(true));
+        w.click("move-selected", cx);
+        w.render_frame(cx);
+        assert!(table.read(cx).editor.is_some());
+        assert_ne!(w.find("confirm").disabled(), Some(true));
+        w.click("cancel", cx);
+        w.render_frame(cx);
+        w.click_with_modifiers(format!("check-{target}"), Modifiers::shift(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        let board = table.read(cx);
+        assert_eq!(board.selection, [outside]);
+        assert_eq!(board.anchor, Some(anchor));
+        assert!(board.selection_records.is_empty());
+        w.render_frame(cx);
+        assert_eq!(w.find(format!("check-{outside}")).checked(), Some(true));
+        assert_eq!(w.find(format!("check-{target}")).checked(), Some(false));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn filtered_group_selection_keeps_hidden_rows_and_reference_header_count(cx: &mut TestAppContext) {
     let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
     let ink = Uuid::from_u128(59);

@@ -2,10 +2,10 @@
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
     ColumnSaveError, ColumnState, ColumnTable, CreateColumn, EditError, FileEntry, FilePage,
-    GroupSelection, MAXIMUM_FILE_BYTES, MainTableGroup, MainTableRead, NameEdit, RecoveryRequest,
-    RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SavedItem,
-    SavedView, SetColumnState, StatusCell, StatusEdit, StatusTable, TableCommand, TableWindow,
-    TypedCell, UploadColumnFile, ViewFilters,
+    GroupSelection, MAXIMUM_FILE_BYTES, MainTableGroup, MainTableRead, NameEdit, RangeSelection,
+    RecoveryRequest, RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions,
+    SavedItem, SavedView, SetColumnState, StatusCell, StatusEdit, StatusTable, TableCommand,
+    TableWindow, TypedCell, UploadColumnFile, ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
     ChangeDecoder, ChangeEvent, ChangeTimeSession, ConnectionBoardPage, ConnectionCell,
@@ -1307,6 +1307,28 @@ pub(super) async fn group_selection(
     )
     .await?;
     selection.checked(group, search)
+}
+
+pub(super) async fn range_selection(
+    binding: &str,
+    board: Uuid,
+    anchor: Uuid,
+    target: Uuid,
+    search: &str,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<RangeSelection, EditError> {
+    let (selection, _) = request::<RangeSelection>(
+        binding,
+        "GET",
+        &format!(
+            "/navigation/boards/{board}/main-table/range-selection?anchor={anchor}&target={target}&search={}",
+            boardcraft_mobile_edit_client::encode_query(search),
+        ),
+        None,
+        executor,
+    )
+    .await?;
+    selection.checked(anchor, target, search)
 }
 
 pub(super) async fn command(

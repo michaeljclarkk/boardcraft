@@ -1058,6 +1058,17 @@ pub(crate) struct GqlGroupSelection {
     pub items: Vec<GqlSavedItem>,
 }
 
+#[derive(GraphQLObject)]
+#[graphql(name = "RangeSelection")]
+pub(crate) struct GqlRangeSelection {
+    pub anchor_id: Uuid,
+    pub target_id: Uuid,
+    pub board_revision: i32,
+    pub view_revision: i32,
+    pub search_revision: Option<Uuid>,
+    pub items: Vec<GqlSavedItem>,
+}
+
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "StatusChoice")]
 pub(crate) struct GqlStatusChoice {

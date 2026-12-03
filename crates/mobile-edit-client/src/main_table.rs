@@ -197,6 +197,46 @@ impl GroupSelection {
     }
 }
 
+/// An inclusive Main table selection, always in display order.
+#[derive(Clone, Debug, Deserialize)]
+pub struct RangeSelection {
+    pub anchor_id: Uuid,
+    pub target_id: Uuid,
+    pub board_revision: i64,
+    pub view_revision: i64,
+    pub search_revision: Option<Uuid>,
+    pub items: Vec<SavedItem>,
+}
+
+impl RangeSelection {
+    pub const MAX_ITEMS: usize = GroupSelection::MAX_ITEMS;
+
+    pub fn checked(self, anchor: Uuid, target: Uuid, search: &str) -> Result<Self, EditError> {
+        let endpoints = self.items.first().zip(self.items.last());
+        let mut ids = HashSet::with_capacity(self.items.len().min(Self::MAX_ITEMS));
+        if self.anchor_id != anchor
+            || self.target_id != target
+            || self.board_revision < 1
+            || self.view_revision < 1
+            || self.search_revision.is_none() != search.trim().is_empty()
+            || self
+                .search_revision
+                .is_some_and(|revision| revision.is_nil())
+            || self.items.len() > Self::MAX_ITEMS
+            || !endpoints.is_some_and(|(first, last)| {
+                (first.id, last.id) == (anchor, target) || (first.id, last.id) == (target, anchor)
+            })
+            || self
+                .items
+                .iter()
+                .any(|item| item.id.is_nil() || item.revision < 1 || !ids.insert(item.id))
+        {
+            return Err(EditError::Transport);
+        }
+        Ok(self)
+    }
+}
+
 /// Accepted values for a bounded range in the main table's physical item order.
 #[derive(Clone, Deserialize)]
 pub struct TableWindow {
@@ -444,6 +484,24 @@ impl EditClient {
         selection.checked(group, search)
     }
 
+    pub fn read_range_selection(
+        &self,
+        board: Uuid,
+        anchor: Uuid,
+        target: Uuid,
+        search: &str,
+    ) -> Result<RangeSelection, EditError> {
+        let (selection, _): (RangeSelection, _) = self.gql_as(
+            "GET",
+            &format!(
+                "/navigation/boards/{board}/main-table/range-selection?anchor={anchor}&target={target}&search={}",
+                crate::encode_query(search),
+            ),
+            None,
+        )?;
+        selection.checked(anchor, target, search)
+    }
+
     /// Submit once. A lost acknowledgment must be recovered by reading, not replaying.
     pub fn set_main_table_fold(
         &self,
@@ -466,6 +524,42 @@ impl EditClient {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn range_selection_requires_both_ordered_endpoints_and_matching_search_scope() {
+        let first = Uuid::from_u128(59);
+        let last = Uuid::from_u128(61);
+        let selection = RangeSelection {
+            anchor_id: last,
+            target_id: first,
+            board_revision: 1,
+            view_revision: 1,
+            search_revision: Some(Uuid::from_u128(12)),
+            items: [first, last]
+                .into_iter()
+                .map(|id| SavedItem {
+                    id,
+                    title: "Review".into(),
+                    revision: 1,
+                })
+                .collect(),
+        };
+        assert_eq!(
+            selection
+                .clone()
+                .checked(last, first, "review")
+                .unwrap()
+                .items,
+            selection.items,
+        );
+        assert!(selection.clone().checked(last, first, "").is_err());
+        let mut duplicate = selection.clone();
+        duplicate.items.insert(1, selection.items[0].clone());
+        assert!(duplicate.checked(last, first, "review").is_err());
+        let mut incomplete = selection;
+        incomplete.items.pop();
+        assert!(incomplete.checked(last, first, "review").is_err());
+    }
 
     #[test]
     fn group_selection_checks_identity_order_and_search_revision() {

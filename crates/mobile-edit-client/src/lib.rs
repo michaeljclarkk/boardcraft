@@ -76,7 +76,7 @@ pub use item_import::{
     item_import_upload_path,
 };
 pub use item_placement::ItemReorder;
-pub use main_table::{GroupSelection, MainTableRead, TableWindow};
+pub use main_table::{GroupSelection, MainTableRead, RangeSelection, TableWindow};
 pub use my_work::{
     CreateMyWorkItem, CreatedMyWorkItem, MY_WORK_WEB_PATH, MyWorkBoard, MyWorkBucket,
     MyWorkBucketKind, MyWorkColumn, MyWorkData, MyWorkGroup, MyWorkInput, MyWorkItem, MyWorkPerson,
@@ -169,6 +169,7 @@ pub enum EditError {
     ButtonAutomationRequired,
     TextLimit,
     LinkFormat,
+    SelectionParent,
     Conflict,
     Missing,
     HostFault,
@@ -204,6 +205,7 @@ impl EditError {
             "button_automation_required" => Self::ButtonAutomationRequired,
             "text_limit" => Self::TextLimit,
             "link_format" => Self::LinkFormat,
+            "selection_parent" => Self::SelectionParent,
             _ => Self::InvalidDraft,
         }
     }

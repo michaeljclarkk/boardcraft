@@ -13,8 +13,8 @@ use boardcraft_mobile_edit_client::{
     ButtonOutcome, CellEdit, ColumnTable, CreateColumn, CreateMyWorkItem, CreatedMyWorkItem,
     DirectoryUser, EditClient, EditError, FileEntry, FilePage, GroupSelection, MY_WORK_WEB_PATH,
     MainTableRead, MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences, NameEdit,
-    NotificationInbox, PersonalProfile, QuickSearchKind, QuickSearchPage, RecoveryRequest,
-    RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions,
+    NotificationInbox, PersonalProfile, QuickSearchKind, QuickSearchPage, RangeSelection,
+    RecoveryRequest, RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions,
     SaveMyWorkPreferences, SaveProfileTitle, SavedItem, SavedView, SetColumnState, StatusCell,
     StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
     TableWindow, TypedCell, UploadColumnFile, ViewFilters, WorkspaceDetails,
@@ -520,6 +520,16 @@ impl BoardTransport for NativeSessionTransport {
         let group = group.to_owned();
         let search = search.to_owned();
         self.request(move |client| client.read_group_selection(board, &group, &search))
+    }
+    fn range_selection(
+        &self,
+        board: Uuid,
+        anchor: Uuid,
+        target: Uuid,
+        search: &str,
+    ) -> BoardFuture<RangeSelection> {
+        let search = search.to_owned();
+        self.request(move |client| client.read_range_selection(board, anchor, target, &search))
     }
     fn command(&self, board: Uuid, command: TableCommand) -> BoardFuture<()> {
         self.request(move |client| client.submit_table(board, command))
