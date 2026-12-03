@@ -683,7 +683,24 @@ pub fn read_columns(
     db: &mut impl GenericClient,
     board: BoardId,
 ) -> Result<ColumnTable, ColumnError> {
-    read_column_table(db, board, None)
+    read_column_table(db, board, ColumnRows::All)
+}
+
+/// Read the saved column geometry without querying cell values.
+pub fn read_column_structure(
+    db: &mut impl GenericClient,
+    board: BoardId,
+) -> Result<ColumnTable, ColumnError> {
+    read_column_table(db, board, ColumnRows::Structure)
+}
+
+/// Project the main table's ordinary values for the resolved item window.
+pub fn read_column_window(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    item_ids: &[Uuid],
+) -> Result<ColumnTable, ColumnError> {
+    read_column_table(db, board, ColumnRows::Window(item_ids))
 }
 
 /// Project active columns for the search page's already authorized item identities.
@@ -692,33 +709,52 @@ pub fn read_search_columns(
     board: BoardId,
     item_ids: &[Uuid],
 ) -> Result<ColumnTable, ColumnError> {
-    read_column_table(db, board, Some(item_ids))
+    read_column_table(db, board, ColumnRows::Search(item_ids))
+}
+
+enum ColumnRows<'a> {
+    All,
+    Structure,
+    Window(&'a [Uuid]),
+    Search(&'a [Uuid]),
 }
 
 fn read_column_table(
     db: &mut impl GenericClient,
     board: BoardId,
-    item_ids: Option<&[Uuid]>,
+    rows: ColumnRows<'_>,
 ) -> Result<ColumnTable, ColumnError> {
-    let row_scope = if item_ids.is_some() {
-        "i.id=ANY($2) AND i.state IN (0,1) AND NOT g.deleted"
-    } else {
-        "i.state=0 AND g.active"
-    };
-    let board_id = board.as_uuid();
-    let grid_params: &[&(dyn postgres::types::ToSql + Sync)] = &[&board_id];
-    let search_params: &[&(dyn postgres::types::ToSql + Sync)] = &[&board_id, &item_ids];
-    let row_params = if item_ids.is_some() {
-        search_params
-    } else {
-        grid_params
-    };
     let board_revision = board_revision(db, board)?;
     let columns = read_column_definitions(db, board, 0)?;
-    let hidden_columns = if item_ids.is_some() {
+    let hidden_columns = if matches!(rows, ColumnRows::Search(_)) {
         Vec::new()
     } else {
         read_column_definitions(db, board, 1)?
+    };
+    if matches!(rows, ColumnRows::Structure | ColumnRows::Window([])) {
+        return Ok(ColumnTable {
+            board_revision,
+            columns,
+            hidden_columns,
+            cells: Vec::new(),
+        });
+    }
+    let (row_scope, item_ids, link_limit) = match rows {
+        ColumnRows::Search(ids) => (
+            "i.id=ANY($2) AND i.state IN (0,1) AND NOT g.deleted",
+            Some(ids),
+            100,
+        ),
+        ColumnRows::Window(ids) => ("i.id=ANY($2) AND i.state=0 AND g.active", Some(ids), 5),
+        ColumnRows::All | ColumnRows::Structure => ("i.state=0 AND g.active", None, 5),
+    };
+    let board_id = board.as_uuid();
+    let grid_params: &[&(dyn postgres::types::ToSql + Sync)] = &[&board_id];
+    let item_params: &[&(dyn postgres::types::ToSql + Sync)] = &[&board_id, &item_ids];
+    let row_params = if item_ids.is_some() {
+        item_params
+    } else {
+        grid_params
     };
     let cells = db
         .query(
@@ -741,7 +777,6 @@ fn read_column_table(
         .iter()
         .any(|column| column.kind == ColumnKind::ConnectBoards)
     {
-        let link_limit = if item_ids.is_some() { 100 } else { 5 };
         for (column_id, item_id, value) in
             super::connections::grid_connection_cells(db, row_scope, row_params, link_limit)?
         {

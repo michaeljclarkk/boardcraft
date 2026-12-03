@@ -13,7 +13,8 @@ use boardcraft_mobile_edit_client::{
     PersonalProfile, QuickSearchKind, QuickSearchPage, RemoveColumnFile, ReorderColumns,
     SaveAutomationRule, SaveDropdownOptions, SaveMyWorkPreferences, SaveProfileTitle, SavedItem,
     SavedView, SetColumnState, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels,
-    StatusTable, TableCommand, TypedCell, UploadColumnFile, ViewFilters, WorkspaceDetails,
+    StatusTable, TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFilters,
+    WorkspaceDetails,
 };
 use boardcraft_mobile_edit_client::{
     ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview, GlobalSearchInput,
@@ -308,6 +309,12 @@ impl BoardTransport for NativeSessionTransport {
     fn read_columns(&self, board: Uuid) -> BoardFuture<ColumnTable> {
         self.request(move |client| client.read_columns(board))
     }
+    fn column_structure(&self, board: Uuid) -> BoardFuture<Option<ColumnTable>> {
+        self.request(move |client| match client.read_column_structure(board) {
+            Err(EditError::Missing | EditError::PermissionDenied) => Ok(None),
+            result => result.map(Some),
+        })
+    }
     fn create_column(&self, board: Uuid, input: CreateColumn) -> BoardFuture<ColumnTable> {
         self.request(move |client| client.create_column(board, &input))
     }
@@ -362,6 +369,20 @@ impl BoardTransport for NativeSessionTransport {
             }
             result => result,
         })
+    }
+    fn table_structure(&self, board: Uuid) -> BoardFuture<MainTableRead> {
+        self.request(
+            move |client| match client.read_main_table_structure(board) {
+                Err(EditError::Missing) => {
+                    let read = client.read_with_access(board)?;
+                    MainTableRead::from_flat_response(read.rows, read.can_edit)
+                }
+                result => result,
+            },
+        )
+    }
+    fn table_window(&self, board: Uuid, offset: usize, limit: usize) -> BoardFuture<TableWindow> {
+        self.request(move |client| client.read_main_table_window(board, offset, limit))
     }
     fn command(&self, board: Uuid, command: TableCommand) -> BoardFuture<()> {
         self.request(move |client| client.submit_table(board, command))

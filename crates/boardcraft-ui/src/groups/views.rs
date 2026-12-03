@@ -686,6 +686,11 @@ impl Table {
         if self.view_actions_blocked(cx) || self.read.is_name_only() {
             return;
         }
+        if self.read.is_structure() && self.has_unloaded_rows() {
+            self.open_filters_after_reload = true;
+            self.reload(w, cx);
+            return;
+        }
         self.filter_focus.focus(w, cx);
         let rows = self
             .read

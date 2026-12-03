@@ -971,6 +971,13 @@ pub struct ColumnTable {
 }
 
 impl ColumnTable {
+    pub fn checked_structure(self) -> Result<Self, EditError> {
+        if !self.cells.is_empty() {
+            return Err(EditError::Transport);
+        }
+        self.checked()
+    }
+
     pub fn checked(self) -> Result<Self, EditError> {
         let mut columns = HashMap::new();
         let mut cells = HashSet::new();
@@ -1105,6 +1112,14 @@ impl crate::EditClient {
         let (table, _): (ColumnTable, _) =
             self.gql_as("GET", &format!("/navigation/columns/{board}"), None)?;
         table.checked()
+    }
+    pub fn read_column_structure(&self, board: Uuid) -> Result<ColumnTable, EditError> {
+        let (table, _): (ColumnTable, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/columns/{board}/structure"),
+            None,
+        )?;
+        table.checked_structure()
     }
     /// Submit once. The returned snapshot includes the accepted column identity.
     pub fn create_column(

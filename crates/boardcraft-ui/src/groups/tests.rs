@@ -26,6 +26,10 @@ pub(super) fn visit_titles(
     ]))
     .unwrap();
     let read = MainTableRead::from_response(groups, 7, 1, owner, owner).unwrap();
+    visit_read(cx, read)
+}
+
+fn visit_read(cx: &mut TestAppContext, read: MainTableRead) -> (AnyWindowHandle, Entity<Table>) {
     cx.update(gpui_kit::init);
     cx.update(|cx| {
         gpui_kit::open_window(
@@ -53,6 +57,186 @@ pub(super) fn visit_titles(
         )
         .unwrap()
     })
+}
+
+#[gpui_kit::test]
+fn unloaded_group_reserves_all_rows_and_confirmed_empty_group_has_none(cx: &mut TestAppContext) {
+    let group = |id: &str, count: usize| json!({"id":id,"name":id,"colour":"#443322","revision":1,"collapsed":false,"items":[],"item_count":count});
+    let groups = serde_json::from_value(json!([group("pending", 45), group("empty", 0)])).unwrap();
+    let read = MainTableRead::from_response(groups, 7, 1, false, false).unwrap();
+    assert_eq!(read.groups()[0].item_count(), 45);
+    let (handle, table) = visit_read(cx, read);
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |table, cx| {
+            let mut columns = super::columns::tests::snapshot(560);
+            columns.columns[0].width = 560;
+            columns.cells.clear();
+            table.columns.accepted = Some(columns);
+            cx.notify();
+        });
+        w.render_frame(cx);
+        let first = w.find("loading-row-pending-0").bounds();
+        let second = w.find("loading-row-pending-1").bounds();
+        assert_eq!(second.top(), first.bottom());
+        assert!(w.try_find("loading-row-pending-44").is_none());
+        assert!(w.try_find("heading-empty").is_none());
+        assert!(w.try_find("name-header-empty").is_none());
+        let name = w.find("name-header-pending").bounds();
+        let pending_name = w.find(("loading-item", 0usize)).bounds();
+        let horizontal_extent = table.read(cx).scroll.max_offset().x;
+        assert!(horizontal_extent > px(0.));
+        w.scroll(
+            "content-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(-horizontal_extent, px(0.))),
+            cx,
+        );
+        assert_eq!(w.find("name-header-pending").bounds().left(), name.left());
+        assert_eq!(
+            w.find(("loading-item", 0usize)).bounds().left(),
+            pending_name.left()
+        );
+        assert_eq!(table.read(cx).scroll.max_offset().x, horizontal_extent);
+        let before = table.read(cx).scroll.max_offset().y;
+        assert!(before > px(0.));
+        w.scroll(
+            "content-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), -before)),
+            cx,
+        );
+        assert!(w.try_find("loading-row-pending-0").is_none());
+        assert!(w.try_find("heading-pending").is_none());
+        let last = w.find("loading-row-pending-44").bounds();
+        assert_eq!(last.size.height, first.size.height);
+        assert!(w.find("name-header-empty").visible());
+        assert!(w.try_find("loading-row-empty-0").is_none());
+        assert_eq!(table.read(cx).scroll.max_offset().y, before);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_window_fills_item_slots_and_a_click_tracks_the_reordered_row(cx: &mut TestAppContext) {
+    let first = Uuid::from_u128(59);
+    let second = Uuid::from_u128(61);
+    let column = Uuid::from_u128(501);
+    let groups = serde_json::from_value(json!([{
+        "id":"window","name":"Work","colour":"#443322","revision":1,"collapsed":false,
+        "item_count":2,"items":[]
+    }]))
+    .unwrap();
+    let read = MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
+    let (handle, table) = visit_read(cx, read);
+    cx.update_window(handle, |_, w, cx| {
+        let mut columns = super::columns::tests::snapshot(240);
+        columns.board_revision = 7;
+        let mut structure = columns.clone();
+        structure.cells.clear();
+        table.update(cx, |table, cx| {
+            table.set_column_structure(structure, None, w, cx)
+        });
+        w.render_frame(cx);
+        let reserved = w.find("loading-row-window-0").bounds();
+        let items = [first, second].map(|id| boardcraft_mobile_edit_client::SavedItem {
+            id,
+            revision: 1,
+            title: format!("Item {id}"),
+        });
+        let mut window = boardcraft_mobile_edit_client::TableWindow {
+            offset: 0,
+            board_revision: 7,
+            view_revision: 2,
+            items: items.to_vec(),
+            columns,
+            status: None,
+        };
+        assert!(!table.read(cx).window_matches(&window, 2));
+        window.view_revision = 1;
+        assert!(table.read(cx).window_matches(&window, 2));
+        table.update(cx, |table, cx| {
+            table.row_windows.invalidate();
+            table.accept_row_window(window, w, cx);
+        });
+        w.render_frame(cx);
+        assert!(w.try_find("loading-row-window-0").is_none());
+        assert_eq!(w.find(format!("row-{first}")).bounds(), reserved);
+        assert!(table.read(cx).columns.text.is_empty());
+        let original = w
+            .find(format!("text-cell-{column}-{first}"))
+            .bounds()
+            .center();
+        let scroll = w.find("content-scroll").bounds();
+        let groups = serde_json::from_value(json!([{
+            "id":"window","name":"Work","colour":"#443322","revision":1,"collapsed":false,
+            "items":[items[1], items[0]]
+        }]))
+        .unwrap();
+        table.update(cx, |table, cx| {
+            table.read = MainTableRead::from_response(groups, 8, 1, true, true).unwrap();
+            table.mount_rows(w, cx);
+        });
+        w.render_frame(cx);
+        assert_eq!(
+            w.find(format!("text-cell-{column}-{second}"))
+                .bounds()
+                .center(),
+            original
+        );
+        w.click_at("content-scroll", original - scroll.origin, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            table.read(cx).columns.text[&(column, second)]
+                .read(cx)
+                .is_editing()
+        );
+        assert!(!table.read(cx).columns.text.contains_key(&(column, first)));
+        assert!(
+            w.find(format!("text-input-{column}-{second}"))
+                .focused()
+                .unwrap_or(false)
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn scrolling_an_editing_row_out_and_back_keeps_its_unsaved_name(cx: &mut TestAppContext) {
+    let first = Uuid::from_u128(1);
+    let items: Vec<_> = (1..=45)
+        .map(|id| json!({"id":Uuid::from_u128(id),"revision":1,"title":format!("Item {id}")}))
+        .collect();
+    let groups = serde_json::from_value(json!([{
+        "id":"long","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":items
+    }]))
+    .unwrap();
+    let read = MainTableRead::from_response(groups, 7, 1, true, true).unwrap();
+    let (handle, table) = visit_read(cx, read);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.double_click(format!("item-{first}"), cx);
+        w.press("ctrl-a", cx);
+        w.input("Unsaved name", cx);
+        let input = format!("edit-name-{first}");
+        assert_eq!(w.find(input.clone()).value(), Some("Unsaved name"));
+        let distance = table.read(cx).scroll.max_offset().y;
+        for delta in [-distance, distance] {
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), delta)),
+                cx,
+            );
+            assert!(table.read(cx).rows[&first].read(cx).is_editing());
+            assert_eq!(
+                table.read(cx).rows[&first].read(cx).accepted_title(),
+                "Item 1"
+            );
+        }
+        assert_eq!(w.find(input).value(), Some("Unsaved name"));
+    })
+    .unwrap();
 }
 
 fn advance_search(cx: &mut TestAppContext, millis: u64) {

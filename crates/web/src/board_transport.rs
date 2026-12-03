@@ -203,6 +203,14 @@ impl BoardTransport for BrowserSessionTransport {
         let s = self.clone();
         Box::pin(async move { session::read_columns(&s.binding, board, &s.executor).await })
     }
+    fn column_structure(&self, board: Uuid) -> BoardFuture<Option<ColumnTable>> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::column_structure(&s.binding, board, &s.executor)
+                .await
+                .map(Some)
+        })
+    }
     fn create_column(&self, board: Uuid, input: CreateColumn) -> BoardFuture<ColumnTable> {
         let s = self.clone();
         Box::pin(
@@ -275,6 +283,16 @@ impl BoardTransport for BrowserSessionTransport {
     fn table(&self, board: Uuid) -> BoardFuture<MainTableRead> {
         let s = self.clone();
         Box::pin(async move { session::table(&s.binding, board, &s.executor).await })
+    }
+    fn table_structure(&self, board: Uuid) -> BoardFuture<MainTableRead> {
+        let s = self.clone();
+        Box::pin(async move { session::table_structure(&s.binding, board, &s.executor).await })
+    }
+    fn table_window(&self, board: Uuid, offset: usize, limit: usize) -> BoardFuture<TableWindow> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::table_window(&s.binding, board, offset, limit, &s.executor).await
+        })
     }
     fn command(&self, board: Uuid, command: TableCommand) -> BoardFuture<()> {
         let s = self.clone();

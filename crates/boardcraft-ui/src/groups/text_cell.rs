@@ -1218,6 +1218,7 @@ impl TimeChooser {
 }
 
 pub(super) enum TextEvent {
+    Saved,
     Changed,
     AccessLost(EditError),
     RetryReadFailed(EditError),
@@ -1301,6 +1302,7 @@ pub(super) struct TextCell {
     button_error: Option<String>,
     reading: bool,
     loaded: bool,
+    open_after_recovery: bool,
     unreadable: bool,
     failed: bool,
     failed_value: Option<RetainedValue>,
@@ -1701,6 +1703,7 @@ impl TextCell {
             button_error: None,
             reading: false,
             loaded: false,
+            open_after_recovery: false,
             unreadable: false,
             failed: false,
             failed_value: None,
@@ -3800,6 +3803,7 @@ impl TextCell {
                 .update(cx, |input, cx| input.set_value(raw.to_owned(), w, cx));
         }
     }
+    #[cfg(all(test, not(target_family = "wasm")))]
     pub(super) fn accepted_number(&self) -> Option<&str> {
         self.accepted.as_ref().and_then(|cell| match &cell.value {
             CellValue::Number(value) => value.as_deref(),
@@ -4104,7 +4108,164 @@ impl TextCell {
             }
             Err(()) => self.unreadable = true,
         }
+        if std::mem::take(&mut self.open_after_recovery) && !self.unreadable {
+            self.open(w, cx);
+        }
         cx.notify();
+    }
+
+    pub(super) fn can_render_idle(value: &CellValue) -> bool {
+        !destination_kind(value.kind())
+            && !matches!(
+                value,
+                CellValue::Checkbox(_)
+                    | CellValue::Rating(_)
+                    | CellValue::Vote(_)
+                    | CellValue::Button(_)
+                    | CellValue::Week(Some(_))
+            )
+    }
+
+    pub(super) fn idle(
+        value: &CellValue,
+        personal: &UserPresentation,
+        column: &boardcraft_mobile_edit_client::BoardColumn,
+        item: Uuid,
+        name: &str,
+        presentation: crate::UiPresentation,
+        disabled: bool,
+        activate: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> AnyElement {
+        let kind = value.kind();
+        let caption = match value {
+            CellValue::Date(value) => date_summary(value.as_ref(), personal),
+            CellValue::LongText(value) => value.clone().unwrap_or_default(),
+            CellValue::Hour(value) => hour_caption(value.as_deref().unwrap_or_default(), personal),
+            CellValue::Country(value) => country_summary(value.as_ref()),
+            CellValue::Location(value) => location_summary(value.as_ref()),
+            CellValue::Timeline(value) => timeline_summary(value.as_ref(), personal),
+            CellValue::Doc(value) => doc_summary(value.as_ref()),
+            CellValue::People(value) => people_summary(value.as_ref(), &[]),
+            CellValue::Dropdown(value) => dropdown_summary(value.as_ref(), &column.labels),
+            CellValue::Tags(value) => tags_summary(value.as_ref()),
+            _ => value.content().unwrap_or_default().to_owned(),
+        };
+        let label = format!(
+            "{} for {}: {}",
+            column.title,
+            name,
+            if caption.is_empty() {
+                "Empty"
+            } else {
+                &caption
+            },
+        );
+        let content = if kind == ColumnKind::ColorPicker {
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .children(
+                    value
+                        .color_hex()
+                        .and_then(|hex| Hsla::parse_hex(hex).ok())
+                        .map(|color| {
+                            div()
+                                .w(rems(2.5))
+                                .h(rems(1.125))
+                                .rounded(rems(0.1875))
+                                .bg(color)
+                        }),
+                )
+                .into_any_element()
+        } else if let CellValue::Tags(tags) = value {
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .overflow_hidden()
+                .children(tags.iter().flat_map(|tags| tags.tags()).map(|tag| {
+                    div()
+                        .flex_shrink_0()
+                        .px(rems(0.375))
+                        .py(rems(0.125))
+                        .rounded(rems(0.25))
+                        .bg(cx.theme().selection)
+                        .text_color(cx.theme().foreground)
+                        .text_sm()
+                        .line_height(rems(1.0625))
+                        .child(format!("#{tag}"))
+                }))
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .min_w_0()
+                .truncate()
+                .when(
+                    !matches!(
+                        kind,
+                        ColumnKind::Text
+                            | ColumnKind::Number
+                            | ColumnKind::ItemId
+                            | ColumnKind::CreationLog
+                            | ColumnKind::LastUpdated
+                            | ColumnKind::AutoNumber
+                    ),
+                    |text| text.text_center(),
+                )
+                .child(if kind == ColumnKind::LongText {
+                    long_text_caption(&caption)
+                } else {
+                    caption
+                })
+                .into_any_element()
+        };
+        let hover = cx.theme().list_hover;
+        let ring = cx.theme().ring;
+        gpui_kit::base::Button::new(key(format!("text-cell-{}-{item}", column.id)))
+            .text_sm()
+            .px_2()
+            .hover(move |style| style.bg(hover))
+            .focus_visible(move |style| style.border_1().border_color(ring))
+            .w_full()
+            .h_full()
+            .min_h(rems(if presentation.is_touch() { 2.75 } else { 2.25 }))
+            .disabled(
+                disabled
+                    || matches!(
+                        kind,
+                        ColumnKind::ItemId
+                            | ColumnKind::CreationLog
+                            | ColumnKind::LastUpdated
+                            | ColumnKind::AutoNumber
+                    ),
+            )
+            .accessibility_label(label)
+            .child(content)
+            .on_click(activate)
+            .into_any_element()
+    }
+
+    pub(super) fn open_from_idle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.loaded {
+            self.open(w, cx);
+        } else {
+            self.open_after_recovery = true;
+        }
+    }
+
+    pub(super) fn accepted_cell(&self) -> Option<&TypedCell> {
+        self.accepted.as_ref()
+    }
+
+    pub(super) fn advance_revision(&mut self, revision: i64) {
+        if let Some(cell) = &mut self.accepted {
+            cell.revision = cell.revision.max(revision);
+        }
     }
 
     fn open(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -6055,6 +6216,8 @@ impl TextCell {
                 self.long_text_resize_start.set(None);
             }
             cx.emit(TextEvent::AccessLost(*error));
+        } else if result.is_ok() {
+            cx.emit(TextEvent::Saved);
         } else {
             cx.emit(TextEvent::Changed);
         }
@@ -6124,7 +6287,7 @@ impl TextCell {
                     self.error = None;
                 }
                 self.retain(w, cx);
-                cx.emit(TextEvent::Changed);
+                cx.emit(TextEvent::Saved);
             }
             Err(error) => {
                 self.failed = true;

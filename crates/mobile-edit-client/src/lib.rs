@@ -63,7 +63,7 @@ pub use global_search::*;
 pub use group_fields::GroupFields;
 pub use home::{HomeData, HomeDestination, HomeWorkspace, ThemePalette};
 pub use item_placement::ItemReorder;
-pub use main_table::MainTableRead;
+pub use main_table::{MainTableRead, TableWindow};
 pub use my_work::{
     CreateMyWorkItem, CreatedMyWorkItem, MY_WORK_WEB_PATH, MyWorkBoard, MyWorkBucket,
     MyWorkBucketKind, MyWorkColumn, MyWorkData, MyWorkGroup, MyWorkInput, MyWorkItem, MyWorkPerson,

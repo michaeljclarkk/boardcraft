@@ -58,14 +58,24 @@ impl HeadingDrag {
     pub fn section_mut(&mut self, id: &str) -> Option<&mut SectionBounds> {
         self.sections.iter_mut().find(|s| s.id.as_ref() == id)
     }
+    pub(crate) fn set_order(&mut self, ids: impl IntoIterator<Item = SharedString>) {
+        self.sections = ids.into_iter().map(SectionBounds::new).collect();
+        if self
+            .source_id()
+            .is_some_and(|source| !self.sections.iter().any(|s| s.id == source))
+        {
+            self.cancel();
+        }
+    }
     pub fn set_viewport(&mut self, bounds: Bounds<Pixels>) {
         self.viewport = bounds;
     }
-    pub fn surface_origin(&self) -> Point<Pixels> {
-        self.sections
-            .first()
-            .map(|s| s.section.origin)
-            .unwrap_or_default()
+    pub(crate) fn clear_layout(&mut self) {
+        for section in &mut self.sections {
+            section.name = Bounds::default();
+            section.heading = Bounds::default();
+            section.section = Bounds::default();
+        }
     }
     pub fn is_held(&self) -> bool {
         self.candidate.is_some()

@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Complete authorized snapshot, independent of whether a body is folded.
 #[derive(Clone)]
@@ -10,6 +10,7 @@ pub struct MainTableRead {
     editable: bool,
     manageable: bool,
     name_only: bool,
+    structure: bool,
 }
 
 impl MainTableRead {
@@ -25,7 +26,11 @@ impl MainTableRead {
         let mut items = HashSet::new();
         if revision < 1
             || view_revision < 1
-            || groups.iter().map(|g| g.items.len().max(1)).sum::<usize>() > 500
+            || groups
+                .iter()
+                .map(|g| g.item_count().clamp(1, 501))
+                .sum::<usize>()
+                > 500
             || groups.iter().any(|g| {
                 g.id.trim().is_empty()
                     || g.revision < 1
@@ -34,6 +39,7 @@ impl MainTableRead {
                         .strip_prefix('#')
                         .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
                     || !ids.insert(&g.id)
+                    || g.items.len() > g.item_count()
                     || g.items
                         .iter()
                         .any(|r| r.id.is_nil() || r.revision < 1 || !items.insert(r.id))
@@ -48,7 +54,26 @@ impl MainTableRead {
             editable,
             manageable,
             name_only: false,
+            structure: false,
         })
+    }
+
+    pub fn from_structure_response(
+        groups: Vec<MainTableGroup>,
+        revision: i64,
+        view_revision: i64,
+        editable: bool,
+        manageable: bool,
+    ) -> Result<Self, EditError> {
+        if groups
+            .iter()
+            .any(|group| group.item_count.is_none() || !group.items.is_empty())
+        {
+            return Err(EditError::Transport);
+        }
+        let mut read = Self::from_response(groups, revision, view_revision, editable, manageable)?;
+        read.structure = true;
+        Ok(read)
     }
 
     /// Adapt a scoped host's authorized name rows to the shared board surface.
@@ -66,8 +91,18 @@ impl MainTableRead {
     pub fn is_name_only(&self) -> bool {
         self.name_only
     }
+    pub fn is_structure(&self) -> bool {
+        self.structure
+    }
     pub fn groups(&self) -> &[MainTableGroup] {
         &self.groups
+    }
+    /// Replace the loaded rows in physical order. The group's extent is independent of loading.
+    pub fn replace_loaded_items(&mut self, group: &str, items: Vec<SavedItem>) {
+        if let Some(group) = self.groups.iter_mut().find(|g| g.id == group) {
+            debug_assert!(items.len() <= group.item_count());
+            group.items = items;
+        }
     }
     /// Accept only a newer name for an existing row. A realtime name event must
     /// not replace group/view state or reset unrelated drafts in the client.
@@ -97,6 +132,62 @@ impl MainTableRead {
     }
     pub fn is_manageable(&self) -> bool {
         self.manageable
+    }
+}
+
+/// Accepted values for a bounded range in the main table's physical item order.
+#[derive(Clone, Deserialize)]
+pub struct TableWindow {
+    pub offset: usize,
+    pub board_revision: i64,
+    pub view_revision: i64,
+    pub items: Vec<SavedItem>,
+    pub columns: ColumnTable,
+    pub status: Option<StatusTable>,
+}
+
+impl TableWindow {
+    pub const MAX_ROWS: usize = 128;
+
+    pub fn checked(mut self, offset: usize, limit: usize) -> Result<Self, EditError> {
+        let mut revisions = HashMap::with_capacity(self.items.len());
+        if self.offset != offset
+            || self.board_revision != self.columns.board_revision
+            || self.board_revision < 1
+            || self.view_revision < 1
+            || !(1..=Self::MAX_ROWS).contains(&limit)
+            || self.items.len() > limit
+            || self.items.iter().any(|item| {
+                item.id.is_nil()
+                    || item.revision < 1
+                    || revisions.insert(item.id, item.revision).is_some()
+            })
+            || self
+                .columns
+                .cells
+                .iter()
+                .any(|cell| revisions.get(&cell.item_id) != Some(&cell.revision))
+        {
+            return Err(EditError::Transport);
+        }
+        let status_column = self
+            .columns
+            .columns
+            .iter()
+            .find(|column| column.kind == ColumnKind::Status);
+        match (status_column, &self.status) {
+            (None, None) => {}
+            (Some(column), Some(status))
+                if column.id == status.column_id
+                    && status.cells.len() == revisions.len()
+                    && status
+                        .cells
+                        .iter()
+                        .all(|cell| revisions.remove(&cell.item_id) == Some(cell.revision)) => {}
+            _ => return Err(EditError::Transport),
+        }
+        self.columns = self.columns.checked()?;
+        Ok(self)
     }
 }
 
@@ -212,6 +303,35 @@ impl EditClient {
             meta.editable,
             meta.manageable,
         )
+    }
+
+    pub fn read_main_table_structure(&self, board: Uuid) -> Result<MainTableRead, EditError> {
+        let (groups, meta): (Vec<MainTableGroup>, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/boards/{board}/main-table/structure"),
+            None,
+        )?;
+        MainTableRead::from_structure_response(
+            groups,
+            meta.board_revision()?,
+            meta.view_revision()?,
+            meta.editable,
+            meta.manageable,
+        )
+    }
+
+    pub fn read_main_table_window(
+        &self,
+        board: Uuid,
+        offset: usize,
+        limit: usize,
+    ) -> Result<TableWindow, EditError> {
+        let (window, _): (TableWindow, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/boards/{board}/main-table/window/{offset}/{limit}"),
+            None,
+        )?;
+        window.checked(offset, limit)
     }
 
     /// Submit once. A lost acknowledgment must be recovered by reading, not replaying.

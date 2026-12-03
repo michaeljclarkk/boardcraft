@@ -114,6 +114,7 @@ pub(crate) struct GqlBoardGroup {
     pub name: String,
     pub position: i32,
     pub color: String,
+    pub item_count: i32,
 }
 
 #[derive(Clone, Debug, GraphQLObject)]
@@ -748,6 +749,17 @@ pub(crate) struct GqlColumnTable {
     pub columns: Vec<GqlBoardColumn>,
     pub hidden_columns: Vec<GqlBoardColumn>,
     pub cells: Vec<GqlTypedCell>,
+}
+
+#[derive(GraphQLObject)]
+#[graphql(name = "MainTableWindow")]
+pub(crate) struct GqlMainTableWindow {
+    pub offset: i32,
+    pub board_revision: i32,
+    pub view_revision: i32,
+    pub items: Vec<GqlSavedItem>,
+    pub columns: GqlColumnTable,
+    pub status: Option<GqlStatusTable>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

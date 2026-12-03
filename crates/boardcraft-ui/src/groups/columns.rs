@@ -5,7 +5,7 @@ use super::text_cell::{TextCell, TextEvent};
 use super::*;
 use boardcraft_mobile_edit_client::{
     BoardColumn, ButtonColumnSettings, CellValue, ColumnKind, ColumnState, ColumnTable,
-    CreateColumn, DropdownOption, ReorderColumns, SaveDropdownOptions, SetColumnState,
+    CreateColumn, DropdownOption, ReorderColumns, SaveDropdownOptions, SetColumnState, TypedCell,
     UserDateFormat,
 };
 use gpui_kit::{
@@ -102,6 +102,8 @@ const SETTINGS_COLUMN_TYPES: [(&str, Option<ColumnKind>); 35] = [
 
 pub(super) struct Columns {
     pub(super) accepted: Option<ColumnTable>,
+    cell_index: HashMap<(Uuid, Uuid), usize>,
+    draft_actor: Option<Uuid>,
     pub(super) text: HashMap<(Uuid, Uuid), Entity<TextCell>>,
     pub(super) files: HashMap<(Uuid, Uuid), Entity<FilesCell>>,
     pub(super) files_open: bool,
@@ -133,6 +135,8 @@ impl Columns {
         let events = cx.subscribe(&search, |_: &mut Table, _, _: &InputEvent, cx| cx.notify());
         Self {
             accepted: None,
+            cell_index: HashMap::new(),
+            draft_actor: None,
             text: HashMap::new(),
             files: HashMap::new(),
             files_open: false,
@@ -158,6 +162,29 @@ impl Columns {
             subscriptions: Vec::new(),
             _search: events,
         }
+    }
+}
+
+pub(super) struct ColumnViewport {
+    starts: Vec<f32>,
+    visible: std::ops::Range<usize>,
+    fixed: f32,
+    last: f32,
+    trailing: bool,
+}
+
+impl ColumnViewport {
+    pub(super) fn total_width(&self) -> f32 {
+        self.fixed + self.extent() + 0.375
+    }
+
+    fn extent(&self) -> f32 {
+        self.last + 4.25
+    }
+
+    fn cell(&self, row: crate::BoardRow, index: usize, cell: impl IntoElement) -> crate::BoardRow {
+        let left = self.starts[index];
+        row.positioned_cell(cell, left, self.starts[index + 1] - left)
     }
 }
 
@@ -202,6 +229,21 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(previous) = &self.columns.accepted
+            && previous.actor_id == read.actor_id
+        {
+            for value in &mut read.cells {
+                if let Some(&index) = self
+                    .columns
+                    .cell_index
+                    .get(&(value.column_id, value.item_id))
+                    && let Some(newer) = previous.cells.get(index)
+                    && newer.revision > value.revision
+                {
+                    *value = newer.clone();
+                }
+            }
+        }
         self.binding
             .accept_user_presentation(read.actor_id, read.user_presentation);
         if self
@@ -215,13 +257,15 @@ impl Table {
             self.columns.connections.clear();
             self.columns.connections_open = false;
             self.columns.files_open = false;
+            self.status.clear_secondary();
             self.columns.subscriptions.clear();
             self.columns.retry_read_error = None;
         }
         read.cells.retain(|cell| {
             matches!(
                 cell.value,
-                CellValue::Text(_)
+                CellValue::Status(_)
+                    | CellValue::Text(_)
                     | CellValue::LongText(_)
                     | CellValue::Number(_)
                     | CellValue::Checkbox(_)
@@ -258,12 +302,14 @@ impl Table {
                 accepted.id == *column && accepted.kind == ColumnKind::ConnectBoards
             })
         });
+        self.columns.cell_index = read
+            .cells
+            .iter()
+            .enumerate()
+            .map(|(index, value)| ((value.column_id, value.item_id), index))
+            .collect();
         for (id, cell) in &self.columns.text {
-            if !read
-                .cells
-                .iter()
-                .any(|accepted| (accepted.column_id, accepted.item_id) == *id)
-            {
+            if !self.columns.cell_index.contains_key(id) {
                 cell.update(cx, |cell, cx| cell.unavailable(w, cx));
             }
         }
@@ -312,7 +358,7 @@ impl Table {
                     cell.sync(accepted, &column.title, &name, &column.labels, cx);
                     cell.sync_button_settings(column.button.as_ref(), cx);
                 });
-            } else {
+            } else if !self.row_windows.used() || !TextCell::can_render_idle(&accepted.value) {
                 let cell = cx.new(|cx| {
                     TextCell::new(
                         self.binding.clone(),
@@ -336,9 +382,64 @@ impl Table {
         self.columns.order_error = false;
         self.columns.state_error = false;
         self.columns.accepted = Some(read);
+        self.load_secondary_status_palettes(w, cx);
         self.configure_text_cells(cx);
-        self.discover_cell_drafts(w, cx);
+        if self.columns.draft_actor != self.columns.accepted.as_ref().map(|read| read.actor_id) {
+            self.columns.draft_actor = self.columns.accepted.as_ref().map(|read| read.actor_id);
+            self.discover_cell_drafts(w, cx);
+        }
         cx.notify();
+    }
+
+    pub(super) fn accepted_value(&self, column: Uuid, item: Uuid) -> Option<&TypedCell> {
+        let index = *self.columns.cell_index.get(&(column, item))?;
+        self.columns.accepted.as_ref()?.cells.get(index)
+    }
+
+    fn summary_value<'a>(&'a self, column: Uuid, item: Uuid, cx: &'a App) -> Option<&'a TypedCell> {
+        self.columns
+            .text
+            .get(&(column, item))
+            .and_then(|cell| cell.read(cx).accepted_cell())
+            .or_else(|| self.accepted_value(column, item))
+    }
+
+    fn materialize_text_cell(
+        &mut self,
+        id: (Uuid, Uuid),
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TextCell>> {
+        if let Some(cell) = self.columns.text.get(&id) {
+            return Some(cell.clone());
+        }
+        let read = self.columns.accepted.as_ref()?;
+        let column = read
+            .columns
+            .iter()
+            .find(|column| column.id == id.0)?
+            .clone();
+        let accepted = self.accepted_value(id.0, id.1)?.clone();
+        let actor = read.actor_id;
+        let name = self.item_title(id.1, cx)?;
+        let cell = cx.new(|cx| {
+            TextCell::new(
+                self.binding.clone(),
+                actor,
+                self.board,
+                accepted.clone(),
+                w,
+                cx,
+            )
+        });
+        let blocked = self.busy();
+        cell.update(cx, |cell, cx| {
+            cell.sync(&accepted, &column.title, &name, &column.labels, cx);
+            cell.sync_button_settings(column.button.as_ref(), cx);
+            cell.configure(self.presentation, self.read.is_editable(), blocked, cx);
+        });
+        self.retain_text_cell(id, cell.clone(), w, cx);
+        Some(cell)
     }
 
     fn retain_text_cell(
@@ -351,9 +452,25 @@ impl Table {
         self.columns.subscriptions.push(cx.subscribe_in(
             &cell,
             w,
-            |table, _, event: &TextEvent, w, cx| {
+            |table, cell, event: &TextEvent, w, cx| {
                 match event {
+                    TextEvent::Saved => {
+                        if let Some(saved) = cell.read(cx).accepted_cell().cloned() {
+                            table.accept_cell_save(saved, cx);
+                            table.refresh_text_board(w, cx);
+                        }
+                    }
                     TextEvent::Changed => {
+                        if let Some(snapshot) = cell.read(cx).accepted_cell().cloned()
+                            && let Some(&index) = table
+                                .columns
+                                .cell_index
+                                .get(&(snapshot.column_id, snapshot.item_id))
+                            && let Some(columns) = &mut table.columns.accepted
+                            && columns.cells[index].revision <= snapshot.revision
+                        {
+                            columns.cells[index] = snapshot;
+                        }
                         table.columns.refresh_needed = true;
                         table.refresh_text_board(w, cx);
                     }
@@ -372,6 +489,63 @@ impl Table {
                 cx.notify();
             }));
         self.columns.text.insert(id, cell);
+    }
+
+    pub(super) fn accept_cell_save(&mut self, saved: TypedCell, cx: &mut Context<Self>) {
+        let Some(&index) = self
+            .columns
+            .cell_index
+            .get(&(saved.column_id, saved.item_id))
+        else {
+            return;
+        };
+        let Some(columns) = &mut self.columns.accepted else {
+            return;
+        };
+        if columns.cells[index].revision > saved.revision {
+            return;
+        }
+        columns.cells[index] = saved.clone();
+        let Some(mut row) = self
+            .read
+            .groups()
+            .iter()
+            .flat_map(|group| group.items())
+            .find(|item| item.id == saved.item_id)
+            .cloned()
+        else {
+            return;
+        };
+        if row.revision.checked_add(1) != Some(saved.revision) {
+            if saved.revision > row.revision {
+                self.columns.refresh_needed = true;
+            }
+            return;
+        }
+        // The write checked this exact row revision. Unchanged siblings can
+        // use the new revision without reading the whole table again.
+        row.revision = saved.revision;
+        for other in columns
+            .cells
+            .iter_mut()
+            .filter(|cell| cell.item_id == saved.item_id && cell.revision < saved.revision)
+        {
+            if matches!(other.value, CellValue::ConnectBoards(_)) {
+                continue;
+            }
+            other.revision = saved.revision;
+            if let Some(editor) = self.columns.text.get(&(other.column_id, other.item_id)) {
+                editor.update(cx, |editor, _| editor.advance_revision(saved.revision));
+            }
+        }
+        self.status
+            .advance_row_revision(saved.item_id, saved.revision);
+        self.read.accept_item_name(&row);
+        if let Some(editor) = self.rows.get(&row.id) {
+            editor.update(cx, |editor, cx| {
+                editor.sync(&row, self.read.is_editable(), cx)
+            });
+        }
     }
     fn discover_cell_drafts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(actor) = self.columns.accepted.as_ref().map(|read| read.actor_id) else {
@@ -421,7 +595,9 @@ impl Table {
                     });
                     self.retain_text_cell(id, cell, w, cx);
                 }
-                Ok(false) => (),
+                Ok(false) => {
+                    self.materialize_text_cell(id, w, cx);
+                }
                 Err(()) => self.columns.draft_error = true,
             }
         }
@@ -506,6 +682,60 @@ impl Table {
         self.message = "Reload the board to refresh current items.";
         self.reload(w, cx);
     }
+
+    fn column_definitions(&self) -> &[BoardColumn] {
+        self.columns
+            .accepted
+            .as_ref()
+            .map_or(&[], |read| &read.columns)
+    }
+
+    pub(super) fn column_viewport(
+        &self,
+        width: gpui_kit::Pixels,
+        offset: f32,
+        window: &Window,
+    ) -> ColumnViewport {
+        let (fixed, viewport, fallback) = crate::board_chrome::board_column_viewport(
+            width - window.rem_size() * 0.375,
+            self.presentation,
+            offset,
+            window,
+        );
+        let columns = self.column_definitions();
+        let mut starts = Vec::with_capacity(columns.len() + 2);
+        starts.push(0.);
+        let mut last = 0.;
+        if columns.is_empty() && self.columns.accepted.is_none() && !self.read.is_name_only() {
+            last = fallback;
+            starts.push(last);
+        }
+        for column in columns {
+            last += column.width.clamp(48, 800) as f32 / 16.;
+            starts.push(last);
+        }
+        let first = starts[1..].partition_point(|edge| *edge <= viewport.start);
+        let end = starts[..starts.len() - 1].partition_point(|edge| *edge < viewport.end);
+        let visible = first..end.max(first);
+        let trailing = last < viewport.end && last + 4.25 > viewport.start;
+        ColumnViewport {
+            starts,
+            visible,
+            fixed,
+            last,
+            trailing,
+        }
+    }
+
+    pub(super) fn has_column_summary(&self) -> bool {
+        self.column_definitions().iter().any(|column| {
+            matches!(
+                column.kind,
+                ColumnKind::Number | ColumnKind::Date | ColumnKind::Week
+            )
+        })
+    }
+
     pub(super) fn ordered_columns(&self) -> Vec<BoardColumn> {
         self.columns
             .accepted
@@ -515,15 +745,39 @@ impl Table {
     pub(super) fn column_cells(
         &self,
         mut row: crate::BoardRow,
+        tracks: &ColumnViewport,
         item: Uuid,
         name: &str,
+        retain_editor: bool,
         cx: &mut Context<Self>,
     ) -> crate::BoardRow {
-        let columns = self.ordered_columns();
+        row = row.column_extent(tracks.extent());
+        let columns = self.column_definitions();
         if columns.is_empty() {
-            return row.cell(self.status_cell(item, name, cx));
+            return if tracks.visible.contains(&0) {
+                tracks.cell(row, 0, self.status_cell(item, name, cx))
+            } else {
+                row
+            };
         }
-        for column in columns {
+        let active = retain_editor.then(|| {
+            columns
+                .iter()
+                .enumerate()
+                .filter(|(index, column)| {
+                    !tracks.visible.contains(index)
+                        && (self.status.editing_slot(column.id, item)
+                            || self
+                                .columns
+                                .text
+                                .get(&(column.id, item))
+                                .is_some_and(|cell| cell.read(cx).is_editing()))
+                })
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>()
+        });
+        for index in tracks.visible.clone().chain(active.into_iter().flatten()) {
+            let column = &columns[index];
             let cell = match column.kind {
                 ColumnKind::ConnectBoards => self
                     .columns
@@ -537,7 +791,7 @@ impl Table {
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
                 ),
-                ColumnKind::Status => self.status_cell(item, name, cx),
+                ColumnKind::Status => self.status_cell_in_column(column, item, name, cx),
                 ColumnKind::Text
                 | ColumnKind::LongText
                 | ColumnKind::Number
@@ -563,26 +817,50 @@ impl Table {
                 | ColumnKind::People
                 | ColumnKind::Dropdown
                 | ColumnKind::Tags
-                | ColumnKind::Date => self.columns.text.get(&(column.id, item)).map_or_else(
-                    || div().child("Loading…").into_any_element(),
-                    |cell| cell.clone().into_any_element(),
-                ),
+                | ColumnKind::Date => {
+                    let id = (column.id, item);
+                    if let Some(cell) = self.columns.text.get(&id) {
+                        cell.clone().into_any_element()
+                    } else if let Some(value) = self.accepted_value(column.id, item) {
+                        TextCell::idle(
+                            &value.value,
+                            &self.binding.user_presentation(),
+                            column,
+                            item,
+                            name,
+                            self.presentation,
+                            !self.read.is_editable() || self.busy(),
+                            cx.listener(move |table, _, w, cx| {
+                                if let Some(cell) = table.materialize_text_cell(id, w, cx) {
+                                    cell.update(cx, |cell, cx| cell.open_from_idle(w, cx));
+                                }
+                                cx.notify();
+                            }),
+                            cx,
+                        )
+                    } else {
+                        div().child("Loading…").into_any_element()
+                    }
+                }
             };
-            row = row.cell_with_width(cell, column.width);
+            row = tracks.cell(row, index, cell);
         }
-        row.trailing(div().w_full().h_full())
+        row
     }
     pub(super) fn column_headers(
         &self,
         mut row: crate::BoardRow,
         group: &str,
+        tracks: &ColumnViewport,
         cx: &mut Context<Self>,
     ) -> crate::BoardRow {
-        let columns = self.ordered_columns();
-        if columns.is_empty() {
-            row = row.cell(self.status_header());
+        row = row.column_extent(tracks.extent());
+        let columns = self.column_definitions();
+        if columns.is_empty() && tracks.visible.contains(&0) {
+            row = tracks.cell(row, 0, self.status_header());
         }
-        for column in columns {
+        for index in tracks.visible.clone().filter(|_| !columns.is_empty()) {
+            let column = &columns[index];
             let can_manage = self.read.is_manageable()
                 && self
                     .columns
@@ -617,11 +895,13 @@ impl Table {
                         )),
                 );
             if can_manage {
-                header = header.child(self.column_menu_button(&column, group, cx));
+                header = header.child(self.column_menu_button(column, group, cx));
             }
-            row = row.cell_with_width(header, column.width);
+            row = tracks.cell(row, index, header);
         }
-        row.trailing(self.add_column_trigger(group, cx))
+        row.when(tracks.trailing, |row| {
+            row.trailing(self.add_column_trigger(group, cx))
+        })
     }
     fn column_menu_button(
         &self,
@@ -907,38 +1187,36 @@ impl Table {
         .detach();
         cx.notify();
     }
-    pub(super) fn blank_column_cells(&self, mut row: crate::BoardRow) -> crate::BoardRow {
-        let columns = self.ordered_columns();
-        if columns.is_empty() {
-            return row.cell(div().w_40().h_full()).trailing(div());
+    pub(super) fn blank_column_cells(
+        &self,
+        mut row: crate::BoardRow,
+        tracks: &ColumnViewport,
+    ) -> crate::BoardRow {
+        row = row.column_extent(tracks.extent());
+        for index in tracks.visible.clone() {
+            row = tracks.cell(row, index, div().w_full().h_full());
         }
-        for column in columns {
-            row = row.cell_with_width(div().w_full().h_full(), column.width);
-        }
-        row.trailing(div())
+        row
     }
+
     pub(super) fn column_summary(
         &self,
         group: &str,
         horizontal_offset: f32,
-        window: &Window,
+        width: gpui_kit::Pixels,
+        tracks: &ColumnViewport,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let columns = self.ordered_columns();
-        if !columns.iter().any(|column| {
-            matches!(
-                column.kind,
-                ColumnKind::Number | ColumnKind::Date | ColumnKind::Week
-            )
-        }) {
-            return None;
-        }
+        let columns = self.column_definitions();
         let group_read = self.read.groups().iter().find(|read| read.id() == group)?;
+        let values_loaded = group_read.items().len() == group_read.item_count();
         let mut row = crate::BoardRow::new(div())
             .presentation(self.presentation)
-            .viewport_width(self.board_viewport.unwrap_or(window.viewport_size().width))
-            .horizontal_offset(horizontal_offset);
-        for column in columns {
+            .viewport_width(width)
+            .horizontal_offset(horizontal_offset)
+            .column_extent(tracks.extent());
+        for index in tracks.visible.clone() {
+            let column = &columns[index];
             let mut cell = div()
                 .id(key(format!("number-total-{group}-{}", column.id)))
                 .role(Role::Cell)
@@ -949,27 +1227,27 @@ impl Table {
                 .items_center()
                 .justify_center()
                 .text_sm();
-            if column.kind == ColumnKind::Number {
+            if values_loaded && column.kind == ColumnKind::Number {
                 let values = group_read
                     .items()
                     .iter()
                     .filter(|item| self.matches_search(item.id, cx))
-                    .filter_map(|item| self.columns.text.get(&(column.id, item.id)))
-                    .filter_map(|cell| cell.read(cx).accepted_number().map(str::to_owned))
+                    .filter_map(|item| self.summary_value(column.id, item.id, cx))
+                    .filter_map(|cell| cell.value.content().map(str::to_owned))
                     .collect::<Vec<_>>();
                 let total = boardcraft_mobile_edit_client::sum_number_texts(
                     values.iter().map(String::as_str),
                 );
                 cell = cell.aria_label(total.clone()).child(total);
-            } else if matches!(column.kind, ColumnKind::Date | ColumnKind::Week) {
+            } else if values_loaded && matches!(column.kind, ColumnKind::Date | ColumnKind::Week) {
                 let format = self.binding.user_presentation().date_format;
                 let summary = if column.kind == ColumnKind::Week {
                     let mut values = group_read
                         .items()
                         .iter()
                         .filter(|item| self.matches_search(item.id, cx))
-                        .filter_map(|item| self.columns.text.get(&(column.id, item.id)))
-                        .filter_map(|cell| cell.read(cx).accepted_week().map(str::to_owned))
+                        .filter_map(|item| self.summary_value(column.id, item.id, cx))
+                        .filter_map(|cell| cell.value.content().map(str::to_owned))
                         .collect::<Vec<_>>();
                     values.sort();
                     values.first().map_or_else(
@@ -988,9 +1266,10 @@ impl Table {
                         .items()
                         .iter()
                         .filter(|item| self.matches_search(item.id, cx))
-                        .filter_map(|item| self.columns.text.get(&(column.id, item.id)))
-                        .filter_map(|cell| {
-                            cell.read(cx).accepted_date().map(|date| date.date.clone())
+                        .filter_map(|item| self.summary_value(column.id, item.id, cx))
+                        .filter_map(|cell| match &cell.value {
+                            CellValue::Date(Some(date)) => Some(date.date.clone()),
+                            _ => None,
                         })
                         .collect::<Vec<_>>();
                     values.sort();
@@ -1045,7 +1324,7 @@ impl Table {
                         .child(summary),
                 );
             }
-            row = row.cell_with_width(cell, column.width);
+            row = tracks.cell(row, index, cell);
         }
         Some(
             div()
@@ -1053,7 +1332,7 @@ impl Table {
                 .role(Role::Row)
                 .aria_label("Group summary")
                 .test_support()
-                .child(row.trailing(div()))
+                .child(row)
                 .into_any_element(),
         )
     }

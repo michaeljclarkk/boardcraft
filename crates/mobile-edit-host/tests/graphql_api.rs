@@ -4,7 +4,7 @@ mod fixture;
 use boardcraft_account::{Role, revoke, sign_in};
 use boardcraft_board::{Board, BoardId, ItemId, store};
 use boardcraft_mobile_edit_host::Host;
-use fixture::{FIRST, Fixture};
+use fixture::{FIRST, Fixture, SECOND};
 use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
@@ -101,6 +101,138 @@ fn graphql_board_read_supports_variables_and_operation_name() {
     assert_eq!(snapshot["board"]["id"], f.board.to_string());
     assert_eq!(snapshot["items"][0]["id"], FIRST.to_string());
     assert_eq!(snapshot["items"][0]["name"], "Review");
+}
+
+#[test]
+fn main_table_structure_preserves_counts_without_item_or_cell_values() {
+    let f = Fixture::start();
+    let login = Uuid::new_v4().to_string();
+    let password = Uuid::new_v4().to_string();
+    let actor = f.seed_account(&login, &password, Role::Member);
+    f.set_creator(actor);
+    let workspace = Uuid::new_v4();
+    let mut db = f.connect();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES ($1,$2,'Visible',0,true,false)",
+        &[&workspace, &actor],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_policies SET workspace_id=$2,name='Visible',position=0 WHERE board_id=$1",
+        &[&f.board, &workspace],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_groups(board_id,id,name,position,active) VALUES ($1,'empty','Empty',1,true)",
+        &[&f.board],
+    )
+    .unwrap();
+    drop(db);
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, &login, &password).unwrap();
+    let client =
+        boardcraft_mobile_edit_client::EditClient::with_bearer(host.port, token.encoded()).unwrap();
+
+    let requested_items = gql(
+        host.port,
+        Some(token.encoded()),
+        json!({
+            "query": "query($id: UUID!) { board(boardId: $id, includeItems: false) { items { id } } }",
+            "variables": {"id": f.board}
+        }),
+    );
+    assert_eq!(requested_items.status, 200);
+    assert_eq!(
+        payload(&json_body(&requested_items), "board")["items"],
+        json!([])
+    );
+
+    let structure = client.read_main_table_structure(f.board).unwrap();
+    let accepted = client.read_main_table(f.board).unwrap();
+    assert_eq!(structure.revision(), accepted.revision());
+    assert_eq!(structure.view_revision(), accepted.view_revision());
+    assert_eq!(structure.groups().len(), 2);
+    assert_eq!(structure.groups()[0].item_count(), 2);
+    assert_eq!(structure.groups()[1].item_count(), 0);
+    for (group, full) in structure.groups().iter().zip(accepted.groups()) {
+        assert_eq!(group.id(), full.id());
+        assert_eq!(group.colour(), full.colour());
+        assert_eq!(group.item_count(), full.items().len());
+        assert!(group.items().is_empty());
+    }
+    let structure = client.read_column_structure(f.board).unwrap();
+    let accepted = client.read_columns(f.board).unwrap();
+    assert_eq!(structure.columns, accepted.columns);
+    assert!(structure.cells.is_empty());
+    assert!(!accepted.cells.is_empty());
+}
+
+#[test]
+fn main_table_window_returns_only_requested_active_rows_in_physical_order() {
+    let f = Fixture::with_titles(["First", "Second"]);
+    let login = Uuid::new_v4().to_string();
+    let password = Uuid::new_v4().to_string();
+    let actor = f.seed_account(&login, &password, Role::Member);
+    f.set_creator(actor);
+    let workspace = Uuid::new_v4();
+    let mut db = f.connect();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES ($1,$2,'Visible',0,true,false)",
+        &[&workspace, &actor],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_policies SET workspace_id=$2,name='Visible',position=0 WHERE board_id=$1",
+        &[&f.board, &workspace],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_groups(board_id,id,name,position,active)
+         VALUES ($1,'empty','Empty',1,true),($1,'later','Later',2,true)",
+        &[&f.board],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_items SET group_id='later' WHERE (board_id,id)=($1,$2)",
+        &[&f.board, &FIRST],
+    )
+    .unwrap();
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, &login, &password).unwrap();
+    let client =
+        boardcraft_mobile_edit_client::EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let structure = client.read_main_table_structure(f.board).unwrap();
+    let full = client.read_columns(f.board).unwrap();
+    assert!(structure.is_structure());
+    assert_eq!(structure.groups()[1].item_count(), 0);
+
+    for (offset, expected) in [SECOND, FIRST].into_iter().enumerate() {
+        let window = client.read_main_table_window(f.board, offset, 1).unwrap();
+        assert_eq!(window.board_revision, structure.revision());
+        assert_eq!(window.view_revision, structure.view_revision());
+        assert_eq!(window.items.len(), 1);
+        assert_eq!(window.items[0].id, expected);
+        assert_eq!(window.columns.columns, full.columns);
+        assert!(!window.columns.cells.is_empty());
+        assert!(
+            window
+                .columns
+                .cells
+                .iter()
+                .all(|cell| cell.item_id == expected)
+        );
+        let status = window.status.unwrap();
+        assert_eq!(status.cells.len(), 1);
+        assert_eq!(status.cells[0].item_id, expected);
+    }
+
+    let tail = client.read_main_table_window(f.board, 2, 40).unwrap();
+    assert!(tail.items.is_empty());
+    assert!(tail.columns.cells.is_empty());
+    assert!(tail.status.unwrap().cells.is_empty());
+    assert!(client.read_main_table_window(f.board, 0, 129).is_err());
 }
 
 #[test]

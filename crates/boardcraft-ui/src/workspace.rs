@@ -511,7 +511,7 @@ impl Workspace {
             settings_generation: 0,
             settings_focus: cx.focus_handle(),
             settings_scroll: gpui_kit::ScrollHandle::new(),
-            desktop: desktop::Desktop::new(window, cx),
+            desktop: desktop::Desktop::new(presentation, window, cx),
             activity_query,
             activity: Vec::new(),
             activity_target: None,
@@ -815,6 +815,9 @@ impl Workspace {
             self.open_home(cx);
             return;
         }
+        if let Some(table) = &self.table {
+            table.update(cx, |table, _| table.cancel_row_windows());
+        }
         self.item_screen = None;
         self.item_events.clear();
         self.generation += 1;
@@ -840,14 +843,24 @@ impl Workspace {
         let session = self.session.clone();
         let executor = cx.background_executor().clone();
         self.requests.clear();
+        let first_window = board
+            .filter(|_| view_id.is_none() && item.is_none())
+            .map(|board| Table::initial_row_window(session.clone(), board, cx));
         self.requests
             .push(cx.spawn_in(window, async move |view, cx| {
-                let boards = services.list_boards().await;
-                let table = if let Some(board) = board {
-                    Some(session::table(&session, board, &executor).await)
-                } else {
-                    None
+                let read_table = async {
+                    let board = board?;
+                    if view_id.is_none() && item.is_none() {
+                        Some(session::table_structure(&session, board).await)
+                    } else {
+                        Some(
+                            session::table(&session, board, &executor)
+                                .await
+                                .map(|read| (read, None)),
+                        )
+                    }
                 };
+                let (boards, table) = futures::join!(services.list_boards(), read_table);
                 let views = match (board, view_id) {
                     (Some(board), Some(_)) => {
                         Some(session::list_views(&session, board, &executor).await)
@@ -875,7 +888,7 @@ impl Workspace {
                         nav.loaded(Some(&view.boards), board, false, w, cx)
                     });
                     match table {
-                        Some(Ok(read)) => {
+                        Some(Ok((read, columns))) => {
                             let board = board.expect("selected board");
                             let name = view
                                 .boards
@@ -896,6 +909,9 @@ impl Workspace {
                                     cx,
                                 );
                                 table.set_presentation(presentation, cx);
+                                if let Some(columns) = columns {
+                                    table.set_column_structure(columns, first_window, w, cx);
+                                }
                                 table
                             });
                             if let Some(view_id) = view_id {
