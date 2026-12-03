@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+## 2026-12-04 — Text saves on a large board
+
+Tuesday desktop opened Notes inline on Collect vendor quotes. Escape kept the original text. The same item on Tuesday mobile showed Notes, Creation log and Last updated in Columns. Boardcraft's existing Text field also opened inline.
+
+On the 6,582-item board, Chrome saved the far-right Venue Text cell for Foundation inline creation check with Category Blank active. Windows read the Chrome value, saved a replacement and kept a selected sibling, an unsent group draft and both scroll positions. Chrome and Windows both loaded the later Software Errors rows under the same 3,054-match filter after saving. Windows exposed the matching Basker and No. 8 row IDs. Android read the Windows value and cleared the cell with Quick find active. The rest of the table, the query and the horizontal position stayed in place. Repeated Backspace cleared the text and hardware Enter submitted it. Android hardware select-all remains open.
+
+The large board has no Last updated column configured. On Boardcraft's Demo Tasks board, Chrome saved Notes under the To Do filter and the same row changed from seven hours ago to Just now in Last updated. Creation log and both neighboring timestamps stayed in place. Restoring the original note recorded a second accepted revision. The protected 500-offset test separately verified exact Text and Last updated timestamps in both native and browser row reads with search and Status active. Focused GPUI checks covered the inline Text save, audit refresh, retained draft, later paging and the existing rename and Status save regressions.
+
+PostgreSQL retained 6,582 active rows, 3,054 Blank matches, board revision 57 and view revision 4. The Venue text was empty again at item revision 14. Exact Text history captured the two values and clear, alongside the two default collection entries on the first write. Other item records and the other 256 Venue Text cells matched their original digests. Demo Notes returned to its original text at revision 29. Windows, Chrome and Android ran the shared change against the same host. Foundation stays at 98%. UI agent `01a23e2c-9e9b-7451-b3b3-3071b786dc01`. Cross-platform agent `01a23e2c-b84c-76e3-8559-d08bd6019eec`.
+
 ## 2026-12-04 — Status filtering and saves on a large board
 
 Tuesday desktop opened Quick filters from the toolbar. Major Feature in Category changed the local Software Development reference from six matching items to zero, and Clear all restored six. Tuesday mobile showed Status choices and Apply in the Demo Tasks filter sheet. The live Boardcraft copy has 6,582 items and a different data set.

@@ -2,6 +2,8 @@
 
 Updated 2026-12-04. This is the short list of what is not done or not verified. A gap leaves this file when the running app shows it fixed, not when a test passes.
 
+**Large-board Text saves, 2026-12-04.** Windows and Chrome saved and paged later Category matches, and Android cleared the same field with Quick find still active. Last updated refreshed on Demo Tasks, and the protected large fixture verified the exact timestamp. Android hardware select-all, projected-save recovery after a disconnect and automatic membership changes triggered by Text remain open. [Text save checks](workflows.md#2026-12-04--text-saves-on-a-large-board)
+
 **Large-board Status filtering, 2026-12-04.** Windows, Chrome and Android paged and cleared Category matches. A saved row that stopped matching left the view in place. The full All columns picker, advanced filters, saving to the current view, concurrent saves in the same filtered group and selection across unloaded filtered rows remain open. The mobile sheet clips some longer Category labels. [Filter and save checks](workflows.md#2026-12-04--status-filtering-and-saves-on-a-large-board)
 
 **Status save, 2026-12-04.** Windows, Android and Chrome updated one Status cell and its group summary in place on the 6,582-item board. The Android disconnect and targeted review kept the last accepted value until a new choice. Live automatic moves, bulk Status and cold restart with an unconfirmed write remain open on the large board. [Status checks](workflows.md#2026-12-04--status-save-on-a-large-board)

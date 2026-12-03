@@ -6,7 +6,7 @@ Updated 2026-12-04. This file holds the one task to work on next. The delivery o
 
 ## Next task
 
-**Next — Foundation Text save on a large board.** Compare the reference Text cell edit and clear actions. Change one Text cell on the 6,582-item table and check that the edited row and its derived values update while the current scroll, selection and unrelated drafts stay in place. Verify the accepted values and activity across Windows, Chrome, Android and PostgreSQL. [Latest workflow checks](workflows.md#2026-12-04--status-filtering-and-saves-on-a-large-board)
+**Next — Foundation saved view on a large board.** Compare opening a named saved view and returning to Main table. Apply the existing saved filters to the 6,582-item board in bounded reads, including the browser's direct view link. Verify the matching rows and reopening on Windows, Chrome and Android with the PostgreSQL preset intact. [Latest workflow checks](workflows.md#2026-12-04--text-saves-on-a-large-board)
 
 **Current owner direction, 2026-12-02 — Mobile is Tuesday mobile's screens, not the desktop layout.** Verified against `../Tuesday/Mobile/Tuesday.Mobile`: native Home (Rise and shine), Chats (Sidekick), My Work, Notifications, the item screen and More, plus the board with a native top bar and dock; More is deprecated into App Settings. `Shell/ShellNavigation.cs` chooses `boardFind` or `writeUpdate`, and `Views/ShellTabBar.xaml` is the five-tab bar shown only on native pages. Each screen is built once in `crates/boardcraft-ui` and presented only on mobile; Windows and browser keep Tuesday's desktop layout from the same shared components, with the board's own mobile conditions inside that shared implementation.
 

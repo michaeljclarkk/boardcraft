@@ -13,6 +13,8 @@ struct Unavailable {
     #[cfg(test)]
     item_window: Option<TableWindow>,
     #[cfg(test)]
+    saved_window_cell: Option<TypedCell>,
+    #[cfg(test)]
     group_selection: Option<Result<GroupSelection, EditError>>,
     #[cfg(test)]
     range_selection: Option<Result<RangeSelection, EditError>>,
@@ -369,6 +371,16 @@ impl BoardTransport for Unavailable {
         _item: Uuid,
         _edit: CellEdit,
     ) -> BoardFuture<TypedCell> {
+        #[cfg(test)]
+        if let Some(saved) = &self.saved_window_cell
+            && saved.column_id == _column
+            && saved.item_id == _item
+            && _edit.revision.checked_add(1) == Some(saved.revision)
+            && saved.value == _edit.value
+        {
+            let saved = saved.clone();
+            return Box::pin(async move { Ok(saved) });
+        }
         #[cfg(test)]
         if let Some(test) = &self.windowed_status {
             let CellValue::Status(value) = &_edit.value else {
@@ -872,6 +884,26 @@ impl Session {
             table: Some(table),
             columns: Some(columns),
             item_window: Some(window),
+            expected_search: Some(expected_search.into()),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_search_window_and_cell_save_for_tests(
+        expected_search: &str,
+        table: MainTableRead,
+        window: TableWindow,
+        saved: TypedCell,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: Some(ColumnTable {
+                cells: Vec::new(),
+                ..window.columns.clone()
+            }),
+            item_window: Some(window),
+            saved_window_cell: Some(saved),
             expected_search: Some(expected_search.into()),
             ..Default::default()
         }))

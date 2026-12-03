@@ -603,7 +603,9 @@ impl Table {
         };
         if row.revision.checked_add(1) != Some(saved.revision) {
             if saved.revision > row.revision {
-                self.columns.refresh_needed = true;
+                if self.read.search_revision().is_none() {
+                    self.columns.refresh_needed = true;
+                }
                 self.refresh_item_derived(saved.item_id, saved.revision, with_progress, w, cx);
             }
             return;
@@ -650,15 +652,17 @@ impl Table {
         let Some(columns) = &self.columns.accepted else {
             return;
         };
+        let projection_revision = self.read.search_revision();
         if revision < 2
             || columns.actor_id.is_nil()
             || columns.board_revision != self.read.revision()
-            || !columns.columns.iter().any(|column| {
-                derived_kind(column.kind, with_progress)
-                    && self
-                        .accepted_value(column.id, item)
-                        .is_none_or(|cell| cell.revision < revision)
-            })
+            || (projection_revision.is_none()
+                && !columns.columns.iter().any(|column| {
+                    derived_kind(column.kind, with_progress)
+                        && self
+                            .accepted_value(column.id, item)
+                            .is_none_or(|cell| cell.revision < revision)
+                }))
         {
             return;
         }
@@ -676,10 +680,16 @@ impl Table {
         let filters = self.view_filters.clone();
         self.saves.retain(|task| !task.is_ready());
         self.saves.push(cx.spawn_in(w, async move |table, cx| {
-            let result =
+            let result = if projection_revision.is_some() {
+                row_windows::read_changed_row(&binding, board, ordinal, &search, &filters)
+                    .await
+                    .map(|(layout, window)| (Some(layout), window))
+            } else {
                 session::table_window_with_filters(&binding, board, ordinal, 1, &search, &filters)
-                    .await;
-            let _ = table.update(cx, |table, cx| {
+                    .await
+                    .map(|window| (None, window))
+            };
+            let _ = table.update_in(cx, |table, w, cx| {
                 if table.board != board
                     || table.window_search() != search
                     || table.view_filters != filters
@@ -691,8 +701,40 @@ impl Table {
                 {
                     return;
                 }
-                if let Ok(window) = result {
-                    table.accept_item_derived(item, revision, ordinal, with_progress, window, cx);
+                match result {
+                    Ok((Some(layout), window)) => {
+                        let current_revision = table.read.search_revision();
+                        if current_revision != projection_revision
+                            && window.search_revision != current_revision
+                        {
+                            table.refresh_item_derived(item, revision, with_progress, w, cx);
+                            return;
+                        }
+                        if !table.accept_changed_row(item, revision, layout, window, w, cx) {
+                            table.reconcile = true;
+                            table.message = "Saved. Reload the board to see the current results.";
+                        }
+                        cx.notify();
+                    }
+                    Ok((None, window)) => {
+                        table.accept_item_derived(
+                            item,
+                            revision,
+                            ordinal,
+                            with_progress,
+                            window,
+                            cx,
+                        );
+                    }
+                    Err(error @ (EditError::PermissionDenied | EditError::SessionRejected)) => {
+                        cx.emit(AccessLost(error));
+                    }
+                    Err(_) if projection_revision.is_some() => {
+                        table.reconcile = true;
+                        table.message = "Saved. Reload the board to see the current results.";
+                        cx.notify();
+                    }
+                    Err(_) => {}
                 }
             });
         }));
@@ -6137,6 +6179,177 @@ pub(super) mod tests {
         })
         .unwrap();
     }
+    #[gpui_kit::test]
+    fn projected_text_save_updates_its_audit_cell_and_keeps_paging(cx: &mut TestAppContext) {
+        use boardcraft_mobile_edit_client::{ItemAuditStamp, SavedItem};
+
+        let (window, table) = super::super::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        let [other, item, notes, audit] = [59, 61, 501, 502].map(Uuid::from_u128);
+        let old_projection = Uuid::from_u128(4000);
+        let new_projection = Uuid::from_u128(4001);
+        let groups = serde_json::from_value(serde_json::json!([
+            {"id":"g-a","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":[],"item_count":1},
+            {"id":"g-b","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":[],"item_count":50}
+        ]))
+        .unwrap();
+        let layout = MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
+        let mut columns = snapshot(160);
+        columns.columns.push(BoardColumn {
+            id: audit,
+            kind: ColumnKind::LastUpdated,
+            title: "Last updated".into(),
+            position: 2,
+            ..columns.columns[1].clone()
+        });
+        let audit_cell = |revision, actor: &str| TypedCell {
+            column_id: audit,
+            item_id: item,
+            revision,
+            value: CellValue::LastUpdated(ItemAuditStamp {
+                actor_id: Some(columns.actor_id),
+                actor_name: actor.into(),
+                at: "2026-12-01T00:19:00Z".into(),
+                local_date: "2026-12-01".into(),
+                local_time: "10:19".into(),
+            }),
+        };
+        columns.cells.push(audit_cell(1, "Original actor"));
+        let sketch = SavedItem {
+            id: item,
+            title: "Sketch".into(),
+            revision: 1,
+        };
+        let first = TableWindow {
+            offset: 0,
+            board_revision: 7,
+            view_revision: 1,
+            search_revision: Some(old_projection),
+            items: std::iter::once(SavedItem {
+                id: other,
+                title: "Paper".into(),
+                revision: 1,
+            })
+            .chain(std::iter::once(sketch.clone()))
+            .chain((100..146).map(|id| SavedItem {
+                id: Uuid::from_u128(id),
+                title: format!("Existing row {id}"),
+                revision: 1,
+            }))
+            .collect(),
+            columns: columns.clone(),
+            status: None,
+        };
+        let saved = TypedCell {
+            column_id: notes,
+            item_id: item,
+            revision: 2,
+            value: CellValue::Text(Some("Saved notes".into())),
+        };
+        let changed = TableWindow {
+            offset: 1,
+            search_revision: Some(new_projection),
+            items: vec![SavedItem {
+                revision: 2,
+                ..sketch
+            }],
+            columns: ColumnTable {
+                cells: vec![saved.clone(), audit_cell(2, "Text editor")],
+                ..columns.clone()
+            },
+            ..first.clone()
+        };
+        let later = TableWindow {
+            offset: 48,
+            search_revision: Some(new_projection),
+            items: (146..149)
+                .map(|id| SavedItem {
+                    id: Uuid::from_u128(id),
+                    title: format!("Later match {id}"),
+                    revision: 1,
+                })
+                .collect(),
+            columns: ColumnTable {
+                cells: Vec::new(),
+                ..columns.clone()
+            },
+            ..first.clone()
+        };
+        let notes_cell = format!("text-cell-{notes}-{item}");
+        let notes_input = format!("text-input-{notes}-{item}");
+        let audit_label = format!("text-cell-{audit}-{item}");
+        cx.update_window(window, |_, w, cx| {
+            w.activate_window();
+            table.update(cx, |table, cx| {
+                table.result_search = "e".into();
+                table.binding = session::Session::with_search_window_and_cell_save_for_tests(
+                    "e",
+                    layout.clone().with_search_revision(Some(new_projection)),
+                    changed,
+                    saved.clone(),
+                );
+                table.read = layout.clone().with_search_revision(Some(old_projection));
+                columns.cells.clear();
+                table.set_column_structure(columns, None, w, cx);
+                table.complete_window_in_test(first, w, cx);
+            });
+            w.render_frame(cx);
+            assert!(
+                w.find(audit_label.clone())
+                    .label()
+                    .unwrap()
+                    .contains("Original actor")
+            );
+            w.click("add-input-g-a", cx);
+            w.input("Retained entry draft", cx);
+            w.click(notes_cell, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find(notes_input.clone()).focused(), Some(true));
+            w.input("Saved notes", cx);
+            assert_eq!(w.find(notes_input).value(), Some("Saved notes"));
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let board = table.read(cx);
+            assert_eq!(board.accepted_value(notes, item), Some(&saved));
+            assert_eq!(board.read.search_revision(), Some(new_projection));
+            assert!(w.find(audit_label).label().unwrap().contains("Text editor"));
+            assert_eq!(
+                w.find("add-input-g-a").value(),
+                Some("Retained entry draft")
+            );
+            assert_eq!(board.loaded_item(1), Some(item));
+            assert!(board.loaded_item(48).is_none());
+            table.update(cx, |table, _| {
+                table.binding = session::Session::with_search_window_for_tests(
+                    "e",
+                    layout.with_search_revision(Some(new_projection)),
+                    later.columns.clone(),
+                    later,
+                );
+            });
+            let extent = table.read(cx).scroll.max_offset().y;
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), -extent)),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let board = table.read(cx);
+            assert_eq!(board.loaded_item(48), Some(Uuid::from_u128(146)));
+            assert!(!board.row_windows.load_failed());
+        });
+    }
+
     #[gpui_kit::test]
     fn archived_root_restores_in_its_original_group_with_fresh_audit_and_retained_draft(
         cx: &mut TestAppContext,

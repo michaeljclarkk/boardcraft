@@ -16,13 +16,15 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
-**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. The 6,582-item board pages Status matches, and a save that changes membership removes the edited row in place. [Next task](docs/roadmap.md#next-task)
+**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Status and Text saves update the affected row in place on the 6,582-item board, and later filtered results still load. [Next task](docs/roadmap.md#next-task)
 
 **Runtime direction, 2026-12-02:** Michael requested the full boardcraft app on a separate Pixel from now on, not a fixture on the old regular emulator. Boardcraft now uses Pixel10 AVD `Tuesday_Test_Pixel_16G`/`emulator-5556` (historical name), alongside Tuesday on `Tuesday_Test_Pixel_10_API_36_1`/`emulator-5554`. The persistent application remains at5085. The runbook records this as the default Android target; this runtime/documentation request does not resume port implementation.
 
 **Owner acceptance and stop, 2026-12-02.** Michael personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: Tuesday mobile does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+**2026-12-04 — Foundation Text saves on a large board.** Chrome saved Text, Windows saved its replacement with the selection, draft and scroll intact, and Android cleared the cell while keeping Quick find. Chrome and Windows kept paging the same 3,054 matches. Chrome also verified Last updated on the edited Demo Tasks row. PostgreSQL confirmed the original values restored and the other large-board records preserved. Foundation is 98%. UI agent `01a23e2c-9e9b-7451-b3b3-3071b786dc01`. Cross-platform agent `01a23e2c-b84c-76e3-8559-d08bd6019eec`. [Workflow checks](docs/workflows.md#2026-12-04--text-saves-on-a-large-board)
 
 **2026-12-04 — Foundation Status filtering and saves on a large board.** Windows, Chrome and Android reached matching rows after the first 48. Windows and Android saved a Category that removed one row from Blank while keeping the rest of the board in place. Chrome cleared the cell under Investigation and removed the one matching row. PostgreSQL confirmed four writes on the test item, restored Blank and preserved the other records. Foundation is 98%. UI agent `01a23e18-03f9-73b3-9a83-1450f268ed40`. Cross-platform agent `01a23e17-e8b9-76e1-a921-5922624a8d05`. [Workflow checks](docs/workflows.md#2026-12-04--status-filtering-and-saves-on-a-large-board)
 
