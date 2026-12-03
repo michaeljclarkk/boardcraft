@@ -6,7 +6,7 @@ Updated 2026-12-03. This file holds the one task to work on next. The delivery o
 
 ## Next task
 
-**Next — Foundation derived activity fields.** Michael resumed the Foundation and Database goal on 2026-12-03. Verify Creation log and Last updated on the same persistent board in all clients. Use the stored actor and time, follow the reference’s creation fallback when there is no later activity, and compare the board caption and mobile item detail. Auto number settings and recalculation are verified at the current scope. [Workflow register](workflows.md#2026-12-03--auto-number-settings-and-derived-ranks)
+**Next — Foundation Progress tracking.** Port the reference’s Status column selection and weighting, then compare the calculated board value and mobile item detail on the same persistent board. Auto number and the Creation log and Last updated read and local refresh workflows are verified at their recorded scope. [Workflow register](workflows.md#2026-12-03--creation-log-and-last-updated)
 
 **Current owner direction, 2026-12-02 — Mobile is Tuesday mobile's screens, not the desktop layout.** Verified against `../Tuesday/Mobile/Tuesday.Mobile`: native Home (Rise and shine), Chats (Sidekick), My Work, Notifications, the item screen and More, plus the board with a native top bar and dock; More is deprecated into App Settings. `Shell/ShellNavigation.cs` chooses `boardFind` or `writeUpdate`, and `Views/ShellTabBar.xaml` is the five-tab bar shown only on native pages. Each screen is built once in `crates/boardcraft-ui` and presented only on mobile; Windows and browser keep Tuesday's desktop layout from the same shared components, with the board's own mobile conditions inside that shared implementation.
 

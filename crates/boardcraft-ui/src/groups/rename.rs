@@ -86,7 +86,9 @@ impl Table {
         self.saves.retain(|task| !task.is_ready());
         self.saves.push(cx.spawn_in(w, async move |table, cx| {
             let result = session::rename(&binding, board, item, &request.edit(), &executor).await;
-            let _ = table.update(cx, |table, cx| table.rename_finished(request, result, cx));
+            let _ = table.update_in(cx, |table, w, cx| {
+                table.rename_finished(request, result, w, cx)
+            });
         }));
         cx.notify();
     }
@@ -95,6 +97,7 @@ impl Table {
         &mut self,
         request: Rename,
         result: Result<SavedItem, EditError>,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let item = request.item();
@@ -110,6 +113,9 @@ impl Table {
         }
         if let Ok(saved) = &result {
             self.read.accept_item_name(saved);
+            if saved.revision > request.edit().revision {
+                self.refresh_item_audit(item, saved.revision, w, cx);
+            }
         }
         if let Err(error) = result {
             self.failed_renames.push(FailedRename {

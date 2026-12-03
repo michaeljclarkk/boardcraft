@@ -1,7 +1,66 @@
 //! One field-display rule for linked items, the item screen and search results.
 use boardcraft_mobile_edit_client::{
-    BoardColumn, CellValue, ColumnKind, ConnectionPreview, StatusChoice, UserDateFormat,
+    BoardColumn, CellValue, ColumnKind, ConnectionPreview, ItemAuditStamp, StatusChoice,
+    UserDateFormat, UserPresentation, UserTimeFormat,
 };
+use gpui_kit::component::calendar::Date;
+
+pub(crate) fn audit_caption(
+    stamp: &ItemAuditStamp,
+    personal: &UserPresentation,
+    with_actor: bool,
+) -> String {
+    if stamp.at.is_empty() {
+        // Older servers sent a complete caption in the text payload.
+        return if with_actor
+            || (stamp.actor_id.is_none() && stamp.actor_name != "Unknown source person")
+        {
+            stamp.actor_name.clone()
+        } else {
+            String::new()
+        };
+    }
+    let timestamp = if let Date::Single(Some(date)) = Date::Single(stamp.local_date.parse().ok()) {
+        let month = date.strftime("%B");
+        let day = date.day();
+        let year = date.year();
+        let clock = crate::groups::hour_caption(&stamp.local_time, personal);
+        let clock = if !with_actor && personal.time_format == UserTimeFormat::TwelveHour {
+            clock.strip_prefix('0').unwrap_or(&clock)
+        } else {
+            &clock
+        };
+        match personal.date_format {
+            UserDateFormat::DayFirst => format!("{day} {month}, {year} at {clock}"),
+            UserDateFormat::MonthFirst => format!("{month} {day}, {year} at {clock}"),
+        }
+    } else {
+        stamp.at.clone()
+    };
+    if with_actor && !stamp.actor_name.is_empty() {
+        format!("{} · {timestamp}", stamp.actor_name)
+    } else {
+        timestamp
+    }
+}
+
+pub(crate) fn audit_age(at: &str, now_millis: i64) -> Option<String> {
+    let minutes = now_millis.saturating_sub(crate::inbox::instant_millis(at)?) / 60_000;
+    if minutes < 1 {
+        return Some("Just now".into());
+    }
+    let (count, unit) = if minutes < 60 {
+        (minutes, "minute")
+    } else if minutes < 1_440 {
+        (minutes / 60, "hour")
+    } else {
+        (minutes / 1_440, "day")
+    };
+    Some(format!(
+        "{count} {unit}{} ago",
+        if count == 1 { "" } else { "s" }
+    ))
+}
 
 pub(crate) fn status<'a>(
     data: &'a ConnectionPreview,
@@ -27,7 +86,8 @@ pub(crate) fn status<'a>(
 pub(crate) fn display_value(
     data: &ConnectionPreview,
     column: &BoardColumn,
-    format: UserDateFormat,
+    personal: &UserPresentation,
+    with_audit_actor: bool,
 ) -> String {
     let cell = data
         .columns
@@ -40,7 +100,7 @@ pub(crate) fn display_value(
     let Some(cell) = cell else {
         return String::new();
     };
-    display_cell(&cell.value, column, format, |id| {
+    display_cell(&cell.value, column, personal, with_audit_actor, |id| {
         data.people
             .iter()
             .find(|person| person.id.to_string() == id)
@@ -51,9 +111,11 @@ pub(crate) fn display_value(
 pub(crate) fn display_cell(
     value: &CellValue,
     column: &BoardColumn,
-    format: UserDateFormat,
+    personal: &UserPresentation,
+    with_audit_actor: bool,
     person_name: impl Fn(&str) -> String,
 ) -> String {
+    let format = personal.date_format;
     match value {
         CellValue::Files(0) => String::new(),
         CellValue::Files(1) => "1 file".into(),
@@ -91,11 +153,12 @@ pub(crate) fn display_cell(
         CellValue::Vote(value) => value
             .as_ref()
             .map_or_else(String::new, |value| value.voters().len().to_string()),
-        CellValue::ItemId(value)
-        | CellValue::CreationLog(value)
-        | CellValue::LastUpdated(value)
-        | CellValue::AutoNumber(value)
-        | CellValue::Button(value) => value.clone(),
+        CellValue::CreationLog(stamp) | CellValue::LastUpdated(stamp) => {
+            audit_caption(stamp, personal, with_audit_actor)
+        }
+        CellValue::ItemId(value) | CellValue::AutoNumber(value) | CellValue::Button(value) => {
+            value.clone()
+        }
         CellValue::People(value) => value.as_ref().map_or_else(String::new, |value| {
             value
                 .people()
@@ -138,5 +201,28 @@ pub(crate) fn display_cell(
                     .join(", ")
             }
         }
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_age_keeps_day_units_and_accepts_fractional_timestamps() {
+        let at = "2026-12-03T12:00:00.123456Z";
+        let now = crate::inbox::instant_millis(at).unwrap();
+        for (elapsed, expected) in [
+            (-60_000, "Just now"),
+            (59_999, "Just now"),
+            (60_000, "1 minute ago"),
+            (120_000, "2 minutes ago"),
+            (3_600_000, "1 hour ago"),
+            (86_400_000, "1 day ago"),
+            (86_400_000 * 31, "31 days ago"),
+        ] {
+            assert_eq!(audit_age(at, now + elapsed).as_deref(), Some(expected));
+        }
+        assert_eq!(audit_age("2026-12-03 12:00", now), None);
     }
 }

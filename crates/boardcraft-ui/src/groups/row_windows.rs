@@ -52,6 +52,10 @@ impl RowWindows {
         !self.failed.is_empty()
     }
 
+    pub(super) fn item_ordinal(&self, item: Uuid) -> Option<usize> {
+        self.slots.iter().position(|id| *id == Some(item))
+    }
+
     pub(super) fn retry(&mut self) {
         self.failed.clear();
         self.visible = None;

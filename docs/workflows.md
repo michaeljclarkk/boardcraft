@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+## 2026-12-03 — Creation log and Last updated
+
+On the persistent Demo Tasks board, the reference and Boardcraft Android item screens showed `25 November, 2026 at 09:44` for Creation log on Draft project brief, its own latest edit time for Last updated, and the same read-only hint below each field. Windows showed the full actor and time with each audit value. The reference fixture actor was Alex, and the Boardcraft fixture actor was admin. The untouched Kickoff meeting with stakeholders row used its creation stamp for both fields.
+
+Windows renamed and restored Draft project brief and the browser renamed and restored Collect vendor quotes. Last updated changed to Just now on each open board, and Creation log still showed the old stamp. On the dedicated Android Pixel at `emulator-5556`, Collect vendor quotes changed from To Do to Stuck and back to To Do. The board showed Just now for this row and 8 days ago for the untouched row without reopening. PostgreSQL confirmed persisted activity, restored fixture values and zero stored audit cells during the slice.
+
+Focused PostgreSQL, GraphQL, client round-trip and GPUI Kit checks passed. The paged-table regression verified that an accepted rename refreshes its audit cell while preserving the unrelated Notes value and unsent draft. The Windows and browser release builds and signed Android build passed. Actor photos, lifecycle activity for moves and archive/restore, imported audit history, and live refresh on other clients remain open. Foundation is 95%.
+
+Parallel sessions were `/root/auto_number_ui` (`01a23bf0-7861-7e53-9dad-c62dd3ee3659`) and `/root/auto_number_clients` (`01a23bf0-8a82-7ec2-90d8-9fbe47095657`).
+
 ## 2026-12-03 — Auto number settings and derived ranks
 
 The persistent Demo Tasks board (`b3e6d1a4-7f2c-4a58-9d13-6e8f0c2a5b71`) has the same seven items and three groups in both apps. The reference browser showed Within each group, Ascending and a blank Prefix by default. It accepted Across the board, Descending and `DT-` in the draft, which was canceled. One Rust column editor presents the fields in the same order on all three clients.

@@ -1,7 +1,7 @@
 //! Tuesday mobile's item screen: one shared presentation for the single-item
 //! authorized snapshot, its four tabs, overflow sheet and retry state.
 use crate::session::Session;
-use boardcraft_mobile_edit_client::{CellValue, ConnectionPreview};
+use boardcraft_mobile_edit_client::{CellValue, ColumnKind, ConnectionPreview};
 use gpui_kit::{
     AnyElement, Context, EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
@@ -11,7 +11,9 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         spinner::Spinner,
     },
-    div, px,
+    div,
+    prelude::FluentBuilder,
+    px,
 };
 use uuid::Uuid;
 
@@ -358,7 +360,7 @@ impl ItemScreen {
                 .child("This board has no columns to show.")
                 .into_any_element();
         }
-        let format = self.session.user_presentation().date_format;
+        let personal = self.session.user_presentation();
         let mut list = div().flex().flex_col().gap(px(33.));
         let selected = self.work_column;
         let columns = preview
@@ -374,7 +376,7 @@ impl ItemScreen {
                     .filter(|column| Some(column.id) != selected),
             );
         for column in columns {
-            let value = crate::item_value::display_value(preview, column, format);
+            let value = crate::item_value::display_value(preview, column, &personal, self.desktop);
             let shown = if value.is_empty() {
                 "—".to_owned()
             } else {
@@ -418,6 +420,28 @@ impl ItemScreen {
                             .text_color(cx.theme().foreground)
                             .text_center()
                             .child(shown),
+                    )
+                    .when(
+                        !self.desktop
+                            && matches!(
+                                column.kind,
+                                ColumnKind::CreationLog | ColumnKind::LastUpdated
+                            ),
+                        |field| {
+                            let notice = "This column is read-only here.";
+                            field.child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "mobile-item-read-only-{}",
+                                        column.id
+                                    )))
+                                    .test_support()
+                                    .aria_label(notice)
+                                    .text_size(px(12.))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(notice),
+                            )
+                        },
                     ),
             );
         }
@@ -1286,6 +1310,42 @@ mod tests {
 
     fn field_id(id: u128) -> String {
         format!("mobile-item-value-{}", Uuid::from_u128(id))
+    }
+
+    #[gpui_kit::test]
+    fn mobile_item_audit_field_uses_the_accepted_clock_without_the_actor(cx: &mut TestAppContext) {
+        let mut read = snapshot();
+        read.columns.user_presentation = UserPresentation::new(
+            2,
+            boardcraft_mobile_edit_client::UserDateFormat::MonthFirst,
+            boardcraft_mobile_edit_client::UserTimeFormat::TwelveHour,
+        );
+        read.columns.columns[1].kind = boardcraft_mobile_edit_client::ColumnKind::LastUpdated;
+        read.columns.columns[1].title = "Last updated".into();
+        read.columns.cells[1].value =
+            CellValue::LastUpdated(boardcraft_mobile_edit_client::ItemAuditStamp {
+                actor_id: Some(read.columns.actor_id),
+                actor_name: "Review Team".into(),
+                at: "2026-12-02T15:05:00.000000Z".into(),
+                local_date: "2026-12-03".into(),
+                local_time: "01:05".into(),
+            });
+        let (window, _) = visit(cx, Fixture::new([Ok(read)]));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(field_id(NOTES)).label(),
+                Some("December 3, 2026 at 1:05 AM")
+            );
+            assert_eq!(
+                window
+                    .find(format!("mobile-item-read-only-{}", Uuid::from_u128(NOTES)))
+                    .label(),
+                Some("This column is read-only here.")
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

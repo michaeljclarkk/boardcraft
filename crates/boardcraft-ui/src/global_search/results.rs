@@ -149,7 +149,7 @@ impl GlobalSearch {
                                         div()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child(date_label(date, self.date_format))
+                                            .child(date_label(date, self.personal.date_format))
                                     })
                                 })
                                 .flatten(),
@@ -420,7 +420,7 @@ impl GlobalSearch {
             choice.label.clone()
         } else {
             value.map_or_else(String::new, |value| {
-                crate::item_value::display_cell(value, column, self.date_format, |id| {
+                crate::item_value::display_cell(value, column, &self.personal, true, |id| {
                     table
                         .people
                         .iter()
@@ -465,10 +465,9 @@ impl GlobalSearch {
         } else if file {
             file_details(result)
         } else {
-            result
-                .created_at
-                .as_ref()
-                .map_or_else(String::new, |date| date_label(date, self.date_format))
+            result.created_at.as_ref().map_or_else(String::new, |date| {
+                date_label(date, self.personal.date_format)
+            })
         };
         let preview = result.clone();
         let preview_action = if person {

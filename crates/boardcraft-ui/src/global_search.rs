@@ -132,7 +132,7 @@ pub(crate) struct GlobalSearch {
     file_preview: Option<results::FilePreview>,
     file_request: Option<Task<()>>,
     date_months: u32,
-    date_format: boardcraft_mobile_edit_client::UserDateFormat,
+    personal: boardcraft_mobile_edit_client::UserPresentation,
 }
 
 impl EventEmitter<GlobalSearchEvent> for GlobalSearch {}
@@ -232,7 +232,7 @@ impl GlobalSearch {
             file_preview: None,
             file_request: None,
             date_months: 4,
-            date_format: boardcraft_mobile_edit_client::UserDateFormat::default(),
+            personal: boardcraft_mobile_edit_client::UserPresentation::default(),
         }
     }
 
@@ -246,11 +246,11 @@ impl GlobalSearch {
         self.criteria.mode
     }
 
-    pub(crate) fn set_date_format(
+    pub(crate) fn set_user_presentation(
         &mut self,
-        format: boardcraft_mobile_edit_client::UserDateFormat,
+        presentation: boardcraft_mobile_edit_client::UserPresentation,
     ) {
-        self.date_format = format;
+        self.personal = presentation;
     }
 
     pub(crate) fn destination_error(&mut self, message: &str, cx: &mut Context<Self>) {

@@ -1198,9 +1198,9 @@ impl Workspace {
     ) {
         self.global_search_open = true;
         self.global_search_return = false;
-        let date_format = self.session.user_presentation().date_format;
+        let presentation = self.session.user_presentation();
         self.global_search.update(cx, |search, cx| {
-            search.set_date_format(date_format);
+            search.set_user_presentation(presentation);
             search.open(mode, mobile_query, window, cx);
         });
         cx.notify();

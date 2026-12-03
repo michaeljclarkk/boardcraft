@@ -352,6 +352,198 @@ fn auto_number_settings_round_trip_through_the_shared_column_operations() {
 }
 
 #[test]
+fn audit_columns_project_viewer_local_stamps_and_keep_legacy_text() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, CreateColumn, EditClient, EditError, GlobalSearchInput,
+        ItemAuditStamp, SearchResultKind,
+    };
+
+    let f = Fixture::with_titles(["First", "Second"]);
+    let viewer = f.seed_account("audit-owner", "password", Role::Owner);
+    let mut db = f.connect();
+    let workspace = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Visible',0,true,false)",
+        &[&workspace, &viewer],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_policies(board_id,creator_id,workspace_id,name,position) VALUES($1,$2,$3,'Visible',0)",
+        &[&f.board, &viewer, &workspace],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO personal_profiles(account_id,time_zone) VALUES($1,'America/Los_Angeles')",
+        &[&viewer],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_items SET created_by=$3,creation_title=title,created_at='2026-07-01 00:15:00.123456Z'
+         WHERE board_id=$1 AND id=$2",
+        &[&f.board, &FIRST, &viewer],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_items SET created_at=NULL WHERE board_id=$1 AND id=$2",
+        &[&f.board, &SECOND],
+    )
+    .unwrap();
+    let former_actor = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,occurred_at,field,before_value,after_value)
+         VALUES($1,$2,1,$3,'Historical editor','2026-07-01 07:01:00.654321Z','name','Old','New')",
+        &[&f.board, &FIRST, &former_actor],
+    )
+    .unwrap();
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "audit-owner", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let creation_column = Uuid::new_v4();
+    let updated_column = Uuid::new_v4();
+    let mut revision = client
+        .read_column_structure(f.board)
+        .unwrap()
+        .board_revision;
+    for (id, kind, title, position) in [
+        (creation_column, ColumnKind::CreationLog, "Creation log", 1),
+        (updated_column, ColumnKind::LastUpdated, "Last updated", 2),
+    ] {
+        revision = client
+            .create_column(
+                f.board,
+                &CreateColumn {
+                    id,
+                    board_revision: revision,
+                    column_revision: 0,
+                    title: title.into(),
+                    kind,
+                    position,
+                    width: 160,
+                    connection_config: None,
+                    preserve_text_on_connect: false,
+                    button: None,
+                    auto_number: None,
+                },
+            )
+            .unwrap()
+            .board_revision;
+    }
+    let window = client.read_main_table_window(f.board, 0, 2).unwrap();
+    let cell = |item, column| {
+        window
+            .columns
+            .cells
+            .iter()
+            .find(|cell| cell.item_id == item && cell.column_id == column)
+            .unwrap()
+    };
+    let creation = cell(FIRST, creation_column);
+    assert_eq!(
+        creation.value,
+        CellValue::CreationLog(ItemAuditStamp {
+            actor_id: Some(viewer),
+            actor_name: "audit-owner".into(),
+            at: "2026-07-01T00:15:00.123456Z".into(),
+            local_date: "2026-06-30".into(),
+            local_time: "17:15".into(),
+        })
+    );
+    assert_eq!(
+        cell(FIRST, updated_column).value,
+        CellValue::LastUpdated(ItemAuditStamp {
+            actor_id: Some(former_actor),
+            actor_name: "Historical editor".into(),
+            at: "2026-07-01T07:01:00.654321Z".into(),
+            local_date: "2026-07-01".into(),
+            local_time: "00:01".into(),
+        })
+    );
+    assert_eq!(
+        cell(SECOND, updated_column).value,
+        CellValue::LastUpdated(ItemAuditStamp {
+            actor_name: "Unknown source person".into(),
+            ..Default::default()
+        })
+    );
+    assert_eq!(
+        client.save_cell(
+            f.board,
+            creation_column,
+            FIRST,
+            &CellEdit {
+                revision: creation.revision,
+                value: creation.value.clone(),
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    );
+
+    let search = GlobalSearchInput {
+        query: "First".into(),
+        types: vec![SearchResultKind::Item],
+        ..Default::default()
+    };
+    let search_page = client.global_search(&search).unwrap();
+    let search_cell = search_page.board_tables[0]
+        .cells
+        .iter()
+        .find(|cell| cell.column_id == creation_column)
+        .unwrap();
+    assert_eq!(search_cell.value, creation.value);
+    let old_search = gql(
+        host.port,
+        Some(token.encoded()),
+        json!({
+            "query":"query($input: String!){globalSearch(input:$input)}",
+            "variables":{"input":serde_json::to_string(&search).unwrap()},
+        }),
+    );
+    let old_search = payload(&json_body(&old_search), "globalSearch");
+    let old_search: Value = serde_json::from_str(old_search.as_str().unwrap()).unwrap();
+    let old_search_cell = old_search["board_tables"][0]["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|cell| cell["column_id"] == creation_column.to_string())
+        .unwrap();
+    assert_eq!(
+        old_search_cell["value"]["value"],
+        "audit-owner · 2026-06-30 17:15"
+    );
+
+    db.execute(
+        "UPDATE personal_profiles SET time_zone='Invalid time zone' WHERE account_id=$1",
+        &[&viewer],
+    )
+    .unwrap();
+    let old_client = gql(
+        host.port,
+        Some(token.encoded()),
+        json!({
+            "query":"query($id: UUID!){columns(boardId:$id){cells{columnId itemId value{value{... on TextCellValue{text}}}}}}",
+            "variables":{"id":f.board},
+        }),
+    );
+    assert_eq!(old_client.status, 200);
+    let old_client = json_body(&old_client);
+    assert!(old_client["errors"].is_null(), "{old_client}");
+    let columns = payload(&old_client, "columns");
+    let old_creation = columns["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|cell| {
+            cell["columnId"] == creation_column.to_string() && cell["itemId"] == FIRST.to_string()
+        })
+        .unwrap();
+    assert_eq!(
+        old_creation["value"]["value"]["text"],
+        "audit-owner · 2026-07-01 10:15"
+    );
+}
+
+#[test]
 fn graphql_mutation_uses_the_fixture_path_contract() {
     let f = Fixture::start();
     let login = Uuid::new_v4().to_string();

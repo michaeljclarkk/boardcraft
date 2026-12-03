@@ -17,7 +17,7 @@ Everything here is our own work: our schema, our rules, our controls, our names 
 
 | Area | What it covers | Code home | Ported |
 |---|---|---|---|
-| [Foundation: database and store](areas/foundation.md) | Schema, migrations, board/group/item persistence, transactions and failure recovery. Everything else depends on these rules being correct and durable. | `crates/board/src/store`, `crates/board/migrations` | 94% |
+| [Foundation: database and store](areas/foundation.md) | Schema, migrations, board/group/item persistence, transactions and failure recovery. Everything else depends on these rules being correct and durable. | `crates/board/src/store`, `crates/board/migrations` | 95% |
 | [Accounts and access](areas/accounts.md) | Sign-in, sessions, roles, workspace and board visibility, and permissions. A board action is allowed only when the owning rule says so. | `crates/account/src`, `crates/mobile-edit-host/src/access.rs`, `crates/boardcraft-ui/src/login.rs`, `crates/desktop/src/connected.rs`, `crates/web/src/shell.rs`, `android/src/login.rs` | 35% |
 | [Teams and users](areas/teams.md) | Users, roles, teams and membership: create and manage accounts, assign roles, add people to teams and keep access rules consistent with board permissions. | `crates/account/src/users`, `crates/account/src/teams` | 5% |
 | [Boards, groups and items](areas/boards.md) | The board list, groups, items, rename, ordering, selection, move, archive and trash, across desktop, browser and Android. | `crates/board/src`, `crates/boardcraft-ui/src/workspace.rs`, `crates/boardcraft-ui/src/navigation.rs`, `crates/boardcraft-ui/src/groups.rs`, `crates/boardcraft-ui/src/groups`, `crates/boardcraft-ui/src/board_view.rs` | 50% |

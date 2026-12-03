@@ -343,7 +343,8 @@ impl Render for LinkedItemPreview {
                 let value = crate::item_value::display_value(
                     data,
                     column,
-                    self.binding.user_presentation().date_format,
+                    &self.binding.user_presentation(),
+                    true,
                 );
                 let mut cell = value_box(
                     key(format!("connection-preview-value-{}", column.id)),
@@ -459,9 +460,9 @@ mod tests {
     use super::super::tests as picker_fixture;
     use super::*;
     use boardcraft_mobile_edit_client::{
-        DateValue, DirectoryUser, DocValue, DropdownOption, DropdownValue, EmailValue, LinkValue,
-        PeopleValue, PhoneValue, StatusChoice, StatusLabels, TagsValue, TimelineValue,
-        UserDateFormat,
+        DateValue, DirectoryUser, DocValue, DropdownOption, DropdownValue, EmailValue,
+        ItemAuditStamp, LinkValue, PeopleValue, PhoneValue, StatusChoice, StatusLabels, TagsValue,
+        TimelineValue, UserDateFormat, UserPresentation, UserTimeFormat,
     };
     use gpui_kit::{TestAppContext, test::TestWindowExt};
 
@@ -516,7 +517,12 @@ mod tests {
     fn formatted(data: &mut ConnectionPreview, value: CellValue) -> String {
         data.columns.columns[1].kind = value.kind();
         data.columns.cells[1].value = value;
-        crate::item_value::display_value(data, &data.columns.columns[1], UserDateFormat::DayFirst)
+        crate::item_value::display_value(
+            data,
+            &data.columns.columns[1],
+            &UserPresentation::default(),
+            true,
+        )
     }
 
     #[test]
@@ -526,7 +532,8 @@ mod tests {
             crate::item_value::display_value(
                 &data,
                 &data.columns.columns[0],
-                UserDateFormat::DayFirst
+                &UserPresentation::default(),
+                true,
             ),
             "Not started"
         );
@@ -541,7 +548,8 @@ mod tests {
             crate::item_value::display_value(
                 &data,
                 &data.columns.columns[0],
-                UserDateFormat::DayFirst
+                &UserPresentation::default(),
+                true,
             ),
             "Done"
         );
@@ -610,7 +618,12 @@ mod tests {
             crate::item_value::display_value(
                 &data,
                 &data.columns.columns[1],
-                UserDateFormat::MonthFirst
+                &UserPresentation::new(
+                    1,
+                    UserDateFormat::MonthFirst,
+                    UserTimeFormat::TwentyFourHour
+                ),
+                true,
             ),
             "Nov 22, 2026"
         );
@@ -702,7 +715,10 @@ mod tests {
         assert_eq!(
             formatted(
                 &mut data,
-                CellValue::LastUpdated("2026-11-22T13:35:00Z".into())
+                CellValue::LastUpdated(ItemAuditStamp {
+                    actor_name: "2026-11-22T13:35:00Z".into(),
+                    ..Default::default()
+                })
             ),
             "2026-11-22T13:35:00Z"
         );

@@ -6,7 +6,7 @@ use super::*;
 use boardcraft_mobile_edit_client::{
     AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellValue, ColumnKind, ColumnState,
     ColumnTable, CreateColumn, DropdownOption, ReorderColumns, SaveDropdownOptions, SetColumnState,
-    TypedCell, UserDateFormat,
+    TableWindow, TypedCell, UserDateFormat,
 };
 use gpui_kit::{
     AnyElement, Hsla, ScrollHandle, StyleRefinement,
@@ -462,7 +462,7 @@ impl Table {
                 match event {
                     TextEvent::Saved => {
                         if let Some(saved) = cell.read(cx).accepted_cell().cloned() {
-                            table.accept_cell_save(saved, cx);
+                            table.accept_cell_save(saved, w, cx);
                             table.refresh_text_board(w, cx);
                         }
                     }
@@ -497,7 +497,12 @@ impl Table {
         self.columns.text.insert(id, cell);
     }
 
-    pub(super) fn accept_cell_save(&mut self, saved: TypedCell, cx: &mut Context<Self>) {
+    pub(super) fn accept_cell_save(
+        &mut self,
+        saved: TypedCell,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(&index) = self
             .columns
             .cell_index
@@ -525,6 +530,7 @@ impl Table {
         if row.revision.checked_add(1) != Some(saved.revision) {
             if saved.revision > row.revision {
                 self.columns.refresh_needed = true;
+                self.refresh_item_audit(saved.item_id, saved.revision, w, cx);
             }
             return;
         }
@@ -536,7 +542,10 @@ impl Table {
             .iter_mut()
             .filter(|cell| cell.item_id == saved.item_id && cell.revision < saved.revision)
         {
-            if matches!(other.value, CellValue::ConnectBoards(_)) {
+            if matches!(
+                other.value,
+                CellValue::ConnectBoards(_) | CellValue::LastUpdated(_)
+            ) {
                 continue;
             }
             other.revision = saved.revision;
@@ -551,6 +560,140 @@ impl Table {
             editor.update(cx, |editor, cx| {
                 editor.sync(&row, self.read.is_editable(), cx)
             });
+        }
+        self.refresh_item_audit(saved.item_id, saved.revision, w, cx);
+    }
+
+    pub(super) fn refresh_item_audit(
+        &mut self,
+        item: Uuid,
+        revision: i64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(columns) = &self.columns.accepted else {
+            return;
+        };
+        let Some(ordinal) = self.audit_item_ordinal(item) else {
+            return;
+        };
+        if revision < 2
+            || columns.actor_id.is_nil()
+            || columns.board_revision != self.read.revision()
+            || !columns.columns.iter().any(|column| {
+                column.kind == ColumnKind::LastUpdated
+                    && self
+                        .accepted_value(column.id, item)
+                        .is_none_or(|cell| cell.revision < revision)
+            })
+        {
+            return;
+        }
+        let (binding, board, actor, board_revision, view_revision) = (
+            self.binding.clone(),
+            self.board,
+            columns.actor_id,
+            columns.board_revision,
+            self.read.view_revision(),
+        );
+        self.saves.retain(|task| !task.is_ready());
+        self.saves.push(cx.spawn_in(w, async move |table, cx| {
+            let result = session::table_window(&binding, board, ordinal, 1).await;
+            let _ = table.update(cx, |table, cx| {
+                if table.board != board
+                    || table.read.revision() != board_revision
+                    || table.read.view_revision() != view_revision
+                    || !table.columns.accepted.as_ref().is_some_and(|current| {
+                        current.actor_id == actor && current.board_revision == board_revision
+                    })
+                {
+                    return;
+                }
+                if let Ok(window) = result {
+                    table.accept_item_audit(item, revision, ordinal, window, cx);
+                }
+            });
+        }));
+    }
+
+    fn audit_item_ordinal(&self, item: Uuid) -> Option<usize> {
+        if self.read.is_structure() {
+            self.row_windows.item_ordinal(item)
+        } else {
+            self.read
+                .groups()
+                .iter()
+                .flat_map(|group| group.items())
+                .position(|row| row.id == item)
+        }
+    }
+
+    fn accept_item_audit(
+        &mut self,
+        item: Uuid,
+        saved_revision: i64,
+        ordinal: usize,
+        window: TableWindow,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = self.item_title(item, cx) else {
+            return;
+        };
+        let Some(current_revision) = self
+            .read
+            .groups()
+            .iter()
+            .flat_map(|group| group.items())
+            .find_map(|row| (row.id == item).then_some(row.revision))
+        else {
+            return;
+        };
+        let [read_item] = window.items.as_slice() else {
+            return;
+        };
+        if window.offset != ordinal
+            || self.audit_item_ordinal(item) != Some(ordinal)
+            || window.board_revision != self.read.revision()
+            || window.view_revision != self.read.view_revision()
+            || read_item.id != item
+            || read_item.revision < current_revision.max(saved_revision)
+        {
+            return;
+        }
+        let Some(columns) = self.columns.accepted.as_mut() else {
+            return;
+        };
+        if window.columns.actor_id != columns.actor_id
+            || window.columns.board_revision != columns.board_revision
+        {
+            return;
+        }
+        for cell in window.columns.cells.into_iter().filter(|cell| {
+            cell.item_id == item
+                && cell.revision == read_item.revision
+                && matches!(cell.value, CellValue::LastUpdated(_))
+        }) {
+            let Some(column) = columns.columns.iter().find(|column| {
+                column.id == cell.column_id && column.kind == ColumnKind::LastUpdated
+            }) else {
+                continue;
+            };
+            let id = (cell.column_id, item);
+            if let Some(&index) = self.columns.cell_index.get(&id) {
+                if columns.cells[index].revision >= cell.revision {
+                    continue;
+                }
+                columns.cells[index] = cell.clone();
+            } else {
+                self.columns.cell_index.insert(id, columns.cells.len());
+                columns.cells.push(cell.clone());
+            }
+            if let Some(view) = self.columns.text.get(&id) {
+                view.update(cx, |view, cx| {
+                    view.sync(&cell, &column.title, &name, &column.labels, cx)
+                });
+            }
+            cx.notify();
         }
     }
     fn discover_cell_drafts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -5150,8 +5293,9 @@ pub(super) mod tests {
         .unwrap();
     }
     #[gpui_kit::test]
-    fn audit_columns_are_read_only_and_show_the_derived_text(cx: &mut TestAppContext) {
+    fn audit_columns_are_read_only_and_show_the_actor_and_local_timestamp(cx: &mut TestAppContext) {
         let (window, table) = visit(cx);
+        let cell = format!("text-cell-{}-{}", Uuid::from_u128(501), Uuid::from_u128(59));
         cx.update_window(window, |_, w, cx| {
             w.render_frame(cx);
             w.click("add-column-g-a", cx);
@@ -5159,11 +5303,18 @@ pub(super) mod tests {
             w.click("choose-creation-log-column", cx);
             assert_eq!(w.find("column-name").value(), Some("Creation log"));
             w.click("column-cancel", cx);
-            let item = "00000000-0000-0000-0000-00000000003b";
             let mut read = snapshot(160);
             read.columns[1].kind = ColumnKind::CreationLog;
             read.columns[1].title = "Creation log".into();
-            read.cells[0].value = CellValue::CreationLog("Review · 2026-11-30 10:15".into());
+            read.cells[0].value =
+                CellValue::CreationLog(boardcraft_mobile_edit_client::ItemAuditStamp {
+                    actor_id: Some(read.actor_id),
+                    actor_name: "Review Team".into(),
+                    at: "2026-11-30T00:15:00.000000Z".into(),
+                    local_date: "2026-11-30".into(),
+                    local_time: "10:15".into(),
+                });
+            read.cells.truncate(1);
             table.update(cx, |table, cx| table.accept_columns(read, w, cx));
         })
         .unwrap();
@@ -5171,8 +5322,148 @@ pub(super) mod tests {
         cx.update_window(window, |_, w, cx| {
             w.render_frame(cx);
             assert_eq!(
-                w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),
-                Some("Creation log for Ink: Review · 2026-11-30 10:15")
+                w.find(cell.clone()).label(),
+                Some("Creation log for Ink: Review Team · 30 November, 2026 at 10:15")
+            );
+            assert_eq!(w.find(cell.clone()).role(), Some(Role::Cell));
+            w.double_click(cell, cx);
+            assert!(
+                table
+                    .read(cx)
+                    .columns
+                    .text
+                    .values()
+                    .all(|entry| !entry.read(cx).is_editing())
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn accepted_rename_refreshes_only_its_last_updated_cell_in_a_paged_board(
+        cx: &mut TestAppContext,
+    ) {
+        use boardcraft_mobile_edit_client::{ItemAuditStamp, SavedItem};
+
+        let (window, table) = visit(cx);
+        let item = Uuid::from_u128(61);
+        let note = Uuid::from_u128(501);
+        let audit = Uuid::from_u128(502);
+        let cell_id = format!("text-cell-{audit}-{item}");
+        let groups = serde_json::from_value(serde_json::json!([
+            {"id":"g-a","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":[],"item_count":1},
+            {"id":"g-b","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":[],"item_count":1}
+        ])).unwrap();
+        let structure = MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
+        let mut read = snapshot(160);
+        let mut definition = read.columns[1].clone();
+        definition.id = audit;
+        definition.kind = ColumnKind::LastUpdated;
+        definition.title = "Last updated".into();
+        definition.position = 2;
+        read.columns.push(definition);
+        read.cells[1].value = CellValue::Text(Some("Keep this accepted note".into()));
+        read.cells.push(TypedCell {
+            column_id: audit,
+            item_id: item,
+            revision: 1,
+            value: CellValue::LastUpdated(ItemAuditStamp {
+                actor_id: Some(read.actor_id),
+                actor_name: "Original actor".into(),
+                at: "2026-11-30T00:15:00Z".into(),
+                local_date: "2026-11-30".into(),
+                local_time: "10:15".into(),
+            }),
+        });
+        let first_window = TableWindow {
+            offset: 0,
+            board_revision: 7,
+            view_revision: 1,
+            items: vec![
+                SavedItem {
+                    id: Uuid::from_u128(59),
+                    revision: 1,
+                    title: "Ink".into(),
+                },
+                SavedItem {
+                    id: item,
+                    revision: 1,
+                    title: "Sketch".into(),
+                },
+            ],
+            columns: read.clone(),
+            status: None,
+        };
+        let latest_window = TableWindow {
+            offset: 1,
+            board_revision: 7,
+            view_revision: 1,
+            items: vec![SavedItem {
+                id: item,
+                revision: 2,
+                title: "Revised Sketch".into(),
+            }],
+            columns: ColumnTable {
+                cells: vec![
+                    TypedCell {
+                        column_id: audit,
+                        item_id: item,
+                        revision: 2,
+                        value: CellValue::LastUpdated(ItemAuditStamp {
+                            actor_id: Some(read.actor_id),
+                            actor_name: "Rename actor".into(),
+                            at: "2026-12-01T00:19:00Z".into(),
+                            local_date: "2026-12-01".into(),
+                            local_time: "10:19".into(),
+                        }),
+                    },
+                    TypedCell {
+                        column_id: note,
+                        item_id: item,
+                        revision: 2,
+                        value: CellValue::Text(Some("Do not import this note".into())),
+                    },
+                ],
+                ..read.clone()
+            },
+            status: None,
+        };
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.read = structure;
+                read.cells.clear();
+                table.set_column_structure(read, None, w, cx);
+                table.complete_window_in_test(first_window, w, cx);
+                table.binding = session::Session::with_item_audit_window_for_tests(latest_window);
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(cell_id.clone()).label(),
+                Some("Last updated for Sketch: Original actor · 30 November, 2026 at 10:15")
+            );
+            w.click("add-input-g-a", cx);
+            w.input("Retained entry draft", cx);
+            w.double_click(format!("item-{item}"), cx);
+            w.press("secondary-a", cx);
+            w.input("Revised Sketch", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(cell_id).label(),
+                Some("Last updated for Revised Sketch: Rename actor · 1 December, 2026 at 10:19")
+            );
+            assert_eq!(
+                w.find("add-input-g-a").value(),
+                Some("Retained entry draft")
+            );
+            let table = table.read(cx);
+            assert!(table.read.is_structure());
+            assert_eq!(
+                table.accepted_value(note, item).unwrap().value,
+                CellValue::Text(Some("Keep this accepted note".into()))
             );
         })
         .unwrap();

@@ -511,7 +511,7 @@ impl Table {
                 table.pending = false;
                 match result {
                     Ok(saved) => {
-                        table.accept_cell_save(saved, cx);
+                        table.accept_cell_save(saved, w, cx);
                         table.refresh_text_board(w, cx);
                     }
                     Err(error @ (EditError::PermissionDenied | EditError::SessionRejected)) => {

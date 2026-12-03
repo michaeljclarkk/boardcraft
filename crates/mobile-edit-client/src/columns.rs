@@ -434,14 +434,24 @@ pub enum CellValue {
     Doc(Option<DocValue>),
     Vote(Option<VoteValue>),
     ItemId(String),
-    CreationLog(String),
-    LastUpdated(String),
+    CreationLog(ItemAuditStamp),
+    LastUpdated(ItemAuditStamp),
     AutoNumber(String),
     Button(String),
     People(Option<PeopleValue>),
     Dropdown(Option<DropdownValue>),
     Tags(Option<TagsValue>),
     ConnectBoards(crate::ConnectionCell),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemAuditStamp {
+    pub actor_id: Option<Uuid>,
+    pub actor_name: String,
+    pub at: String,
+    pub local_date: String,
+    pub local_time: String,
 }
 
 impl<'de> Deserialize<'de> for CellValue {
@@ -461,6 +471,7 @@ impl<'de> Deserialize<'de> for CellValue {
             Timeline(TimelineValue),
             Doc(DocValue),
             Vote(VoteValue),
+            Audit(ItemAuditStamp),
             People(PeopleValue),
             Dropdown(DropdownValue),
             Tags(TagsValue),
@@ -502,8 +513,20 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::Dropdown, Payload::Dropdown(value)) => Ok(Self::Dropdown(Some(value))),
             (ColumnKind::Tags, Payload::Tags(value)) => Ok(Self::Tags(Some(value))),
             (ColumnKind::ItemId, Payload::Text(value)) => Ok(Self::ItemId(value)),
-            (ColumnKind::CreationLog, Payload::Text(value)) => Ok(Self::CreationLog(value)),
-            (ColumnKind::LastUpdated, Payload::Text(value)) => Ok(Self::LastUpdated(value)),
+            (ColumnKind::CreationLog, Payload::Audit(value)) => Ok(Self::CreationLog(value)),
+            (ColumnKind::LastUpdated, Payload::Audit(value)) => Ok(Self::LastUpdated(value)),
+            (ColumnKind::CreationLog, Payload::Text(value)) => {
+                Ok(Self::CreationLog(ItemAuditStamp {
+                    actor_name: value,
+                    ..Default::default()
+                }))
+            }
+            (ColumnKind::LastUpdated, Payload::Text(value)) => {
+                Ok(Self::LastUpdated(ItemAuditStamp {
+                    actor_name: value,
+                    ..Default::default()
+                }))
+            }
             (ColumnKind::AutoNumber, Payload::Text(value)) => Ok(Self::AutoNumber(value)),
             (ColumnKind::Button, Payload::Text(value)) => Ok(Self::Button(value)),
             (ColumnKind::Text, Payload::Null(())) => Ok(Self::Text(None)),
@@ -593,7 +616,7 @@ impl CellValue {
                 .as_ref()
                 .and_then(|value| value.voters().first().map(String::as_str)),
             Self::ItemId(value) => Some(value.as_str()),
-            Self::CreationLog(value) | Self::LastUpdated(value) => Some(value.as_str()),
+            Self::CreationLog(value) | Self::LastUpdated(value) => Some(&value.actor_name),
             Self::AutoNumber(value) => Some(value.as_str()),
             Self::Button(value) => Some(value.as_str()),
             Self::People(value) => value
@@ -2222,26 +2245,37 @@ mod tests {
     }
 
     #[test]
-    fn audit_columns_round_trip_the_derived_text() {
+    fn audit_columns_round_trip_stamps_and_accept_legacy_text() {
+        let stamp = ItemAuditStamp {
+            actor_id: Some(Uuid::from_u128(42)),
+            actor_name: "Review".into(),
+            at: "2026-11-30T00:15:00.123456Z".into(),
+            local_date: "2026-11-30".into(),
+            local_time: "10:15".into(),
+        };
         for (kind, value) in [
             (
                 ColumnKind::CreationLog,
-                CellValue::CreationLog("Review · 2026-11-30 10:15".into()),
+                CellValue::CreationLog(stamp.clone()),
             ),
             (
                 ColumnKind::LastUpdated,
-                CellValue::LastUpdated("Review · 2026-11-30 11:00".into()),
+                CellValue::LastUpdated(stamp.clone()),
             ),
         ] {
             assert_eq!(value.kind(), kind);
-            let text = match &value {
-                CellValue::CreationLog(value) | CellValue::LastUpdated(value) => value.as_str(),
-                _ => unreachable!(),
-            };
-            assert_eq!(value.content(), Some(text));
+            assert_eq!(value.content(), Some(stamp.actor_name.as_str()));
             let wire = to_value(&value).unwrap();
             assert_eq!(from_value::<CellValue>(wire).unwrap(), value);
         }
+        let legacy = "Review · 2026-11-30 10:15";
+        assert_eq!(
+            from_value::<CellValue>(json!({"kind":"creation_log","value":legacy})).unwrap(),
+            CellValue::CreationLog(ItemAuditStamp {
+                actor_name: legacy.into(),
+                ..Default::default()
+            })
+        );
         for wire in [
             json!({"kind":"creation_log"}),
             json!({"kind":"creation_log","value":true}),
