@@ -55,12 +55,15 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Restore an archived group and its retained items on an unfiltered board with more than 500 active rows
 - [x] Add a CSV row to an existing group and read the receipt on an unfiltered board with more than 500 active rows
 - [x] Create an empty group with a chosen name and colour on an unfiltered board with more than 500 active rows
+- [x] Collapse and expand groups on an unfiltered board with more than 500 active rows and reopen the saved state
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
 
-2026-12-04: Windows, Chrome and Android each created one empty purple group on the same board with 6,581 visible items. Chrome read the three groups at the end of the board and PostgreSQL confirmed the exact names, colour and positions. The Android viewport readback and live Tuesday phone comparison remain open. [Workflow register](../docs/workflows.md#2026-12-04--group-creation-on-large-boards)
+2026-12-04: Windows collapsed all 21 groups. Android reopened the saved state, saw the three new groups in order, and expanded the 18-item newsletter group. Chrome read Android's expansion and restored the board's original expanded state. PostgreSQL retained all 6,581 items. [Workflow register](../docs/workflows.md#2026-12-04--group-collapse-and-expand-on-large-boards)
+
+2026-12-04: Windows, Chrome and Android each created one empty purple group on the same board with 6,581 visible items. Chrome and Android read the three groups at the end of the board and PostgreSQL confirmed the exact names, colour and positions. The live Tuesday phone comparison remains open. [Workflow register](../docs/workflows.md#2026-12-04--group-creation-on-large-boards)
 
 2026-12-04: Windows, Chrome and Android each added one checked CSV row to an existing group on a board that started with 6,578 visible items. Chrome reopened Android's receipt. PostgreSQL held three new rows and three completed receipts. [Workflow register](../docs/workflows.md#2026-12-04--csv-import-into-a-large-existing-board)
 

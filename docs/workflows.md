@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Group collapse and expand on large boards
+
+On Tuesday's smaller Software Development board, the first group menu actions were Collapse group and Collapse all groups. Collapse all kept the group names and item counts visible after a page reload. Opening the first group restored its four rows while the others stayed collapsed. Expand all groups restored the reference fixture's starting presentation.
+
+The previous Boardcraft build rejected Collapse all on the unfiltered 6,581-item fixture. With the fix, Windows collapsed all 21 groups in the open table. Android reloaded and showed the three purple groups at the end in the saved order. Android expanded 2026-12 Newsletter while the other groups stayed collapsed. Its 18 rows loaded at the original location near the end of the board. Chrome reopened the same saved state, showed that group expanded, and restored the original all-expanded presentation. Windows and Android reopened the expanded layout.
+
+PostgreSQL showed 20 saved folds at board revision 41 and fold revision 3 after Android expanded the newsletter. Chrome cleared those folds at board revision 42 and fold revision 4. All 21 groups and 6,581 items remained. Three protected host checks covered 504 items, stale revisions, permissions and rollback. Four focused GPUI checks covered control order, collapse and expand, retained selection and reconciliation, touch menus and existing recovery behavior.
+
+Foundation stays at 98%. This comparison used the unfiltered Main table. Saved-view fold behavior, large-board filtered reads, a running Tuesday phone comparison and exact mobile layout remain open.
+
+UI agent `01a23d5c-910b-7f62-b9b6-e9ea2259a935`. Cross-platform agent `01a23d5c-a3f6-74c0-b487-ccec9ef9e640`.
+
 ## 2026-12-04 — Group creation on large boards
 
 On Tuesday's smaller Software Development board, New item options → New group of items opened Add group with the default name, the colour control and twelve swatches. Saving the named purple group appended it. The running desktop comparison used the same Chrome window for both apps. Boardcraft's GPUI form was shorter than Tuesday's and used its own custom colour picker. The Tuesday phone window remained minimized during this comparison.
@@ -8,7 +20,7 @@ Windows, standalone Chrome and the dedicated Pixel each created one empty purple
 
 PostgreSQL ended at board revision 39 with 21 active groups and the same 6,581 visible items. Foundation large group Windows, Android group and Chrome group had colour `#a25ddc`, positions 18–20, group revision 1 and no items. Three protected host tests covered a 503-item board, browser and native replays, Owner access and refusal of a 501st active group. Five focused GPUI checks covered the shared phone entry and cancellation, palette order and selection, and existing large-board recovery. The Windows, WASM and Android builds ran on the persistent host.
 
-Foundation stays at 98%. Large-board collapse and expand, filtered reads, the Android viewport readback, and the live mobile comparison remain open. The three test groups remain in the local fixture.
+Foundation stays at 98%. Filtered reads and the live mobile comparison remain open. The three test groups remain in the local fixture. The later [fold check](#2026-12-04--group-collapse-and-expand-on-large-boards) read all three names and colours in order on Android.
 
 UI agent `01a23d4e-2f1b-7b90-9900-620e4d593020`. Cross-platform agent `01a23d4e-4c73-78d1-8a67-2147134d77b7`.
 

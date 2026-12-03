@@ -5170,6 +5170,10 @@ fn web_group_collapse_checks_view_revision_and_scope() {
 fn web_group_collapse_requires_write_access_and_commit() {
     fold_checks::access();
 }
+#[test]
+fn web_group_collapse_and_native_expand_preserve_large_board_rows() {
+    fold_checks::large_board();
+}
 
 #[test]
 fn web_group_reorder_requires_current_owner() {

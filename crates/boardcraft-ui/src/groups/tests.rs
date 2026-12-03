@@ -531,6 +531,137 @@ fn group_archive_and_undo_keep_a_large_board_windowed(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn folding_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
+    use boardcraft_mobile_edit_client::{SavedItem, TableWindow};
+
+    let first = Uuid::from_u128(59);
+    let structure = |board_revision, view_revision, count, work_collapsed, empty_collapsed| {
+        let group = |id, count, collapsed| {
+            json!({"id":id, "name":id, "colour":"#443322", "revision":1,
+                "collapsed":collapsed, "item_count":count, "items":[]})
+        };
+        let groups = serde_json::from_value(json!([
+            group("work", count, work_collapsed),
+            group("empty", 0, empty_collapsed)
+        ]))
+        .unwrap();
+        MainTableRead::from_structure_response(groups, board_revision, view_revision, true, true)
+            .unwrap()
+    };
+    let window = |board_revision, view_revision| {
+        let mut columns = super::columns::tests::snapshot(240);
+        columns.board_revision = board_revision;
+        columns.cells.clear();
+        TableWindow {
+            offset: 0,
+            board_revision,
+            view_revision,
+            items: (59..107)
+                .map(|item| SavedItem {
+                    id: Uuid::from_u128(item),
+                    revision: 1,
+                    title: format!("Item {item}"),
+                })
+                .collect(),
+            columns,
+            status: None,
+        }
+    };
+
+    let (handle, table) = visit_read(cx, structure(7, 1, 503, false, false));
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |table, cx| {
+            let initial = window(7, 1);
+            table.set_column_structure(initial.columns.clone(), None, w, cx);
+            table.complete_window_in_test(initial, w, cx);
+            table.binding = session::Session::with_group_fold_for_tests(
+                structure(8, 2, 503, true, true),
+                window(8, 2),
+                &["work", "empty"],
+                true,
+            );
+        });
+        w.render_frame(cx);
+        assert!(w.find(format!("item-{first}")).visible());
+        w.click(format!("check-{first}"), cx);
+        w.click("group-menu-work", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let collapse = w.find_by_label("Collapse all groups");
+        assert!(w.find_by_label("Collapse group").bounds().top() < collapse.bounds().top());
+        assert!(collapse.bounds().top() < w.find_by_label("Move group down").bounds().top());
+        let point = collapse.bounds().center();
+        w.pointer_down(point, MouseButton::Left, cx);
+        w.pointer_up(point, MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let board = table.read(cx);
+        assert!(!board.pending && !board.reconcile);
+        assert!(board.read.is_structure());
+        assert_eq!(board.read.view_revision(), 2);
+        assert_eq!(board.read.groups()[0].item_count(), 503);
+        assert_eq!(board.loaded_item(0), None);
+        assert_eq!(board.selection, [first]);
+        assert_eq!(board.anchor, Some(first));
+        assert_eq!(w.find("fold-work").expanded(), Some(false));
+        assert_eq!(w.find("fold-empty").expanded(), Some(false));
+        assert!(w.try_find(format!("item-{first}")).is_none());
+        table.update(cx, |table, _| {
+            table.binding = session::Session::with_group_fold_for_tests(
+                structure(9, 3, 503, false, true),
+                window(9, 3),
+                &["work"],
+                false,
+            );
+        });
+        w.click("fold-work", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let board = table.read(cx);
+        assert!(!board.pending && !board.reconcile);
+        assert!(board.read.is_structure());
+        assert_eq!(board.read.view_revision(), 3);
+        assert_eq!(board.read.groups()[0].item_count(), 503);
+        assert_eq!(board.loaded_item(0), Some(first));
+        assert_eq!(w.find("fold-work").expanded(), Some(true));
+        assert!(w.find(format!("item-{first}")).visible());
+        assert_eq!(w.find(format!("check-{first}")).checked(), Some(true));
+        table.update(cx, |table, _| {
+            table.binding = session::Session::with_group_fold_for_tests(
+                structure(11, 4, 502, true, true),
+                window(11, 4),
+                &["work"],
+                true,
+            );
+        });
+        w.click("fold-work", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let board = table.read(cx);
+        assert!(!board.pending && !board.reconcile);
+        assert_eq!(board.read.revision(), 11);
+        assert_eq!(board.read.view_revision(), 4);
+        assert_eq!(board.read.groups()[0].item_count(), 502);
+        assert!(board.selection.is_empty());
+        assert_eq!(board.anchor, None);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn scrolling_an_editing_row_out_and_back_keeps_its_unsaved_name(cx: &mut TestAppContext) {
     let first = Uuid::from_u128(1);
     let items: Vec<_> = (1..=45)

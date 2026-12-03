@@ -19,6 +19,8 @@ struct Unavailable {
     #[cfg(test)]
     group_lifecycle: Option<(String, bool)>,
     #[cfg(test)]
+    fold: Option<(Vec<String>, bool)>,
+    #[cfg(test)]
     formula_column: Option<FormulaColumnTestState>,
     #[cfg(test)]
     mirror: Option<MirrorTestState>,
@@ -407,6 +409,7 @@ impl BoardTransport for Unavailable {
         #[cfg(test)]
         let table = table.filter(|_| {
             self.group_lifecycle.is_none()
+                && self.fold.is_none()
                 && (self.root_audit.is_none() || self.item_window.is_none())
         });
         Box::pin(async move { table.ok_or(EditError::Transport) })
@@ -414,6 +417,7 @@ impl BoardTransport for Unavailable {
     #[cfg(test)]
     fn table_structure(&self, board: Uuid) -> BoardFuture<MainTableRead> {
         if self.group_lifecycle.is_some()
+            || self.fold.is_some()
             || (self.root_audit.is_some() && self.item_window.is_some())
         {
             let table = self.table.clone();
@@ -440,6 +444,19 @@ impl BoardTransport for Unavailable {
         })
     }
     fn command(&self, _: Uuid, _command: TableCommand) -> BoardFuture<()> {
+        #[cfg(test)]
+        if let Some((groups, fold)) = &self.fold
+            && let TableCommand::Fold {
+                view_revision,
+                ids,
+                collapsed,
+            } = &_command
+            && ids == groups
+            && collapsed == fold
+            && view_revision.checked_add(1) == self.table.as_ref().map(MainTableRead::view_revision)
+        {
+            return Box::pin(async { Ok(()) });
+        }
         #[cfg(test)]
         if let Some((group, restoring)) = &self.group_lifecycle
             && let TableCommand::Group {
@@ -662,6 +679,25 @@ impl Session {
     pub(crate) fn with_item_audit_window_for_tests(window: TableWindow) -> Self {
         Self::new(Rc::new(Unavailable {
             item_window: Some(window),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_group_fold_for_tests(
+        table: MainTableRead,
+        window: TableWindow,
+        groups: &[&str],
+        collapsed: bool,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: Some(window.columns.clone()),
+            item_window: Some(window),
+            fold: Some((
+                groups.iter().map(|id| (*id).to_owned()).collect(),
+                collapsed,
+            )),
             ..Default::default()
         }))
     }
