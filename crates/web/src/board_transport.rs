@@ -3,7 +3,10 @@ use crate::{binding, session};
 use boardcraft_mobile_edit_client::*;
 use boardcraft_ui::{
     automation::{AutomationFuture, AutomationTransport},
-    session::{BoardFuture, BoardTransport, ColumnSaveFuture, ExtractionFuture, StoredCellDraft},
+    session::{
+        BoardFuture, BoardTransport, ColumnSaveFuture, ExtractionFuture, ItemImportFuture,
+        StoredCellDraft,
+    },
 };
 use gpui_kit::BackgroundExecutor;
 use uuid::Uuid;
@@ -87,6 +90,58 @@ impl AutomationTransport for BrowserSessionTransport {
     }
 }
 impl BoardTransport for BrowserSessionTransport {
+    fn upload_item_import(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> ItemImportFuture<ItemImportRecord> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::upload_item_import(&s.binding, board, id, &name, &bytes, &s.executor).await
+        })
+    }
+    fn read_item_import(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        header_row: u32,
+    ) -> ItemImportFuture<ItemImportRecord> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::read_item_import(&s.binding, board, id, header_row, &s.executor).await
+        })
+    }
+    fn recent_item_imports(&self, board: Uuid) -> ItemImportFuture<Vec<ItemImportRecord>> {
+        let s = self.clone();
+        Box::pin(async move { session::recent_item_imports(&s.binding, board, &s.executor).await })
+    }
+    fn validate_item_import(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        revision: i64,
+        config: ItemImportConfig,
+    ) -> ItemImportFuture<ItemImportRecord> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::validate_item_import(&s.binding, board, id, revision, &config, &s.executor)
+                .await
+        })
+    }
+    fn apply_item_import(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        revision: i64,
+    ) -> ItemImportFuture<ItemImportRecord> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::apply_item_import(&s.binding, board, id, revision, &s.executor).await
+        })
+    }
+
     fn extraction_availability(&self) -> BoardFuture<ExtractionAvailability> {
         let s = self.clone();
         Box::pin(async move { session::extraction_availability(&s.binding, &s.executor).await })

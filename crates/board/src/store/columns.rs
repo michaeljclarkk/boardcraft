@@ -109,7 +109,7 @@ impl ColumnKind {
         }
     }
 
-    fn read(value: &str) -> Result<Self, ColumnError> {
+    pub(super) fn read(value: &str) -> Result<Self, ColumnError> {
         match value {
             "connect_boards" => Ok(Self::ConnectBoards),
             "dependency" => Ok(Self::Dependency),
@@ -2632,7 +2632,7 @@ pub(crate) fn set_date_automatic(
     Ok(created)
 }
 
-fn valid_date(value: &str) -> bool {
+pub(super) fn valid_date(value: &str) -> bool {
     if value.len() != 10
         || !value.bytes().enumerate().all(|(ix, b)| {
             if ix == 4 || ix == 7 {
@@ -2676,7 +2676,7 @@ fn valid_time(value: &str) -> bool {
 /// Tuesday's decimal has a 96-bit coefficient and a scale from zero through 28.
 /// Discard only redundant trailing zeroes when that representation requires it.
 /// Parsing through a float or PostgreSQL rounding would silently change accepted digits.
-fn exact_number(source: &str) -> Option<String> {
+pub(super) fn exact_number(source: &str) -> Option<String> {
     const MAX: u128 = 79_228_162_514_264_337_593_543_950_335;
     if source.is_empty() || source.len() > 10_000 {
         return None;
@@ -2749,7 +2749,7 @@ fn decimal_within(value: &str, maximum: &str) -> bool {
     fraction <= bound_fraction
 }
 
-fn number_can_round(source: &str) -> bool {
+pub(super) fn number_can_round(source: &str) -> bool {
     const MAX: u128 = 79_228_162_514_264_337_593_543_950_335;
     if source.is_empty() || source.len() > 10_000 {
         return false;

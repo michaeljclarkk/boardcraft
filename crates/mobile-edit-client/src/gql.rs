@@ -12,7 +12,10 @@
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::{ColumnSaveError, EditError, ExtractionError, TimeSessionOutcome};
+use crate::{
+    ColumnSaveError, EditError, ExtractionError, ItemImportConfig, ItemImportDuplicates,
+    ItemImportError, TimeSessionOutcome,
+};
 
 #[derive(Clone, Debug)]
 pub struct Call {
@@ -75,6 +78,37 @@ fn build(
     let method = method.to_ascii_uppercase();
     match (method.as_str(), segments) {
         ("GET", ["navigation", "boards"]) => call("navigation", "query", &[], &[], None),
+        ("GET", ["navigation", "item-imports", board]) => {
+            board_call(board, "csvImports", "query", "boardId")
+        }
+        ("GET", ["navigation", "item-imports", board, id]) => call(
+            "csvImport",
+            "query",
+            &[("boardId", "UUID!"), ("id", "UUID!"), ("headerRow", "Int!")],
+            &[],
+            Some(json!({ "boardId": board, "id": id, "headerRow": query.int("header_row", 1)? })),
+        ),
+        ("POST", ["navigation", "item-imports", board, id, "validate"]) => call(
+            "validateItemImport",
+            "mutation",
+            &[("input", "ValidateItemImportInput!")],
+            &[],
+            Some(json!({
+                "input": {
+                    "boardId": board,
+                    "id": id,
+                    "revision": query.int("revision", 0)?,
+                    "configuration": item_import_configuration(body)?,
+                }
+            })),
+        ),
+        ("POST", ["navigation", "item-imports", board, id, "apply"]) => call(
+            "importSpreadsheetItems",
+            "mutation",
+            &[("boardId", "UUID!"), ("id", "UUID!"), ("revision", "Int!")],
+            &[],
+            Some(json!({ "boardId": board, "id": id, "revision": query.int("revision", 0)? })),
+        ),
         ("GET", ["navigation", "workspaces", workspace, "details"]) => call(
             "workspaceDetails",
             "query",
@@ -954,6 +988,39 @@ fn typed_input(body: Option<&Value>, field_names: &[(&str, &str)]) -> Result<Val
     Ok(json!({ "input": input }))
 }
 
+fn item_import_configuration(body: Option<&Value>) -> Result<Value, EditError> {
+    let configuration: ItemImportConfig =
+        serde_json::from_value(body.cloned().ok_or(EditError::InvalidDraft)?)
+            .map_err(|_| EditError::InvalidDraft)?;
+    let columns: Vec<_> = configuration
+        .columns
+        .into_iter()
+        .map(|column| {
+            let people: Vec<_> = column
+                .people
+                .into_iter()
+                .map(|person| json!({ "source": person.source, "personIds": person.person_ids }))
+                .collect();
+            json!({
+                "sourceIndex": column.source_index, "columnId": column.column_id,
+                "createColumn": column.create_column, "dateFormat": column.date_format,
+                "numberFormat": column.number_format, "people": people,
+            })
+        })
+        .collect();
+    let duplicates = match configuration.duplicates {
+        ItemImportDuplicates::Add => "ADD",
+        ItemImportDuplicates::Skip => "SKIP",
+        ItemImportDuplicates::Update => "UPDATE",
+    };
+    Ok(json!({
+        "boardRevision": configuration.board_revision, "groupId": configuration.group_id,
+        "headerRow": configuration.header_row, "itemNameIndex": configuration.item_name_index,
+        "duplicates": duplicates, "matchColumnId": configuration.match_column_id,
+        "columns": columns,
+    }))
+}
+
 fn call(
     field: &'static str,
     kind: &str,
@@ -1047,8 +1114,17 @@ fn selection_for(field: &str) -> Option<&'static str> {
     const LIFECYCLE_RECEIPT: &str = "{operationId itemId boardId}";
     const SELECTION_RECEIPT: &str = "{boardId operationId affectedIds}";
     const REORDER_RECEIPT: &str = "{operationId itemId boardId}";
+    const ITEM_IMPORT: &str = concat!(
+        "{id fileName revision state preview{headers rows distinctValues totalRows headerRow} ",
+        "configuration{boardRevision groupId headerRow itemNameIndex duplicates matchColumnId ",
+        "columns{sourceIndex columnId createColumn dateFormat numberFormat people{source personIds}}} ",
+        "issues{row column value message} error receipt{added updated skipped}}",
+    );
     match field {
         "navigation" => Some(NAVIGATION),
+        "csvImport" | "csvImports" | "validateItemImport" | "importSpreadsheetItems" => {
+            Some(ITEM_IMPORT)
+        }
         "workspaceDetails" => Some(WORKSPACE_DETAILS),
         "home" => Some(HOME),
         "theme" | "setThemePreference" => Some(THEME_STATE),
@@ -1409,6 +1485,51 @@ pub fn decode_extraction<T: DeserializeOwned>(
         }
     }
     decode(call, response).map_err(ExtractionError::from)
+}
+
+pub fn decode_item_import<T: DeserializeOwned>(
+    call: &Call,
+    response: &Value,
+) -> Result<(T, Meta), ItemImportError> {
+    if let Some(error) = response
+        .get("errors")
+        .and_then(Value::as_array)
+        .and_then(|errors| errors.first())
+    {
+        if error["extensions"]["code"].as_str() == Some("item_import_rejected")
+            && let Some(message) = error["message"].as_str().filter(|s| !s.trim().is_empty())
+        {
+            match error["extensions"]["http"].as_i64() {
+                Some(409) => return Err(ItemImportError::Conflict(message.into())),
+                Some(422) => return Err(ItemImportError::Rejected(message.into())),
+                _ => (),
+            }
+        }
+        return Err(error_for(error).into());
+    }
+    // Spreadsheet strings are literal. In particular they can start with the
+    // legacy JSON payload marker used elsewhere by the GraphQL adapter.
+    fn import_keys_to_snake(value: Value) -> Value {
+        match value {
+            Value::Array(values) => {
+                Value::Array(values.into_iter().map(import_keys_to_snake).collect())
+            }
+            Value::Object(values) => Value::Object(
+                values
+                    .into_iter()
+                    .map(|(key, value)| (camel_to_snake(&key), import_keys_to_snake(value)))
+                    .collect(),
+            ),
+            value => value,
+        }
+    }
+    let value = response
+        .get("data")
+        .and_then(|data| data.get(call.field))
+        .ok_or(EditError::Transport)?;
+    let record = serde_json::from_value(import_keys_to_snake(value.clone()))
+        .map_err(|_| EditError::Transport)?;
+    Ok((record, Meta::default()))
 }
 
 fn graphql_keys_to_snake(value: Value) -> Value {

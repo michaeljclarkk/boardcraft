@@ -39,6 +39,7 @@ mod group_fields;
 pub use group_fields::{create_group, edit_group};
 mod group_lifecycle;
 mod group_order;
+pub mod item_import;
 mod main_table;
 pub use group_order::reorder_groups;
 pub use main_table::set_main_table_fold;
@@ -642,6 +643,13 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
     {
         tx.batch_execute(include_str!("../migrations/0060_extract_info_columns.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (60)", &[])?;
+    }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=61", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0061_item_imports.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (61)", &[])?;
     }
     tx.commit()
 }

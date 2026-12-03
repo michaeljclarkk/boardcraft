@@ -1,5 +1,6 @@
 //! Transport boundary used by the single shared board UI.
 use crate::automation::{AutomationFuture, AutomationTransport};
+pub use boardcraft_mobile_edit_client::ItemImportError;
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
     CellValue, ChangeTimeSession, ColumnTable, CreateColumn, DirectoryUser, EditError, FileEntry,
@@ -17,6 +18,7 @@ use boardcraft_mobile_edit_client::{
 use boardcraft_mobile_edit_client::{
     ExtractionAvailability, ExtractionRequest, ExtractionResult, SaveExtractedValue,
 };
+use boardcraft_mobile_edit_client::{ItemImportConfig, ItemImportRecord, MAXIMUM_FILE_BYTES};
 use futures::{
     FutureExt,
     future::{LocalBoxFuture, Shared, poll_fn},
@@ -35,26 +37,37 @@ use uuid::Uuid;
 #[cfg(not(target_family = "wasm"))]
 mod native;
 #[cfg(not(target_family = "wasm"))]
+pub(crate) use native::native_selected_files;
+#[cfg(not(target_family = "wasm"))]
 pub use native::{NativeSessionTransport, native_file_picker};
 
 pub type BoardFuture<T> = AutomationFuture<T>;
 pub type ColumnSaveFuture = LocalBoxFuture<'static, Result<ColumnTable, ColumnSaveError>>;
 pub type ExtractionFuture<T> = LocalBoxFuture<'static, Result<T, ExtractionError>>;
+pub type ItemImportFuture<T> = LocalBoxFuture<'static, Result<T, ItemImportError>>;
 
 /// The picker starts in the pointer/keyboard gesture; reading bytes stays lazy.
 pub type FilePickFuture = LocalBoxFuture<'static, Result<Option<Vec<SelectedFile>>, String>>;
+type SelectedFileRead = dyn Fn(u64) -> LocalBoxFuture<'static, Result<Vec<u8>, String>>;
 
 #[derive(Clone)]
 pub struct SelectedFile {
     name: String,
     size: u64,
-    read: Rc<dyn Fn() -> LocalBoxFuture<'static, Result<Vec<u8>, String>>>,
+    read: Rc<SelectedFileRead>,
 }
 impl SelectedFile {
     pub fn new(
         name: String,
         size: u64,
         read: impl Fn() -> LocalBoxFuture<'static, Result<Vec<u8>, String>> + 'static,
+    ) -> Self {
+        Self::with_bounded_read(name, size, move |_| read())
+    }
+    pub fn with_bounded_read(
+        name: String,
+        size: u64,
+        read: impl Fn(u64) -> LocalBoxFuture<'static, Result<Vec<u8>, String>> + 'static,
     ) -> Self {
         Self {
             name,
@@ -69,7 +82,10 @@ impl SelectedFile {
         self.size
     }
     pub fn read(&self) -> LocalBoxFuture<'static, Result<Vec<u8>, String>> {
-        (self.read)()
+        self.read_with_limit(MAXIMUM_FILE_BYTES)
+    }
+    pub fn read_with_limit(&self, limit: u64) -> LocalBoxFuture<'static, Result<Vec<u8>, String>> {
+        (self.read)(limit)
     }
 }
 
@@ -82,6 +98,33 @@ pub struct StoredCellDraft {
 
 /// Shells implement I/O; screen state, controls and result handling stay shared.
 pub trait BoardTransport: AutomationTransport {
+    fn upload_item_import(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: String,
+        _: Vec<u8>,
+    ) -> ItemImportFuture<ItemImportRecord> {
+        Box::pin(async { Err(EditError::Transport.into()) })
+    }
+    fn read_item_import(&self, _: Uuid, _: Uuid, _: u32) -> ItemImportFuture<ItemImportRecord> {
+        Box::pin(async { Err(EditError::Transport.into()) })
+    }
+    fn recent_item_imports(&self, _: Uuid) -> ItemImportFuture<Vec<ItemImportRecord>> {
+        Box::pin(async { Err(EditError::Transport.into()) })
+    }
+    fn validate_item_import(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: i64,
+        _: ItemImportConfig,
+    ) -> ItemImportFuture<ItemImportRecord> {
+        Box::pin(async { Err(EditError::Transport.into()) })
+    }
+    fn apply_item_import(&self, _: Uuid, _: Uuid, _: i64) -> ItemImportFuture<ItemImportRecord> {
+        Box::pin(async { Err(EditError::Transport.into()) })
+    }
     fn extraction_availability(&self) -> BoardFuture<ExtractionAvailability> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -370,6 +413,47 @@ async fn admit_item_write(state: EditState, board: Uuid) -> Result<ItemWritePerm
 }
 
 impl Session {
+    pub fn upload_item_import(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> ItemImportFuture<ItemImportRecord> {
+        self.transport.upload_item_import(board, id, name, bytes)
+    }
+    pub fn read_item_import(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        header_row: u32,
+    ) -> ItemImportFuture<ItemImportRecord> {
+        self.transport.read_item_import(board, id, header_row)
+    }
+    pub fn recent_item_imports(&self, board: Uuid) -> ItemImportFuture<Vec<ItemImportRecord>> {
+        self.transport.recent_item_imports(board)
+    }
+    pub fn validate_item_import(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        expected_revision: i64,
+        config: ItemImportConfig,
+    ) -> ItemImportFuture<ItemImportRecord> {
+        self.transport
+            .validate_item_import(board, id, expected_revision, config)
+    }
+    pub fn apply_item_import(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        expected_revision: i64,
+    ) -> ItemImportFuture<ItemImportRecord> {
+        self.write_item(board, id, move |transport| {
+            transport.apply_item_import(board, id, expected_revision)
+        })
+    }
+
     pub fn extraction_availability(&self) -> BoardFuture<ExtractionAvailability> {
         self.transport.extraction_availability()
     }

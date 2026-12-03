@@ -324,6 +324,7 @@ impl RenderOnce for BoardSelectionBar {
 #[derive(IntoElement)]
 pub struct BoardHeader {
     title: SharedString,
+    title_action: Option<AnyElement>,
     actions: Option<AnyElement>,
 }
 
@@ -331,8 +332,14 @@ impl BoardHeader {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
+            title_action: None,
             actions: None,
         }
+    }
+
+    pub(crate) fn title_action(mut self, action: impl IntoElement) -> Self {
+        self.title_action = Some(action.into_any_element());
+        self
     }
 
     pub fn actions(mut self, actions: impl IntoElement) -> Self {
@@ -353,14 +360,22 @@ impl RenderOnce for BoardHeader {
             .text_color(cx.theme().foreground)
             .child(
                 div()
-                    .id("board-title")
-                    .role(Role::Heading)
+                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .text_2xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate()
-                    .child(self.title),
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("board-title")
+                            .role(Role::Heading)
+                            .min_w_0()
+                            .text_2xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(self.title),
+                    )
+                    .children(self.title_action),
             )
             .children(self.actions)
     }

@@ -2,6 +2,8 @@
 
 Updated 2026-12-04. This is the short list of what is not done or not verified. A gap leaves this file when the running app shows it fixed, not when a test passes.
 
+**Existing-board spreadsheet import, 2026-12-04.** CSV mapping, Add, Skip and durable receipts were exercised on Windows, standalone Chrome and the dedicated Pixel. XLSX, browser and Android drag-and-drop, the active row limit and exact wizard geometry remain open. TSV and Update passed PostgreSQL checks and still need a live comparison. [Import checks](workflows.md#2026-12-04--existing-board-csv-import)
+
 **Extract info, 2026-12-04.** Notes → Numbers, no match, retained review and edited save were exercised across Windows, standalone Chrome and the dedicated Pixel. Tuesday's phone confirmed the no-match review and native field actions. Configured AI, other local modes in the running apps, imported values, exact cell alignment and review geometry remain open. [Extract info checks](workflows.md#2026-12-04--extract-info-column)
 
 **Derived columns, 2026-12-04.** Formula settings, numeric results, scope and calculation errors were exercised on the persistent board. Date formulas passed Rust checks and still need a live comparison. Android showed the calculated values during a pan and in the item screen. On one pan the right edge bounced back and clipped the values after release. [Formula checks](workflows.md#2026-12-04--formula-column)

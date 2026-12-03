@@ -27,10 +27,16 @@ fn send(port: u16, method: &str, path: &str, fields: &[(&str, &str)], body: &str
         .unwrap();
     write!(
         stream,
-        "{method} {path} HTTP/1.0\r\nHost: {authority}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        "{method} {path} HTTP/1.0\r\nHost: {authority}\r\nContent-Length: {}\r\n",
         body.len()
     )
     .unwrap();
+    if !fields
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("Content-Type"))
+    {
+        write!(stream, "Content-Type: application/json\r\n").unwrap();
+    }
     for (name, value) in fields {
         write!(stream, "{name}: {value}\r\n").unwrap();
     }
@@ -862,6 +868,167 @@ fn mirror_reads_and_edits_only_authorized_linked_targets() {
             .is_empty()
     );
     assert!(result(masked).values.is_empty());
+}
+
+#[test]
+fn item_import_keeps_private_uploads_and_replays_a_browser_apply_receipt() {
+    use boardcraft_mobile_edit_client::{
+        EditClient, EditError, ItemImportConfig, ItemImportDuplicates, ItemImportError,
+        ItemImportReceipt, ItemImportRecord, ItemImportState, gql, item_import_upload_path,
+    };
+
+    let f = Fixture::with_titles(["Review", "Existing"]);
+    let owner = f.seed_account("import-owner", "password", Role::Owner);
+    f.seed_account("other-import-owner", "password", Role::Owner);
+    f.seed_account("import-member", "password", Role::Member);
+    let workspace = Uuid::new_v4();
+    let mut db = f.connect();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Open',0,true,true)",
+        &[&workspace, &owner],
+    ).unwrap();
+    db.execute(
+        "INSERT INTO board_policies(board_id,creator_id,workspace_id,name,position,kind) VALUES($1,$2,$3,'Planning',0,'main')",
+        &[&f.board, &owner, &workspace],
+    ).unwrap();
+    let board = BoardId::new(f.board).unwrap();
+    let host = Host::start_with_navigation(&f.schema.config, board).unwrap();
+    let web = Host::start_web_api(&f.schema.config, board).unwrap();
+    let port = host.port;
+    let client = |name| {
+        let token = sign_in(&f.schema.config, name, "password").unwrap();
+        EditClient::with_bearer(port, token.encoded()).unwrap()
+    };
+    let owner_client = client("import-owner");
+    let member = client("import-member");
+    let other = client("other-import-owner");
+    let id = Uuid::new_v4();
+    let csv = "Item,Notes\nReview,__boardcraft_json__123\nImported,Literal";
+    let file_name = "in + &.csv";
+    assert_eq!(
+        member.upload_item_import(f.board, id, file_name, csv.as_bytes()),
+        Err(ItemImportError::Request(EditError::PermissionDenied))
+    );
+    assert_eq!(
+        owner_client.upload_item_import(f.board, id, "in.xlsx", b"spreadsheet"),
+        Err(ItemImportError::Rejected(
+            "Choose a CSV or TSV spreadsheet.".into()
+        ))
+    );
+
+    let origin = format!("http://127.0.0.1:{}", web.port);
+    let login = send(
+        web.port,
+        "POST",
+        "/web/api/session",
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({ "identifier": "import-owner", "password": "password" }).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.unwrap();
+    let cookie = cookie.split(';').next().unwrap();
+    let web_fields = [
+        ("Origin", origin.as_str()),
+        ("Boardcraft-Web", &binding),
+        ("Cookie", cookie),
+    ];
+    let path = format!(
+        "/web/api{}",
+        item_import_upload_path(f.board, id, file_name, csv.len()).unwrap()
+    );
+    let mime = ("Content-Type", "application/octet-stream");
+    let wrong = send(
+        web.port,
+        "POST",
+        &path,
+        &[
+            ("Origin", "http://localhost"),
+            web_fields[1],
+            web_fields[2],
+            mime,
+        ],
+        csv,
+    );
+    assert_eq!(wrong.status, 403);
+    let upload = send(
+        web.port,
+        "POST",
+        &path,
+        &[web_fields[0], web_fields[1], web_fields[2], mime],
+        csv,
+    );
+    assert_eq!(upload.status, 200);
+    let stored: ItemImportRecord = serde_json::from_str(&upload.body).unwrap();
+    assert_eq!(stored.file_name, file_name);
+    assert_eq!(stored.state, ItemImportState::Uploaded);
+    assert_eq!(
+        other.read_item_import(f.board, id, 1),
+        Err(ItemImportError::Request(EditError::Missing))
+    );
+    assert!(other.recent_item_imports(f.board).unwrap().is_empty());
+    let preview = owner_client
+        .read_item_import(f.board, id, 1)
+        .unwrap()
+        .preview
+        .unwrap();
+    assert_eq!(preview.rows[0][1], "__boardcraft_json__123");
+    let config = ItemImportConfig {
+        board_revision: owner_client.read_main_table(f.board).unwrap().revision(),
+        group_id: None,
+        header_row: 1,
+        item_name_index: 0,
+        duplicates: ItemImportDuplicates::Skip,
+        match_column_id: "$name".into(),
+        columns: Vec::new(),
+    };
+    let ready = owner_client
+        .validate_item_import(f.board, id, stored.revision, &config)
+        .unwrap();
+    assert_eq!(ready.state, ItemImportState::Ready);
+    assert_eq!(ready.configuration, Some(config));
+    assert!(matches!(
+        owner_client.apply_item_import(f.board, id, stored.revision),
+        Err(ItemImportError::Conflict(_))
+    ));
+
+    let apply_path = format!(
+        "/navigation/item-imports/{}/{id}/apply?revision={}",
+        f.board, ready.revision
+    );
+    let call = gql::translate("POST", &apply_path, None).unwrap();
+    let reply = send(
+        web.port,
+        "POST",
+        "/web/api/graphql",
+        &web_fields,
+        &json!({ "query": call.document, "variables": call.variables }).to_string(),
+    );
+    assert_eq!(reply.status, 200);
+    let (completed, _): (ItemImportRecord, _) =
+        gql::decode_item_import(&call, &json_body(&reply)).unwrap();
+    assert_eq!(
+        completed.receipt,
+        Some(ItemImportReceipt {
+            added: 1,
+            updated: 0,
+            skipped: 1
+        })
+    );
+    assert_eq!(
+        owner_client
+            .apply_item_import(f.board, id, ready.revision)
+            .unwrap(),
+        completed
+    );
+    let new_count: i64 = db
+        .query_one(
+            "SELECT count(*) FROM board_items WHERE board_id=$1 AND title='Imported'",
+            &[&f.board],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(new_count, 1);
 }
 
 #[test]

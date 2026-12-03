@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Existing-board CSV import
+
+Tuesday opened Import file from New item options in Chrome and from Board actions on the phone. The two-row Demo Tasks CSV mapped Notes automatically and required Item to be selected explicitly. Choosing Skip and matching by Item returned 0 items added, 0 updated, 2 skipped. Tuesday's phone reopened that receipt from Recent imports.
+
+Boardcraft's Windows Board actions opened the same shared wizard. Pasting CSV and choosing In progress added Review spreadsheet import with Notes set to `Verified in the shared import screen`. The final Windows build recovered the receipt after reopening and Done returned to the same board. Android selected the two-row CSV from Downloads, mapped it and skipped both existing items. The final signed build reopened the receipt after relaunch, returned to the board on Done, and read the Windows item's Notes from its native Columns screen after a reload. Standalone Chrome reopened Android's receipt after a server restart, then uploaded the same CSV through Browse and independently skipped both existing items. Done returned to the board.
+
+PostgreSQL migration 61 kept three completed receipts at revision 3. The board was at revision 49 with eight active items, exactly one more than before the Windows import. The two Skip imports added no groups or items. The focused PostgreSQL checks covered replay, private uploads, stale validation, exact numeric matching, ambiguous updates and rejecting a bad row before writing. The protected GraphQL check covered the browser-to-native receipt and current Owner access. The GPUI check covered keyboard mapping, duplicate handling and retained selections.
+
+Foundation stays at 98%. XLSX, browser and Android drag-and-drop, the large-board active row limit and exact wizard geometry remain open. The new verification item remains in Demo Tasks.
+
+UI agent `01a23d07-1985-7203-a530-f457b98a1186`. Cross-platform agent `01a23d06-e5a3-7da3-8abe-0e8ab4246226`.
+
 ## 2026-12-04 — Extract info column
 
 On Tuesday's Demo Tasks board, Extract info offered Item and Notes as sources and seven extraction modes. Notes → Numbers for Collect vendor quotes reported “No matching information found. The existing cell has not changed.” The survey's Notes returned a suggested `42`. Cancelling and reopening retained it. Editing to `42 responses` and saving rendered that value on the board.

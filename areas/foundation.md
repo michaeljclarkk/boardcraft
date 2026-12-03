@@ -50,10 +50,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Start, pause, add and edit durable Time tracking sessions through the shared board
 - [x] Persist same-board predecessors with one active Dependency column and reject cycles atomically
 - [x] Keep local Extract info suggestions separate from reviewed values and save with current item and column revisions
+- [x] Map CSV items into an existing board and recover the committed receipt without creating duplicates
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04: Windows imported one item with its Notes into the selected group. Chrome and Android each skipped two duplicates on the same board and reopened accepted receipts. PostgreSQL kept one new item and three completed receipts. XLSX and the active row limit remain open. [Workflow register](../docs/workflows.md#2026-12-04--existing-board-csv-import)
 
 2026-12-04: Android configured Extract info to read numbers from Notes. Windows edited and saved an extracted result, Chrome read the result and reviewed a fresh suggestion, and the Android item editor saved and restored the accepted value. Tuesday's phone showed the same no-match outcome and native editor actions. PostgreSQL kept the settings, the edited value and the audit trail. Configured AI and exact review geometry remain open. [Workflow register](../docs/workflows.md#2026-12-04--extract-info-column)
 
