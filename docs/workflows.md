@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Item search on large boards
+
+Tuesday desktop found Approve budget envelope on Demo Tasks with uppercase APPROVE. To do and In progress remained visible with No Items, and Done showed one item. A query with no match showed No results were found, Clear search and Review filters. On Tuesday's phone, Quick find showed the same matching group. Clear restored the rows and kept Quick find focused. Cancel restored Filter and Home.
+
+The previous Boardcraft build showed zero matches and left unfiltered rows on screen when searching the 6,581-item board for ChatAiMenu. The rebuilt Windows, Chrome and Android clients found CodeName: ChatAiMenu in 2026-12 Newsletter, where it was row 6,566 in the unfiltered table. Windows used uppercase and Chrome and Android used lowercase. The result stayed in its original group, and Windows and Chrome showed Major Feature and 20 Feb, 2026. On both desktop layouts, a no-match query showed Clear search and restored the full table. Android's clear button kept Quick find active and brought back the first seven rows. Cancel restored Filter and Home.
+
+PostgreSQL kept board revision 54, view revision 4, all 6,581 active items and the same stored item rows. The protected PostgreSQL test covered a result beyond 500 rows, literal punctuation, active Tags, archived and subitem exclusion, access controls and clear. Two title edits moved its one match to a different group with equal board and view revisions. The search revision changed so a page from the old result could no longer be mixed into the updated groups. Six focused GPUI checks covered a stale page, retained input and results, Retry, Clear, the touch dock and earlier table behavior. Eight transport checks, workspace formatting and all three builds passed.
+
+Foundation stays at 98%. The live fixture had no active Tags cells. The Tags and failed-read recovery checks used the protected or GPUI fixtures. Large-board column and saved-view filters and exact empty-state spacing remain open.
+
+UI agent `01a23d8f-565a-7b12-bda5-0e9939aa57ff`. Cross-platform agent `01a23d8f-73cf-7872-a156-6f250663d913`.
+
 ## 2026-12-04 — Selected item moves on large boards
 
 Tuesday desktop moved Draft project brief and Collect vendor quotes from To do to In progress on Demo Tasks. The dialog showed the count and both names, then the destination board and group. Confirm appended the items after the two existing rows in selection order. The reverse move restored the 3/2 group counts and original order. The Tuesday phone showed the selected rows but its dock obscured the selected-item actions during the comparison.

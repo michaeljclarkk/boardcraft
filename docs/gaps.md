@@ -2,6 +2,8 @@
 
 Updated 2026-12-04. This is the short list of what is not done or not verified. A gap leaves this file when the running app shows it fixed, not when a test passes.
 
+**Large-board item search, 2026-12-04.** Windows, Chrome and Android found the same item beyond the first 6,500 rows and cleared the search. Combined column filters and saved-view filters on large boards, live network Retry and exact empty-state spacing remain open. The PostgreSQL fixture covered Tags because the live board had no active Tags cells. [Item search checks](workflows.md#2026-12-04--item-search-on-large-boards)
+
 **Selected item moves, 2026-12-04.** Same-board moves using individual top-level item checkboxes work on the unfiltered 6,581-item board. Android keeps the selection bar above the dock and exposes Move to by swiping across the actions. Range and group selection on unloaded rows, selected subitems, cross-board mapping and selected moves in filtered views remain open. The dock obscured the actions on Tuesday's phone during this comparison. [Selection move checks](workflows.md#2026-12-04--selected-item-moves-on-large-boards)
 
 **Groups on large boards, 2026-12-04.** Windows, standalone Chrome and the dedicated Pixel saved, folded, reordered and edited groups on the unfiltered 6,581-item board. The Tuesday phone confirmed the entry points and edit, fold and reorder workflows on Demo Tasks. Saved-view folds and live heading drag remain open. The desktop form is shorter than Tuesday's, the phone has different dialog insets, and the GPUI custom colour control still needs comparison. [Group checks](workflows.md#2026-12-04--group-editing-on-large-boards)

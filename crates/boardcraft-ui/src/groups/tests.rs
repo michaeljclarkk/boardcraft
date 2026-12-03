@@ -237,6 +237,7 @@ fn a_window_fills_item_slots_and_a_click_tracks_the_reordered_row(cx: &mut TestA
             offset: 0,
             board_revision: 7,
             view_revision: 2,
+            search_revision: None,
             items: items.to_vec(),
             columns,
             status: None,
@@ -334,6 +335,7 @@ fn restoring_on_a_large_board_reloads_the_ordered_windows(cx: &mut TestAppContex
         offset: 0,
         board_revision: 7,
         view_revision: 1,
+        search_revision: None,
         items: (100..148)
             .map(|id| SavedItem {
                 id: Uuid::from_u128(id),
@@ -457,6 +459,7 @@ fn group_archive_and_undo_keep_a_large_board_windowed(cx: &mut TestAppContext) {
             offset: 0,
             board_revision: revision,
             view_revision: 1,
+            search_revision: None,
             items,
             columns,
             status: None,
@@ -556,6 +559,7 @@ fn folding_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
             offset: 0,
             board_revision,
             view_revision,
+            search_revision: None,
             items: (59..107)
                 .map(|item| SavedItem {
                     id: Uuid::from_u128(item),
@@ -683,6 +687,7 @@ fn reordering_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
             offset: 0,
             board_revision: revision,
             view_revision: 1,
+            search_revision: None,
             items: ids
                 .into_iter()
                 .map(|id| SavedItem {
@@ -778,6 +783,7 @@ fn editing_a_group_on_a_large_board_keeps_the_draft_after_review(cx: &mut TestAp
             offset: 0,
             board_revision,
             view_revision: 1,
+            search_revision: None,
             items: (59..107)
                 .map(|item| SavedItem {
                     id: Uuid::from_u128(item),
@@ -924,6 +930,7 @@ fn moving_selected_rows_on_a_large_board_keeps_the_destination_after_review(
             offset: 0,
             board_revision,
             view_revision: 1,
+            search_revision: None,
             items: (start..start + 48)
                 .map(|item| SavedItem {
                     id: Uuid::from_u128(item),
@@ -1407,6 +1414,143 @@ fn selection_bar_keeps_readonly_commands_disabled_and_clear_available(cx: &mut T
         }
         w.click("clear-selected", cx);
         assert!(table.read(cx).selection.is_empty());
+        assert_eq!(w.find("board-search-input").focused(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn windowed_search_keeps_the_previous_projection_until_the_requested_page_is_ready(
+    cx: &mut TestAppContext,
+) {
+    use boardcraft_mobile_edit_client::{SavedItem, TableWindow};
+
+    let groups = |first, second| {
+        serde_json::from_value(json!([
+            {"id":"early","name":"Early","colour":"#443322","revision":1,
+                "collapsed":false,"item_count":first,"items":[]},
+            {"id":"late","name":"Late","colour":"#a25ddc","revision":1,
+                "collapsed":false,"item_count":second,"items":[]}
+        ]))
+        .unwrap()
+    };
+    let structure = |first, second, stamp| {
+        MainTableRead::from_structure_response(groups(first, second), 7, 1, true, true)
+            .unwrap()
+            .with_search_revision(stamp)
+    };
+    let mut columns = super::columns::tests::snapshot(240);
+    columns.board_revision = 7;
+    columns.cells.clear();
+    let window = |items: Vec<SavedItem>, search_revision| TableWindow {
+        offset: 0,
+        board_revision: 7,
+        view_revision: 1,
+        search_revision,
+        items,
+        columns: columns.clone(),
+        status: None,
+    };
+    let items = (59..107)
+        .map(|item| SavedItem {
+            id: Uuid::from_u128(item),
+            revision: 1,
+            title: format!("Item {item}"),
+        })
+        .collect::<Vec<_>>();
+    let selected = items[0].id;
+    let matched = Uuid::from_u128(909);
+    let tag_result = SavedItem {
+        id: matched,
+        revision: 3,
+        title: "Shipment".into(),
+    };
+    let tag_revision = Some(Uuid::from_u128(1));
+    let stale_revision = Some(Uuid::from_u128(2));
+    let (handle, table) = visit_read(cx, structure(503, 4, None));
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |board, cx| {
+            board.set_column_structure(columns.clone(), None, w, cx);
+            board.complete_window_in_test(window(items.clone(), None), w, cx);
+            board.binding = session::Session::with_search_window_for_tests(
+                "#Release",
+                structure(0, 1, tag_revision),
+                columns.clone(),
+                window(vec![tag_result.clone()], tag_revision),
+            );
+        });
+        w.render_frame(cx);
+        w.click(format!("check-{selected}"), cx);
+        w.click("board-search-input", cx);
+        w.input(" #Release ", cx);
+    })
+    .unwrap();
+    advance_search(cx, 249);
+    cx.update(|cx| assert_eq!(table.read(cx).read.groups()[0].item_count(), 503));
+    advance_search(cx, 1);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let board = table.read(cx);
+        assert_eq!(board.result_search, "#Release");
+        assert_eq!(board.selection, [selected]);
+        assert_eq!(board.read.groups()[0].item_count(), 0);
+        assert_eq!(board.read.groups()[1].item_count(), 1);
+        assert_eq!(board.loaded_item(0), Some(matched));
+        assert!(w.try_find(format!("item-{matched}")).is_some());
+        table.update(cx, |board, _| {
+            board.binding = session::Session::with_search_window_for_tests(
+                "absent",
+                structure(0, 1, stale_revision),
+                columns.clone(),
+                window(vec![tag_result], tag_revision),
+            );
+        });
+        w.press("ctrl-a", cx);
+        w.input("absent", cx);
+    })
+    .unwrap();
+    advance_search(cx, 250);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("retry-board-search").is_some());
+        assert_eq!(w.find("board-search-input").value(), Some("absent"));
+        assert!(w.try_find(format!("item-{matched}")).is_some());
+        table.update(cx, |board, _| {
+            board.binding = session::Session::with_search_window_for_tests(
+                "absent",
+                structure(0, 0, stale_revision),
+                columns.clone(),
+                window(Vec::new(), stale_revision),
+            );
+        });
+        w.click("retry-board-search", cx);
+    })
+    .unwrap();
+    advance_search(cx, 250);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("clear-board-search").is_some());
+        assert!(w.try_find("review-board-search-filters").is_some());
+        table.update(cx, |board, _| {
+            board.binding = session::Session::with_search_window_for_tests(
+                "",
+                structure(503, 4, None),
+                columns.clone(),
+                window(items, None),
+            );
+        });
+        w.click("clear-board-search", cx);
+    })
+    .unwrap();
+    advance_search(cx, 250);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let board = table.read(cx);
+        assert!(board.result_search.is_empty());
+        assert_eq!(board.selection, [selected]);
+        assert_eq!(board.read.groups()[0].item_count(), 503);
+        assert_eq!(board.loaded_item(0), Some(selected));
+        assert!(w.try_find(format!("item-{selected}")).is_some());
         assert_eq!(w.find("board-search-input").focused(), Some(true));
     })
     .unwrap();

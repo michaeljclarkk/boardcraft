@@ -16,13 +16,15 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
-**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Windows, Chrome and Android moved selected items and reread the accepted order on the 6,581-item board. The next workflow is item search on large boards. [Next task](docs/roadmap.md#next-task)
+**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Windows, Chrome and Android found an item at unfiltered row 6,566 and cleared the search on the same board. The next workflow is group selection on large boards. [Next task](docs/roadmap.md#next-task)
 
 **Runtime direction, 2026-12-02:** Michael requested the full boardcraft app on a separate Pixel from now on, not a fixture on the old regular emulator. Boardcraft now uses Pixel10 AVD `Tuesday_Test_Pixel_16G`/`emulator-5556` (historical name), alongside Tuesday on `Tuesday_Test_Pixel_10_API_36_1`/`emulator-5554`. The persistent application remains at5085. The runbook records this as the default Android target; this runtime/documentation request does not resume port implementation.
 
 **Owner acceptance and stop, 2026-12-02.** Michael personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: Tuesday mobile does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+**2026-12-04 — Foundation item search on large boards.** Windows, Chrome and Android found CodeName: ChatAiMenu in 2026-12 Newsletter and returned to the full board. PostgreSQL kept the board at revision 54, the view at revision 4 and all 6,581 active rows. Foundation is 98%. UI agent `01a23d8f-565a-7b12-bda5-0e9939aa57ff`. Cross-platform agent `01a23d8f-73cf-7872-a156-6f250663d913`. [Workflow verification](docs/workflows.md#2026-12-04--item-search-on-large-boards)
 
 **2026-12-04 — Foundation selected item moves on large boards.** Windows moved two items in selection order. Android recovered a stale draft and returned them to their original group. Chrome repeated both moves. PostgreSQL confirmed the original membership, four move receipts and eight group changes in item history. Foundation is 98%. UI agent `01a23d7e-d851-7df0-8c47-8a4e69ad6a9a`. Cross-platform agent `01a23d7e-f3af-7f01-9f40-8d949f8169fc`. [Workflow verification](docs/workflows.md#2026-12-04--selected-item-moves-on-large-boards)
 

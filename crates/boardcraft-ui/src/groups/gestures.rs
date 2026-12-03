@@ -477,7 +477,9 @@ impl Table {
             rem * if touch { 2.75 } else { 2.25 } + if touch { px(1.) } else { px(0.) };
         let heading_height = rem * if touch { 2.75 } else { 2.375 };
         let columns_height = row_height + if touch { px(1.) } else { px(0.) };
-        let is_filtering = self.is_filtering() && !self.has_unloaded_rows();
+        let is_filtering = ((self.window_search().is_empty() && !self.result_search.is_empty())
+            || self.view_filters != ViewFilters::default())
+            && !self.has_unloaded_rows();
         let summary = self.has_column_summary();
         let focused: std::collections::HashSet<_> = self
             .rows

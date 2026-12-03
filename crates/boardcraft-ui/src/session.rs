@@ -256,13 +256,17 @@ pub trait BoardTransport: AutomationTransport {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn table(&self, board: Uuid) -> BoardFuture<MainTableRead>;
-    fn table_structure(&self, board: Uuid) -> BoardFuture<MainTableRead> {
-        self.table(board)
+    fn table_structure(&self, board: Uuid, search: &str) -> BoardFuture<MainTableRead> {
+        if search.is_empty() {
+            self.table(board)
+        } else {
+            Box::pin(async { Err(EditError::Transport) })
+        }
     }
     fn column_structure(&self, _: Uuid) -> BoardFuture<Option<ColumnTable>> {
         Box::pin(async { Ok(None) })
     }
-    fn table_window(&self, _: Uuid, _: usize, _: usize) -> BoardFuture<TableWindow> {
+    fn table_window(&self, _: Uuid, _: usize, _: usize, _: &str) -> BoardFuture<TableWindow> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn table_item(&self, board: Uuid, item: Uuid) -> BoardFuture<SavedItem> {
@@ -905,9 +909,10 @@ pub(crate) async fn table(
 pub(crate) async fn table_structure(
     binding: &Session,
     board: Uuid,
+    search: &str,
 ) -> Result<(MainTableRead, Option<ColumnTable>), EditError> {
     let (table, columns) = futures::join!(
-        binding.transport.table_structure(board),
+        binding.transport.table_structure(board, search),
         binding.transport.column_structure(board),
     );
     let table = table?;
@@ -919,8 +924,12 @@ pub(crate) async fn table_window(
     board: Uuid,
     offset: usize,
     limit: usize,
+    search: &str,
 ) -> Result<TableWindow, EditError> {
-    binding.transport.table_window(board, offset, limit).await
+    binding
+        .transport
+        .table_window(board, offset, limit, search)
+        .await
 }
 pub(crate) async fn table_item(
     binding: &Session,

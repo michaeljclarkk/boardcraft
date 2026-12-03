@@ -363,6 +363,7 @@ impl Table {
             || window.offset != scope.ordinal
             || window.board_revision != scope.board_revision
             || window.view_revision != scope.view_revision
+            || window.search_revision != self.read.search_revision()
             || window.columns.actor_id != scope.actor
             || window.columns.board_revision != scope.board_revision
             || row.id != scope.item
@@ -491,14 +492,17 @@ impl Table {
             return false;
         }
         let binding = self.binding.clone();
+        let search = self.window_search().to_owned();
         self.saves.retain(|task| !task.is_ready());
         self.saves.push(cx.spawn_in(w, async move |table, cx| {
             let requests = futures::stream::iter(requests)
                 .map(|(scope, sequence)| {
                     let binding = binding.clone();
+                    let search = &search;
                     async move {
                         let result =
-                            session::table_window(&binding, scope.board, scope.ordinal, 1).await;
+                            session::table_window(&binding, scope.board, scope.ordinal, 1, search)
+                                .await;
                         (scope, sequence, result)
                     }
                 })
@@ -510,8 +514,8 @@ impl Table {
                         return;
                     }
                     table.columns.mirror_reads.remove(&scope.item);
-                    let received =
-                        result.is_ok_and(|window| table.accept_mirror_window(scope, window, cx));
+                    let received = table.window_search() == search
+                        && result.is_ok_and(|window| table.accept_mirror_window(scope, window, cx));
                     table.sync_open_mirror(Some(scope.item), received, cx);
                 });
             }
@@ -1133,6 +1137,7 @@ mod tests {
             offset: 0,
             board_revision: 7,
             view_revision: 1,
+            search_revision: None,
             items: vec![SavedItem {
                 id: source,
                 revision: 1,

@@ -11,6 +11,7 @@
 
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
+use uuid::Uuid;
 
 use crate::{
     ColumnSaveError, EditError, ExtractionError, ItemImportConfig, ItemImportDuplicates,
@@ -32,6 +33,7 @@ pub struct Meta {
     pub manageable: bool,
     pub board_revision: Option<i64>,
     pub view_revision: Option<i64>,
+    pub search_revision: Option<Uuid>,
 }
 
 impl Meta {
@@ -313,21 +315,20 @@ fn build(
         ("GET", ["navigation", "boards", board]) => snapshot_call(board),
         ("GET", ["boards", board]) => snapshot_call(board),
         ("GET", ["navigation", "boards", board, "main-table"]) => snapshot_call(board),
-        ("GET", ["navigation", "boards", board, "main-table", "structure"]) => Ok(Call {
-            field: "board",
-            document: "query($boardId: UUID!){board(boardId:$boardId,includeItems:false){groups{id name color revision collapsed itemCount}}}".into(),
-            variables: json!({"boardId": board}),
-        }),
+        ("GET", ["navigation", "boards", board, "main-table", "structure"]) => match query.get("search").filter(|search| !search.is_empty()) {
+            Some(search) => Ok(Call {
+                field: "board",
+                document: "query($boardId: UUID!,$search:String){board(boardId:$boardId,includeItems:false,search:$search){searchRevision groups{id name color revision collapsed itemCount}}}".into(),
+                variables: json!({"boardId": board, "search": search}),
+            }),
+            None => Ok(Call {
+                field: "board",
+                document: "query($boardId: UUID!){board(boardId:$boardId,includeItems:false){groups{id name color revision collapsed itemCount}}}".into(),
+                variables: json!({"boardId": board}),
+            }),
+        },
         ("GET", ["navigation", "boards", board, "main-table", "window", offset, limit]) => {
-            let offset: i32 = offset.parse().map_err(|_| EditError::Transport)?;
-            let limit: i32 = limit.parse().map_err(|_| EditError::Transport)?;
-            let columns = selection_for("columns").expect("typed column selection");
-            let status = selection_for("statusTable").expect("status selection");
-            Ok(Call {
-                field: "mainTableWindow",
-                document: format!("query($boardId:UUID!,$offset:Int!,$limit:Int!){{mainTableWindow(boardId:$boardId,offset:$offset,limit:$limit){{offset boardRevision viewRevision items{{id title revision}} columns{columns} status{status}}}}}"),
-                variables: json!({"boardId": board, "offset": offset, "limit": limit}),
-            })
+            main_table_window_call(board, offset, limit, query.get("search"))
         }
         ("GET", ["navigation", "boards", board, "main-table", kind]) if matches!(*kind, "archive" | "trash") => {
             let state = if *kind == "trash" { "DELETED" } else { "ARCHIVED" };
@@ -1202,6 +1203,33 @@ fn snapshot_call(board: &str) -> Result<Call, EditError> {
     )
 }
 
+fn main_table_window_call(
+    board: &str,
+    offset: &str,
+    limit: &str,
+    search: Option<String>,
+) -> Result<Call, EditError> {
+    let offset: i32 = offset.parse().map_err(|_| EditError::Transport)?;
+    let limit: i32 = limit.parse().map_err(|_| EditError::Transport)?;
+    let columns = selection_for("columns").expect("typed column selection");
+    let status = selection_for("statusTable").expect("status selection");
+    let mut variables = json!({"boardId": board, "offset": offset, "limit": limit});
+    let (search_declaration, search_argument, search_field) =
+        if let Some(search) = search.filter(|search| !search.is_empty()) {
+            variables["search"] = json!(search);
+            (",$search:String", ",search:$search", "searchRevision ")
+        } else {
+            ("", "", "")
+        };
+    Ok(Call {
+        field: "mainTableWindow",
+        document: format!(
+            "query($boardId:UUID!,$offset:Int!,$limit:Int!{search_declaration}){{mainTableWindow(boardId:$boardId,offset:$offset,limit:$limit{search_argument}){{{search_field}offset boardRevision viewRevision items{{id title revision}} columns{columns} status{status}}}}}"
+        ),
+        variables,
+    })
+}
+
 fn board_call(board: &str, field: &'static str, kind: &str, arg: &str) -> Result<Call, EditError> {
     let ty = if field == "boardTagSuggestions" {
         "String"
@@ -1358,6 +1386,20 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
         let data = serde_json::from_str(json).map_err(|_| EditError::Transport)?;
         return Ok((data, Meta::default()));
     }
+    let search_revision = if matches!(call.field, "board" | "mainTableWindow")
+        && call.variables["search"]
+            .as_str()
+            .is_some_and(|search| !search.trim().is_empty())
+    {
+        let revision = payload["searchRevision"]
+            .as_str()
+            .and_then(|revision| Uuid::parse_str(revision).ok())
+            .filter(|revision| !revision.is_nil())
+            .ok_or(EditError::Transport)?;
+        Some(revision)
+    } else {
+        None
+    };
     let value = match payload {
         Value::String(text) => serde_json::from_str(text).unwrap_or_else(|_| payload.clone()),
         _ => payload.clone(),
@@ -1396,7 +1438,10 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
         .into_iter()
         .find_map(|candidate| serde_json::from_value(candidate).ok())
         .ok_or(EditError::Transport)?;
-    let mut meta = Meta::default();
+    let mut meta = Meta {
+        search_revision,
+        ..Meta::default()
+    };
     if let Some(boardcraft) = response
         .get("extensions")
         .and_then(|extensions| extensions.get("boardcraft"))

@@ -59,10 +59,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Reorder groups on an unfiltered board with more than 500 active rows while retaining each group's items
 - [x] Rename and recolour an existing group on an unfiltered board with more than 500 active rows and recover a stale draft
 - [x] Move selected top-level items in order to an existing group on an unfiltered board with more than 500 active rows and recover a stale draft
+- [x] Find an item beyond the loaded Main-table rows and clear the search without reloading the board
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 — Windows, Chrome and Android found CodeName: ChatAiMenu at unfiltered row 6,566 and showed its original newsletter group. Clearing restored the same 6,581-item board. PostgreSQL kept the board, view and item records. [Workflow register](../docs/workflows.md#2026-12-04--item-search-on-large-boards)
 
 2026-12-04: Windows and Chrome moved two selected items on the 6,581-item board. Android recovered a stale draft and explicitly confirmed the move back. Chrome restored the starting order after its own round trip. PostgreSQL confirmed the same item IDs in the original order, four move receipts and eight history entries. [Workflow register](../docs/workflows.md#2026-12-04--selected-item-moves-on-large-boards)
 

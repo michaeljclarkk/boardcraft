@@ -651,6 +651,7 @@ impl Table {
         self.search_task = None;
         self.result_search = view.filter.trim().to_lowercase();
         self.search_invalid = false;
+        self.search_failed = false;
         self.view_filters = view.filters.clone();
         self.view_name = Some(view.name.clone());
         self.drag.borrow_mut().cancel();
@@ -686,12 +687,13 @@ impl Table {
         if self.view_actions_blocked(cx) || self.read.is_name_only() {
             return;
         }
-        if self.read.is_structure() && self.has_unloaded_rows() {
+        if self.read.is_structure() {
             self.open_filters_after_reload = true;
             self.reload(w, cx);
             return;
         }
         self.filter_focus.focus(w, cx);
+        let search = self.result_search.to_lowercase();
         let rows = self
             .read
             .groups()
@@ -702,9 +704,7 @@ impl Table {
                     .iter()
                     .map(|row| (row.id, group.id().to_owned(), row.title.clone()))
             })
-            .filter(|(_, _, title)| {
-                self.result_search.is_empty() || title.to_lowercase().contains(&self.result_search)
-            })
+            .filter(|(_, _, title)| search.is_empty() || title.to_lowercase().contains(&search))
             .collect();
         let owner = cx.weak_entity();
         let dialog = cx.new(|_| FilterDialog {

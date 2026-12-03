@@ -146,6 +146,7 @@ pub struct Table {
     search: Entity<InputState>,
     result_search: String,
     search_invalid: bool,
+    search_failed: bool,
     search_task: Option<Task<()>>,
     _search_events: Subscription,
     dock_focus: FocusHandle,
@@ -225,6 +226,7 @@ impl Table {
             search,
             result_search: String::new(),
             search_invalid: false,
+            search_failed: false,
             search_task: None,
             _search_events: search_events,
             dock_focus,
@@ -284,7 +286,7 @@ impl Table {
         self.binding
             .accept_user_presentation(columns.actor_id, columns.user_presentation);
         self.columns.accepted = Some(columns);
-        self.begin_row_windows(first_window, w, cx);
+        self.begin_row_windows(first_window, None, w, cx);
     }
 
     /// The saved view shown on this board, or the unfiltered table.
@@ -338,8 +340,12 @@ impl Table {
             self.search_task = None;
             self.search
                 .update(cx, |input, cx| input.set_value("", w, cx));
-            self.result_search.clear();
             self.view_filters = ViewFilters::default();
+            if self.read.is_structure() {
+                self.search_changed(w, cx);
+            } else {
+                self.result_search.clear();
+            }
         }
         if let Some(group) = self
             .read
@@ -539,37 +545,109 @@ impl Table {
     }
     fn search_changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().to_string();
+        let invalid = query.encode_utf16().count() > 240;
+        let windowed = self.read.is_structure() && self.view_filters == ViewFilters::default();
+        let query = if windowed {
+            query.trim().to_owned()
+        } else {
+            query.trim().to_lowercase()
+        };
+        let project = !invalid && windowed && query != self.window_search();
+        let (binding, board) = (self.binding.clone(), self.board);
+        self.search_failed = false;
         self.search_task = Some(cx.spawn_in(w, async move |table, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(250))
                 .await;
+            let snapshot = if project {
+                Some(row_windows::search_snapshot(&binding, board, &query).await)
+            } else {
+                None
+            };
             let _ = table.update_in(cx, |table, w, cx| {
-                table.search_invalid = query.encode_utf16().count() > 240;
-                if !table.search_invalid {
-                    table.result_search = query.trim().to_lowercase();
+                table.search_task = None;
+                table.search_invalid = invalid;
+                match snapshot {
+                    Some(Ok((read, columns, first)))
+                        if table.read.is_structure()
+                            && table.view_filters == ViewFilters::default()
+                            && !table.busy()
+                            && !table.status.is_saving()
+                            && !table.text_pending(cx)
+                            && !table.rows.values().any(|row| row.read(cx).has_request())
+                            && table.search_is_current(&read, first.as_ref()) =>
+                    {
+                        let selection = std::mem::take(&mut table.selection);
+                        let anchor = table.anchor.take();
+                        table.result_search = query;
+                        table.read = read;
+                        table.mount_snapshot(Some((columns, None)), first, w, cx);
+                        table.selection = selection;
+                        table.anchor = anchor;
+                        table
+                            .scroll
+                            .set_offset(gpui_kit::point(table.scroll.offset().x, gpui_kit::px(0.)));
+                    }
+                    Some(Err(
+                        error @ (EditError::PermissionDenied
+                        | EditError::SessionRejected
+                        | EditError::Missing),
+                    )) => {
+                        cx.emit(AccessLost(error));
+                    }
+                    Some(_) => table.search_failed = true,
+                    None if !invalid => table.result_search = query,
+                    None => {}
+                }
+                if !invalid && !table.search_failed {
                     // An old drag's hit regions must not survive a changed result set.
                     table.drag.borrow_mut().cancel();
                     for drag in table.row_drags.values() {
                         drag.borrow_mut().cancel();
                     }
                 }
-                table.search_task = None;
-                if table.is_filtering() && table.has_unloaded_rows() && table.read.is_structure() {
-                    table.reload(w, cx);
-                }
                 cx.notify();
             });
         }));
+        cx.notify();
+    }
+
+    fn window_search(&self) -> &str {
+        if self.read.search_revision().is_some() {
+            &self.result_search
+        } else {
+            ""
+        }
+    }
+
+    fn search_is_current(
+        &self,
+        read: &MainTableRead,
+        first: Option<&boardcraft_mobile_edit_client::TableWindow>,
+    ) -> bool {
+        read.revision() >= self.read.revision()
+            && read.view_revision() >= self.read.view_revision()
+            && first.is_none_or(|first| {
+                first.items.iter().all(|result| {
+                    !self
+                        .read
+                        .groups()
+                        .iter()
+                        .flat_map(|g| g.items())
+                        .any(|old| old.id == result.id && old.revision > result.revision)
+                })
+            })
     }
 
     fn matches_search(&self, id: Uuid, cx: &App) -> bool {
         self.matches_view_filters(id)
-            && (self.result_search.is_empty()
+            && (!self.window_search().is_empty()
+                || self.result_search.is_empty()
                 || self.rows.get(&id).is_some_and(|row| {
                     row.read(cx)
                         .accepted_title()
                         .to_lowercase()
-                        .contains(&self.result_search)
+                        .contains(&self.result_search.to_lowercase())
                 }))
     }
 
@@ -580,11 +658,23 @@ impl Table {
             .collect()
     }
 
+    fn match_count(&self, cx: &App) -> usize {
+        if !self.window_search().is_empty() && self.view_filters == ViewFilters::default() {
+            self.read
+                .groups()
+                .iter()
+                .map(|group| group.item_count())
+                .sum()
+        } else {
+            self.matching_order(cx).len()
+        }
+    }
+
     fn new_item_available(&self, cx: &App) -> bool {
         !self.busy()
             && self.read.is_editable()
             && ((self.result_search.is_empty() && self.view_filters == ViewFilters::default())
-                || !self.matching_order(cx).is_empty())
+                || self.match_count(cx) > 0)
             && self.read.groups().iter().any(|group| {
                 !self.folded(group.id(), group.is_collapsed())
                     && (self.view_filters.group_ids.is_empty()
@@ -854,6 +944,7 @@ impl Table {
     fn mount_snapshot(
         &mut self,
         values: Option<(ColumnTable, Option<StatusTable>)>,
+        first: Option<boardcraft_mobile_edit_client::TableWindow>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -861,7 +952,7 @@ impl Table {
             self.mount_rows(w, cx);
             self.accept_columns(columns, w, cx);
             self.status.replace_snapshot(status, cx);
-            self.begin_row_windows(None, w, cx);
+            self.begin_row_windows(None, first, w, cx);
         } else {
             self.mount(w, cx);
         }
@@ -973,24 +1064,31 @@ impl Table {
         );
         let open_filters = std::mem::take(&mut self.open_filters_after_reload);
         let windowed = self.read.is_structure()
-            && !self.is_filtering()
+            && self.view_filters == ViewFilters::default()
             && !open_filters
             && !self.entries.values().any(|entry| entry.uncertain);
+        let search = self.window_search().to_owned();
         let stage_values = self.read.is_structure() || self.row_windows.used();
         self.request = Some(cx.spawn_in(w, async move |t, cx| {
-            let result = if windowed {
-                row_windows::refresh_structure(&binding, board).await
-                    .map(|(read, columns)| (read, columns.map(|columns| (columns, None))))
+            let result = if windowed && !search.is_empty() {
+                row_windows::search_snapshot(&binding, board, &search).await
+                    .map(|(read, columns, first)| (read, Some((columns, None)), first))
+            } else if windowed {
+                row_windows::refresh_structure(&binding, board, &search).await
+                    .map(|(read, columns)| (read, columns.map(|columns| (columns, None)), None))
             } else if stage_values {
                 row_windows::refresh_snapshot(&binding, board, &executor).await
-                    .map(|(read, columns, status)| (read, Some((columns, status))))
+                    .map(|(read, columns, status)| (read, Some((columns, status)), None))
             } else {
-                session::table(&binding, board, &executor).await.map(|read| (read, None))
+                session::table(&binding, board, &executor).await.map(|read| (read, None, None))
             };
             let _ = t.update_in(cx, |t, w, cx| {
                 t.pending = false;
                 match result {
-                    Ok((mut read, staged_values)) => {
+                    Ok((read, _, first)) if !search.is_empty() && !t.search_is_current(&read, first.as_ref()) => {
+                        t.report(&EditError::Conflict, cx);
+                    }
+                    Ok((mut read, staged_values, first)) => {
                         for accepted in t.read.groups().iter().flat_map(|group| group.items()) {
                             read.accept_item_name(accepted);
                         }
@@ -1008,7 +1106,7 @@ impl Table {
                         t.read = read;
                         t.reconcile = false;
                         t.message = "";
-                        t.mount_snapshot(staged_values, w, cx);
+                        t.mount_snapshot(staged_values, first, w, cx);
                         if open_filters {
                             t.open_filters(w, cx);
                         }
@@ -1055,7 +1153,7 @@ impl Table {
         self.pending = true;
         self.message = "";
         let windowed = self.read.is_structure()
-            && !self.is_filtering()
+            && self.view_filters == ViewFilters::default()
             && matches!(
                 command,
                 TableCommand::Root {
@@ -1069,6 +1167,7 @@ impl Table {
                     | TableCommand::Fold { .. }
                     | TableCommand::GroupOrder { .. }
             );
+        let search = self.window_search().to_owned();
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
@@ -1078,7 +1177,7 @@ impl Table {
             let saved = session::command(&binding, board, &command, &executor).await;
             let read = if saved.is_ok() || saved == Err(EditError::PermissionDenied) {
                 Some(if windowed {
-                    row_windows::refresh_structure(&binding, board)
+                    row_windows::refresh_structure(&binding, board, &search)
                         .await
                         .map(|(read, columns)| (read, columns.map(|columns| (columns, None))))
                 } else {
@@ -1130,7 +1229,7 @@ impl Table {
                                 && t.read.revision().checked_add(1) == Some(read.revision()))
                             .then(|| (std::mem::take(&mut t.selection), t.anchor.take()));
                             t.read = read;
-                            t.mount_snapshot(staged_values, w, cx);
+                            t.mount_snapshot(staged_values, None, w, cx);
                             if let Some((selection, anchor)) = retained_selection {
                                 t.selection = selection;
                                 t.anchor = anchor;
@@ -1158,7 +1257,7 @@ impl Table {
                             t.undo_group = None;
                             if let Some(Ok((read, staged_values))) = read {
                                 t.read = read;
-                                t.mount_snapshot(staged_values, w, cx);
+                                t.mount_snapshot(staged_values, None, w, cx);
                                 t.reconcile = false;
                                 t.message = "Change denied. Current permissions are shown.";
                             } else {
@@ -1239,7 +1338,14 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.has_unloaded_rows() {
+        if (!self.window_search().is_empty()
+            && self
+                .read
+                .groups()
+                .iter()
+                .any(|g| g.id() == group && g.item_count() == ids.len()))
+            || !self.has_unloaded_rows()
+        {
             self.select(ids, checked, w, cx);
             return;
         }
@@ -1262,6 +1368,11 @@ impl Table {
         resolve: impl FnOnce(&MainTableRead) -> Vec<Uuid> + 'static,
     ) {
         if self.busy() {
+            return;
+        }
+        if !self.window_search().is_empty() {
+            self.message = "Scroll to load the matching items before selecting them together.";
+            cx.notify();
             return;
         }
         self.row_windows.invalidate();
@@ -1307,7 +1418,7 @@ impl Table {
         if self.busy() {
             return;
         }
-        if self.selection_resolved {
+        if self.selection_resolved || !self.window_search().is_empty() {
             self.apply_selection(ids, checked);
             cx.notify();
             return;
@@ -1596,14 +1707,31 @@ impl Render for Table {
                     .child("Search is limited to 240 characters."),
             );
         }
-        if !self.result_search.is_empty() || self.view_filters != ViewFilters::default() {
+        if self.search_failed {
+            body = body.child(
+                div()
+                    .id("board-search-rejected")
+                    .role(Role::Status)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child("Filter not applied.")
+                    .child(
+                        Button::new("retry-board-search")
+                            .label("Retry")
+                            .small()
+                            .on_click(cx.listener(|t, _, w, cx| t.search_changed(w, cx))),
+                    ),
+            );
+        }
+        if !self.presentation.is_touch() && self.is_filtering() {
             body = body.child(
                 div()
                     .id("board-match-summary")
                     .role(Role::Status)
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!("{} matching items", self.matching_order(cx).len())),
+                    .child(format!("{} matching items", self.match_count(cx))),
             );
         }
         if let Some((id, name, revision)) = self.undo_group.clone() {
@@ -1648,10 +1776,7 @@ impl Render for Table {
             body = body.child(notice);
         }
         body = body.children(self.column_notices(w, cx));
-        if !self.has_unloaded_rows()
-            && (!self.result_search.is_empty() || self.view_filters != ViewFilters::default())
-            && self.matching_order(cx).is_empty()
-        {
+        if self.is_filtering() && !self.has_unloaded_rows() && self.match_count(cx) == 0 {
             body = body.child(
                 div()
                     .id("board-no-results")
@@ -1665,20 +1790,31 @@ impl Render for Table {
                     .child(div().text_lg().child("No results were found"))
                     .child("Try another search or review this view’s filters.")
                     .child(
-                        Button::new("clear-board-search")
-                            .label(if self.view_filters == ViewFilters::default() {
-                                "Clear search"
-                            } else {
-                                "Clear filters"
-                            })
-                            .on_click(cx.listener(|t, _, w, cx| {
-                                t.search.update(cx, |input, cx| {
-                                    input.set_value("", w, cx);
-                                    input.focus(w, cx);
-                                });
-                                // Programmatic changes do not emit InputEvent::Change.
-                                t.search_changed(w, cx);
-                                t.view_filters = ViewFilters::default();
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("clear-board-search")
+                                    .label(if self.view_filters == ViewFilters::default() {
+                                        "Clear search"
+                                    } else {
+                                        "Clear filters"
+                                    })
+                                    .on_click(cx.listener(|t, _, w, cx| {
+                                        t.search.update(cx, |input, cx| {
+                                            input.set_value("", w, cx);
+                                            input.focus(w, cx);
+                                        });
+                                        t.view_filters = ViewFilters::default();
+                                        // Programmatic changes do not emit InputEvent::Change.
+                                        t.search_changed(w, cx);
+                                    })),
+                            )
+                            .children((!self.read.is_name_only()).then(|| {
+                                Button::new("review-board-search-filters")
+                                    .label("Review filters")
+                                    .on_click(cx.listener(|t, _, w, cx| t.open_filters(w, cx)))
                             })),
                     ),
             );
@@ -1776,8 +1912,12 @@ impl Render for Table {
                         Button::new("retry-items")
                             .small()
                             .label("Retry")
-                            .on_click(cx.listener(|table, _, _, cx| {
-                                table.row_windows.retry();
+                            .on_click(cx.listener(|table, _, w, cx| {
+                                if table.window_search().is_empty() {
+                                    table.row_windows.retry();
+                                } else {
+                                    table.reload(w, cx);
+                                }
                                 cx.notify();
                             })),
                     )

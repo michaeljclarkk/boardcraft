@@ -7,6 +7,7 @@ pub struct MainTableRead {
     groups: Vec<MainTableGroup>,
     revision: i64,
     view_revision: i64,
+    search_revision: Option<Uuid>,
     editable: bool,
     manageable: bool,
     name_only: bool,
@@ -71,6 +72,7 @@ impl MainTableRead {
             groups,
             revision,
             view_revision,
+            search_revision: None,
             editable,
             manageable,
             name_only: false,
@@ -145,6 +147,13 @@ impl MainTableRead {
     pub fn view_revision(&self) -> i64 {
         self.view_revision
     }
+    pub fn search_revision(&self) -> Option<Uuid> {
+        self.search_revision
+    }
+    pub fn with_search_revision(mut self, search_revision: Option<Uuid>) -> Self {
+        self.search_revision = search_revision;
+        self
+    }
     pub fn is_editable(&self) -> bool {
         self.editable
     }
@@ -159,6 +168,8 @@ pub struct TableWindow {
     pub offset: usize,
     pub board_revision: i64,
     pub view_revision: i64,
+    #[serde(default)]
+    pub search_revision: Option<Uuid>,
     pub items: Vec<SavedItem>,
     pub columns: ColumnTable,
     pub status: Option<StatusTable>,
@@ -173,6 +184,9 @@ impl TableWindow {
             || self.board_revision != self.columns.board_revision
             || self.board_revision < 1
             || self.view_revision < 1
+            || self
+                .search_revision
+                .is_some_and(|revision| revision.is_nil())
             || !(1..=Self::MAX_ROWS).contains(&limit)
             || self.items.len() > limit
             || self.items.iter().any(|item| {
@@ -324,18 +338,30 @@ impl EditClient {
     }
 
     pub fn read_main_table_structure(&self, board: Uuid) -> Result<MainTableRead, EditError> {
+        self.read_main_table_structure_with_search(board, "")
+    }
+
+    pub fn read_main_table_structure_with_search(
+        &self,
+        board: Uuid,
+        search: &str,
+    ) -> Result<MainTableRead, EditError> {
         let (groups, meta): (Vec<MainTableGroup>, _) = self.gql_as(
             "GET",
-            &format!("/navigation/boards/{board}/main-table/structure"),
+            &format!(
+                "/navigation/boards/{board}/main-table/structure?search={}",
+                crate::encode_query(search),
+            ),
             None,
         )?;
-        MainTableRead::from_structure_response(
+        Ok(MainTableRead::from_structure_response(
             groups,
             meta.board_revision()?,
             meta.view_revision()?,
             meta.editable,
             meta.manageable,
-        )
+        )?
+        .with_search_revision(meta.search_revision))
     }
 
     pub fn read_main_table_window(
@@ -344,9 +370,22 @@ impl EditClient {
         offset: usize,
         limit: usize,
     ) -> Result<TableWindow, EditError> {
+        self.read_main_table_window_with_search(board, offset, limit, "")
+    }
+
+    pub fn read_main_table_window_with_search(
+        &self,
+        board: Uuid,
+        offset: usize,
+        limit: usize,
+        search: &str,
+    ) -> Result<TableWindow, EditError> {
         let (window, _): (TableWindow, _) = self.gql_as(
             "GET",
-            &format!("/navigation/boards/{board}/main-table/window/{offset}/{limit}"),
+            &format!(
+                "/navigation/boards/{board}/main-table/window/{offset}/{limit}?search={}",
+                crate::encode_query(search),
+            ),
             None,
         )?;
         window.checked(offset, limit)

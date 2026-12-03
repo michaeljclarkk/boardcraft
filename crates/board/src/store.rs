@@ -922,24 +922,64 @@ pub fn load_main_table(
     Ok((revision, view_revision, groups))
 }
 
-/// Preserve the main table's order and extent without reading item values.
+// The structure and its pages must count and order the exact same matching rows.
+const MAIN_TABLE_SEARCH_MATCH: &str = "($2::text = '' OR
+    (i.parent_item_id IS NULL AND (strpos(lower(i.title), lower($2)) > 0 OR EXISTS (
+        SELECT 1 FROM item_cells c
+        JOIN board_columns col ON (col.board_id,col.id)=(c.board_id,c.column_id)
+             AND col.kind='tags' AND col.state=0
+        CROSS JOIN LATERAL unnest(c.label_ids) AS tag(value)
+        WHERE c.board_id=$1 AND c.item_id=i.id AND c.kind='tags'
+          AND strpos(lower('#' || tag.value), lower($2)) > 0
+    ))))";
+
+/// Names and tags can change the matching rows without a board revision change.
+/// Read this with the structure or window in the same snapshot.
+pub fn main_table_search_revision(
+    client: &mut impl postgres::GenericClient,
+    board: BoardId,
+    search: &str,
+) -> Result<Option<uuid::Uuid>, postgres::Error> {
+    if search.is_empty() {
+        return Ok(None);
+    }
+    let row = client.query_one(
+        format!(
+            "SELECT md5(coalesce(string_agg(jsonb_build_array(g.id,i.id,i.revision)::text, ''
+                        ORDER BY g.position,g.id,i.position,i.created_at NULLS FIRST,i.id), ''))::uuid
+             FROM board_groups g
+             JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
+             WHERE g.board_id=$1 AND g.active AND i.state=0 AND {MAIN_TABLE_SEARCH_MATCH}"
+        )
+        .as_str(),
+        &[&board.0, &search],
+    )?;
+    row.try_get(0).map(Some)
+}
+
+/// Preserve the main table's order and matching extent without returning item values.
 pub fn load_main_table_structure(
     client: &mut impl postgres::GenericClient,
     board: BoardId,
+    search: &str,
 ) -> Result<(i64, i64, Vec<ItemGroup>), GroupReadError> {
     let rows = client
         .query(
-            "SELECT g.id, g.name, g.colour, g.revision, f.group_id IS NOT NULL,
+            format!(
+                "SELECT g.id, g.name, g.colour, g.revision, f.group_id IS NOT NULL,
                     b.revision, coalesce(v.revision,1), count(i.id)
              FROM boards b
              LEFT JOIN main_tables v ON v.board_id=b.id
              LEFT JOIN board_groups g ON g.board_id=b.id AND g.active
              LEFT JOIN main_table_folds f ON (f.board_id,f.group_id)=(g.board_id,g.id)
              LEFT JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id) AND i.state=0
+                  AND {MAIN_TABLE_SEARCH_MATCH}
              WHERE b.id=$1
              GROUP BY g.id,g.name,g.colour,g.revision,g.position,f.group_id,b.revision,v.revision
-             ORDER BY g.position,g.id LIMIT $2",
-            &[&board.0, &(MAIN_TABLE_GROUP_LIMIT + 1)],
+             ORDER BY g.position,g.id LIMIT $3"
+            )
+            .as_str(),
+            &[&board.0, &search, &(MAIN_TABLE_GROUP_LIMIT + 1)],
         )
         .map_err(GroupReadError::Database)?;
     let first = rows.first().ok_or(GroupReadError::Missing)?;
@@ -973,6 +1013,7 @@ pub fn load_main_table_window(
     board: BoardId,
     offset: i64,
     limit: i64,
+    search: &str,
 ) -> Result<(i64, i64, Vec<StoredItem>), GroupReadError> {
     let version = client
         .query_opt(
@@ -984,11 +1025,14 @@ pub fn load_main_table_window(
         .ok_or(GroupReadError::Missing)?;
     let items = client
         .query(
-            "SELECT i.id,i.title,i.revision FROM board_groups g
+            format!(
+                "SELECT i.id,i.title,i.revision FROM board_groups g
              JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
-             WHERE g.board_id=$1 AND g.active AND i.state=0
-             ORDER BY g.position,g.id,i.position,i.created_at NULLS FIRST,i.id OFFSET $2 LIMIT $3",
-            &[&board.0, &offset, &limit],
+             WHERE g.board_id=$1 AND g.active AND i.state=0 AND {MAIN_TABLE_SEARCH_MATCH}
+             ORDER BY g.position,g.id,i.position,i.created_at NULLS FIRST,i.id OFFSET $3 LIMIT $4"
+            )
+            .as_str(),
+            &[&board.0, &search, &offset, &limit],
         )
         .map_err(GroupReadError::Database)?
         .into_iter()
