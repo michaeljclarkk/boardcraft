@@ -1777,8 +1777,10 @@ fn group_checkbox_selects_unloaded_roots_and_keeps_other_selections(cx: &mut Tes
 
 #[gpui_kit::test]
 fn shift_selects_unloaded_rows_in_display_order_and_can_clear_the_range(cx: &mut TestAppContext) {
-    use boardcraft_mobile_edit_client::{RangeSelection, SavedItem, TableWindow};
-    use gpui_kit::{Modifiers, ScrollDelta, point};
+    use boardcraft_mobile_edit_client::{
+        RangeSelection, RangeSelectionGroup, SavedItem, TableWindow,
+    };
+    use gpui_kit::{App, Modifiers, ScrollDelta, Window, point};
 
     let item = |id: u128| SavedItem {
         id: Uuid::from_u128(id),
@@ -1789,6 +1791,16 @@ fn shift_selects_unloaded_rows_in_display_order_and_can_clear_the_range(cx: &mut
     let target = item(2).id;
     let anchor = item(97).id;
     let unloaded = item(49).id;
+    let focus_target = |w: &mut Window, cx: &mut App| {
+        let checkbox = ElementId::from(format!("check-{target}"));
+        for _ in 0..128 {
+            if w.find(checkbox.clone()).focused() == Some(true) {
+                return;
+            }
+            w.press("tab", cx);
+        }
+        panic!("Tab did not reach the target row checkbox");
+    };
     let range = (2..=97).map(item).collect::<Vec<_>>();
     let selected = std::iter::once(outside)
         .chain(range.iter().map(|item| item.id))
@@ -1801,6 +1813,10 @@ fn shift_selects_unloaded_rows_in_display_order_and_can_clear_the_range(cx: &mut
             view_revision: 1,
             search_revision: None,
             items: range.clone(),
+            groups: vec![RangeSelectionGroup {
+                group_id: "work".into(),
+                item_ids: range.iter().map(|item| item.id).collect(),
+            }],
         }))
     };
     let groups = serde_json::from_value(json!([
@@ -1859,9 +1875,11 @@ fn shift_selects_unloaded_rows_in_display_order_and_can_clear_the_range(cx: &mut
         assert_eq!(board.selection, [outside, anchor]);
         assert_eq!(board.anchor, Some(anchor));
         assert!(board.message.contains("Items changed"));
+        assert!(board.selection_groups.is_empty());
         table.update(cx, |board, _| board.binding = binding(7));
         w.render_frame(cx);
-        w.click_with_modifiers(format!("check-{target}"), Modifiers::shift(), cx);
+        focus_target(w, cx);
+        w.press("shift-space", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1874,13 +1892,15 @@ fn shift_selects_unloaded_rows_in_display_order_and_can_clear_the_range(cx: &mut
         assert!(board.read.is_structure());
         w.render_frame(cx);
         assert_eq!(w.find(format!("check-{target}")).checked(), Some(true));
+        assert_eq!(w.find("check-group-work").checked(), Some(true));
         w.click("move-selected", cx);
         w.render_frame(cx);
         assert!(table.read(cx).editor.is_some());
         assert_ne!(w.find("confirm").disabled(), Some(true));
         w.click("cancel", cx);
         w.render_frame(cx);
-        w.click_with_modifiers(format!("check-{target}"), Modifiers::shift(), cx);
+        focus_target(w, cx);
+        w.press("shift-space", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1892,6 +1912,27 @@ fn shift_selects_unloaded_rows_in_display_order_and_can_clear_the_range(cx: &mut
         w.render_frame(cx);
         assert_eq!(w.find(format!("check-{outside}")).checked(), Some(true));
         assert_eq!(w.find(format!("check-{target}")).checked(), Some(false));
+        let header = w.find("check-group-work");
+        assert_eq!(header.checked(), Some(false));
+        assert_eq!(header.indeterminate(), Some(false));
+        focus_target(w, cx);
+        w.press("space", cx);
+        assert_eq!(table.read(cx).selection, [outside, target]);
+        assert_eq!(w.find("check-group-work").indeterminate(), Some(true));
+        w.press("space", cx);
+        assert_eq!(table.read(cx).selection, [outside]);
+
+        table.update(cx, |board, cx| {
+            board.set_presentation(crate::UiPresentation::Mobile, cx);
+        });
+        w.render_frame(cx);
+        let nearby = item(3).id;
+        w.click(format!("check-{nearby}"), cx);
+        focus_target(w, cx);
+        w.press("shift-space", cx);
+        assert_eq!(table.read(cx).selection, [outside, nearby, target]);
+        w.press("shift-space", cx);
+        assert_eq!(table.read(cx).selection, [outside, nearby]);
     })
     .unwrap();
 }

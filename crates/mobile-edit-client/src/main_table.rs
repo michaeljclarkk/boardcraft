@@ -206,6 +206,15 @@ pub struct RangeSelection {
     pub view_revision: i64,
     pub search_revision: Option<Uuid>,
     pub items: Vec<SavedItem>,
+    #[serde(default)]
+    pub groups: Vec<RangeSelectionGroup>,
+}
+
+/// Complete matching root membership for a group touched by a range.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct RangeSelectionGroup {
+    pub group_id: String,
+    pub item_ids: Vec<Uuid>,
 }
 
 impl RangeSelection {
@@ -232,6 +241,32 @@ impl RangeSelection {
                 .any(|item| item.id.is_nil() || item.revision < 1 || !ids.insert(item.id))
         {
             return Err(EditError::Transport);
+        }
+        if !self.groups.is_empty() {
+            let mut groups = HashSet::new();
+            let mut members = HashSet::new();
+            for group in &self.groups {
+                if group.group_id.trim().is_empty()
+                    || !groups.insert(group.group_id.as_str())
+                    || group.item_ids.len() > Self::MAX_ITEMS
+                    || members.len() + group.item_ids.len() > 3 * Self::MAX_ITEMS
+                {
+                    return Err(EditError::Transport);
+                }
+                let mut intersects_range = false;
+                for id in &group.item_ids {
+                    if id.is_nil() || !members.insert(*id) {
+                        return Err(EditError::Transport);
+                    }
+                    intersects_range |= ids.remove(id);
+                }
+                if !intersects_range {
+                    return Err(EditError::Transport);
+                }
+            }
+            if !ids.is_empty() {
+                return Err(EditError::Transport);
+            }
         }
         Ok(self)
     }
@@ -543,6 +578,7 @@ mod tests {
                     revision: 1,
                 })
                 .collect(),
+            groups: Vec::new(),
         };
         assert_eq!(
             selection
@@ -559,6 +595,60 @@ mod tests {
         let mut incomplete = selection;
         incomplete.items.pop();
         assert!(incomplete.checked(last, first, "review").is_err());
+    }
+
+    #[test]
+    fn range_groups_cover_each_selected_item_in_a_unique_touched_group() {
+        let first = Uuid::from_u128(3);
+        let last = Uuid::from_u128(4);
+        let outside = Uuid::from_u128(5);
+        let group = |id: &str, item_ids| RangeSelectionGroup {
+            group_id: id.into(),
+            item_ids,
+        };
+        let selection = RangeSelection {
+            anchor_id: first,
+            target_id: last,
+            board_revision: 1,
+            view_revision: 1,
+            search_revision: None,
+            items: [first, last]
+                .into_iter()
+                .map(|id| SavedItem {
+                    id,
+                    title: "Review".into(),
+                    revision: 1,
+                })
+                .collect(),
+            groups: vec![
+                group("first", vec![outside, first]),
+                group("last", vec![last]),
+            ],
+        };
+        assert!(selection.clone().checked(first, last, "").is_ok());
+        for groups in [
+            vec![group("missing endpoint", vec![first])],
+            vec![
+                group("one", vec![first, last]),
+                group("unrelated", vec![outside]),
+            ],
+            vec![group("same", vec![first]), group("same", vec![last])],
+            vec![
+                group("first", vec![outside, first]),
+                group("last", vec![outside, last]),
+            ],
+            vec![group("one", vec![first, last, Uuid::nil()])],
+            vec![group(" ", vec![first, last])],
+        ] {
+            assert!(matches!(
+                RangeSelection {
+                    groups,
+                    ..selection.clone()
+                }
+                .checked(first, last, ""),
+                Err(EditError::Transport)
+            ));
+        }
     }
 
     #[test]

@@ -1459,7 +1459,13 @@ impl Table {
                             && result.view_revision == table.read.view_revision()
                             && result.search_revision == table.read.search_revision() =>
                     {
-                        table.apply_selection_records(result.items, checked);
+                        if table.apply_selection_records(result.items, checked) {
+                            table.selection_groups.extend(
+                                result.groups.into_iter().map(|group| {
+                                    (group.group_id, group.item_ids.into_iter().collect())
+                                }),
+                            );
+                        }
                     }
                     Ok(_) | Err(EditError::Conflict) => {
                         table.message = "Items changed. Reload the board and select the range again.";

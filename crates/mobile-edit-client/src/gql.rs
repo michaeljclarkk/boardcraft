@@ -337,7 +337,7 @@ fn build(
         }),
         ("GET", ["navigation", "boards", board, "main-table", "range-selection"]) => Ok(Call {
             field: "rangeSelection",
-            document: "query($boardId:UUID!,$anchorId:UUID!,$targetId:UUID!,$search:String){rangeSelection(boardId:$boardId,anchorId:$anchorId,targetId:$targetId,search:$search){anchorId targetId boardRevision viewRevision searchRevision items{id title revision}}}".into(),
+            document: "query($boardId:UUID!,$anchorId:UUID!,$targetId:UUID!,$search:String){rangeSelection(boardId:$boardId,anchorId:$anchorId,targetId:$targetId,search:$search){anchorId targetId boardRevision viewRevision searchRevision items{id title revision} groups{groupId itemIds}}}".into(),
             variables: json!({"boardId": board, "anchorId": query.required("anchor")?, "targetId": query.required("target")?, "search": query.get("search")}),
         }),
         ("GET", ["navigation", "boards", board, "main-table", kind]) if matches!(*kind, "archive" | "trash") => {
