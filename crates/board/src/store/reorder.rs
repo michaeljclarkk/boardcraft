@@ -64,7 +64,7 @@ pub fn reorder_group_item(
     if revision != r.board_revision || r.item_revision < 1 {
         return Err(Conflict);
     }
-    let rows = lock_group_order(tx, board, r.group)?;
+    let rows = lock_group_order(tx, board, r.group, GROUPED_ROW_LIMIT)?;
     let mut order: Vec<Uuid> = rows.iter().map(|r| r.get(0)).collect();
     let source = order.iter().position(|id| *id == item.0).ok_or(Missing)?;
     if rows[source].get::<_, i32>(2) != 0 {
@@ -111,6 +111,7 @@ pub(super) fn lock_group_order(
     tx: &mut Transaction<'_>,
     board: BoardId,
     group: &str,
+    limit: i64,
 ) -> Result<Vec<postgres::Row>, ReorderError> {
     tx.query_opt(
         "SELECT id FROM board_groups WHERE board_id=$1 AND id=$2 AND active FOR SHARE",
@@ -120,9 +121,9 @@ pub(super) fn lock_group_order(
     let rows = tx.query(
         "SELECT id,revision,state FROM board_items WHERE board_id=$1 AND group_id=$2
          ORDER BY position,created_at NULLS FIRST,id LIMIT $3 FOR UPDATE",
-        &[&board.0, &group, &(GROUPED_ROW_LIMIT + 1)],
+        &[&board.0, &group, &(limit + 1)],
     )?;
-    if rows.len() > GROUPED_ROW_LIMIT as usize {
+    if rows.len() > limit as usize {
         return Err(ReorderError::TooLarge);
     }
     Ok(rows)

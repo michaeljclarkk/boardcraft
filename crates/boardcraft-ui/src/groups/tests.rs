@@ -804,9 +804,10 @@ fn editing_a_group_on_a_large_board_keeps_the_draft_after_review(cx: &mut TestAp
             let initial = window(7);
             board.set_column_structure(initial.columns.clone(), None, w, cx);
             board.complete_window_in_test(initial, w, cx);
-            board.binding = session::Session::with_group_edit_for_tests(
+            board.binding = session::Session::with_windowed_command_for_tests(
                 structure(8, 2, "Edited elsewhere", "#a25ddc"),
                 window(8),
+                vec![],
                 command(7, 1),
                 Err(EditError::Conflict),
             );
@@ -860,9 +861,10 @@ fn editing_a_group_on_a_large_board_keeps_the_draft_after_review(cx: &mut TestAp
         assert_eq!(w.find("group-name").value(), Some(draft));
         assert_eq!(w.find(colour_button).checked(), Some(true));
         table.update(cx, |board, _| {
-            board.binding = session::Session::with_group_edit_for_tests(
+            board.binding = session::Session::with_windowed_command_for_tests(
                 structure(9, 3, draft.trim(), colour),
                 window(9),
+                vec![],
                 command(8, 2),
                 Ok(()),
             );
@@ -886,6 +888,161 @@ fn editing_a_group_on_a_large_board_keeps_the_draft_after_review(cx: &mut TestAp
         assert_eq!(groups[0].item_count(), 503);
         assert_eq!(board.loaded_item(0), Some(first));
         assert!(w.find(format!("item-{first}")).visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn moving_selected_rows_on_a_large_board_keeps_the_destination_after_review(
+    cx: &mut TestAppContext,
+) {
+    use boardcraft_mobile_edit_client::{
+        EditError, SavedItem, SelectionAction, TableCommand, TableWindow,
+    };
+
+    let first = Uuid::from_u128(59);
+    let second = Uuid::from_u128(60);
+    let target = "target";
+    let structure = |revision, source_count, target_count, target_name| {
+        let source = json!({"id":"work","name":"Work","colour":"#443322","revision":revision,
+            "collapsed":false,"item_count":source_count,"items":[]});
+        let destination = json!({"id":target,"name":target_name,"colour":"#a25ddc","revision":revision,
+            "collapsed":false,"item_count":target_count,"items":[]});
+        let groups = serde_json::from_value(json!(if revision == 7 {
+            [destination, source]
+        } else {
+            [source, destination]
+        }))
+        .unwrap();
+        MainTableRead::from_structure_response(groups, revision, 1, true, true).unwrap()
+    };
+    let window = |board_revision, start: u128| {
+        let mut columns = super::columns::tests::snapshot(240);
+        columns.board_revision = board_revision;
+        columns.cells.clear();
+        TableWindow {
+            offset: 0,
+            board_revision,
+            view_revision: 1,
+            items: (start..start + 48)
+                .map(|item| SavedItem {
+                    id: Uuid::from_u128(item),
+                    revision: 1,
+                    title: format!("Item {item}"),
+                })
+                .collect(),
+            columns,
+            status: None,
+        }
+    };
+    let command = |board_revision, second_revision, first_revision| TableCommand::Selection {
+        operation: Uuid::nil(),
+        board_revision,
+        items: vec![(second, second_revision), (first, first_revision)],
+        action: SelectionAction::Move(target.into()),
+    };
+
+    let (handle, table) = visit_read(cx, structure(7, 503, 0, "Target"));
+    cx.simulate_window_resize(handle, size(px(393.), px(800.)));
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |board, cx| {
+            board.set_presentation(crate::UiPresentation::Mobile, cx);
+            let initial = window(7, 59);
+            board.set_column_structure(initial.columns.clone(), None, w, cx);
+            board.complete_window_in_test(initial, w, cx);
+            board.binding = session::Session::with_windowed_command_for_tests(
+                structure(8, 503, 0, "Renamed target"),
+                window(8, 61),
+                vec![
+                    SavedItem {
+                        id: first,
+                        revision: 2,
+                        title: "Edited first item".into(),
+                    },
+                    SavedItem {
+                        id: second,
+                        revision: 3,
+                        title: "Edited second item".into(),
+                    },
+                ],
+                command(7, 1, 1),
+                Err(EditError::Conflict),
+            );
+        });
+        w.render_frame(cx);
+        w.click(format!("check-{second}"), cx);
+        w.click(format!("check-{first}"), cx);
+        assert!(
+            w.find("board-selection-bar").bounds().bottom()
+                < w.find("content-scroll").bounds().bottom()
+        );
+        w.scroll(
+            "board-selection-bar",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(-320.), px(0.))),
+            cx,
+        );
+        w.click("move-selected", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("current-board").label(), Some("Review"));
+        assert_eq!(w.find("confirm").label(), Some("Confirm"));
+        assert_eq!(w.find("move-destination-group").value(), Some("Target"));
+        w.click("confirm", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(table.read(cx).read.revision(), 7);
+        let editor = table.read(cx).editor.as_ref().unwrap().read(cx);
+        assert!(editor.message.contains("Board changed elsewhere"));
+        assert_eq!(w.find("move-destination-group").value(), Some("Target"));
+        w.click("review", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(table.read(cx).read.revision(), 8);
+        assert_eq!(table.read(cx).selection, [second, first]);
+        let editor = table.read(cx).editor.as_ref().unwrap().read(cx);
+        assert!(
+            editor
+                .message
+                .contains("Edited second item revision 3 · Edited first item revision 2")
+        );
+        assert!(matches!(editor.phase, super::Phase::Reviewed));
+        w.click("adopt", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("move-destination-group").value(),
+            Some("Renamed target")
+        );
+        assert_eq!(table.read(cx).read.revision(), 8);
+        assert!(!table.read(cx).pending);
+        table.update(cx, |board, _| {
+            board.binding = session::Session::with_windowed_command_for_tests(
+                structure(9, 501, 2, "Renamed target"),
+                window(9, 61),
+                vec![],
+                command(8, 3, 2),
+                Ok(()),
+            );
+        });
+        w.click("confirm", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let board = table.read(cx);
+        assert!(!board.pending && !board.reconcile && board.editor.is_none());
+        assert!(board.read.is_structure());
+        assert_eq!(board.read.revision(), 9);
+        assert_eq!(board.read.groups()[0].item_count(), 501);
+        assert_eq!(board.read.groups()[1].item_count(), 2);
+        assert!(board.selection.is_empty());
+        assert_eq!(board.loaded_item(0), Some(Uuid::from_u128(61)));
     })
     .unwrap();
 }

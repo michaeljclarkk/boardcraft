@@ -1,5 +1,7 @@
 //! Stock Kit dialog composition. Raw fields and reviewed baselines belong to this editor.
 use super::*;
+use boardcraft_mobile_edit_client::SavedItem;
+use futures::{StreamExt, TryStreamExt};
 use gpui_kit::{
     Hsla,
     component::{
@@ -7,6 +9,7 @@ use gpui_kit::{
         button::{ButtonCustomVariant, ButtonVariants},
         color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
         select::{Select, SelectItem, SelectState},
+        tag::Tag,
     },
 };
 
@@ -48,6 +51,25 @@ pub(super) enum Phase {
     Reviewed,
     Uncertain,
 }
+
+struct Review {
+    read: MainTableRead,
+    selected_rows: Option<HashMap<Uuid, SavedItem>>,
+}
+
+impl Review {
+    fn item(&self, id: Uuid) -> Option<&SavedItem> {
+        if let Some(rows) = &self.selected_rows {
+            return rows.get(&id);
+        }
+        self.read
+            .groups()
+            .iter()
+            .flat_map(|g| g.items())
+            .find(|row| row.id == id)
+    }
+}
+
 pub(super) struct Editor {
     owner: WeakEntity<Table>,
     presentation: crate::UiPresentation,
@@ -55,6 +77,7 @@ pub(super) struct Editor {
     id: String,
     group_revision: Option<i64>,
     board_revision: i64,
+    board_name: SharedString,
     items: Vec<(Uuid, i64)>,
     operation: Uuid,
     name: Entity<InputState>,
@@ -64,7 +87,7 @@ pub(super) struct Editor {
     names: Vec<String>,
     confirm_focus: FocusHandle,
     pub(super) phase: Phase,
-    review: Option<MainTableRead>,
+    review: Option<Review>,
     pub(super) message: SharedString,
     _events: Subscription,
     _colour_events: Subscription,
@@ -130,18 +153,13 @@ impl Editor {
             let _ = self.owner.update(cx, |t, cx| t.close_editor(w, cx));
         }
     }
-    fn review_problem(&self, read: &MainTableRead, cx: &App) -> Option<&'static str> {
+    fn review_problem(&self, review: &Review, cx: &App) -> Option<&'static str> {
+        let read = &review.read;
         let moving = matches!(self.kind, Kind::Move(_) | Kind::MoveSelection);
         if (moving && !read.is_editable()) || (!moving && !read.is_manageable()) {
             return Some("Current access does not allow this change");
         }
-        if self.items.iter().any(|(id, _)| {
-            !read
-                .groups()
-                .iter()
-                .flat_map(|g| g.items())
-                .any(|r| r.id == *id)
-        }) {
+        if self.items.iter().any(|(id, _)| review.item(*id).is_none()) {
             return Some("An original item is unavailable");
         }
         if moving
@@ -163,19 +181,15 @@ impl Editor {
         }
     }
     fn adopt(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(read) = self.review.as_ref() else {
+        let Some(review) = self.review.as_ref() else {
             return;
         };
-        if self.review_problem(read, cx).is_some() {
+        if self.review_problem(review, cx).is_some() {
             return;
         }
+        let read = &review.read;
         for ((id, revision), name) in self.items.iter_mut().zip(&mut self.names) {
-            if let Some(row) = read
-                .groups()
-                .iter()
-                .flat_map(|g| g.items())
-                .find(|r| r.id == *id)
-            {
+            if let Some(row) = review.item(*id) {
                 *revision = row.revision;
                 name.clone_from(&row.title);
             }
@@ -327,6 +341,7 @@ impl Table {
                 id,
                 group_revision: group.map(|g| g.revision()),
                 board_revision,
+                board_name: key(&self.board_name),
                 items,
                 operation: Uuid::new_v4(),
                 name: name.clone(),
@@ -360,6 +375,7 @@ impl Table {
             let group = matches!(d.kind, Kind::Group(_));
             let pending = matches!(d.phase, Phase::Saving | Phase::Reading);
             let text_close = d.presentation.is_touch() || cfg!(target_os = "android");
+            let centered = group || (matches!(d.kind, Kind::MoveSelection) && !text_close);
             let confirm = d.confirm_focus.clone();
             if initial.replace(false) {
                 if group {
@@ -374,7 +390,7 @@ impl Table {
             }
             dialog
                 .title(title)
-                .when(group, |dialog| dialog.w(gpui_kit::px(560.)).centered())
+                .when(centered, |dialog| dialog.w(gpui_kit::px(560.)).centered())
                 .close_button(!pending && (group || !text_close))
                 .overlay_closable(false)
                 .keyboard(false)
@@ -396,6 +412,7 @@ impl Table {
         &mut self,
         editor: WeakEntity<Editor>,
         group: bool,
+        move_items: Option<Vec<Uuid>>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -403,27 +420,77 @@ impl Table {
             return;
         }
         self.pending = true;
-        let windowed = group && self.read.is_structure() && !self.is_filtering();
+        let windowed =
+            (group || move_items.is_some()) && self.read.is_structure() && !self.is_filtering();
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
             cx.background_executor().clone(),
         );
         self.request = Some(cx.spawn_in(w, async move |t, cx| {
-            let result = if windowed {
-                row_windows::refresh_structure(&binding, board)
-                    .await
-                    .map(|(read, columns)| (read, columns.map(|columns| (columns, None))))
-            } else {
-                session::table(&binding, board, &executor)
-                    .await
-                    .map(|read| (read, None))
-            };
+            let result = async {
+                if !windowed {
+                    let read = session::table(&binding, board, &executor).await?;
+                    return Ok((
+                        Review {
+                            read,
+                            selected_rows: None,
+                        },
+                        None,
+                    ));
+                }
+                let (read, columns) = row_windows::refresh_structure(&binding, board).await?;
+                let Some(ids) = move_items else {
+                    return Ok((
+                        Review {
+                            read,
+                            selected_rows: None,
+                        },
+                        columns,
+                    ));
+                };
+                let binding = &binding;
+                let selected_rows = futures::stream::iter(ids)
+                    .map(|id| async move {
+                        match session::table_item(binding, board, id).await {
+                            Ok(row) => Ok(Some((id, row))),
+                            Err(EditError::Missing) => Ok(None),
+                            Err(error) => Err(error),
+                        }
+                    })
+                    .buffer_unordered(8)
+                    .try_filter_map(|row| async { Ok(row) })
+                    .try_collect()
+                    .await?;
+                let (latest, columns) = row_windows::refresh_structure(binding, board).await?;
+                if (latest.revision(), latest.view_revision())
+                    != (read.revision(), read.view_revision())
+                {
+                    return Err(EditError::Conflict);
+                }
+                Ok((
+                    Review {
+                        read: latest,
+                        selected_rows: Some(selected_rows),
+                    },
+                    columns,
+                ))
+            }
+            .await;
             let _ = t.update_in(cx, |t, w, cx| {
                 t.pending = false;
                 match result {
-                    Ok((read, staged_values)) => {
-                        let _ = editor.update(cx, |e, cx| {
+                    Ok((review, columns)) => {
+                        let retained_selection = review.selected_rows.as_ref().and_then(|rows| {
+                            review.read.is_editable().then(|| {
+                                t.selection.retain(|id| rows.contains_key(id));
+                                let anchor = t.anchor.take().filter(|id| rows.contains_key(id));
+                                (std::mem::take(&mut t.selection), anchor)
+                            })
+                        });
+                        t.read = review.read.clone();
+                        let _ = editor.update(cx, move |e, cx| {
+                            let read = &review.read;
                             let mut summary = vec![format!("Board revision {}", read.revision())];
                             if matches!(e.kind, Kind::Group(_)) {
                                 for group in read
@@ -440,27 +507,33 @@ impl Table {
                                     ));
                                 }
                             }
-                            for (id, _) in &e.items {
-                                let current = read
-                                    .groups()
-                                    .iter()
-                                    .flat_map(|g| g.items())
-                                    .find(|r| r.id == *id);
-                                summary.push(current.map_or_else(
-                                    || format!("{id}: unavailable"),
-                                    |r| format!("{id}: {} revision {}", r.title, r.revision),
-                                ));
+                            for ((id, _), name) in e.items.iter().zip(&e.names) {
+                                let current = review.item(*id);
+                                summary.push(if matches!(e.kind, Kind::MoveSelection) {
+                                    current.map_or_else(
+                                        || format!("{name}: unavailable"),
+                                        |r| format!("{} revision {}", r.title, r.revision),
+                                    )
+                                } else {
+                                    current.map_or_else(
+                                        || format!("{id}: unavailable"),
+                                        |r| format!("{id}: {} revision {}", r.title, r.revision),
+                                    )
+                                });
                             }
-                            if let Some(problem) = e.review_problem(&read, cx) {
+                            if let Some(problem) = e.review_problem(&review, cx) {
                                 summary.push(problem.to_owned());
                             }
                             e.message = summary.join(" · ").into();
-                            e.review = Some(read.clone());
+                            e.review = Some(review);
                             e.phase = Phase::Reviewed;
                             cx.notify();
                         });
-                        t.read = read;
-                        t.mount_snapshot(staged_values, w, cx);
+                        t.mount_snapshot(columns.map(|columns| (columns, None)), w, cx);
+                        if let Some((selection, anchor)) = retained_selection {
+                            t.selection = selection;
+                            t.anchor = anchor;
+                        }
                         t.reconcile = false;
                     }
                     Err(e) => {
@@ -486,6 +559,7 @@ impl Render for Editor {
         let pending = matches!(self.phase, Phase::Saving | Phase::Reading);
         let touch = self.presentation.is_touch();
         let group = matches!(self.kind, Kind::Group(_));
+        let move_selection = matches!(self.kind, Kind::MoveSelection);
         let mut body = div()
             .flex()
             .flex_col()
@@ -563,7 +637,34 @@ impl Render for Editor {
                 )
                 .child(palette);
         }
-        if !self.items.is_empty() {
+        if move_selection {
+            let count = self.items.len();
+            body = body
+                .child(if count == 1 {
+                    "1 selected item.".to_owned()
+                } else {
+                    format!("{count} selected items.")
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(gpui_kit::px(6.))
+                        .children(
+                            self.names
+                                .iter()
+                                .take(6)
+                                .map(|name| Tag::secondary().small().child(name.clone())),
+                        )
+                        .when(count > 6, |chips| {
+                            chips.child(
+                                Tag::secondary()
+                                    .small()
+                                    .child(format!("and {} more", count - 6)),
+                            )
+                        }),
+                );
+        } else if !self.items.is_empty() {
             body = body.child(format!("{} selected", self.items.len()));
             for (name, (id, revision)) in self.names.iter().zip(&self.items).take(6) {
                 body = body.child(format!("{name} · {id} · revision {revision}"));
@@ -577,12 +678,17 @@ impl Render for Editor {
                 .child("Destination board")
                 .child(
                     Button::new("current-board")
-                        .label("Current board")
+                        .label(if move_selection {
+                            self.board_name.clone()
+                        } else {
+                            "Current board".into()
+                        })
                         .disabled(true),
                 )
                 .child("Destination group")
                 .child(
                     Select::new(&self.target)
+                        .when(move_selection, |select| select.id("move-destination-group"))
                         .accessibility_label("Destination group")
                         .disabled(pending),
                 );
@@ -593,7 +699,8 @@ impl Render for Editor {
                 "Restore these items from board Archive."
             });
         }
-        if !group || (!self.message.is_empty() && self.phase != Phase::Saving) {
+        if (!group && !move_selection) || (!self.message.is_empty() && self.phase != Phase::Saving)
+        {
             body = body.child(status(self.message.clone()));
         }
         if matches!(
@@ -604,10 +711,12 @@ impl Render for Editor {
                 cx.listener(|e, _, w, cx| {
                     e.phase = Phase::Reading;
                     let group = matches!(e.kind, Kind::Group(_));
+                    let move_items = matches!(e.kind, Kind::MoveSelection)
+                        .then(|| e.items.iter().map(|(id, _)| *id).collect());
                     let weak = cx.weak_entity();
                     let _ = e
                         .owner
-                        .update(cx, |t, cx| t.review_editor(weak, group, w, cx));
+                        .update(cx, |t, cx| t.review_editor(weak, group, move_items, w, cx));
                 }),
             ));
         }
@@ -625,9 +734,10 @@ impl Render for Editor {
             );
         }
         let label = match self.kind {
-            Kind::Group(_) if self.phase == Phase::Saving => "Saving…",
+            Kind::Group(_) | Kind::MoveSelection if self.phase == Phase::Saving => "Saving…",
             Kind::Group(_) => "Save group",
-            Kind::Move(_) | Kind::MoveSelection => "Confirm move",
+            Kind::MoveSelection => "Confirm",
+            Kind::Move(_) => "Confirm move",
             Kind::ArchiveSelection | Kind::ArchiveRoot(_) => "Archive",
             Kind::DeleteSelection => "Delete",
         };
@@ -635,11 +745,11 @@ impl Render for Editor {
             div()
                 .flex()
                 .gap_2()
-                .when(group, |row| row.justify_end())
+                .when(group || move_selection, |row| row.justify_end())
                 .child(
                     Button::new("cancel")
                         .label("Cancel")
-                        .when(group, |button| button.ghost())
+                        .when(group || move_selection, |button| button.ghost())
                         .when(touch, |button| button.large().min_h(gpui_kit::rems(2.75)))
                         .disabled(pending)
                         .on_click(cx.listener(|e, _, w, cx| e.cancel(w, cx))),
@@ -648,7 +758,7 @@ impl Render for Editor {
                     Button::new("confirm")
                         .track_focus(&self.confirm_focus)
                         .label(label)
-                        .when(group, |button| button.primary())
+                        .when(group || move_selection, |button| button.primary())
                         .when(touch, |button| button.large().min_h(gpui_kit::rems(2.75)))
                         .disabled(pending || self.command(cx).is_none())
                         .on_click(cx.listener(|e, _, w, cx| e.save(w, cx))),

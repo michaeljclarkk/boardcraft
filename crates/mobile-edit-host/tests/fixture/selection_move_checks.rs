@@ -97,12 +97,19 @@ pub fn access() {
     }
     // Exactly 500 rows before the move; emptying the second Work would add a 501st.
     db.execute("INSERT INTO board_groups SELECT $1,'extra-'||n,'Empty',4,true FROM generate_series(1,494) n",&[&SELECTED]).unwrap();
-    let full = Snapshot::read(&c.f);
-    rejected(post(&c, &body), 413);
-    unchanged(&full, "member", true, true);
+    assert_eq!(post(&c, &body).status, 200);
+    let group: String = db
+        .query_one(
+            "SELECT group_id FROM board_items WHERE id=$1",
+            &[&Uuid::from_u128(59)],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(group, "g-90");
+    let saved = Snapshot::read(&c.f);
     c.session.revoke(&c.f);
     rejected(post(&c, &body), 401);
-    unchanged(&full, "member", true, false);
+    unchanged(&saved, "member", true, false);
 }
 fn db_role(c: &Case) -> String {
     c.f.connect()
@@ -220,6 +227,157 @@ pub fn replay() {
     single["items"] = json!([root(73)]);
     assert_eq!(post(&c, &single).status, 200);
     accepted.batch(&c.f, c.member, "g-90", &[77, 67, 59, 61, 73], &[73]);
+}
+
+pub fn large_board() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, Credentials, EditClient, SelectionAction, TableCommand, TypedCell,
+    };
+
+    let c = Case::new();
+    reorder_state::seed(&c.f, c.member);
+    let mut db = c.f.connect();
+    let filler: Vec<_> = (1000..1501).map(Uuid::from_u128).collect();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position)
+         SELECT id,$1,'g-90','Retained item',50+n FROM unnest($2::uuid[]) WITH ORDINALITY AS rows(id,n)",
+        &[&SELECTED, &filler],
+    )
+    .unwrap();
+    let second = Uuid::from_u128(2001);
+    let archived = Uuid::from_u128(2002);
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position,state)
+         VALUES($1,$3,'g-20','Second selected item',4,0),($2,$3,'g-90','Archived item',20,1)",
+        &[&second, &archived, &SELECTED],
+    )
+    .unwrap();
+    let notes = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO board_columns(id,board_id,title,kind,position) VALUES($1,$2,'Notes','text',2)",
+        &[&notes, &SELECTED],
+    )
+    .unwrap();
+    let native = EditClient::sign_in(
+        c.host.port,
+        Credentials {
+            identifier: "reader".into(),
+            password: c.password.clone(),
+        },
+    )
+    .unwrap();
+    let first = Uuid::from_u128(59);
+    let cell = native
+        .save_cell(
+            SELECTED,
+            notes,
+            first,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Text(Some("Keep this note".into())),
+            },
+        )
+        .unwrap();
+    let original_history = native.item_activity(SELECTED, first).unwrap();
+    assert!(
+        original_history
+            .iter()
+            .any(|entry| entry.after == "Keep this note")
+    );
+    let items = [second, first].map(|id| {
+        (
+            id,
+            native.read_main_table_item(SELECTED, id).unwrap().revision,
+        )
+    });
+    let start = native.read_main_table_structure(SELECTED).unwrap();
+    assert_eq!(start.groups()[0].item_count(), 505);
+    let command = TableCommand::Selection {
+        operation: Uuid::new_v4(),
+        board_revision: start.revision(),
+        items: items.to_vec(),
+        action: SelectionAction::Move("g-90".into()),
+    };
+    let browser = c.request(
+        Some(&c.pair),
+        command.method(),
+        &format!("/web/api/navigation/boards/{SELECTED}{}", command.path()),
+        &command.body(),
+    );
+    assert_eq!(browser.status, 200);
+    command
+        .acknowledge(SELECTED, &serde_json::from_str(&browser.body).unwrap())
+        .unwrap();
+    let accepted = Snapshot::read(&c.f);
+    native.submit_table(SELECTED, command).unwrap();
+    assert_eq!(Snapshot::read(&c.f), accepted);
+
+    let read = native.read_main_table_structure(SELECTED).unwrap();
+    assert_eq!(read.revision(), start.revision() + 1);
+    assert_eq!(read.view_revision(), start.view_revision());
+    assert_eq!(
+        read.groups()
+            .iter()
+            .map(|g| (g.id(), g.item_count()))
+            .collect::<Vec<_>>(),
+        [("g-90", 507), ("g-10", 0), ("g-20", 0)]
+    );
+    let tail = native.read_main_table_window(SELECTED, 504, 3).unwrap();
+    assert_eq!(tail.board_revision, read.revision());
+    assert_eq!(
+        tail.items
+            .iter()
+            .map(|row| (row.id, row.revision))
+            .collect::<Vec<_>>(),
+        [
+            (Uuid::from_u128(1500), 1),
+            (second, items[0].1 + 1),
+            (first, items[1].1 + 1)
+        ]
+    );
+    assert!(tail.columns.cells.contains(&TypedCell {
+        revision: items[1].1 + 1,
+        ..cell
+    }));
+    let archived_row = db
+        .query_one(
+            "SELECT state,position,revision FROM board_items WHERE id=$1",
+            &[&archived],
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            archived_row.get::<_, i32>(0),
+            archived_row.get::<_, i64>(1),
+            archived_row.get::<_, i64>(2)
+        ),
+        (1, 2, 1)
+    );
+
+    assert_eq!(
+        native.item_activity(SELECTED, first).unwrap(),
+        original_history
+    );
+    let moves = db
+        .query(
+            "SELECT item_id,revision,actor_id,before_value,after_value FROM item_activity
+         WHERE board_id=$1 AND field='GroupId' ORDER BY item_id DESC",
+            &[&SELECTED],
+        )
+        .unwrap();
+    assert_eq!(moves.len(), 2);
+    for (row, (id, revision)) in moves.iter().zip(items) {
+        assert_eq!(
+            (
+                row.get::<_, Uuid>(0),
+                row.get::<_, i64>(1),
+                row.get::<_, Uuid>(2),
+                row.get::<_, &str>(3),
+                row.get::<_, &str>(4)
+            ),
+            (id, revision + 1, c.member, "g-20", "g-90")
+        );
+    }
 }
 
 pub fn migration() {

@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Selected item moves on large boards
+
+Tuesday desktop moved Draft project brief and Collect vendor quotes from To do to In progress on Demo Tasks. The dialog showed the count and both names, then the destination board and group. Confirm appended the items after the two existing rows in selection order. The reverse move restored the 3/2 group counts and original order. The Tuesday phone showed the selected rows but its dock obscured the selected-item actions during the comparison.
+
+Windows moved the last two rows of Foundation group recovery check to Proposed Fixes & Features on Boardcraft's unfiltered 6,581-item board. Both rows appeared at the end of the destination without reloading. Android swiped the selection actions just above the dock and opened Move to. Its older draft was refused. Review latest board showed board revision 51 and both rows at revision 3. Adopting the revisions kept the chosen group and required a separate Confirm. The accepted Android move restored the four-row group. Chrome reopened Android's result and repeated both moves. Windows reloaded the original order.
+
+PostgreSQL ended at board revision 54 with 6,581 active items. Both selected IDs returned to positions 2 and 3 at item revision 6. Four receipts recorded the same selection order and eight item history entries recorded the accepted group changes. Items outside the two groups retained their full stored rows. Other members of the two groups kept their relative order and field values, with stored positions compacted in the destination. Four protected checks covered order, stale refusal, replay, access and a 507-row destination with typed values and an archived sibling. The focused GPUI check covered touch access, bounded review and refresh, retaining the destination through a rename and reorder, and separate confirmation. The existing group review and move audit checks also passed.
+
+Foundation stays at 98%. Boardcraft places the touch selection bar above the dock so both sets of actions are reachable. The source comparison used the smaller Demo Tasks fixture. Selecting ranges or full groups across unloaded rows, moving subitems, cross-board mapping and filtered moves remain open.
+
+UI agent `01a23d7e-d851-7df0-8c47-8a4e69ad6a9a`. Cross-platform agent `01a23d7e-f3af-7f01-9f40-8d949f8169fc`.
+
 ## 2026-12-04 — Group editing on large boards
 
 Tuesday's phone opened Edit group through Rename group and Change group colour on Demo Tasks. Saving To do check in purple kept all three rows. Reopening showed the accepted name and colour, then the test restored the original blue To do group. Tuesday desktop showed the same fields and twelve swatches on its smaller Software Development board. The reference phone form appeared lower and farther right than Boardcraft's, leaving space for the floating keyboard toolbar.

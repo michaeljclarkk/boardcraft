@@ -58,10 +58,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Collapse and expand groups on an unfiltered board with more than 500 active rows and reopen the saved state
 - [x] Reorder groups on an unfiltered board with more than 500 active rows while retaining each group's items
 - [x] Rename and recolour an existing group on an unfiltered board with more than 500 active rows and recover a stale draft
+- [x] Move selected top-level items in order to an existing group on an unfiltered board with more than 500 active rows and recover a stale draft
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04: Windows and Chrome moved two selected items on the 6,581-item board. Android recovered a stale draft and explicitly confirmed the move back. Chrome restored the starting order after its own round trip. PostgreSQL confirmed the same item IDs in the original order, four move receipts and eight history entries. [Workflow register](../docs/workflows.md#2026-12-04--selected-item-moves-on-large-boards)
 
 2026-12-04: Windows, Chrome and Android renamed and recoloured the same four-item group on the 6,581-item board. Chrome reviewed the Windows change and explicitly saved its retained draft. Windows restored the original fields after reading Android's save. PostgreSQL kept the group position and item records. [Workflow register](../docs/workflows.md#2026-12-04--group-editing-on-large-boards)
 

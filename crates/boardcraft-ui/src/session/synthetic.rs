@@ -23,7 +23,9 @@ struct Unavailable {
     #[cfg(test)]
     group_order: bool,
     #[cfg(test)]
-    group_edit: Option<(TableCommand, Result<(), EditError>)>,
+    windowed_command: Option<(TableCommand, Result<(), EditError>)>,
+    #[cfg(test)]
+    selected_rows: Vec<SavedItem>,
     #[cfg(test)]
     formula_column: Option<FormulaColumnTestState>,
     #[cfg(test)]
@@ -415,7 +417,7 @@ impl BoardTransport for Unavailable {
             self.group_lifecycle.is_none()
                 && self.fold.is_none()
                 && !self.group_order
-                && self.group_edit.is_none()
+                && self.windowed_command.is_none()
                 && (self.root_audit.is_none() || self.item_window.is_none())
         });
         Box::pin(async move { table.ok_or(EditError::Transport) })
@@ -425,7 +427,7 @@ impl BoardTransport for Unavailable {
         if self.group_lifecycle.is_some()
             || self.fold.is_some()
             || self.group_order
-            || self.group_edit.is_some()
+            || self.windowed_command.is_some()
             || (self.root_audit.is_some() && self.item_window.is_some())
         {
             let table = self.table.clone();
@@ -451,15 +453,36 @@ impl BoardTransport for Unavailable {
                 .ok_or(EditError::Transport)
         })
     }
+    #[cfg(test)]
+    fn table_item(&self, _: Uuid, item: Uuid) -> BoardFuture<SavedItem> {
+        let row = self
+            .selected_rows
+            .iter()
+            .find(|row| row.id == item)
+            .cloned();
+        Box::pin(async move { row.ok_or(EditError::Missing) })
+    }
     fn command(&self, _: Uuid, _command: TableCommand) -> BoardFuture<()> {
         #[cfg(test)]
-        if let Some((expected, result)) = &self.group_edit
-            && expected.method() == _command.method()
-            && expected.path() == _command.path()
-            && expected.body() == _command.body()
-        {
-            let result = result.clone();
-            return Box::pin(async move { result });
+        if let Some((expected, result)) = &self.windowed_command {
+            let mut expected = expected.clone();
+            if let (
+                TableCommand::Selection { operation, .. },
+                TableCommand::Selection {
+                    operation: actual, ..
+                },
+            ) = (&mut expected, &_command)
+                && operation.is_nil()
+            {
+                *operation = *actual;
+            }
+            if expected.method() == _command.method()
+                && expected.path() == _command.path()
+                && expected.body() == _command.body()
+            {
+                let result = result.clone();
+                return Box::pin(async move { result });
+            }
         }
         #[cfg(test)]
         if self.group_order
@@ -747,9 +770,10 @@ impl Session {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_group_edit_for_tests(
+    pub(crate) fn with_windowed_command_for_tests(
         table: MainTableRead,
         window: TableWindow,
+        selected_rows: Vec<SavedItem>,
         expected: TableCommand,
         result: Result<(), EditError>,
     ) -> Self {
@@ -757,7 +781,8 @@ impl Session {
             table: Some(table),
             columns: Some(window.columns.clone()),
             item_window: Some(window),
-            group_edit: Some((expected, result)),
+            selected_rows,
+            windowed_command: Some((expected, result)),
             ..Default::default()
         }))
     }
