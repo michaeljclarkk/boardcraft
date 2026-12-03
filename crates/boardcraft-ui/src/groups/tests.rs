@@ -296,6 +296,86 @@ fn a_window_fills_item_slots_and_a_click_tracks_the_reordered_row(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn item_drag_uses_mouse_names_and_touch_grips_with_shared_cancellation(cx: &mut TestAppContext) {
+    use gpui_kit::{App, PlatformInput, TouchEvent, TouchId, TouchPhase, Window, point};
+
+    let first = Uuid::from_u128(59);
+    let second = Uuid::from_u128(60);
+    let groups = serde_json::from_value(json!([{
+        "id": "work", "name": "Work", "colour": "#443322", "revision": 1, "collapsed": false,
+        "items": [
+            {"id": first, "revision": 1, "title": "Ink"},
+            {"id": second, "revision": 1, "title": "Sketch"}
+        ]
+    }]))
+    .unwrap();
+    let read = MainTableRead::from_response(groups, 7, 1, true, true).unwrap();
+    let (handle, table) = visit_read(cx, read);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let drag = table.read(cx).row_drags["work"].clone();
+        let name = w.find(format!("item-{first}")).bounds().center();
+        let end = w.find(format!("row-{second}")).bounds();
+        let end = point(name.x, end.bottom() - px(5.));
+        w.pointer_down(name, MouseButton::Left, cx);
+        assert!(drag.borrow().held_by_mouse());
+        w.pointer_move(name + point(px(3.), px(0.)), Some(MouseButton::Left), cx);
+        assert!(!drag.borrow().is_active());
+        w.pointer_up(end, MouseButton::Left, cx);
+        assert!(!table.read(cx).pending);
+
+        w.pointer_down(name, MouseButton::Left, cx);
+        w.pointer_move(end, Some(MouseButton::Left), cx);
+        assert!(drag.borrow().is_active());
+        w.press("escape", cx);
+        w.pointer_up(end, MouseButton::Left, cx);
+        assert!(!drag.borrow().is_held());
+        assert!(!table.read(cx).pending);
+
+        table.update(cx, |table, cx| {
+            table.set_presentation(crate::UiPresentation::Mobile, cx)
+        });
+        w.render_frame(cx);
+        let touch = |id, phase, position, w: &mut Window, cx: &mut App| {
+            let result = w.dispatch_event(
+                PlatformInput::Touch(TouchEvent {
+                    id: TouchId(id),
+                    phase,
+                    position,
+                    predicted_position: None,
+                    force: None,
+                }),
+                cx,
+            );
+            w.render_frame(cx);
+            result
+        };
+        let name = w.find(format!("item-{first}")).bounds().center();
+        touch(1, TouchPhase::Started, name, w, cx);
+        assert!(!drag.borrow().is_held());
+        touch(1, TouchPhase::Cancelled, name, w, cx);
+
+        let grip = w.find(format!("grip-{first}")).bounds().center();
+        let end = w.find(format!("row-{second}")).bounds();
+        let end = point(grip.x, end.bottom() - px(5.));
+        touch(2, TouchPhase::Started, grip, w, cx);
+        assert!(drag.borrow().held_by_touch(grip));
+        touch(2, TouchPhase::Moved, end, w, cx);
+        assert!(drag.borrow().is_active());
+        touch(2, TouchPhase::Cancelled, end, w, cx);
+        assert!(!drag.borrow().is_held());
+        assert!(!table.read(cx).pending);
+
+        touch(3, TouchPhase::Started, grip, w, cx);
+        touch(3, TouchPhase::Moved, end, w, cx);
+        touch(3, TouchPhase::Ended, end, w, cx);
+        assert!(!drag.borrow().is_held());
+        assert!(table.read(cx).pending);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn restoring_on_a_large_board_reloads_the_ordered_windows(cx: &mut TestAppContext) {
     use boardcraft_mobile_edit_client::{
         ArchiveRead, CellValue, SavedItem, TableWindow, TypedCell,
@@ -753,6 +833,114 @@ fn reordering_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
         assert_eq!(w.find(format!("check-{first}")).checked(), Some(true));
         assert_eq!(board.selection, [first]);
         assert_eq!(board.anchor, Some(first));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn reordering_an_item_updates_only_its_accepted_window(cx: &mut TestAppContext) {
+    use boardcraft_mobile_edit_client::{ItemReorder, SavedItem, TableCommand, TableWindow};
+
+    let [other, first, second, third] = [59, 60, 61, 62].map(Uuid::from_u128);
+    let structure = |revision| {
+        let groups = serde_json::from_value(json!([
+            {"id":"other","name":"Other","colour":"#443322","revision":1,
+                "collapsed":false,"item_count":1,"items":[]},
+            {"id":"work","name":"Work","colour":"#443322","revision":1,
+                "collapsed":false,"item_count":503,"items":[]}
+        ]))
+        .unwrap();
+        MainTableRead::from_structure_response(groups, revision, 1, true, true).unwrap()
+    };
+    let window = |offset, revision, range: &[Uuid]| {
+        let mut columns = super::columns::tests::snapshot(240);
+        columns.board_revision = revision;
+        columns.actor_id = Uuid::nil();
+        columns.cells.clear();
+        TableWindow {
+            offset,
+            board_revision: revision,
+            view_revision: 1,
+            search_revision: None,
+            items: range
+                .iter()
+                .map(|&id| SavedItem {
+                    id,
+                    revision: if id == first && revision == 8 { 2 } else { 1 },
+                    title: format!("Item {}", id.as_u128()),
+                })
+                .collect(),
+            columns,
+            status: None,
+        }
+    };
+    let (handle, table) = visit_read(cx, structure(7));
+    let (first_entity, other_entity, scroll, other_bounds) = cx
+        .update_window(handle, |_, w, cx| {
+            let initial = window(0, 7, &(59..107).map(Uuid::from_u128).collect::<Vec<_>>());
+            table.update(cx, |board, cx| {
+                board.set_column_structure(initial.columns.clone(), None, w, cx);
+                board.complete_window_in_test(initial, w, cx);
+            });
+            w.render_frame(cx);
+            w.click(format!("check-{first}"), cx);
+            w.click("add-input-other", cx);
+            w.input("Retain this draft", cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-24.))),
+                cx,
+            );
+            let board = table.read(cx);
+            let previous = (
+                board.rows[&first].entity_id(),
+                board.rows[&other].entity_id(),
+                board.scroll.offset(),
+                w.find(format!("row-{other}")).bounds(),
+            );
+            assert!(previous.2.y < px(0.));
+            let command = TableCommand::Reorder {
+                id: first,
+                command: ItemReorder::new(Uuid::from_u128(700), "work", third, true, 7, 1),
+            };
+            table.update(cx, |board, cx| {
+                board.binding = session::Session::with_windowed_command_for_tests(
+                    structure(8),
+                    window(1, 8, &[second, third, first]),
+                    vec![],
+                    command.clone(),
+                    Ok(()),
+                );
+                board.submit(command, None, w, cx);
+            });
+            assert!(table.read(cx).pending);
+            assert_eq!(table.read(cx).loaded_item(1), Some(first));
+            previous
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let board = table.read(cx);
+        assert!(!board.pending && !board.reconcile);
+        assert_eq!(board.read.revision(), 8);
+        assert_eq!(board.read.groups()[1].item_count(), 503);
+        assert_eq!(board.loaded_item(0), Some(other));
+        assert_eq!(board.loaded_item(1), Some(second));
+        assert_eq!(board.loaded_item(2), Some(third));
+        assert_eq!(board.loaded_item(3), Some(first));
+        assert_eq!(board.loaded_item(4), Some(Uuid::from_u128(63)));
+        assert_eq!(board.rows[&first].entity_id(), first_entity);
+        assert_eq!(board.rows[&other].entity_id(), other_entity);
+        assert_eq!(board.scroll.offset(), scroll);
+        assert_eq!(w.find(format!("row-{other}")).bounds(), other_bounds);
+        assert_eq!(w.find("add-input-other").value(), Some("Retain this draft"));
+        assert_eq!(board.selection, [first]);
+        assert_eq!(w.find(format!("check-{first}")).checked(), Some(true));
+        assert!(
+            w.find(format!("row-{third}")).bounds().top()
+                < w.find(format!("row-{first}")).bounds().top()
+        );
     })
     .unwrap();
 }

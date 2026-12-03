@@ -1,6 +1,8 @@
-use super::{BoardId, GROUPED_ROW_LIMIT, ItemId};
+use super::{BoardId, ItemId};
 use postgres::{Error, Transaction, types::ToSql};
 use uuid::Uuid;
+
+const REORDER_SIBLING_LIMIT: i64 = 100_000;
 
 pub struct Reorder<'a> {
     pub operation: Uuid,
@@ -64,7 +66,7 @@ pub fn reorder_group_item(
     if revision != r.board_revision || r.item_revision < 1 {
         return Err(Conflict);
     }
-    let rows = lock_group_order(tx, board, r.group, GROUPED_ROW_LIMIT)?;
+    let rows = lock_group_order(tx, board, r.group, REORDER_SIBLING_LIMIT)?;
     let mut order: Vec<Uuid> = rows.iter().map(|r| r.get(0)).collect();
     let source = order.iter().position(|id| *id == item.0).ok_or(Missing)?;
     if rows[source].get::<_, i32>(2) != 0 {

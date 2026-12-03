@@ -6,6 +6,7 @@ use web_time::{Duration, Instant};
 pub struct SectionBounds {
     id: SharedString,
     name: Bounds<Pixels>,
+    grip: Bounds<Pixels>,
     heading: Bounds<Pixels>,
     section: Bounds<Pixels>,
 }
@@ -14,12 +15,16 @@ impl SectionBounds {
         Self {
             id: id.into(),
             name: Bounds::default(),
+            grip: Bounds::default(),
             heading: Bounds::default(),
             section: Bounds::default(),
         }
     }
     pub fn set_name(&mut self, bounds: Bounds<Pixels>) {
         self.name = bounds;
+    }
+    pub(crate) fn set_grip(&mut self, bounds: Bounds<Pixels>) {
+        self.grip = bounds;
     }
     pub fn set_heading(&mut self, bounds: Bounds<Pixels>) {
         self.heading = bounds;
@@ -34,6 +39,7 @@ struct Candidate {
     origin: Point<Pixels>,
     pointer: Point<Pixels>,
     active: bool,
+    touch: bool,
 }
 
 /// The containing visit owns this state and discards it on navigation.
@@ -73,12 +79,23 @@ impl HeadingDrag {
     pub(crate) fn clear_layout(&mut self) {
         for section in &mut self.sections {
             section.name = Bounds::default();
+            section.grip = Bounds::default();
             section.heading = Bounds::default();
             section.section = Bounds::default();
         }
     }
     pub fn is_held(&self) -> bool {
         self.candidate.is_some()
+    }
+    pub(crate) fn held_by_mouse(&self) -> bool {
+        self.candidate
+            .as_ref()
+            .is_some_and(|candidate| !candidate.touch)
+    }
+    pub(crate) fn held_by_touch(&self, start: Point<Pixels>) -> bool {
+        self.candidate
+            .as_ref()
+            .is_some_and(|candidate| candidate.touch && candidate.origin == start)
     }
     pub fn generation(&self) -> u64 {
         self.generation
@@ -103,16 +120,31 @@ impl HeadingDrag {
     }
     /// Only call for a primary, non-touch press on an enabled idle surface.
     pub fn press(&mut self, pointer: Point<Pixels>) {
+        self.press_on(pointer, false, |section| section.name.contains(&pointer));
+    }
+    pub(crate) fn press_row(&mut self, pointer: Point<Pixels>, touch: bool) {
+        self.press_on(pointer, touch, |section| {
+            section.grip.contains(&pointer) || (!touch && section.name.contains(&pointer))
+        });
+    }
+    fn press_on(
+        &mut self,
+        pointer: Point<Pixels>,
+        touch: bool,
+        hit: impl Fn(&SectionBounds) -> bool,
+    ) {
         if self.candidate.is_some() || !self.viewport.contains(&pointer) {
             return;
         }
-        if let Some(s) = self.sections.iter().find(|s| s.name.contains(&pointer)) {
+        if let Some(s) = self.sections.iter().find(|s| hit(s)) {
             self.generation = self.generation.wrapping_add(1);
+            self.suppression = None;
             self.candidate = Some(Candidate {
                 id: s.id.clone(),
                 origin: pointer,
                 pointer,
                 active: false,
+                touch,
             });
         }
     }
@@ -184,8 +216,8 @@ impl HeadingDrag {
         self.cancel();
         order
     }
-    /// The relative target of a changed drop, for callers whose command accepts
-    /// an anchor rather than a complete permutation. Same cancellation/click rules.
+    /// A relative drop between loaded rows. Only the full row slots can decide
+    /// whether the two endpoints are adjacent.
     pub fn release_edge(&mut self, pointer: Point<Pixels>) -> Option<(SharedString, bool)> {
         if let Some(c) = &mut self.candidate {
             c.pointer = pointer;
@@ -193,7 +225,8 @@ impl HeadingDrag {
         let edge = self
             .edge()
             .map(|(id, after)| (SharedString::from(id.to_owned()), after));
-        self.release(pointer).and(edge)
+        self.cancel();
+        edge
     }
     /// Escape, pointer loss, disabled state or visit departure: no order is emitted.
     pub fn cancel(&mut self) {
@@ -302,6 +335,13 @@ mod tests {
             Some(("a".into(), true))
         );
         assert!(d.consume_click());
+        // Loaded neighbors need not be adjacent in the physical table.
+        d.press(point(px(10.), px(210.)));
+        d.move_pointer(point(px(10.), px(180.)));
+        assert_eq!(
+            d.release_edge(point(px(10.), px(180.))),
+            Some(("b".into(), true))
+        );
         d.press(point(px(10.), px(210.)));
         d.move_pointer(point(px(10.), px(50.)));
         assert!(d.release_edge(point(px(300.), px(50.))).is_none());

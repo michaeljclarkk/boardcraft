@@ -1,11 +1,64 @@
 use super::*;
 use boardcraft_mobile_edit_client::{ColumnKind, ColumnTable, SavedItem, StatusTable, TableWindow};
+use futures::stream::{StreamExt, TryStreamExt};
 use std::collections::HashSet;
+use std::ops::Range;
 
 const WINDOW_ROWS: usize = 48;
 const PREFETCH_ROWS: usize = 24;
 
 pub(crate) type InitialRows = Task<Result<TableWindow, EditError>>;
+
+pub(super) struct ReorderedRows {
+    group: String,
+    offset: usize,
+    slots: Vec<Option<Uuid>>,
+    affected: Range<usize>,
+}
+
+impl ReorderedRows {
+    pub(super) async fn read(
+        &self,
+        binding: &session::Session,
+        board: Uuid,
+    ) -> Result<(MainTableRead, Vec<TableWindow>), EditError> {
+        let (next, columns) = refresh_structure(binding, board, "").await?;
+        let columns = columns.ok_or(EditError::Transport)?;
+        let mut offset = self.offset + self.affected.start;
+        let mut queries = Vec::new();
+        for run in self.slots[self.affected.clone()].chunk_by(|a, b| a.is_some() == b.is_some()) {
+            for rows in run.chunks(WINDOW_ROWS) {
+                if rows[0].is_some() {
+                    queries.push((offset, rows));
+                }
+                offset += rows.len();
+            }
+        }
+        let (revision, view, actor) = (next.revision(), next.view_revision(), columns.actor_id);
+        let windows = futures::stream::iter(queries.into_iter().map(|(offset, ids)| async move {
+            let window = session::table_window(binding, board, offset, ids.len(), "").await?;
+            if window.offset != offset
+                || window.board_revision != revision
+                || window.view_revision != view
+                || window.search_revision.is_some()
+                || window.columns.actor_id != actor
+                || window.columns.board_revision != revision
+                || window
+                    .items
+                    .iter()
+                    .map(|item| Some(item.id))
+                    .ne(ids.iter().copied())
+            {
+                return Err(EditError::Conflict);
+            }
+            Ok(window)
+        }))
+        .buffered(4)
+        .try_collect()
+        .await?;
+        Ok((next, windows))
+    }
+}
 
 pub(super) async fn refresh_structure(
     binding: &session::Session,
@@ -162,6 +215,133 @@ impl RowWindows {
 }
 
 impl Table {
+    pub(super) fn reordered_rows(
+        &self,
+        group: &str,
+        item: Uuid,
+        anchor: Uuid,
+        after: bool,
+    ) -> Option<ReorderedRows> {
+        if self.read.is_name_only()
+            || !self.read.is_editable()
+            || !self.window_search().is_empty()
+            || self.view_filters != ViewFilters::default()
+            || item == anchor
+        {
+            return None;
+        }
+        let mut offset = 0;
+        let group = self.read.groups().iter().find(|entry| {
+            if entry.id() == group {
+                return true;
+            }
+            offset += entry.item_count();
+            false
+        })?;
+        let mut slots = if self.read.is_structure() {
+            self.row_windows
+                .slots
+                .get(offset..offset + group.item_count())?
+                .to_vec()
+        } else {
+            group.items().iter().map(|item| Some(item.id)).collect()
+        };
+        let from = slots.iter().position(|slot| *slot == Some(item))?;
+        let anchor = slots.iter().position(|slot| *slot == Some(anchor))?;
+        let to = anchor - usize::from(from < anchor) + usize::from(after);
+        if from == to {
+            return None;
+        }
+        let affected = from.min(to)..from.max(to) + 1;
+        if from < to {
+            slots[affected.clone()].rotate_left(1);
+        } else {
+            slots[affected.clone()].rotate_right(1);
+        }
+        Some(ReorderedRows {
+            group: group.id().into(),
+            offset,
+            slots,
+            affected,
+        })
+    }
+
+    pub(super) fn apply_item_reorder(
+        &mut self,
+        order: ReorderedRows,
+        next: MainTableRead,
+        windows: Vec<TableWindow>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut windows = windows.into_iter();
+        let Some(mut first) = windows.next() else {
+            return false;
+        };
+        let Some(group) = self
+            .read
+            .groups()
+            .iter()
+            .find(|group| group.id() == order.group)
+        else {
+            return false;
+        };
+        let mut accepted: HashMap<_, _> = group
+            .items()
+            .iter()
+            .map(|item| (item.id, item.clone()))
+            .collect();
+        if self
+            .columns
+            .accepted
+            .as_ref()
+            .is_some_and(|columns| columns.actor_id != first.columns.actor_id)
+            || !self.read.accept_item_reorder(&next)
+        {
+            return false;
+        }
+        for window in windows {
+            first.items.extend(window.items);
+            first.columns.cells.extend(window.columns.cells);
+            if let (Some(previous), Some(current)) = (&mut first.status, window.status) {
+                previous.cells.extend(current.cells);
+            }
+        }
+        for item in first.items {
+            let row = accepted.entry(item.id).or_insert_with(|| item.clone());
+            if row.revision <= item.revision {
+                *row = item;
+            }
+            if let Some(selected) = self.selection_records.get_mut(&row.id) {
+                selected.clone_from(row);
+            }
+            if let Some(existing) = self.rows.get(&row.id) {
+                existing.update(cx, |existing, cx| {
+                    existing.sync(row, self.read.is_editable(), cx)
+                });
+            } else {
+                self.retain_name_row(row, w, cx);
+            }
+        }
+        if self.read.is_structure() {
+            self.row_windows.slots[order.offset..order.offset + order.slots.len()]
+                .copy_from_slice(&order.slots);
+        }
+        let rows: Vec<_> = order
+            .slots
+            .iter()
+            .flatten()
+            .filter_map(|item| accepted.remove(item))
+            .collect();
+        if let Some(drag) = self.row_drags.get(&order.group) {
+            drag.borrow_mut()
+                .set_order(rows.iter().map(|item| item.id.to_string().into()));
+        }
+        self.read.replace_loaded_items(&order.group, rows);
+        self.accept_window_cells(first.columns, first.status, w, cx);
+        true
+    }
+
     pub(crate) fn initial_row_window(
         binding: session::Session,
         board: Uuid,
@@ -456,7 +636,21 @@ impl Table {
         cx: &mut Context<Self>,
     ) {
         if let Some(accepted) = self.columns.accepted.take() {
-            columns.cells.extend(accepted.cells);
+            let updated: HashMap<_, _> = columns
+                .cells
+                .iter()
+                .enumerate()
+                .map(|(index, cell)| ((cell.column_id, cell.item_id), index))
+                .collect();
+            for cell in accepted.cells {
+                if let Some(&index) = updated.get(&(cell.column_id, cell.item_id)) {
+                    if columns.cells[index].revision < cell.revision {
+                        columns.cells[index] = cell;
+                    }
+                } else {
+                    columns.cells.push(cell);
+                }
+            }
         }
         self.accept_columns(columns, w, cx);
         if let Some(status) = status {

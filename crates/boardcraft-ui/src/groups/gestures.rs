@@ -8,7 +8,8 @@ use gpui_kit::component::{Sizable, button::ButtonVariants, label::Label};
 use gpui_kit::{
     AnyElement, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element, ElementId,
     GlobalElementId, InspectorElementId, KeyDownEvent, LayoutId, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Style, canvas, point, px, relative, size,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Style, TouchDragEvent, TouchPhase,
+    canvas, point, px, relative, size,
 };
 use std::ops::Range;
 
@@ -337,21 +338,44 @@ impl Element for GroupViewport {
 
         let preview = self
             .table
-            .read_with(cx, |table, _| {
+            .read_with(cx, |table, cx| {
                 let drag = table.drag.borrow();
-                let id = drag.moving_id()?;
-                let group = table.read.groups().iter().find(|group| group.id() == id)?;
-                Some((drag.pointer()?, format!("Moving {}", group.name())))
+                if let Some(id) = drag.moving_id() {
+                    let group = table.read.groups().iter().find(|group| group.id() == id)?;
+                    return Some((drag.pointer()?, format!("Moving {}", group.name()), false));
+                }
+                table.row_drags.values().find_map(|drag| {
+                    let drag = drag.borrow();
+                    let item = drag.moving_id()?.parse::<Uuid>().ok()?;
+                    Some((drag.pointer()?, table.item_title(item, cx)?, true))
+                })
             })
-            .map(|(pointer, title)| {
+            .map(|(pointer, title, row)| {
+                let theme = cx.theme();
                 let mut preview = div()
                     .px_2()
-                    .bg(cx.theme().popover)
-                    .child(title)
+                    .bg(theme.popover)
+                    .when(row, |preview| {
+                        preview
+                            .min_w(gpui_kit::rems(11.25))
+                            .max_w(gpui_kit::rems(26.25))
+                            .px_4()
+                            .py_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(theme.info)
+                            .shadow_md()
+                    })
+                    .child(div().truncate().child(title))
                     .into_any_element();
+                let origin = if row {
+                    pointer + point(px(14.), px(12.))
+                } else {
+                    pointer
+                };
                 window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
                     preview.prepaint_as_root(
-                        pointer,
+                        origin,
                         size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
                         window,
                         cx,
@@ -402,7 +426,9 @@ impl Element for GroupViewport {
                     }
                 });
                 for drag in &frame.row_drags {
-                    if let Some(marker) = drag.borrow().marker() {
+                    if let Some(mut marker) = drag.borrow().marker() {
+                        marker.origin.y -= px(1.);
+                        marker.size.height = px(3.);
                         window.paint_quad(gpui_kit::fill(marker, cx.theme().info));
                     }
                 }
@@ -1213,6 +1239,7 @@ impl Table {
         };
         let geometry = drag.clone();
         let rid = item_id.to_string();
+        let moving = geometry.borrow().moving_id() == Some(rid.as_str());
         let row = div()
             .w_full()
             .h(row_height)
@@ -1221,6 +1248,7 @@ impl Table {
             .role(Role::Row)
             .relative()
             .border_r_1()
+            .when(moving, |row| row.opacity(0.4))
             .hover(move |s| s.bg(hover))
             .bg(if checked {
                 cx.theme().list_active
@@ -1238,7 +1266,7 @@ impl Table {
         let grip = div()
             .on_prepaint(move |bounds, _, _| {
                 if let Some(s) = geometry.borrow_mut().section_mut(&rid) {
-                    s.set_name(bounds);
+                    s.set_grip(bounds);
                 }
             })
             .child(
@@ -1254,13 +1282,7 @@ impl Table {
                     })
                     .accessibility_label(format!("Drag {title}"))
                     .accessibility_id(format!("grip-{item_id}"))
-                    .disabled(
-                        self.busy()
-                            || !self.result_search.is_empty()
-                            || self.view_filters != ViewFilters::default()
-                            || !self.read.is_editable()
-                            || (checked && self.selection.len() > 1),
-                    ),
+                    .disabled(!self.row_drag_enabled(cx) || (checked && self.selection.len() > 1)),
             );
         let leading = selection_cell()
             .id(key(format!("selection-cell-{item_id}")))
@@ -1291,6 +1313,8 @@ impl Table {
         let editable = self.read.is_editable();
         let manageable = self.read.is_manageable();
         let activity_title = title.clone();
+        let geometry = drag.clone();
+        let rid = item_id.to_string();
         row.child(
             BoardRow::new(
                 div()
@@ -1302,7 +1326,20 @@ impl Table {
                     .flex_1()
                     .min_w_0()
                     .pr_1()
-                    .child(name_row.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .when(!editing, |name| {
+                                name.on_prepaint(move |bounds, _, _| {
+                                    if let Some(section) = geometry.borrow_mut().section_mut(&rid) {
+                                        section.set_name(bounds);
+                                    }
+                                })
+                            })
+                            .child(name_row.clone()),
+                    )
                     .children((!name_only).then(|| {
                         Button::new(key(format!("item-menu-{item_id}")))
                             .map(|button| {
@@ -1377,6 +1414,93 @@ impl Table {
         )
         .into_any_element()
     }
+
+    fn row_drag_enabled(&self, cx: &App) -> bool {
+        self.read.is_editable()
+            && !self.read.is_name_only()
+            && self.result_search.is_empty()
+            && self.view_filters == ViewFilters::default()
+            && self.recovery.is_none()
+            && self.mirror_slot(cx).is_none()
+            && !self.exact_commands_blocked(cx)
+    }
+
+    fn press_row_drag(
+        &self,
+        position: Point<Pixels>,
+        touch: bool,
+        cx: &App,
+    ) -> Option<Rc<RefCell<HeadingDrag>>> {
+        if !self.row_drag_enabled(cx)
+            || self.drag.borrow().is_held()
+            || self.row_drags.values().any(|drag| drag.borrow().is_held())
+        {
+            return None;
+        }
+        for group in self.read.groups() {
+            if self.folded(group.id(), group.is_collapsed()) {
+                continue;
+            }
+            let Some(drag) = self.row_drags.get(group.id()) else {
+                continue;
+            };
+            let mut state = drag.borrow_mut();
+            state.press_row(position, touch);
+            if let Some(item) = state.source_id().and_then(|id| id.parse::<Uuid>().ok()) {
+                if self.selection.len() > 1 && self.selection.contains(&item) {
+                    state.cancel();
+                    return None;
+                }
+                return Some(drag.clone());
+            }
+        }
+        None
+    }
+
+    fn release_row_drag(
+        &self,
+        position: Point<Pixels>,
+        touch_start: Option<Point<Pixels>>,
+        cx: &App,
+    ) -> (Option<TableCommand>, bool) {
+        let allowed = self.row_drag_enabled(cx);
+        let mut command = None;
+        let mut suppress_click = false;
+        for (group, drag) in &self.row_drags {
+            let mut drag = drag.borrow_mut();
+            if touch_start.map_or_else(|| drag.held_by_mouse(), |start| drag.held_by_touch(start)) {
+                let source = drag.source_id().and_then(|id| id.parse::<Uuid>().ok());
+                let edge = drag.release_edge(position);
+                if allowed
+                    && let (Some(id), Some((anchor, after))) = (source, edge)
+                    && let Ok(anchor) = anchor.parse::<Uuid>()
+                    && let Some(item) = self
+                        .read
+                        .groups()
+                        .iter()
+                        .find(|g| g.id() == group)
+                        .and_then(|g| g.items().iter().find(|row| row.id == id))
+                {
+                    command = Some(TableCommand::Reorder {
+                        id,
+                        command: ItemReorder::new(
+                            Uuid::new_v4(),
+                            group,
+                            anchor,
+                            after,
+                            self.read.revision(),
+                            item.revision,
+                        ),
+                    });
+                }
+            }
+            if !drag.is_held() {
+                suppress_click |= drag.consume_click();
+            }
+        }
+        (command, suppress_click)
+    }
+
     fn drag_events(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.weak_entity();
         canvas(
@@ -1400,56 +1524,30 @@ impl Table {
                         if t.read.is_manageable() && t.view_filters == ViewFilters::default() {
                             t.drag.borrow_mut().press(e.position);
                         }
-                        // A filtered list does not expose every physical drop target.
-                        if !t.drag.borrow().is_held()
-                            && t.read.is_editable()
-                            && t.result_search.is_empty()
-                            && t.view_filters == ViewFilters::default()
-                        {
-                            for (id, drag) in &t.row_drags {
-                                if t.read
-                                    .groups()
-                                    .iter()
-                                    .any(|g| g.id() == id && !t.folded(id, g.is_collapsed()))
-                                {
-                                    drag.borrow_mut().press(e.position);
-                                    if t.selection.len() > 1
-                                        && drag
-                                            .borrow()
-                                            .source_id()
-                                            .and_then(|id| id.parse::<Uuid>().ok())
-                                            .is_some_and(|id| t.selection.contains(&id))
-                                    {
-                                        drag.borrow_mut().cancel();
-                                    }
-                                }
-                            }
-                        }
-                        if t.drag.borrow().is_held()
-                            || t.row_drags.values().any(|d| d.borrow().is_held())
-                        {
+                        if t.drag.borrow().is_held() {
                             t.focus.focus(w, cx);
-                            if t.drag.borrow().is_held() {
-                                t.scroll_held_heading(w, cx);
-                            }
+                            t.scroll_held_drag(t.drag.clone(), w, cx);
+                        } else if let Some(drag) = t.press_row_drag(e.position, false, cx) {
+                            t.scroll_held_drag(drag, w, cx);
                         }
                     });
                 });
                 let weak = view.clone();
-                w.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
                     if phase != DispatchPhase::Capture {
                         return;
                     }
                     let _ = weak.update(cx, |t, cx| {
                         for drag in std::iter::once(&t.drag).chain(t.row_drags.values()) {
                             let mut drag = drag.borrow_mut();
-                            if drag.is_held() {
+                            if drag.held_by_mouse() {
                                 if e.pressed_button == Some(MouseButton::Left) {
                                     drag.move_pointer(e.position);
                                 } else {
                                     drag.cancel();
                                 }
                                 if drag.is_active() {
+                                    t.focus.focus(w, cx);
                                     cx.stop_propagation();
                                 }
                                 cx.notify();
@@ -1467,42 +1565,64 @@ impl Table {
                         if t.drag.borrow_mut().consume_click() {
                             cx.stop_propagation();
                         }
-                        let mut command = order.map(|ids| TableCommand::GroupOrder {
+                        let command = order.map(|ids| TableCommand::GroupOrder {
                             board_revision: t.read.revision(),
                             ids: ids.iter().map(ToString::to_string).collect(),
                         });
-                        for (group, drag) in &t.row_drags {
-                            let mut drag = drag.borrow_mut();
-                            let source = drag.source_id().and_then(|id| id.parse::<Uuid>().ok());
-                            let edge = drag.release_edge(e.position);
-                            if drag.consume_click() {
-                                cx.stop_propagation();
-                            }
-                            if let (Some(id), Some((anchor, after))) = (source, edge)
-                                && let Ok(anchor) = anchor.parse::<Uuid>()
-                                && let Some(item) = t
-                                    .read
-                                    .groups()
-                                    .iter()
-                                    .flat_map(|g| g.items())
-                                    .find(|r| r.id == id)
-                            {
-                                command = Some(TableCommand::Reorder {
-                                    id,
-                                    command: ItemReorder::new(
-                                        Uuid::new_v4(),
-                                        group,
-                                        anchor,
-                                        after,
-                                        t.read.revision(),
-                                        item.revision,
-                                    ),
-                                });
-                            }
+                        let (row, suppress_click) = t.release_row_drag(e.position, None, cx);
+                        if suppress_click {
+                            cx.stop_propagation();
                         }
-                        if let Some(command) = command {
+                        if let Some(command) = command.or(row) {
                             t.submit(command, None, w, cx);
                         }
+                        cx.notify();
+                    });
+                });
+                let weak = view.clone();
+                w.on_mouse_event(move |e: &TouchDragEvent, phase, w, cx| {
+                    if !phase.bubble() {
+                        return;
+                    }
+                    let _ = weak.update(cx, |t, cx| {
+                        if e.phase == TouchPhase::Started {
+                            if !w.default_prevented()
+                                && let Some(drag) = t.press_row_drag(e.start_position, true, cx)
+                            {
+                                w.prevent_default();
+                                cx.stop_propagation();
+                                t.scroll_held_drag(drag, w, cx);
+                            }
+                            return;
+                        }
+                        let drag = t
+                            .row_drags
+                            .values()
+                            .find(|drag| drag.borrow().held_by_touch(e.start_position));
+                        let Some(drag) = drag else { return };
+                        match e.phase {
+                            TouchPhase::Moved => {
+                                let mut drag = drag.borrow_mut();
+                                drag.move_pointer(e.position);
+                                if drag.is_active() {
+                                    t.focus.focus(w, cx);
+                                }
+                            }
+                            TouchPhase::Ended => {
+                                if let (Some(command), _) =
+                                    t.release_row_drag(e.position, Some(e.start_position), cx)
+                                {
+                                    t.submit(command, None, w, cx);
+                                }
+                            }
+                            TouchPhase::Cancelled => {
+                                let mut drag = drag.borrow_mut();
+                                drag.cancel();
+                                drag.consume_click();
+                            }
+                            TouchPhase::Started => unreachable!(),
+                        }
+                        cx.stop_propagation();
                         cx.notify();
                     });
                 });
@@ -1512,21 +1632,26 @@ impl Table {
         .size_full()
         .into_any_element()
     }
-    fn scroll_held_heading(&self, w: &mut Window, cx: &mut Context<Self>) {
-        let generation = self.drag.borrow().generation();
+    fn scroll_held_drag(
+        &self,
+        drag: Rc<RefCell<HeadingDrag>>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let generation = drag.borrow().generation();
         let start = cx.background_executor().now();
         let table = cx.weak_entity();
         w.on_next_frame(move |w, cx| {
             let _ = table.update(cx, |t, cx| {
-                if !t.drag.borrow().is_held() || generation != t.drag.borrow().generation() {
+                if !drag.borrow().is_held() || generation != drag.borrow().generation() {
                     return;
                 }
                 if !w.is_window_active() || t.exact_commands_blocked(cx) {
-                    t.drag.borrow_mut().cancel();
+                    drag.borrow_mut().cancel();
                     cx.notify();
                     return;
                 }
-                let velocity = t.drag.borrow().scroll_velocity();
+                let velocity = drag.borrow().scroll_velocity();
                 if velocity != 0.0 {
                     let seconds = cx
                         .background_executor()
@@ -1540,7 +1665,7 @@ impl Table {
                     t.scroll.set_offset(gpui_kit::point(offset.x, y));
                     cx.notify();
                 }
-                t.scroll_held_heading(w, cx);
+                t.scroll_held_drag(drag, w, cx);
             });
         });
     }

@@ -36,6 +36,14 @@ impl ItemReorder {
             item_revision,
         }
     }
+
+    pub fn placement(&self) -> (&str, Uuid, bool) {
+        (
+            &self.group_id,
+            self.anchor_id,
+            matches!(self.side, Side::After),
+        )
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
