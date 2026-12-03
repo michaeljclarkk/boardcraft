@@ -77,12 +77,7 @@ pub(super) fn route(
                     500u16
                 }
             })?;
-            row = columns::read_status(&mut tx, board)
-                .map_err(status)?
-                .cells
-                .into_iter()
-                .find(|cell| cell.item == item.as_uuid())
-                .ok_or(404u16)?;
+            row = columns::read_status_cell(&mut tx, board, col, item).map_err(status)?;
         }
         boardcraft_board::history::record_status_change(
             &mut tx,

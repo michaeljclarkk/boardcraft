@@ -63,10 +63,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Select and deselect a large group's top-level items in display order while retaining other selections
 - [x] Append an item on an unfiltered large board while keeping its scroll, row selection and unrelated drafts
 - [x] Reorder one root within a group on a large board while keeping its scroll, selection and unrelated drafts
+- [x] Save and review one Status cell on a large board while keeping its scroll, selection and unrelated drafts
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 — Windows saved Investigation, Android reviewed a failed write before saving Bug Fix, and Chrome cleared the same Category cell. The table and group summaries updated in place. PostgreSQL recorded three activity rows and preserved all other Category values. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--status-save-on-a-large-board)
 
 2026-12-04 — Windows, Android and Chrome each reordered the same root within its group on the 6,582-item board. PostgreSQL recorded three accepted drops and the final order matched the baseline. The protected large-group test crossed the old 500-sibling limit. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--item-reorder-on-a-large-board)
 

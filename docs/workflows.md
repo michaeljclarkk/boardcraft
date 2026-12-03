@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+## 2026-12-04 — Status save on a large board
+
+On Demo Tasks, Tuesday desktop and Boardcraft opened the same Status cell with a selected To Do choice, two-column label list, and Clear value. Escape kept the original value. The reference board on the Tuesday Pixel displayed Extract info in place of the Status column. The native item Columns tab exposed Status with search, Save, Cancel and Clear. Cancel kept To Do.
+
+On the persistent 6,582-item board, Windows saved Category Investigation for Foundation inline creation check. The row and its Category summary updated in place. The summary showed one Investigation item out of five. The same sibling stayed selected, the nonzero scroll position stayed put and the other group's entry draft survived. Android showed Investigation, retained it through an offline Bug Fix attempt, restored the phone connection and read the exact row through Review status. The read did not create activity. A separate deliberate Bug Fix choice saved and updated the summary. Chrome read Bug Fix and used Clear value. The five-item summary returned to empty without losing the current position. A separate Android test with Quick find active reviewed the cleared cell after a disconnect without losing the query or submitting the change. The entire notice wrapped inside the viewport and Review status stayed visible while the board was panned horizontally. The final Windows build also read the cleared cell.
+
+PostgreSQL advanced item and cell revisions from 4 and absent to 7 and 7, with one Category activity entry per accepted write at revisions 5, 6 and 7. Board and view stayed at revisions 57 and 4. Other stored items and all 4,020 other Category cells matched their pre-save digests. The protected large-board case exercised active primary and secondary Status routes, final automated values, a one-row Progress read and atomic activity rollback. Three existing protected Status checks and 22 shared GPUI Status checks passed. The GPUI checks covered one-row success, dependent Name and typed fields, preservation of row identity and drafts, and read-only recovery. Windows, Chrome and Android builds passed.
+
+Foundation stays at 98%. Live automatic moves, bulk Status, and Status recovery across a cold restart still need coverage on the large board. UI agent `01a23e06-2c80-7ea3-bb85-783c087148d2`. Cross-platform agent `01a23e06-4034-7551-b97f-dfc7b8ed3f78`.
+
 ## 2026-12-04 — Item reorder on a large board
 
 On Tuesday's desktop Demo Tasks board, dragging from the item name and releasing outside the table kept the original order. Tuesday's board uses a six-pixel threshold, marks the before or after edge at the row midpoint, and starts a touch drag only from the grip. The Tuesday Pixel was open on Demo Tasks. Its successful touch drop remains unobserved.

@@ -16,13 +16,15 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
-**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Windows, Android and Chrome each reordered one item on the 6,582-item board. The shared table keeps the existing rows, scroll position, selection and drafts in place. [Next task](docs/roadmap.md#next-task)
+**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. A Status save on the 6,582-item board updates the edited row and group summary in place. The dedicated Android Pixel also reviewed the accepted value after a disconnect. [Next task](docs/roadmap.md#next-task)
 
 **Runtime direction, 2026-12-02:** Michael requested the full boardcraft app on a separate Pixel from now on, not a fixture on the old regular emulator. Boardcraft now uses Pixel10 AVD `Tuesday_Test_Pixel_16G`/`emulator-5556` (historical name), alongside Tuesday on `Tuesday_Test_Pixel_10_API_36_1`/`emulator-5554`. The persistent application remains at5085. The runbook records this as the default Android target; this runtime/documentation request does not resume port implementation.
 
 **Owner acceptance and stop, 2026-12-02.** Michael personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: Tuesday mobile does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+**2026-12-04 — Foundation Status save on a large board.** Windows saved Investigation, Android reviewed the accepted row after reconnecting and deliberately saved Bug Fix, and Chrome cleared it. The shared table kept unrelated rows, scroll, selection and drafts in place. PostgreSQL confirmed three accepted revisions and three activity records with other Status and item data preserved. Foundation is 98%. UI agent `01a23e06-2c80-7ea3-bb85-783c087148d2`. Cross-platform agent `01a23e06-4034-7551-b97f-dfc7b8ed3f78`. [Workflow checks](docs/workflows.md#2026-12-04--status-save-on-a-large-board)
 
 **2026-12-04 — Foundation item reorder on a large board.** Windows dragged from the name and moved the same test row from fifth to first. Android moved it from first to third by its grip, and Chrome returned it to fifth. Windows kept the selected sibling, nonzero scroll and unrelated draft. PostgreSQL recorded three moves, reached board revision 57 and preserved the original order and other item data. Foundation is 98%. UI agent `01a23dfb-0c17-73c1-bf0b-c43a174842d1`. Cross-platform agent `01a23dfb-1df3-7903-bd54-23321f8701c1`. [Workflow checks](docs/workflows.md#2026-12-04--item-reorder-on-a-large-board)
 

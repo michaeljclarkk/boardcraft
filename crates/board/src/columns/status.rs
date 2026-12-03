@@ -46,6 +46,30 @@ pub fn read_status_window(
     read_status_rows(tx, board, Some(items))
 }
 
+/// Read the final accepted value of the requested cell after its automatic effects.
+pub fn read_status_cell(
+    tx: &mut impl GenericClient,
+    board: BoardId,
+    column: Uuid,
+    item: ItemId,
+) -> Result<Cell, Error> {
+    let row = tx
+        .query_opt(
+            "SELECT i.revision,c.value FROM board_items i
+             JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
+             JOIN board_columns s ON (s.board_id,s.id)=(i.board_id,$2)
+             LEFT JOIN item_cells c ON (c.column_id,c.item_id)=(s.id,i.id)
+             WHERE i.board_id=$1 AND i.id=$3 AND g.active AND i.state=0 AND s.kind='status' AND s.state=0",
+            &[&board.as_uuid(), &column, &item.as_uuid()],
+        )?
+        .ok_or(Error::Missing)?;
+    Ok(Cell {
+        item: item.as_uuid(),
+        revision: row.get(0),
+        value: row.get(1),
+    })
+}
+
 fn read_status_rows(
     tx: &mut impl GenericClient,
     board: BoardId,

@@ -169,6 +169,18 @@ impl MainTableRead {
         true
     }
 
+    /// Refresh a changed item's search version while its surrounding layout is still valid.
+    pub fn accept_item_update(&mut self, next: &Self) -> bool {
+        if self.revision != next.revision
+            || self.search_revision.is_some() != next.search_revision.is_some()
+            || !self.same_layout(next, None)
+        {
+            return false;
+        }
+        self.search_revision = next.search_revision;
+        true
+    }
+
     fn same_layout(&self, next: &Self, appended_group: Option<&str>) -> bool {
         self.view_revision == next.view_revision
             && self.editable == next.editable

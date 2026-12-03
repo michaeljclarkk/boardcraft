@@ -2,6 +2,8 @@
 
 Updated 2026-12-04. This is the short list of what is not done or not verified. A gap leaves this file when the running app shows it fixed, not when a test passes.
 
+**Status save, 2026-12-04.** Windows, Android and Chrome updated one Status cell and its group summary in place on the 6,582-item board. The Android disconnect and targeted review kept the last accepted value until a new choice. Live automatic moves, bulk Status and cold restart with an unconfirmed write remain open on the large board. [Status checks](workflows.md#2026-12-04--status-save-on-a-large-board)
+
 **Item reorder, 2026-12-04.** Windows, Android and standalone Chrome reordered the same root within a group on the 6,582-item board. Live edge auto-scroll and a successful drop on the Tuesday Pixel remain unverified. Filtered views, dragging multiple selected items and moves across groups remain open. [Reorder checks](workflows.md#2026-12-04--item-reorder-on-a-large-board)
 
 **Inline item creation, 2026-12-04.** Windows appended a row on the 6,581-item board with its current selection, scroll and other draft intact. Standalone Chrome and Android read it back on a fresh board read. Live submission from Chrome and Android, Android cold draft restoration, live Retry during a disconnect and automatic arrival in other open board views remain open. [Inline item checks](workflows.md#2026-12-04--inline-item-creation-on-a-large-board)
