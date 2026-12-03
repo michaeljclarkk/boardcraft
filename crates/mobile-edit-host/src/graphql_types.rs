@@ -521,6 +521,30 @@ pub(crate) struct GqlAutoNumberSettings {
 #[graphql(name = "TextCellValue")]
 pub(crate) struct GqlTextCellValue {
     pub text: String,
+    pub audit: Option<GqlItemAuditStamp>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ItemAuditStamp")]
+pub(crate) struct GqlItemAuditStamp {
+    pub actor_id: Option<Uuid>,
+    pub actor_name: String,
+    pub at: String,
+    pub local_date: String,
+    pub local_time: String,
+}
+
+impl GqlItemAuditStamp {
+    pub(crate) fn legacy_text(&self) -> String {
+        if self.local_date.is_empty() {
+            self.actor_name.clone()
+        } else {
+            format!(
+                "{} · {} {}",
+                self.actor_name, self.local_date, self.local_time
+            )
+        }
+    }
 }
 
 #[derive(Clone, Debug, GraphQLObject)]
@@ -671,6 +695,7 @@ fn payload(kind: GqlColumnKind, value: Value) -> Result<GqlCellPayload, String> 
             .as_str()
             .map(|text| GqlTextCellValue {
                 text: text.to_owned(),
+                audit: None,
             })
             .ok_or_else(|| "text cell value".into())
     }
@@ -688,10 +713,15 @@ fn payload(kind: GqlColumnKind, value: Value) -> Result<GqlCellPayload, String> 
         | GqlColumnKind::Week
         | GqlColumnKind::WorldClock
         | GqlColumnKind::ItemId
-        | GqlColumnKind::CreationLog
-        | GqlColumnKind::LastUpdated
         | GqlColumnKind::AutoNumber
         | GqlColumnKind::Button => GqlCellPayload::Text(text(value)?),
+        GqlColumnKind::CreationLog | GqlColumnKind::LastUpdated => {
+            let audit: GqlItemAuditStamp = read(value, "audit")?;
+            GqlCellPayload::Text(GqlTextCellValue {
+                text: audit.legacy_text(),
+                audit: Some(audit),
+            })
+        }
         GqlColumnKind::Files => GqlCellPayload::Files(GqlFilesCellValue {
             count: value
                 .as_u64()

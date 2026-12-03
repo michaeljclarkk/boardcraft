@@ -325,7 +325,16 @@ async fn admit_item_write(state: EditState, board: Uuid) -> Result<ItemWritePerm
 
 impl Session {
     pub fn connection_preview(&self, board: Uuid, item: Uuid) -> BoardFuture<ConnectionPreview> {
-        self.transport.connection_preview(board, item)
+        let session = self.clone();
+        let request = self.transport.connection_preview(board, item);
+        Box::pin(async move {
+            let preview = request.await?;
+            session.accept_user_presentation(
+                preview.columns.actor_id,
+                preview.columns.user_presentation,
+            );
+            Ok(preview)
+        })
     }
     pub fn connection_boards(
         &self,

@@ -7603,7 +7603,7 @@ fn item_id_columns_read_the_item_identity_and_reject_writes() {
 
 #[test]
 fn audit_columns_read_creation_and_last_update_and_reject_writes() {
-    use store::{CellValue, ColumnError, ColumnKind, CreateColumn};
+    use store::{CellValue, ColumnError, ColumnKind, CreateColumn, ItemAuditStamp};
     let config = test_config();
     let schema = format!("audit_cells_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
@@ -7616,19 +7616,36 @@ fn audit_columns_read_creation_and_last_update_and_reject_writes() {
     let board = BoardId::new(Uuid::from_u128(2_281)).unwrap();
     let sketch = ItemId::new(Uuid::from_u128(2_282)).unwrap();
     let ink = ItemId::new(Uuid::from_u128(2_283)).unwrap();
+    let legacy = ItemId::new(Uuid::from_u128(2_284)).unwrap();
     let actor = Uuid::from_u128(2_285);
+    let editor = Uuid::from_u128(2_286);
     let mut seed = Board::new(board);
     seed.add_item(sketch, "Sketch").unwrap();
     seed.add_item(ink, "Ink").unwrap();
+    seed.add_item(legacy, "Legacy").unwrap();
     store::create_board(&mut db, &seed).unwrap();
+    db.execute(
+        "UPDATE board_items SET created_at=NULL WHERE board_id=$1 AND id=$2",
+        &[&board.as_uuid(), &legacy.as_uuid()],
+    )
+    .unwrap();
     db.execute(
         "UPDATE board_items SET created_by=$3, creation_title=title, created_at='2026-11-30 10:15:00+00' WHERE board_id=$1 AND id=$2",
         &[&board.as_uuid(), &sketch.as_uuid(), &actor],
     )
     .unwrap();
     db.execute(
-        "INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value) VALUES($1,$2,2,$3,'Review','name','Before','Sketch')",
-        &[&board.as_uuid(), &sketch.as_uuid(), &actor],
+        "UPDATE board_items SET created_at='2026-11-30 10:20:00+00' WHERE board_id=$1 AND id=$2",
+        &[&board.as_uuid(), &ink.as_uuid()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value,occurred_at)
+         VALUES ($1,$2,2,$4,'Review','name','Before','Sketch','2026-11-30 11:00:00.765432+00'),
+                ($1,$2,3,$5,'Older','name','Before','Sketch','2026-11-30 10:30:00+00'),
+                ($1,$3,2,$4,'Imported earlier','name','Before','Ink','2026-11-29 11:00:00+00'),
+                ($1,$6,2,$4,'Review','name','Before','Legacy','2026-11-30 13:00:00+00')",
+        &[&board.as_uuid(), &sketch.as_uuid(), &ink.as_uuid(), &editor, &actor, &legacy.as_uuid()],
     )
     .unwrap();
     let creation = Uuid::from_u128(2_299);
@@ -7661,16 +7678,49 @@ fn audit_columns_read_creation_and_last_update_and_reject_writes() {
         .iter()
         .find(|cell| cell.column_id == creation && cell.item_id == sketch.as_uuid())
         .unwrap();
-    assert!(
-        matches!(&creation_cell.value, CellValue::CreationLog(value) if value.contains(&actor.to_string()))
+    assert_eq!(
+        creation_cell.value,
+        CellValue::CreationLog(ItemAuditStamp {
+            actor_id: Some(actor),
+            actor_name: None,
+            at: "2026-11-30T10:15:00.000000Z".into(),
+        })
     );
     let updated_cell = read
         .cells
         .iter()
         .find(|cell| cell.column_id == updated && cell.item_id == sketch.as_uuid())
         .unwrap();
-    assert!(
-        matches!(&updated_cell.value, CellValue::LastUpdated(value) if value.contains("Review"))
+    assert_eq!(
+        updated_cell.value,
+        CellValue::LastUpdated(ItemAuditStamp {
+            actor_id: Some(editor),
+            actor_name: Some("Review".into()),
+            at: "2026-11-30T11:00:00.765432Z".into(),
+        })
+    );
+    assert!(read.cells.iter().any(|cell| {
+        cell.item_id == legacy.as_uuid()
+            && matches!(&cell.value, CellValue::CreationLog(stamp) if stamp.at.is_empty())
+    }));
+    assert!(read.cells.iter().any(|cell| {
+        cell.item_id == legacy.as_uuid()
+            && matches!(&cell.value, CellValue::LastUpdated(stamp) if stamp.at == "2026-11-30T13:00:00.000000Z")
+    }));
+    let mut db = reconnect(&config, &schema);
+    let window = store::read_column_window(&mut db, board, &[ink.as_uuid()]).unwrap();
+    assert_eq!(
+        window
+            .cells
+            .iter()
+            .find(|cell| cell.column_id == updated)
+            .unwrap()
+            .value,
+        CellValue::LastUpdated(ItemAuditStamp {
+            actor_id: None,
+            actor_name: None,
+            at: "2026-11-30T10:20:00.000000Z".into(),
+        })
     );
     let mut tx = db.transaction().unwrap();
     assert!(matches!(
@@ -7680,7 +7730,7 @@ fn audit_columns_read_creation_and_last_update_and_reject_writes() {
             creation,
             sketch,
             1,
-            CellValue::CreationLog("x".into()),
+            creation_cell.value.clone(),
         ),
         Err(ColumnError::Invalid)
     ));

@@ -2,9 +2,9 @@
 use super::*;
 use boardcraft_mobile_edit_client::{
     ButtonColumnSettings, ButtonOutcome, CellEdit, CellValue, ColumnKind, CountryValue, DateValue,
-    DirectoryUser, DocValue, DropdownOption, DropdownValue, EmailValue, LinkValue, LocationValue,
-    PeopleValue, PhoneValue, TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
-    UserTimeFormat, VoteValue,
+    DirectoryUser, DocValue, DropdownOption, DropdownValue, EmailValue, ItemAuditStamp, LinkValue,
+    LocationValue, PeopleValue, PhoneValue, TagsValue, TimelineValue, TypedCell, UserDateFormat,
+    UserPresentation, UserTimeFormat, VoteValue,
 };
 use gpui_kit::{
     AnyElement, Hsla, StyleRefinement,
@@ -1006,7 +1006,7 @@ fn hour_parts(raw: &str) -> Option<(u8, u8)> {
     let minute = raw[3..].parse::<u8>().ok()?;
     (hour < 24 && minute < 60).then_some((hour, minute))
 }
-fn hour_caption(raw: &str, presentation: &UserPresentation) -> String {
+pub(crate) fn hour_caption(raw: &str, presentation: &UserPresentation) -> String {
     match (hour_parts(raw), presentation.time_format) {
         (Some((hour, minute)), UserTimeFormat::TwelveHour) => format!(
             "{:02}:{minute:02} {}",
@@ -1016,6 +1016,64 @@ fn hour_caption(raw: &str, presentation: &UserPresentation) -> String {
         _ => raw.to_owned(),
     }
 }
+
+fn audit_column_cell(
+    id: SharedString,
+    title: &str,
+    item_name: &str,
+    stamp: &ItemAuditStamp,
+    personal: &UserPresentation,
+    cx: &App,
+) -> impl IntoElement + Styled {
+    let details = crate::item_value::audit_caption(stamp, personal, true);
+    let age = crate::item_value::audit_age(&stamp.at, crate::inbox::now_millis())
+        .unwrap_or_else(|| details.clone());
+    div()
+        .id(id)
+        .role(Role::Cell)
+        .aria_label(format!("{title} for {item_name}: {details}"))
+        .test_support()
+        .w_full()
+        .h_full()
+        .flex()
+        .items_center()
+        .gap(rems(0.4375))
+        .px_2()
+        .text_xs()
+        .min_w_0()
+        .overflow_hidden()
+        .when_some(stamp.actor_id, |cell, _| {
+            let initials = if stamp.actor_name.trim().is_empty() {
+                "?".into()
+            } else {
+                crate::home::initials(&stamp.actor_name)
+            };
+            cell.child(
+                gpui_kit::base::Avatar::new()
+                    .size(rems(1.5625))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().magenta)
+                    .text_color(cx.theme().background)
+                    .font_weight(gpui_kit::FontWeight::BOLD)
+                    .fallback(
+                        gpui_kit::base::AvatarFallback::new()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(initials),
+                    ),
+            )
+        })
+        .child(div().min_w_0().truncate().child(age))
+        .tooltip(move |w, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(details.clone()).build(w, cx)
+        })
+}
+
 fn hour_trigger_caption(raw: &str, cycle: Option<UserTimeFormat>) -> String {
     // Hour keeps minute precision; the device clock's seconds never appear.
     match (hour_parts(raw), cycle) {
@@ -4138,6 +4196,18 @@ impl TextCell {
         activate: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
         cx: &App,
     ) -> AnyElement {
+        if let CellValue::CreationLog(stamp) | CellValue::LastUpdated(stamp) = value {
+            return audit_column_cell(
+                key(format!("text-cell-{}-{item}", column.id)),
+                &column.title,
+                name,
+                stamp,
+                personal,
+                cx,
+            )
+            .refine_style(style)
+            .into_any_element();
+        }
         let kind = value.kind();
         let caption = match value {
             CellValue::Date(value) => date_summary(value.as_ref(), personal),
@@ -4172,16 +4242,7 @@ impl TextCell {
             .w_full()
             .h_full()
             .min_h(rems(if presentation.is_touch() { 2.75 } else { 2.25 }))
-            .disabled(
-                disabled
-                    || matches!(
-                        kind,
-                        ColumnKind::ItemId
-                            | ColumnKind::CreationLog
-                            | ColumnKind::LastUpdated
-                            | ColumnKind::AutoNumber
-                    ),
-            )
+            .disabled(disabled || matches!(kind, ColumnKind::ItemId | ColumnKind::AutoNumber))
             .accessibility_label(label)
             .on_click(activate)
             .refine_style(style);
@@ -4231,8 +4292,6 @@ impl TextCell {
                         ColumnKind::Text
                             | ColumnKind::Number
                             | ColumnKind::ItemId
-                            | ColumnKind::CreationLog
-                            | ColumnKind::LastUpdated
                             | ColumnKind::AutoNumber
                     ),
                     |button| button.justify_start(),
@@ -12924,6 +12983,18 @@ impl Render for TextCell {
             .relative();
         if self.accepted.is_none() {
             return lane.child("Unavailable");
+        }
+        if let Some(CellValue::CreationLog(stamp) | CellValue::LastUpdated(stamp)) =
+            self.accepted.as_ref().map(|cell| &cell.value)
+        {
+            return lane.child(audit_column_cell(
+                key(format!("text-cell-{}-{}", self.column, self.item)),
+                &self.title,
+                &self.name,
+                stamp,
+                &self.binding.user_presentation(),
+                cx,
+            ));
         }
         if destination_kind(self.kind) {
             return lane.child(self.destination_cell(w, cx));

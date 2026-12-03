@@ -46,6 +46,7 @@ mod views;
 use editor::{Editor, Kind, Phase};
 use rename::FailedRename;
 use status_column::StatusColumn;
+pub(crate) use text_cell::hour_caption;
 
 /// Field-display date caption shared with [`crate::item_value`].
 pub(crate) fn date_caption(value: &str, year: bool, format: UserDateFormat) -> String {

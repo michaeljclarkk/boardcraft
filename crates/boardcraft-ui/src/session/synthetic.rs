@@ -1,12 +1,15 @@
 //! Unavailable I/O for existing interaction tests that finish before a write.
 use super::*;
 use std::{cell::RefCell, collections::VecDeque};
+#[derive(Default)]
 struct Unavailable {
     table: Option<MainTableRead>,
     columns: Option<ColumnTable>,
     views: Option<Vec<SavedView>>,
     writes: Option<Rc<std::cell::Cell<usize>>>,
     buttons: Option<Rc<ButtonTestState>>,
+    #[cfg(test)]
+    item_window: Option<TableWindow>,
 }
 pub(crate) struct ButtonTestState {
     pub(crate) click_ids: RefCell<Vec<Uuid>>,
@@ -79,6 +82,15 @@ impl BoardTransport for Unavailable {
         let table = self.table.clone();
         Box::pin(async move { table.ok_or(EditError::Transport) })
     }
+    #[cfg(test)]
+    fn table_window(&self, _: Uuid, offset: usize, limit: usize) -> BoardFuture<TableWindow> {
+        let window = self.item_window.clone();
+        Box::pin(async move {
+            window
+                .filter(|window| window.offset == offset && limit == 1 && window.items.len() == 1)
+                .ok_or(EditError::Transport)
+        })
+    }
     fn command(&self, _: Uuid, _: TableCommand) -> BoardFuture<()> {
         unavailable()
     }
@@ -88,7 +100,19 @@ impl BoardTransport for Unavailable {
     fn name_for_retry(&self, _: Uuid, _: Uuid) -> BoardFuture<SavedItem> {
         unavailable()
     }
-    fn rename(&self, _: Uuid, _: Uuid, _: NameEdit) -> BoardFuture<SavedItem> {
+    fn rename(&self, _: Uuid, _item: Uuid, _edit: NameEdit) -> BoardFuture<SavedItem> {
+        #[cfg(test)]
+        if let Some(saved) = self
+            .item_window
+            .as_ref()
+            .and_then(|window| window.items.first())
+            && saved.id == _item
+            && saved.title == _edit.title.trim()
+            && _edit.revision.checked_add(1) == Some(saved.revision)
+        {
+            let saved = saved.clone();
+            return Box::pin(async move { Ok(saved) });
+        }
         unavailable()
     }
     fn read_status(&self, _: Uuid) -> BoardFuture<StatusTable> {
@@ -137,22 +161,13 @@ impl BoardTransport for Unavailable {
 }
 impl Session {
     pub(crate) fn unavailable() -> Self {
-        Self::new(Rc::new(Unavailable {
-            table: None,
-            columns: None,
-            views: None,
-            writes: None,
-            buttons: None,
-        }))
+        Self::new(Rc::new(Unavailable::default()))
     }
 
     pub(crate) fn with_snapshot_for_tests(table: MainTableRead) -> Self {
         Self::new(Rc::new(Unavailable {
             table: Some(table),
-            columns: None,
-            views: None,
-            writes: None,
-            buttons: None,
+            ..Default::default()
         }))
     }
     pub(crate) fn with_snapshot_and_views_for_tests(
@@ -161,10 +176,8 @@ impl Session {
     ) -> Self {
         Self::new(Rc::new(Unavailable {
             table: Some(table),
-            columns: None,
             views: Some(views),
-            writes: None,
-            buttons: None,
+            ..Default::default()
         }))
     }
     pub(crate) fn with_column_snapshot_for_tests(
@@ -174,9 +187,7 @@ impl Session {
         Self::new(Rc::new(Unavailable {
             table: Some(table),
             columns: Some(columns),
-            views: None,
-            writes: None,
-            buttons: None,
+            ..Default::default()
         }))
     }
     pub(crate) fn with_column_snapshot_and_writes_for_tests(
@@ -187,9 +198,8 @@ impl Session {
         Self::new(Rc::new(Unavailable {
             table: Some(table),
             columns: Some(columns),
-            views: None,
             writes: Some(writes),
-            buttons: None,
+            ..Default::default()
         }))
     }
     #[cfg(test)]
@@ -201,9 +211,16 @@ impl Session {
         Self::new(Rc::new(Unavailable {
             table: Some(table),
             columns: Some(columns),
-            views: None,
-            writes: None,
             buttons: Some(buttons),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_item_audit_window_for_tests(window: TableWindow) -> Self {
+        Self::new(Rc::new(Unavailable {
+            item_window: Some(window),
+            ..Default::default()
         }))
     }
 }

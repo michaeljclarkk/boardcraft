@@ -393,6 +393,10 @@ pub(crate) fn date_section(created: Option<&str>, now: i64, offset_minutes: i32)
 /// Only an offset-bearing timestamp is an instant; the older zone-free display
 /// value must never be silently reinterpreted as UTC.
 fn parse_instant(value: &str) -> Option<i64> {
+    instant_millis(value).map(|millis| millis.div_euclid(1_000))
+}
+
+pub(crate) fn instant_millis(value: &str) -> Option<i64> {
     let value = value.trim();
     let (date, rest) = value.split_once('T')?;
     let offset = if let Some(rest) = rest.strip_suffix('Z') {
@@ -422,16 +426,25 @@ fn parse_instant(value: &str) -> Option<i64> {
     let mut clock = clock.split(':');
     let hour = clock.next()?.parse::<i64>().ok()?;
     let minute = clock.next()?.parse::<i64>().ok()?;
-    let second = clock
-        .next()
-        .map_or(Some(0), |value| value.parse::<i64>().ok())?;
-    if hour > 23 || minute > 59 || second > 59 {
+    let (second, millis) = clock.next().map_or(Some((0, 0)), |value| {
+        let (seconds, fraction) = value.split_once('.').unwrap_or((value, "0"));
+        if fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let digits = fraction.bytes().chain([b'0'; 3]).take(3);
+        let millis = digits.fold(0, |value, digit| value * 10 + i64::from(digit - b'0'));
+        Some((seconds.parse::<i64>().ok()?, millis))
+    })?;
+    if clock.next().is_some()
+        || !(0..24).contains(&hour)
+        || !(0..60).contains(&minute)
+        || !(0..60).contains(&second)
+    {
         return None;
     }
-    Some(
-        days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second
-            - i64::from(zone_minutes) * 60,
-    )
+    let seconds = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second
+        - zone_minutes * 60;
+    Some(seconds * 1_000 + millis)
 }
 
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
@@ -445,9 +458,13 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 }
 
 fn now_epoch() -> i64 {
+    now_millis().div_euclid(1_000)
+}
+
+pub(crate) fn now_millis() -> i64 {
     web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
 impl RenderOnce for InboxContent {

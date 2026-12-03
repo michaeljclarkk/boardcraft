@@ -442,8 +442,35 @@ impl Query {
         payload(context.call(Method::Get, "/navigation/profile".into(), None)?)
     }
 
-    fn global_search(context: &GraphqlContext, input: String) -> FieldResult<String> {
-        context.call_text(Method::Post, "/navigation/search".into(), &input)
+    fn global_search(
+        context: &GraphqlContext,
+        input: String,
+        #[graphql(default = false)] audit_stamps: bool,
+    ) -> FieldResult<String> {
+        let response = context.call_text(Method::Post, "/navigation/search".into(), &input)?;
+        if audit_stamps {
+            return Ok(response);
+        }
+        // This operation sends its tables as JSON rather than selectable GraphQL fields.
+        let mut page: Value = serde_json::from_str(&response).map_err(|_| internal())?;
+        if let Some(tables) = page.get_mut("board_tables").and_then(Value::as_array_mut) {
+            for cell in tables
+                .iter_mut()
+                .filter_map(|table| table.get_mut("cells")?.as_array_mut())
+                .flatten()
+            {
+                let value = &mut cell["value"];
+                if matches!(
+                    value["kind"].as_str(),
+                    Some("creation_log" | "last_updated")
+                ) {
+                    let stamp: GqlItemAuditStamp =
+                        serde_json::from_value(value["value"].take()).map_err(|_| internal())?;
+                    value["value"] = Value::String(stamp.legacy_text());
+                }
+            }
+        }
+        serde_json::to_string(&page).map_err(|_| internal())
     }
 
     fn search_home(context: &GraphqlContext) -> FieldResult<String> {

@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 94
+percent: 95
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -39,10 +39,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Persist Files assets, derived counts and independent uploads with scoped binary reads and retained pending metadata
 - [x] Persist native Connect boards settings and complete selections with bounded masked reads, field conflicts and immediate shared editing
 - [x] Persist Auto number scope, order and prefix, and derive read-only sibling ranks before paging
+- [x] Derive Creation log and Last updated from persisted actors and activity, and refresh the edited row after saving
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-03: Creation log and Last updated now show the stored actor and local time, with the creation stamp as the fallback before a later qualifying edit. A saved name or Status edit updates the visible audit value on the same board, and the native item screen shows the full stamp and read-only hint. The [workflow register](../docs/workflows.md#2026-12-03--creation-log-and-last-updated) records the verification and remaining audit gaps.
 
 2026-12-03: Auto number settings and durable rank recalculation were verified across Windows, the integrated browser and the dedicated Pixel on the same Demo Tasks board. Migration 54 makes the existing parent relationship available to the store so subitems rank separately. The final save left descending group ranks at column revision 3 with zero stored cell values. The [workflow register](../docs/workflows.md#2026-12-03--auto-number-settings-and-derived-ranks) records the checks and remaining gaps.
 

@@ -129,9 +129,9 @@ fn build(
         ("POST", ["navigation", "search"]) => call(
             "globalSearch",
             "query",
-            &[("input", "String!")],
+            &[("input", "String!"), ("auditStamps", "Boolean!")],
             &[],
-            Some(json!({"input": input_text.clone().unwrap_or_else(|| "null".to_string())})),
+            Some(json!({"input": input_text.clone().unwrap_or_else(|| "null".to_string()), "auditStamps": true})),
         ),
         ("GET", ["navigation", "search", "home"]) => call("searchHome", "query", &[], &[], None),
         ("PUT", ["navigation", "search", "saved"]) => call(
@@ -976,14 +976,14 @@ fn selection_for(field: &str) -> Option<&'static str> {
     );
     const VIEW: &str =
         "{id name filter shared owner filters{statusValues includeEmptyStatus groupIds}}";
-    const COLUMNS: &str = "{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text} ... on FilesCellValue{count} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}}";
+    const COLUMNS: &str = "{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}}";
     const STATUS_CHOICE: &str = "{key label color}";
     const STATUS_CELL: &str = "{itemId revision value}";
     const STATUS_TABLE: &str =
         "{columnId title choices{key label color} cells{itemId revision value}}";
     const STATUS_LABELS: &str = "{actorId columnId choices{key label color} canEdit}";
     const CONNECTION_CELL: &str = "{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}";
-    const CONNECTION_PREVIEW: &str = "{boardId itemId boardName itemName groupId groupName groupColor columns{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text} ... on FilesCellValue{count} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}} statusLabels{actorId columnId choices{key label color} canEdit} people{id username email role active teams}}";
+    const CONNECTION_PREVIEW: &str = "{boardId itemId boardName itemName groupId groupName groupColor columns{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}} statusLabels{actorId columnId choices{key label color} canEdit} people{id username email role active teams}}";
     const FILE_PAGE: &str = "{boardId columnId itemId itemRevision columnRevision totalCount files{id name size contentType ownerId createdAt postId canRemove} hasMore offset}";
     const AUTOMATION_CATALOG: &str = "{boardName columns{id name kind choices{value name}} triggers actions maximumConditions maximumActions maximumRules people{id name canAssign canMention team} items{id name}}";
     const AUTOMATION_RULE: &str = "{id name trigger conditions actions enabled revision disposition dependencyIssue productColumnId assigneeIds sourceRecipes evidence decision canonicalRuleId definition{trigger{kind columnId value previousValue} conditions{columnId operator value} actions{kind columnId value personIds days recipient title message dateBasis} conditionsMode actionGroups{conditions{columnId operator value} actions{kind columnId value personIds days recipient title message dateBasis} mode}} position archived createdBy createdAt}";
@@ -1036,7 +1036,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "statusLabels" => Some(STATUS_LABELS),
         "saveStatusCell" => Some(STATUS_CELL),
         "saveCell" => Some(
-            "{columnId itemId revision value{kind value{__typename ... on TextCellValue{text} ... on FilesCellValue{count} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}",
+            "{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}",
         ),
         "saveStatusLabel" => Some(STATUS_CHOICE),
         "users" => Some("{id username email role active teams}"),
@@ -1329,7 +1329,7 @@ fn cell_payloads_to_client_wire(value: Value) -> Value {
                 .into_iter()
                 .map(|(key, value)| (key, cell_payloads_to_client_wire(value)))
                 .collect();
-            if let (Some(Value::String(_)), Some(Value::Object(payload))) =
+            if let (Some(Value::String(kind)), Some(Value::Object(payload))) =
                 (object.get("kind").cloned(), object.get("value").cloned())
                 && let Some(name) = payload
                     .get("__typename")
@@ -1339,6 +1339,13 @@ fn cell_payloads_to_client_wire(value: Value) -> Value {
                 let mut payload = payload;
                 payload.remove("__typename");
                 let converted = match name.as_str() {
+                    "TextCellValue" if matches!(kind.as_str(), "creation_log" | "last_updated") => {
+                        payload
+                            .remove("audit")
+                            .filter(|audit| !audit.is_null())
+                            .or_else(|| payload.remove("text"))
+                            .unwrap_or(Value::Null)
+                    }
                     "TextCellValue" => payload.remove("text").unwrap_or(Value::Null),
                     "FilesCellValue" => payload.remove("count").unwrap_or(Value::Null),
                     "CheckboxCellValue" => payload.remove("checked").unwrap_or(Value::Null),

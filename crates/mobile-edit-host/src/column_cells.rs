@@ -4,11 +4,12 @@ use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use boardcraft_mobile_edit_client::{
     AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellEdit, CellValue, ColumnKind,
     ColumnState, ColumnTable, CountryValue, CreateColumn, DateValue, DocValue, DropdownOption,
-    DropdownValue, EmailValue, LinkValue, LocationValue, PeopleValue, PhoneValue, ReorderColumns,
-    SaveDropdownOptions, SetColumnState, TagsValue, TimelineValue, TypedCell, UserDateFormat,
-    UserPresentation, UserTimeFormat, VoteValue,
+    DropdownValue, EmailValue, ItemAuditStamp, LinkValue, LocationValue, PeopleValue, PhoneValue,
+    ReorderColumns, SaveDropdownOptions, SetColumnState, TagsValue, TimelineValue, TypedCell,
+    UserDateFormat, UserPresentation, UserTimeFormat, VoteValue,
 };
 use postgres::Client;
+use std::collections::{HashMap, HashSet};
 use tiny_http::Method;
 use uuid::Uuid;
 
@@ -244,7 +245,7 @@ pub(super) fn route(
                     }
                     store::CellValue::Vote(Some(store::VoteValue::new(voters)))
                 }
-                _ => to_value(input.value),
+                _ => to_value(input.value)?,
             };
             let (accepted, previous) =
                 store::save_cell(&mut tx, board, column, item, input.revision, value)
@@ -292,6 +293,7 @@ pub(super) fn route(
             serde_json::to_vec(&cell_with_actor(
                 durable.with_accepted_scale(&accepted),
                 account.id,
+                &AuditPresentation::default(),
             ))
             .map_err(|_| ApiError::Status(503))
         }
@@ -418,6 +420,7 @@ pub(super) fn project_table(
         }
     }
     let presentation = store::read_user_presentation(tx, actor_id).map_err(error)?;
+    let audit = AuditPresentation::load(tx, actor_id, &read.cells)?;
     Ok(ColumnTable {
         actor_id,
         user_presentation: UserPresentation::new(
@@ -481,7 +484,7 @@ pub(super) fn project_table(
         cells: read
             .cells
             .into_iter()
-            .map(|cell| cell_with_actor(cell, actor_id))
+            .map(|cell| cell_with_actor(cell, actor_id, &audit))
             .collect(),
         hidden_columns: read
             .hidden_columns
@@ -538,12 +541,86 @@ fn auto_number_settings(settings: store::AutoNumberSettings) -> AutoNumberSettin
     }
 }
 
-fn cell_with_actor(cell: store::TypedCell, actor: Uuid) -> TypedCell {
+#[derive(Default)]
+struct AuditPresentation {
+    names: HashMap<Uuid, String>,
+    timestamps: HashMap<String, (String, String)>,
+}
+
+impl AuditPresentation {
+    fn load(
+        tx: &mut postgres::Transaction<'_>,
+        viewer: Uuid,
+        cells: &[store::TypedCell],
+    ) -> Result<Self, ApiError> {
+        let mut actor_ids = HashSet::new();
+        let mut stamps = HashSet::new();
+        for cell in cells {
+            if let store::CellValue::CreationLog(stamp) | store::CellValue::LastUpdated(stamp) =
+                &cell.value
+            {
+                actor_ids.extend(stamp.actor_id);
+                if !stamp.at.is_empty() {
+                    stamps.insert(stamp.at.as_str());
+                }
+            }
+        }
+        if stamps.is_empty() && actor_ids.is_empty() {
+            return Ok(Self::default());
+        }
+        let actor_ids: Vec<_> = actor_ids.into_iter().collect();
+        let names = tx
+            .query(
+                "SELECT id,username FROM accounts WHERE id=ANY($1)",
+                &[&actor_ids],
+            )
+            .map_err(|_| 503u16)?
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        let stamps: Vec<_> = stamps.into_iter().collect();
+        let timestamps = tx.query(
+            "WITH viewer_zone AS (
+                 SELECT COALESCE((SELECT zone.name FROM personal_profiles profile
+                                JOIN pg_timezone_names zone ON zone.name=profile.time_zone
+                                WHERE profile.account_id=$2), 'Australia/Brisbane') AS name
+             )
+             SELECT stamp,to_char(local_stamp,'YYYY-MM-DD'),to_char(local_stamp,'HH24:MI')
+             FROM unnest($1::text[]) AS stamps(stamp)
+             CROSS JOIN viewer_zone
+             CROSS JOIN LATERAL (SELECT stamp::timestamptz AT TIME ZONE viewer_zone.name AS local_stamp) localized",
+            &[&stamps, &viewer],
+        )
+        .map_err(|_| 503u16)?
+        .into_iter()
+        .map(|row| (row.get(0), (row.get(1), row.get(2))))
+        .collect();
+        Ok(Self { names, timestamps })
+    }
+
+    fn stamp(&self, stamp: store::ItemAuditStamp) -> ItemAuditStamp {
+        let actor_name = stamp
+            .actor_id
+            .and_then(|id| self.names.get(&id).cloned())
+            .or_else(|| stamp.actor_name.filter(|name| !name.trim().is_empty()))
+            .unwrap_or_else(|| "Unknown source person".into());
+        let (local_date, local_time) = self.timestamps.get(&stamp.at).cloned().unwrap_or_default();
+        ItemAuditStamp {
+            actor_id: stamp.actor_id,
+            actor_name,
+            at: stamp.at,
+            local_date,
+            local_time,
+        }
+    }
+}
+
+fn cell_with_actor(cell: store::TypedCell, actor: Uuid, audit: &AuditPresentation) -> TypedCell {
     TypedCell {
         column_id: cell.column_id,
         item_id: cell.item_id,
         revision: cell.revision,
-        value: from_value(cell.value, actor),
+        value: from_value(cell.value, actor, audit),
     }
 }
 fn values(value: &store::CellValue) -> Vec<String> {
@@ -629,9 +706,7 @@ fn values(value: &store::CellValue) -> Vec<String> {
             .flat_map(|value| value.voters().iter().cloned())
             .collect(),
         store::CellValue::ItemId(value) => vec![value.clone()],
-        store::CellValue::CreationLog(value) | store::CellValue::LastUpdated(value) => {
-            vec![value.clone()]
-        }
+        store::CellValue::CreationLog(_) | store::CellValue::LastUpdated(_) => Vec::new(),
         store::CellValue::AutoNumber(value) => vec![value.clone()],
         store::CellValue::Button(value) => vec![value.clone()],
         store::CellValue::People(value) => value
@@ -714,8 +789,8 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::Tags => ColumnKind::Tags,
     }
 }
-fn to_value(value: CellValue) -> store::CellValue {
-    match value {
+fn to_value(value: CellValue) -> Result<store::CellValue, ApiError> {
+    Ok(match value {
         CellValue::ConnectBoards(value) => store::CellValue::ConnectBoards(
             store::ConnectionCell::new(
                 value.item_revision,
@@ -785,8 +860,7 @@ fn to_value(value: CellValue) -> store::CellValue {
             value.map(|value| store::VoteValue::new(value.voters().to_vec())),
         ),
         CellValue::ItemId(value) => store::CellValue::ItemId(value),
-        CellValue::CreationLog(value) => store::CellValue::CreationLog(value),
-        CellValue::LastUpdated(value) => store::CellValue::LastUpdated(value),
+        CellValue::CreationLog(_) | CellValue::LastUpdated(_) => return Err(422.into()),
         CellValue::AutoNumber(value) => store::CellValue::AutoNumber(value),
         CellValue::Button(value) => store::CellValue::Button(value),
         CellValue::People(value) => store::CellValue::People(
@@ -798,9 +872,9 @@ fn to_value(value: CellValue) -> store::CellValue {
         CellValue::Tags(value) => {
             store::CellValue::Tags(value.map(|value| store::TagsValue::new(value.tags().to_vec())))
         }
-    }
+    })
 }
-fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
+fn from_value(value: store::CellValue, actor: Uuid, audit: &AuditPresentation) -> CellValue {
     match value {
         store::CellValue::ConnectBoards(value) => CellValue::ConnectBoards(
             boardcraft_mobile_edit_client::ConnectionCell::new(
@@ -875,8 +949,8 @@ fn from_value(value: store::CellValue, actor: Uuid) -> CellValue {
             VoteValue::new(value.voters().to_vec(), checked)
         })),
         store::CellValue::ItemId(value) => CellValue::ItemId(value),
-        store::CellValue::CreationLog(value) => CellValue::CreationLog(value),
-        store::CellValue::LastUpdated(value) => CellValue::LastUpdated(value),
+        store::CellValue::CreationLog(value) => CellValue::CreationLog(audit.stamp(value)),
+        store::CellValue::LastUpdated(value) => CellValue::LastUpdated(audit.stamp(value)),
         store::CellValue::AutoNumber(value) => CellValue::AutoNumber(value),
         store::CellValue::Button(value) => CellValue::Button(value),
         store::CellValue::People(value) => {

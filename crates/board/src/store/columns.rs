@@ -135,8 +135,8 @@ pub enum CellValue {
     Doc(Option<DocValue>),
     Vote(Option<VoteValue>),
     ItemId(String),
-    CreationLog(String),
-    LastUpdated(String),
+    CreationLog(ItemAuditStamp),
+    LastUpdated(ItemAuditStamp),
     AutoNumber(String),
     Button(String),
     People(Option<PeopleValue>),
@@ -212,7 +212,7 @@ impl CellValue {
                 .as_ref()
                 .and_then(|value| value.voters().first().map(String::as_str)),
             Self::ItemId(value) => Some(value),
-            Self::CreationLog(value) | Self::LastUpdated(value) => Some(value),
+            Self::CreationLog(value) | Self::LastUpdated(value) => Some(&value.at),
             Self::AutoNumber(value) => Some(value),
             Self::Button(value) => Some(value),
             Self::People(value) => value
@@ -554,6 +554,13 @@ pub struct AutoNumberSettings {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemAuditStamp {
+    pub actor_id: Option<Uuid>,
+    pub actor_name: Option<String>,
+    pub at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ButtonColumnSettings {
     pub text: String,
@@ -856,39 +863,60 @@ fn read_column_table(
             }
         }
     }
-    if columns.iter().any(|column| {
-        matches!(
-            column.kind,
-            ColumnKind::CreationLog | ColumnKind::LastUpdated
-        )
-    }) {
-        let items: Vec<(Uuid, i64, String, String)> = db
-            .query(
+    let audit_columns: Vec<_> = columns
+        .iter()
+        .filter(|column| {
+            matches!(
+                column.kind,
+                ColumnKind::CreationLog | ColumnKind::LastUpdated
+            )
+        })
+        .collect();
+    if !audit_columns.is_empty() {
+        let include_updates = audit_columns
+            .iter()
+            .any(|column| column.kind == ColumnKind::LastUpdated);
+        let items = db.query(
                 &format!("SELECT i.id,i.revision,
-                        COALESCE(i.created_by::text,'') || ' · ' || COALESCE(to_char(i.created_at,'YYYY-MM-DD HH24:MI'),''),
-                        COALESCE((SELECT l.actor_name || ' · ' || to_char(l.occurred_at,'YYYY-MM-DD HH24:MI')
-                                  FROM item_activity l
-                                  WHERE l.item_id=i.id AND l.board_id=i.board_id
-                                  ORDER BY l.revision DESC, l.occurred_at DESC LIMIT 1), '')
+                        i.created_by,
+                        to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
+                        latest.actor_id,latest.actor_name,
+                        to_char(latest.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
                  FROM board_items i
                  JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
+                 LEFT JOIN LATERAL (
+                     SELECT l.actor_id,l.actor_name,l.occurred_at
+                     FROM item_activity l
+                     WHERE {include_updates} AND (l.board_id,l.item_id)=(i.board_id,i.id)
+                       AND l.field <> '' AND (i.created_at IS NULL OR l.occurred_at >= i.created_at)
+                     ORDER BY l.occurred_at DESC,l.id DESC LIMIT 1
+                 ) latest ON true
                  WHERE i.board_id=$1 AND {row_scope}"),
                 row_params,
-            )?
-            .into_iter()
-            .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
-            .collect();
-        for column in columns.iter() {
-            for (item_id, revision, created, updated) in &items {
+            )?;
+        for row in items {
+            let created = ItemAuditStamp {
+                actor_id: row.get(2),
+                actor_name: None,
+                at: row.get::<_, Option<String>>(3).unwrap_or_default(),
+            };
+            let updated = row.get::<_, Option<String>>(6).map(|at| ItemAuditStamp {
+                actor_id: row.get(4),
+                actor_name: row.get(5),
+                at,
+            });
+            for column in &audit_columns {
                 let value = match column.kind {
                     ColumnKind::CreationLog => CellValue::CreationLog(created.clone()),
-                    ColumnKind::LastUpdated => CellValue::LastUpdated(updated.clone()),
+                    ColumnKind::LastUpdated => {
+                        CellValue::LastUpdated(updated.as_ref().unwrap_or(&created).clone())
+                    }
                     _ => continue,
                 };
                 cells.push(TypedCell {
                     column_id: column.id,
-                    item_id: *item_id,
-                    revision: *revision,
+                    item_id: row.get(0),
+                    revision: row.get(1),
                     value,
                     stored_revision: None,
                     created: false,
