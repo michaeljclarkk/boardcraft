@@ -72,6 +72,7 @@ enum ApiError {
     LinkFormat,
     ButtonAutomationRequired,
     FormulaInvalid(String),
+    MirrorInvalid(String),
 }
 
 impl From<u16> for ApiError {
@@ -110,6 +111,7 @@ impl ApiError {
             Self::LinkFormat => (422, Some("link_format")),
             Self::ButtonAutomationRequired => (422, Some("button_automation_required")),
             Self::FormulaInvalid(_) => (422, Some("formula_invalid")),
+            Self::MirrorInvalid(_) => (422, Some("mirror_invalid")),
         }
     }
 }

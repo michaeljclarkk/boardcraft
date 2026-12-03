@@ -129,7 +129,7 @@ pub(super) fn route(
     };
     let mut tx = db.transaction().map_err(|_| 503u16)?;
     let account = actor.resolve(&mut tx)?;
-    access::authorize(
+    let can_edit = access::authorize(
         &mut tx,
         &account,
         board,
@@ -161,8 +161,10 @@ pub(super) fn route(
                 }
             }
             let people = access::connection_people(&mut tx, board)?;
-            serde_json::to_vec(&ConnectionPreview::new(board.as_uuid(), item.as_uuid(),
-                row.get(0), row.get(1), row.get(2), row.get(3), row.get(4), columns, status_labels, people))
+            let mut preview = ConnectionPreview::new(board.as_uuid(), item.as_uuid(),
+                row.get(0), row.get(1), row.get(2), row.get(3), row.get(4), columns, status_labels, people);
+            preview.can_edit = can_edit;
+            serde_json::to_vec(&preview)
         }
         Action::Boards(query) => {
             serde_json::to_vec(&access::connection_board_page(&mut tx, account.id, &query.search, query.offset)?)

@@ -170,6 +170,9 @@ impl Shell {
                             BrowserAddress::Board(board) => {
                                 view.navigate_history(Some(board), w, cx)
                             }
+                            BrowserAddress::LinkedItem(destination, item) => {
+                                view.open_linked_item_address(destination, item, w, cx)
+                            }
                             BrowserAddress::Home => view.navigate_history(None, w, cx),
                         });
                     }
@@ -311,7 +314,7 @@ impl Shell {
         };
         let address = browser_address();
         let destination = match address {
-            BrowserAddress::Board(board) => Some(board),
+            BrowserAddress::Board(board) | BrowserAddress::LinkedItem(board, _) => Some(board),
             BrowserAddress::Home | BrowserAddress::MyWork => None,
         };
         let workspace = cx.new(|cx| {
@@ -332,6 +335,16 @@ impl Shell {
                         let path = destination
                             .map_or_else(|| "/web/".to_owned(), BoardDestination::web_path);
                         push_address(&path);
+                    }
+                    WorkspaceEvent::LinkedItemChanged { destination, item } => {
+                        if let Some(item) = item {
+                            push_address(&format!("{}/pulses/{item}", destination.web_path()));
+                        } else if matches!(browser_address(), BrowserAddress::LinkedItem(current, _) if current == *destination)
+                            && let Some(history) = web_sys::window().and_then(|window| window.history().ok())
+                        {
+                            let path = destination.web_path();
+                            let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
+                        }
                     }
                     WorkspaceEvent::MyWorkOpened => push_address(MY_WORK_WEB_PATH),
                     WorkspaceEvent::LogOut => shell.logout(w, cx),
@@ -355,8 +368,16 @@ impl Shell {
                     workspace.update(cx, Workspace::platform_appearance_changed);
                 }
             }));
-        if matches!(address, BrowserAddress::MyWork) {
-            workspace.update(cx, |view, cx| view.open_my_work(w, cx));
+        match address {
+            BrowserAddress::MyWork => {
+                workspace.update(cx, |view, cx| view.open_my_work(w, cx));
+            }
+            BrowserAddress::LinkedItem(destination, item) => {
+                workspace.update(cx, |view, cx| {
+                    view.open_linked_item_address(destination, item, w, cx)
+                });
+            }
+            BrowserAddress::Board(_) | BrowserAddress::Home => (),
         }
         self.workspace = Some(workspace);
         self.start_feed(binding, w, cx);
@@ -440,6 +461,7 @@ impl Shell {
 enum BrowserAddress {
     Home,
     Board(BoardDestination),
+    LinkedItem(BoardDestination, Uuid),
     MyWork,
 }
 
@@ -449,6 +471,16 @@ fn browser_address() -> BrowserAddress {
     };
     if path == MY_WORK_WEB_PATH {
         return BrowserAddress::MyWork;
+    }
+    if let Some((board_path, item)) = path.rsplit_once("/pulses/") {
+        if let Some(destination) = BoardDestination::parse_web_path(board_path)
+            && let Ok(id) = Uuid::parse_str(item)
+            && !id.is_nil()
+            && id.to_string() == item
+        {
+            return BrowserAddress::LinkedItem(destination, id);
+        }
+        return BrowserAddress::Home;
     }
     BoardDestination::parse_web_path(&path).map_or(BrowserAddress::Home, BrowserAddress::Board)
 }

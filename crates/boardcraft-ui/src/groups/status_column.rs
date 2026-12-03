@@ -199,6 +199,22 @@ impl StatusColumn {
         }
     }
 
+    pub(super) fn accept_external_cell(
+        &mut self,
+        saved: &boardcraft_mobile_edit_client::TypedCell,
+    ) {
+        if let CellValue::Status(value) = &saved.value
+            && let Some(table) = &mut self.accepted
+            && table.column_id == saved.column_id
+            && let Some(focus) = self.cells.get(&saved.item_id)
+            && let Some(cell) = table.cells.get_mut(focus.index)
+            && cell.revision <= saved.revision
+        {
+            cell.value.clone_from(value);
+            cell.revision = saved.revision;
+        }
+    }
+
     pub(super) fn labels_active(&self) -> bool {
         self.labels.item.is_some()
     }

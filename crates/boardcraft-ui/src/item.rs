@@ -81,6 +81,7 @@ pub struct ItemScreen {
     failed: bool,
     tab: ItemTab,
     desktop: bool,
+    desktop_close_label: &'static str,
     work_column: Option<Uuid>,
     request: Option<Task<()>>,
     generation: u64,
@@ -111,6 +112,7 @@ impl ItemScreen {
             failed: false,
             tab: ItemTab::Columns,
             desktop: false,
+            desktop_close_label: "Back to My Work",
             work_column: None,
             request: None,
             generation: 0,
@@ -143,6 +145,11 @@ impl ItemScreen {
     pub(crate) fn use_desktop_drawer(&mut self, cx: &mut Context<Self>) {
         self.desktop = true;
         self.tab = ItemTab::Updates;
+        cx.notify();
+    }
+
+    pub(crate) fn set_desktop_close_label(&mut self, label: &'static str, cx: &mut Context<Self>) {
+        self.desktop_close_label = label;
         cx.notify();
     }
 
@@ -377,7 +384,10 @@ impl ItemScreen {
             );
         for column in columns {
             let value = crate::item_value::display_value(preview, column, &personal, self.desktop);
-            let shown = if value.is_empty() && column.kind == ColumnKind::Formula && !self.desktop {
+            let shown = if value.is_empty()
+                && matches!(column.kind, ColumnKind::Formula | ColumnKind::Mirror)
+                && !self.desktop
+            {
                 "Not set".to_owned()
             } else if value.is_empty() {
                 "—".to_owned()
@@ -431,6 +441,7 @@ impl ItemScreen {
                                     | ColumnKind::LastUpdated
                                     | ColumnKind::ProgressTracking
                                     | ColumnKind::Formula
+                                    | ColumnKind::Mirror
                             ),
                         |field| {
                             let notice = match column.kind {
@@ -439,6 +450,9 @@ impl ItemScreen {
                                 }
                                 ColumnKind::Formula => {
                                     "Calculated from other columns; edit its inputs to change it."
+                                }
+                                ColumnKind::Mirror => {
+                                    "Open the Mirror cell on the board to edit a linked value."
                                 }
                                 _ => "This column is read-only here.",
                             };
@@ -615,6 +629,7 @@ impl ItemScreen {
     }
 
     fn desktop_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.current_title();
         let tab = |id, label, kind| {
             Button::new(id)
                 .ghost()
@@ -646,16 +661,20 @@ impl ItemScreen {
                         Button::new("desktop-my-work-item-close")
                             .ghost()
                             .label("×")
-                            .accessibility_label("Back to My Work")
+                            .accessibility_label(self.desktop_close_label)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ItemScreenEvent::Close))),
                     )
                     .child(
                         div()
+                            .id("desktop-item-title")
+                            .role(Role::Heading)
+                            .aria_label(title.clone())
+                            .test_support()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::BOLD)
-                            .child(self.current_title()),
+                            .child(title),
                     ),
             )
             .child(
@@ -1197,6 +1216,7 @@ mod tests {
             auto_number: None,
             progress_tracking: None,
             formula: None,
+            mirror: None,
             status_completion: Vec::new(),
         };
         let columns = ColumnTable {
@@ -1326,6 +1346,35 @@ mod tests {
 
     fn field_id(id: u128) -> String {
         format!("mobile-item-value-{}", Uuid::from_u128(id))
+    }
+
+    #[gpui_kit::test]
+    fn mobile_item_mirror_uses_the_exact_result_and_board_edit_hint(cx: &mut TestAppContext) {
+        use boardcraft_mobile_edit_client::MirrorValue;
+
+        let mut read = snapshot();
+        read.columns.columns[1].kind = ColumnKind::Mirror;
+        read.columns.columns[1].title = "Mirror".into();
+        read.columns.cells[1].value = CellValue::Mirror(MirrorValue {
+            kind: Some(ColumnKind::Number),
+            values: Vec::new(),
+            number_result: Some("6.00".into()),
+            done_only: false,
+            issue: None,
+        });
+        let (window, _) = visit(cx, Fixture::new([Ok(read)]));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(field_id(NOTES)).label(), Some("6.00"));
+            assert_eq!(
+                window
+                    .find(format!("mobile-item-read-only-{}", Uuid::from_u128(NOTES)))
+                    .label(),
+                Some("Open the Mirror cell on the board to edit a linked value.")
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

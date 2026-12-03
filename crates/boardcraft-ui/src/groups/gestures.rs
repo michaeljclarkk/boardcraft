@@ -492,6 +492,7 @@ impl Table {
                     .map(|((_, item), _)| *item),
             )
             .chain(self.status.editing_items())
+            .chain(self.mirror_slot(cx).map(|(_, item)| item))
             .collect();
         let mut ordinal = 0;
         for (group, g) in self.read.groups().iter().enumerate() {
@@ -1325,7 +1326,10 @@ impl Table {
                         return;
                     }
                     let _ = weak.update(cx, |t, cx| {
-                        if t.exact_commands_blocked(cx) || t.recovery.is_some() {
+                        if t.exact_commands_blocked(cx)
+                            || t.recovery.is_some()
+                            || t.mirror_slot(cx).is_some()
+                        {
                             return;
                         }
                         if t.read.is_manageable() && t.view_filters == ViewFilters::default() {

@@ -33,6 +33,7 @@ pub enum ColumnKind {
     AutoNumber,
     ProgressTracking,
     Formula,
+    Mirror,
     Button,
     People,
     Dropdown,
@@ -428,6 +429,98 @@ pub struct FormulaValue {
     pub applicable: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorNumbers {
+    #[default]
+    Sum,
+    Average,
+    Minimum,
+    Maximum,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorSettings {
+    pub connection_column_id: Uuid,
+    pub targets: Vec<MirrorTarget>,
+    pub numbers: MirrorNumbers,
+    pub done_only: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorTarget {
+    pub board_id: Uuid,
+    pub column_id: Uuid,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorValue {
+    pub kind: Option<ColumnKind>,
+    pub values: Vec<MirroredValue>,
+    pub number_result: Option<String>,
+    pub done_only: bool,
+    pub issue: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MirroredValue {
+    pub item_id: Uuid,
+    pub board_id: Uuid,
+    pub item_name: String,
+    pub column_id: Uuid,
+    pub text: Option<String>,
+    pub color: Option<String>,
+    pub done: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorBoardChoice {
+    pub id: Uuid,
+    pub name: String,
+    pub columns: Vec<MirrorColumnChoice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorColumnChoice {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: ColumnKind,
+}
+
+fn mirror_source_kind(kind: ColumnKind) -> bool {
+    matches!(
+        kind,
+        ColumnKind::Text | ColumnKind::Number | ColumnKind::Date | ColumnKind::Status
+    )
+}
+
+pub fn checked_mirror_choices(
+    choices: Vec<MirrorBoardChoice>,
+) -> Result<Vec<MirrorBoardChoice>, EditError> {
+    let mut boards = HashSet::new();
+    if choices.len() > 50
+        || choices.iter().any(|board| {
+            let mut columns = HashSet::new();
+            board.id.is_nil()
+                || !boards.insert(board.id)
+                || board.columns.iter().any(|column| {
+                    column.id.is_nil()
+                        || !columns.insert(column.id)
+                        || !mirror_source_kind(column.kind)
+                })
+        })
+    {
+        return Err(EditError::Transport);
+    }
+    Ok(choices)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ButtonOutcome {
@@ -461,6 +554,8 @@ pub struct BoardColumn {
     pub status_completion: Vec<StatusCompletionLabel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formula: Option<FormulaSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<MirrorSettings>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -492,6 +587,7 @@ pub enum CellValue {
     AutoNumber(String),
     ProgressTracking(u16),
     Formula(FormulaValue),
+    Mirror(MirrorValue),
     Button(String),
     People(Option<PeopleValue>),
     Dropdown(Option<DropdownValue>),
@@ -528,6 +624,7 @@ impl<'de> Deserialize<'de> for CellValue {
             Vote(VoteValue),
             Audit(ItemAuditStamp),
             Formula(FormulaValue),
+            Mirror(MirrorValue),
             People(PeopleValue),
             Dropdown(DropdownValue),
             Tags(TagsValue),
@@ -550,6 +647,7 @@ impl<'de> Deserialize<'de> for CellValue {
                 Ok(Self::ProgressTracking(value as u16))
             }
             (ColumnKind::Formula, Payload::Formula(value)) => Ok(Self::Formula(value)),
+            (ColumnKind::Mirror, Payload::Mirror(value)) => Ok(Self::Mirror(value)),
             (ColumnKind::Text, Payload::Text(value)) => Ok(Self::Text(Some(value))),
             (ColumnKind::LongText, Payload::Text(value)) => Ok(Self::LongText(Some(value))),
             (ColumnKind::Status, Payload::Text(value)) => Ok(Self::Status(Some(value))),
@@ -646,6 +744,7 @@ impl CellValue {
             Self::AutoNumber(_) => ColumnKind::AutoNumber,
             Self::ProgressTracking(_) => ColumnKind::ProgressTracking,
             Self::Formula(_) => ColumnKind::Formula,
+            Self::Mirror(_) => ColumnKind::Mirror,
             Self::Button(_) => ColumnKind::Button,
             Self::People(_) => ColumnKind::People,
             Self::Dropdown(_) => ColumnKind::Dropdown,
@@ -682,6 +781,10 @@ impl CellValue {
             Self::AutoNumber(value) => Some(value.as_str()),
             Self::ProgressTracking(_) => None,
             Self::Formula(value) => value.number_text.as_deref(),
+            Self::Mirror(value) => value
+                .number_result
+                .as_deref()
+                .or_else(|| value.values.first().and_then(|value| value.text.as_deref())),
             Self::Button(value) => Some(value.as_str()),
             Self::People(value) => value
                 .as_ref()
@@ -852,6 +955,7 @@ impl TypedCell {
                     (value.applicable || (value.number_text.is_none() && value.error.is_none()))
                         && (value.number_text.is_none() || value.error.is_none())
                 }
+                CellValue::Mirror(value) => value.kind.is_none_or(mirror_source_kind),
                 CellValue::Button(_) => true,
                 CellValue::People(Some(value)) => valid_people(value),
                 CellValue::Dropdown(Some(value)) => valid_dropdown(value),
@@ -1197,6 +1301,8 @@ pub struct CreateColumn {
     pub done_status_labels: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formula: Option<FormulaSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<MirrorSettings>,
 }
 
 impl CreateColumn {
@@ -1206,11 +1312,12 @@ impl CreateColumn {
     }
 }
 
-/// Settings saves preserve the Formula rejection text alongside ordinary edit errors.
+/// Settings saves preserve the column rejection text alongside ordinary edit errors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ColumnSaveError {
     Edit(EditError),
     FormulaInvalid(String),
+    MirrorInvalid(String),
 }
 
 impl From<EditError> for ColumnSaveError {
@@ -1223,7 +1330,9 @@ impl From<ColumnSaveError> for EditError {
     fn from(error: ColumnSaveError) -> Self {
         match error {
             ColumnSaveError::Edit(error) => error,
-            ColumnSaveError::FormulaInvalid(_) => Self::InvalidDraft,
+            ColumnSaveError::FormulaInvalid(_) | ColumnSaveError::MirrorInvalid(_) => {
+                Self::InvalidDraft
+            }
         }
     }
 }
@@ -1268,6 +1377,18 @@ pub struct CellEdit {
 
 #[cfg(not(target_family = "wasm"))]
 impl crate::EditClient {
+    pub fn mirror_choices(
+        &self,
+        board: Uuid,
+        connection_column: Uuid,
+    ) -> Result<Vec<MirrorBoardChoice>, EditError> {
+        let (choices, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/columns/{board}/{connection_column}/mirror-choices"),
+            None,
+        )?;
+        checked_mirror_choices(choices)
+    }
     pub fn read_columns(&self, board: Uuid) -> Result<ColumnTable, EditError> {
         let (table, _): (ColumnTable, _) =
             self.gql_as("GET", &format!("/navigation/columns/{board}"), None)?;
@@ -1478,6 +1599,7 @@ mod tests {
             progress_tracking: None,
             done_status_labels: None,
             formula: None,
+            mirror: None,
         }
         .with_button(settings.clone());
         assert_eq!(request.button, Some(settings));
@@ -1715,6 +1837,7 @@ mod tests {
                 progress_tracking: None,
                 status_completion: Vec::new(),
                 formula: None,
+                mirror: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -1794,6 +1917,7 @@ mod tests {
                 progress_tracking: None,
                 status_completion: Vec::new(),
                 formula: None,
+                mirror: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2784,6 +2908,7 @@ mod tests {
                 progress_tracking: None,
                 status_completion: Vec::new(),
                 formula: None,
+                mirror: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2862,6 +2987,7 @@ mod tests {
                 progress_tracking: None,
                 status_completion: Vec::new(),
                 formula: None,
+                mirror: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -3038,6 +3164,7 @@ mod tests {
                 progress_tracking: None,
                 status_completion: Vec::new(),
                 formula: None,
+                mirror: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -3121,6 +3248,7 @@ mod tests {
                 progress_tracking: None,
                 status_completion: Vec::new(),
                 formula: None,
+                mirror: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),

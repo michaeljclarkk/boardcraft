@@ -50,10 +50,11 @@ pub use columns::{
     AutoNumberSettings, BoardColumn, ButtonColumnSettings, ButtonOutcome, CellEdit, CellValue,
     ColumnKind, ColumnSaveError, ColumnState, ColumnTable, CountryValue, CreateColumn, DateValue,
     DocValue, DropdownOption, DropdownValue, EmailValue, FormulaScope, FormulaSettings,
-    FormulaValue, ItemAuditStamp, LinkValue, LocationValue, PeopleValue, PhoneValue,
-    ProgressTrackingSettings, ProgressWeight, ReorderColumns, SaveDropdownOptions, SetColumnState,
-    StatusCompletionLabel, TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
-    UserTimeFormat, VoteValue, sum_number_texts,
+    FormulaValue, ItemAuditStamp, LinkValue, LocationValue, MirrorBoardChoice, MirrorColumnChoice,
+    MirrorNumbers, MirrorSettings, MirrorTarget, MirrorValue, MirroredValue, PeopleValue,
+    PhoneValue, ProgressTrackingSettings, ProgressWeight, ReorderColumns, SaveDropdownOptions,
+    SetColumnState, StatusCompletionLabel, TagsValue, TimelineValue, TypedCell, UserDateFormat,
+    UserPresentation, UserTimeFormat, VoteValue, checked_mirror_choices, sum_number_texts,
 };
 pub use connections::{
     ConnectionBoardChoice, ConnectionBoardPage, ConnectionCell, ConnectionConfig,

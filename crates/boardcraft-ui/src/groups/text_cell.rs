@@ -1488,7 +1488,7 @@ impl DateYears {
 fn text(cell: &TypedCell) -> &str {
     cell.value.content().unwrap_or("")
 }
-const NUMBER_ERROR: &str =
+pub(super) const NUMBER_ERROR: &str =
     "Enter a plain number using a decimal point, without grouping separators.";
 const NUMBER_FORMAT_ERROR: &str =
     "Use a plain decimal number with a dot separator, or preserve the value in a Text column.";
@@ -1506,7 +1506,7 @@ const PEOPLE_FORMAT_ERROR: &str = "Choose valid people for this board.";
 const DROPDOWN_FORMAT_ERROR: &str = "Choose valid options for this column.";
 const TAGS_FORMAT_ERROR: &str = "Choose up to 250 distinct tags. Use 1–100 characters per tag without a leading #, surrounding spaces or control characters.";
 const RETAINED_FAILURE: &str = "This change could not be confirmed. Your draft is retained.";
-fn plain_number(value: &str) -> bool {
+pub(super) fn plain_number(value: &str) -> bool {
     let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
     let (whole, fractional) = unsigned
         .split_once('.')

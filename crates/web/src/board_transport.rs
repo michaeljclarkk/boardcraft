@@ -87,6 +87,16 @@ impl AutomationTransport for BrowserSessionTransport {
     }
 }
 impl BoardTransport for BrowserSessionTransport {
+    fn mirror_choices(
+        &self,
+        board: Uuid,
+        connection_column: Uuid,
+    ) -> BoardFuture<Vec<MirrorBoardChoice>> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::mirror_choices(&s.binding, board, connection_column, &s.executor).await
+        })
+    }
     fn connection_preview(&self, board: Uuid, item: Uuid) -> BoardFuture<ConnectionPreview> {
         let s = self.clone();
         Box::pin(

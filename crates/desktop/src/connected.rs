@@ -390,6 +390,9 @@ impl Connected {
                     WorkspaceEvent::LogOut => view.logout(w, cx),
                     WorkspaceEvent::SessionRejected => view.signed_out(w, cx),
                     WorkspaceEvent::BoardChanged(destination) => view.destination = *destination,
+                    WorkspaceEvent::LinkedItemChanged { destination, .. } => {
+                        view.destination = Some(*destination);
+                    }
                     WorkspaceEvent::MyWorkOpened => view.destination = None,
                     WorkspaceEvent::OpenWindow(address) => {
                         if let Some(id) = address

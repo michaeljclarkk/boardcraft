@@ -300,6 +300,7 @@ fn auto_number_settings_round_trip_through_the_shared_column_operations() {
         progress_tracking: None,
         done_status_labels: None,
         formula: None,
+        mirror: None,
     };
     let created = client.create_column(f.board, &draft).unwrap();
     let definition = created
@@ -355,6 +356,298 @@ fn auto_number_settings_round_trip_through_the_shared_column_operations() {
 }
 
 #[test]
+fn mirror_reads_and_edits_only_authorized_linked_targets() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, ColumnSaveError, CreateColumn, EditClient, EditError,
+        MirrorNumbers, MirrorSettings, MirrorTarget,
+    };
+
+    let f = Fixture::with_titles(["Mirrored row", "Unlinked row"]);
+    let owner = f.seed_account("mirror-owner", "password", Role::Owner);
+    let target_owner = f.seed_account("target-owner", "password", Role::Owner);
+    let viewer = f.seed_account("mirror-viewer", "password", Role::Viewer);
+    let workspace = Uuid::new_v4();
+    let target_board = Uuid::new_v4();
+    let input = Uuid::new_v4();
+    let first_target = Uuid::new_v4();
+    let second_target = Uuid::new_v4();
+    let connection = Uuid::new_v4();
+    let mut db = f.connect();
+    let mut target = Board::new(BoardId::new(target_board).unwrap());
+    for (item, name) in [
+        (first_target, "Private first"),
+        (second_target, "Private second"),
+    ] {
+        target.add_item(ItemId::new(item).unwrap(), name).unwrap();
+    }
+    store::create_board(&mut db, &target).unwrap();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Visible',0,true,true)",
+        &[&workspace, &owner],
+    ).unwrap();
+    for (id, creator, name, kind) in [
+        (f.board, owner, "Mirrors", "main"),
+        (target_board, target_owner, "Private targets", "private"),
+    ] {
+        db.execute(
+            "INSERT INTO board_policies(board_id,creator_id,workspace_id,name,position,kind) VALUES($1,$2,$3,$4,0,$5)",
+            &[&id, &creator, &workspace, &name, &kind],
+        ).unwrap();
+    }
+    db.execute(
+        "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2)",
+        &[&target_board, &owner],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position,connected_board_ids) VALUES($1,$2,'Related','connect_boards',0,$3)",
+        &[&f.board, &connection, &vec![target_board]],
+    ).unwrap();
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position) VALUES($1,$2,'Private total','number',0)",
+        &[&target_board, &input],
+    ).unwrap();
+    for (item, value) in [(first_target, "4"), (second_target, "8")] {
+        db.execute(
+            "INSERT INTO item_connections(board_id,column_id,item_id,target_item_id) VALUES($1,$2,$3,$4)",
+            &[&f.board, &connection, &FIRST, &item],
+        ).unwrap();
+        db.execute(
+            "INSERT INTO item_cells(board_id,column_id,item_id,kind,number_value,revision) VALUES($1,$2,$3,'number',$4::text::numeric,1)",
+            &[&target_board, &input, &item, &value],
+        ).unwrap();
+    }
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let owner_token = sign_in(&f.schema.config, "mirror-owner", "password").unwrap();
+    let viewer_token = sign_in(&f.schema.config, "mirror-viewer", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, owner_token.encoded()).unwrap();
+    let reader = EditClient::with_bearer(host.port, viewer_token.encoded()).unwrap();
+    let choices = client.mirror_choices(f.board, connection).unwrap();
+    assert_eq!(choices[0].id, target_board);
+    let choice = choices[0]
+        .columns
+        .iter()
+        .find(|column| column.id == input)
+        .unwrap();
+    assert_eq!(choice.kind, ColumnKind::Number);
+    assert!(
+        reader
+            .mirror_choices(f.board, connection)
+            .unwrap()
+            .is_empty()
+    );
+
+    let id = Uuid::new_v4();
+    let mut draft = CreateColumn {
+        id,
+        board_revision: client
+            .read_column_structure(f.board)
+            .unwrap()
+            .board_revision,
+        column_revision: 0,
+        title: "Average cost".into(),
+        kind: ColumnKind::Mirror,
+        position: 1,
+        width: 160,
+        connection_config: None,
+        preserve_text_on_connect: false,
+        button: None,
+        auto_number: None,
+        progress_tracking: None,
+        done_status_labels: None,
+        formula: None,
+        mirror: None,
+    };
+    let blank = client.save_column(f.board, &draft).unwrap();
+    let definition = blank.columns.iter().find(|column| column.id == id).unwrap();
+    assert_eq!(definition.mirror, None);
+    draft.board_revision = blank.board_revision;
+    draft.column_revision = definition.revision;
+    draft.mirror = Some(MirrorSettings {
+        connection_column_id: connection,
+        targets: vec![MirrorTarget {
+            board_id: target_board,
+            column_id: input,
+        }],
+        numbers: MirrorNumbers::Average,
+        done_only: false,
+    });
+    let accepted = client.save_column(f.board, &draft).unwrap();
+    let definition = accepted
+        .columns
+        .iter()
+        .find(|column| column.id == id)
+        .unwrap();
+    assert_eq!(definition.mirror, draft.mirror);
+    let result = |table: boardcraft_mobile_edit_client::ColumnTable| {
+        let cell = table
+            .cells
+            .into_iter()
+            .find(|cell| cell.column_id == id && cell.item_id == FIRST)
+            .unwrap();
+        let CellValue::Mirror(value) = cell.value else {
+            panic!("typed Mirror value")
+        };
+        value
+    };
+    let value = result(accepted.clone());
+    assert_eq!(value.kind, Some(ColumnKind::Number));
+    assert_eq!(value.number_result.as_deref(), Some("6"));
+    assert_eq!(value.values.len(), 2);
+    let source_preview = client.connection_preview(f.board, FIRST).unwrap();
+    assert_eq!(result(source_preview.columns), value);
+    let mirror_cell = accepted
+        .cells
+        .iter()
+        .find(|cell| cell.column_id == id && cell.item_id == FIRST)
+        .unwrap();
+    assert_eq!(
+        client.save_cell(
+            f.board,
+            id,
+            FIRST,
+            &CellEdit {
+                revision: mirror_cell.revision,
+                value: mirror_cell.value.clone(),
+            }
+        ),
+        Err(EditError::InvalidDraft),
+    );
+
+    let preview = client
+        .connection_preview(target_board, second_target)
+        .unwrap();
+    assert!(preview.can_edit);
+    let number = preview
+        .columns
+        .cells
+        .iter()
+        .find(|cell| cell.column_id == input)
+        .unwrap();
+    client
+        .save_cell(
+            target_board,
+            input,
+            second_target,
+            &CellEdit {
+                revision: number.revision,
+                value: CellValue::Number(Some("14".into())),
+            },
+        )
+        .unwrap();
+    let refreshed = client
+        .read_main_table_window(f.board, 0, 1)
+        .unwrap()
+        .columns;
+    assert_eq!(result(refreshed).number_result.as_deref(), Some("9"));
+
+    let limited = reader.read_columns(f.board).unwrap();
+    assert!(
+        limited
+            .columns
+            .iter()
+            .find(|column| column.id == id)
+            .unwrap()
+            .mirror
+            .is_none()
+    );
+    let value = result(limited);
+    assert!(value.values.is_empty());
+    assert_eq!(value.number_result, None);
+    assert_eq!(
+        reader.connection_preview(target_board, second_target),
+        Err(EditError::PermissionDenied)
+    );
+    db.execute(
+        "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2)",
+        &[&target_board, &viewer],
+    )
+    .unwrap();
+    assert!(
+        !reader
+            .connection_preview(target_board, second_target)
+            .unwrap()
+            .can_edit
+    );
+    assert_eq!(
+        result(reader.read_columns(f.board).unwrap())
+            .number_result
+            .as_deref(),
+        Some("9")
+    );
+
+    let status = client.read_status(target_board).unwrap().column_id;
+    db.execute(
+        "UPDATE status_labels SET label='Reviewed',color='#456789',is_done=true WHERE column_id=$1 AND key='done'",
+        &[&status],
+    ).unwrap();
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,kind,value,revision) VALUES($1,$2,$3,'status','done',1)",
+        &[&target_board, &status, &first_target],
+    ).unwrap();
+    draft.board_revision = accepted.board_revision;
+    draft.column_revision = definition.revision;
+    draft.mirror.as_mut().unwrap().targets[0].column_id = status;
+    for done_only in [false, true] {
+        draft.mirror.as_mut().unwrap().done_only = done_only;
+        let accepted = client.save_column(f.board, &draft).unwrap();
+        draft.board_revision = accepted.board_revision;
+        draft.column_revision = accepted
+            .columns
+            .iter()
+            .find(|column| column.id == id)
+            .unwrap()
+            .revision;
+        let projected = result(accepted);
+        assert_eq!(projected.kind, Some(ColumnKind::Status));
+        assert_eq!(projected.done_only, done_only);
+        assert_eq!(projected.values.len(), 2);
+        let done = projected
+            .values
+            .iter()
+            .find(|value| value.item_id == first_target)
+            .unwrap();
+        assert_eq!(
+            (done.text.as_deref(), done.color.as_deref(), done.done),
+            (Some("Reviewed"), Some("#456789"), true)
+        );
+        let empty = projected
+            .values
+            .iter()
+            .find(|value| value.item_id == second_target)
+            .unwrap();
+        assert_eq!(
+            (empty.text.as_deref(), empty.color.as_deref(), empty.done),
+            (Some(""), Some("#c4c4c4"), false)
+        );
+    }
+
+    db.execute(
+        "DELETE FROM board_subscribers WHERE board_id=$1 AND account_id=$2",
+        &[&target_board, &owner],
+    )
+    .unwrap();
+    assert_eq!(client.save_column(f.board, &draft), Err(ColumnSaveError::MirrorInvalid(
+        "Choose a Connect boards column and one accessible Text, Number, Date or Status column of the same type on each selected board.".into()
+    )));
+    let masked = client.read_columns(f.board).unwrap();
+    assert!(
+        masked
+            .columns
+            .iter()
+            .find(|column| column.id == id)
+            .unwrap()
+            .mirror
+            .as_ref()
+            .unwrap()
+            .targets
+            .is_empty()
+    );
+    assert!(result(masked).values.is_empty());
+}
+
+#[test]
 fn formula_save_preserves_scope_results_and_exact_graphql_rejections() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, ColumnSaveError, ColumnState, CreateColumn, EditClient,
@@ -401,6 +694,7 @@ fn formula_save_preserves_scope_results_and_exact_graphql_rejections() {
         progress_tracking: None,
         done_status_labels: None,
         formula: None,
+        mirror: None,
     };
     let created = client.create_column(f.board, &draft).unwrap();
     let source_cell = created
@@ -834,6 +1128,7 @@ fn archive_restore_advances_board_audit_and_preserves_item_history() {
                     progress_tracking: None,
                     done_status_labels: None,
                     formula: None,
+                    mirror: None,
                 },
             )
             .unwrap()
@@ -1020,6 +1315,7 @@ fn manual_group_moves_refresh_audit_without_appearing_in_item_activity() {
                     progress_tracking: None,
                     done_status_labels: None,
                     formula: None,
+                    mirror: None,
                 },
             )
             .unwrap()
@@ -1210,6 +1506,7 @@ fn status_completion_selection_round_trips_without_changing_labels_or_cells() {
         progress_tracking: None,
         done_status_labels: Some(done.clone()),
         formula: None,
+        mirror: None,
     };
     let selected = client.create_column(f.board, &draft).unwrap();
     let mut expected = column.clone();
@@ -1339,6 +1636,7 @@ fn progress_tracking_round_trips_weights_and_bounded_derived_values() {
         progress_tracking: None,
         done_status_labels: None,
         formula: None,
+        mirror: None,
     };
     let weights = |a, b| {
         Some(ProgressTrackingSettings {
@@ -1544,6 +1842,7 @@ fn audit_columns_project_viewer_local_stamps_and_keep_legacy_text() {
                     progress_tracking: None,
                     done_status_labels: None,
                     formula: None,
+                    mirror: None,
                 },
             )
             .unwrap()

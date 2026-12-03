@@ -176,6 +176,20 @@ pub(crate) fn display_cell(
             || value.number_text.clone().unwrap_or_default(),
             |error| format!("Error: {error}"),
         ),
+        CellValue::Mirror(value) => value
+            .issue
+            .as_ref()
+            .or(value.number_result.as_ref())
+            .cloned()
+            .unwrap_or_else(|| {
+                value
+                    .values
+                    .iter()
+                    .filter_map(|entry| entry.text.as_deref())
+                    .filter(|text| !text.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }),
         CellValue::ItemId(value) | CellValue::AutoNumber(value) | CellValue::Button(value) => {
             value.clone()
         }

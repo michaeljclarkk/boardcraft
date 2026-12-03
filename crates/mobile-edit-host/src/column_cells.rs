@@ -5,9 +5,11 @@ use boardcraft_mobile_edit_client::{
     AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellEdit, CellValue, ColumnKind,
     ColumnState, ColumnTable, CountryValue, CreateColumn, DateValue, DocValue, DropdownOption,
     DropdownValue, EmailValue, FormulaScope, FormulaSettings, FormulaValue, ItemAuditStamp,
-    LinkValue, LocationValue, PeopleValue, PhoneValue, ProgressTrackingSettings, ProgressWeight,
-    ReorderColumns, SaveDropdownOptions, SetColumnState, StatusCompletionLabel, TagsValue,
-    TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue,
+    LinkValue, LocationValue, MirrorBoardChoice, MirrorColumnChoice, MirrorNumbers, MirrorSettings,
+    MirrorTarget, MirrorValue, MirroredValue, PeopleValue, PhoneValue, ProgressTrackingSettings,
+    ProgressWeight, ReorderColumns, SaveDropdownOptions, SetColumnState, StatusCompletionLabel,
+    TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
+    VoteValue,
 };
 use postgres::Client;
 use std::collections::{HashMap, HashSet};
@@ -56,6 +58,7 @@ pub(super) fn route(
     enum Action {
         Read,
         ReadStructure,
+        MirrorChoices(Uuid),
         Create(CreateColumn),
         Reorder(ReorderColumns),
         State(Uuid, SetColumnState),
@@ -66,6 +69,9 @@ pub(super) fn route(
     let action = match (req.method(), parts.next(), parts.next(), parts.next()) {
         (&Method::Get, None, None, None) => Action::Read,
         (&Method::Get, Some("structure"), None, None) => Action::ReadStructure,
+        (&Method::Get, Some(connection), Some("mirror-choices"), None) => {
+            Action::MirrorChoices(connection.parse().map_err(|_| 404u16)?)
+        }
         (&Method::Post, None, None, None) => Action::Create(read_json(req)?),
         (&Method::Post, Some("order"), None, None) => Action::Reorder(read_json(req)?),
         (&Method::Post, Some(column), Some("state"), None) => {
@@ -100,7 +106,9 @@ pub(super) fn route(
         &account,
         board,
         match &action {
-            Action::Read | Action::ReadStructure => access::Operation::SelectedRead,
+            Action::Read | Action::ReadStructure | Action::MirrorChoices(_) => {
+                access::Operation::SelectedRead
+            }
             Action::Create(_) | Action::Reorder(_) | Action::State(..) | Action::Options(..) => {
                 access::Operation::SelectedOwner
             }
@@ -119,6 +127,7 @@ pub(super) fn route(
             let columns = store::read_column_structure(&mut tx, board).map_err(error)?;
             let table = project_table(
                 &mut tx,
+                board,
                 account.id,
                 account.role == boardcraft_account::Role::Owner,
                 columns,
@@ -126,10 +135,17 @@ pub(super) fn route(
             )?;
             serde_json::to_vec(&table).map_err(|_| ApiError::Status(503))
         }
+        Action::MirrorChoices(connection) => {
+            let choices = read_mirror_choices(&mut tx, board, account.id, connection)?;
+            serde_json::to_vec(&choices).map_err(|_| ApiError::Status(503))
+        }
         Action::Create(input) => {
             let config = input.connection_config.clone();
             let preserve_text = input.preserve_text_on_connect;
             let button = input.button.clone();
+            if let Some(mirror) = &input.mirror {
+                validate_mirror_visibility(&mut tx, account.id, input.kind, mirror)?;
+            }
             if config.is_some() && input.kind != ColumnKind::ConnectBoards {
                 return Err(422.into());
             }
@@ -177,6 +193,7 @@ pub(super) fn route(
                     .transpose()?,
                 done_status_labels: input.done_status_labels,
                 formula: input.formula.map(to_formula_settings),
+                mirror: input.mirror.map(to_mirror_settings),
             };
             if let Some(config) = config {
                 store::configure_connections(
@@ -361,7 +378,7 @@ pub(super) fn read_table(
             }
         }
     }
-    project_table(tx, actor_id, can_manage, read, false)
+    project_table(tx, board, actor_id, can_manage, read, false)
 }
 
 pub(super) fn read_search_table(
@@ -371,16 +388,48 @@ pub(super) fn read_search_table(
     items: &[Uuid],
 ) -> Result<ColumnTable, ApiError> {
     let table = store::read_search_columns(tx, board, items).map_err(error)?;
-    project_table(tx, actor_id, false, table, true)
+    project_table(tx, board, actor_id, false, table, true)
 }
 
 pub(super) fn project_table(
     tx: &mut postgres::Transaction<'_>,
+    board: BoardId,
     actor_id: Uuid,
     can_manage: bool,
     mut read: store::ColumnTable,
     limit_to_visible_targets: bool,
 ) -> Result<ColumnTable, ApiError> {
+    let mut mirror_targets: Vec<_> = read
+        .columns
+        .iter()
+        .chain(&read.hidden_columns)
+        .filter_map(|column| column.mirror.as_ref())
+        .flat_map(|settings| settings.targets.iter().map(|target| target.board_id))
+        .collect();
+    mirror_targets.sort_unstable();
+    mirror_targets.dedup();
+    let mirror_visible: Vec<_> = access::visible_mirror_boards(tx, actor_id, &mirror_targets)?
+        .into_iter()
+        .map(|board| board.id)
+        .collect();
+    if read
+        .cells
+        .iter()
+        .any(|cell| matches!(cell.value, store::CellValue::Mirror(_)))
+    {
+        store::hydrate_mirror_cells(tx, board, &mirror_visible, &read.columns, &mut read.cells)
+            .map_err(error)?;
+    }
+    for column in read.columns.iter_mut().chain(&mut read.hidden_columns) {
+        if !can_manage {
+            column.mirror = None;
+        } else if let Some(settings) = &mut column.mirror {
+            settings
+                .targets
+                .retain(|target| mirror_visible.contains(&target.board_id));
+        }
+    }
+
     let mut target_ids: Vec<_> = read
         .columns
         .iter()
@@ -476,6 +525,7 @@ pub(super) fn project_table(
                 progress_tracking: column.progress_tracking.map(from_progress_tracking),
                 status_completion: from_status_completion(column.status_completion),
                 formula: column.formula.map(from_formula_settings),
+                mirror: column.mirror.map(from_mirror_settings),
                 labels: column
                     .labels
                     .into_iter()
@@ -529,6 +579,7 @@ pub(super) fn project_table(
                 progress_tracking: column.progress_tracking.map(from_progress_tracking),
                 status_completion: from_status_completion(column.status_completion),
                 formula: column.formula.map(from_formula_settings),
+                mirror: column.mirror.map(from_mirror_settings),
                 labels: column
                     .labels
                     .into_iter()
@@ -546,6 +597,108 @@ pub(super) fn project_table(
             .collect(),
     })
 }
+fn read_mirror_choices(
+    tx: &mut postgres::Transaction<'_>,
+    board: BoardId,
+    actor_id: Uuid,
+    connection: Uuid,
+) -> Result<Vec<MirrorBoardChoice>, ApiError> {
+    let configured = store::read_mirror_connection_boards(tx, board, connection).map_err(error)?;
+    let visible = access::visible_mirror_boards(tx, actor_id, &configured)?;
+    let visible_ids: Vec<_> = visible.iter().map(|board| board.id).collect();
+    let mut by_board: HashMap<_, _> = visible
+        .into_iter()
+        .map(|board| {
+            (
+                board.id,
+                MirrorBoardChoice {
+                    id: board.id,
+                    name: board.name,
+                    columns: Vec::new(),
+                },
+            )
+        })
+        .collect();
+    for (board, column) in store::read_mirror_column_choices(tx, &visible_ids).map_err(error)? {
+        if let Some(choice) = by_board.get_mut(&board) {
+            choice.columns.push(MirrorColumnChoice {
+                id: column.id,
+                name: column.name,
+                kind: from_kind(column.kind),
+            });
+        }
+    }
+    Ok(configured
+        .into_iter()
+        .filter_map(|board| by_board.remove(&board))
+        .collect())
+}
+
+fn validate_mirror_visibility(
+    tx: &mut postgres::Transaction<'_>,
+    actor_id: Uuid,
+    kind: ColumnKind,
+    mirror: &MirrorSettings,
+) -> Result<(), ApiError> {
+    let board_ids: Vec<_> = mirror
+        .targets
+        .iter()
+        .map(|target| target.board_id)
+        .collect();
+    if kind != ColumnKind::Mirror
+        || board_ids.is_empty()
+        || board_ids.len() > 50
+        || access::visible_mirror_boards(tx, actor_id, &board_ids)?.len() != board_ids.len()
+    {
+        return Err(ApiError::MirrorInvalid(
+            "Choose a Connect boards column and one accessible Text, Number, Date or Status column of the same type on each selected board.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn to_mirror_settings(settings: MirrorSettings) -> store::MirrorSettings {
+    store::MirrorSettings {
+        connection_column_id: settings.connection_column_id,
+        targets: settings
+            .targets
+            .into_iter()
+            .map(|target| store::MirrorTarget {
+                board_id: target.board_id,
+                column_id: target.column_id,
+            })
+            .collect(),
+        numbers: match settings.numbers {
+            MirrorNumbers::Sum => store::MirrorNumbers::Sum,
+            MirrorNumbers::Average => store::MirrorNumbers::Average,
+            MirrorNumbers::Minimum => store::MirrorNumbers::Minimum,
+            MirrorNumbers::Maximum => store::MirrorNumbers::Maximum,
+        },
+        done_only: settings.done_only,
+    }
+}
+
+fn from_mirror_settings(settings: store::MirrorSettings) -> MirrorSettings {
+    MirrorSettings {
+        connection_column_id: settings.connection_column_id,
+        targets: settings
+            .targets
+            .into_iter()
+            .map(|target| MirrorTarget {
+                board_id: target.board_id,
+                column_id: target.column_id,
+            })
+            .collect(),
+        numbers: match settings.numbers {
+            store::MirrorNumbers::Sum => MirrorNumbers::Sum,
+            store::MirrorNumbers::Average => MirrorNumbers::Average,
+            store::MirrorNumbers::Minimum => MirrorNumbers::Minimum,
+            store::MirrorNumbers::Maximum => MirrorNumbers::Maximum,
+        },
+        done_only: settings.done_only,
+    }
+}
+
 fn to_formula_settings(settings: FormulaSettings) -> store::FormulaSettings {
     store::FormulaSettings {
         expression: settings.expression,
@@ -784,7 +937,8 @@ fn values(value: &store::CellValue) -> Vec<String> {
         store::CellValue::CreationLog(_)
         | store::CellValue::LastUpdated(_)
         | store::CellValue::ProgressTracking(_)
-        | store::CellValue::Formula(_) => Vec::new(),
+        | store::CellValue::Formula(_)
+        | store::CellValue::Mirror(_) => Vec::new(),
         store::CellValue::AutoNumber(value) => vec![value.clone()],
         store::CellValue::Button(value) => vec![value.clone()],
         store::CellValue::People(value) => value
@@ -830,6 +984,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::AutoNumber => store::ColumnKind::AutoNumber,
         ColumnKind::ProgressTracking => store::ColumnKind::ProgressTracking,
         ColumnKind::Formula => store::ColumnKind::Formula,
+        ColumnKind::Mirror => store::ColumnKind::Mirror,
         ColumnKind::Button => store::ColumnKind::Button,
         ColumnKind::People => store::ColumnKind::People,
         ColumnKind::Dropdown => store::ColumnKind::Dropdown,
@@ -865,6 +1020,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::AutoNumber => ColumnKind::AutoNumber,
         store::ColumnKind::ProgressTracking => ColumnKind::ProgressTracking,
         store::ColumnKind::Formula => ColumnKind::Formula,
+        store::ColumnKind::Mirror => ColumnKind::Mirror,
         store::ColumnKind::Button => ColumnKind::Button,
         store::ColumnKind::People => ColumnKind::People,
         store::ColumnKind::Dropdown => ColumnKind::Dropdown,
@@ -945,7 +1101,8 @@ fn to_value(value: CellValue) -> Result<store::CellValue, ApiError> {
         CellValue::CreationLog(_)
         | CellValue::LastUpdated(_)
         | CellValue::ProgressTracking(_)
-        | CellValue::Formula(_) => {
+        | CellValue::Formula(_)
+        | CellValue::Mirror(_) => {
             return Err(422.into());
         }
         CellValue::AutoNumber(value) => store::CellValue::AutoNumber(value),
@@ -1045,6 +1202,25 @@ fn from_value(value: store::CellValue, actor: Uuid, audit: &AuditPresentation) -
             error: value.error,
             applicable: value.applicable,
         }),
+        store::CellValue::Mirror(value) => CellValue::Mirror(MirrorValue {
+            kind: value.kind.map(from_kind),
+            values: value
+                .values
+                .into_iter()
+                .map(|value| MirroredValue {
+                    item_id: value.item_id,
+                    board_id: value.board_id,
+                    item_name: value.item_name,
+                    column_id: value.column_id,
+                    text: value.text,
+                    color: value.color,
+                    done: value.done,
+                })
+                .collect(),
+            number_result: value.number_result,
+            done_only: value.done_only,
+            issue: value.issue,
+        }),
         store::CellValue::Button(value) => CellValue::Button(value),
         store::CellValue::People(value) => {
             CellValue::People(value.map(|value| PeopleValue::new(value.people().to_vec())))
@@ -1062,6 +1238,7 @@ pub(super) fn error(error: store::ColumnError) -> ApiError {
         store::ColumnError::Missing => ApiError::Status(404),
         store::ColumnError::Invalid => ApiError::Status(422),
         store::ColumnError::Formula(message) => ApiError::FormulaInvalid(message),
+        store::ColumnError::Mirror(message) => ApiError::MirrorInvalid(message),
         store::ColumnError::ConnectionTextConfirmation => ApiError::ConnectionTextConfirmation,
         store::ColumnError::NumberFormat => ApiError::NumberFormat,
         store::ColumnError::NumberInexact => ApiError::NumberInexact,
