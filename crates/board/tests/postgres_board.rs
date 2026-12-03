@@ -23,6 +23,327 @@ fn reconnect(config: &Config, schema: &str) -> Client {
 }
 
 #[test]
+fn extraction_suggests_without_writing_and_requires_current_revisions_to_save() {
+    use store::{CellValue, ColumnKind, ExtractionError, ExtractionMode, ExtractionSettings};
+
+    let config = test_config();
+    let schema = format!("extraction_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let item = ItemId::new(Uuid::new_v4()).unwrap();
+    let source = Uuid::new_v4();
+    let result = Uuid::new_v4();
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Survey item 42").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+
+    let mut tx = db.transaction().unwrap();
+    let revision = store::read_column_structure(&mut tx, board)
+        .unwrap()
+        .board_revision;
+    let notes = store::CreateColumn {
+        id: source,
+        board_revision: revision,
+        column_revision: 0,
+        title: "Notes".into(),
+        kind: ColumnKind::Text,
+        position: 1,
+        width: 160,
+        button: None,
+        auto_number: None,
+        progress_tracking: None,
+        formula: None,
+        mirror: None,
+        extraction: None,
+        done_status_labels: None,
+    };
+    store::create_column(&mut tx, board, &notes).unwrap();
+    let mut extract = store::CreateColumn {
+        id: result,
+        board_revision: revision + 1,
+        title: "Extract info".into(),
+        position: 2,
+        kind: ColumnKind::ExtractInfo,
+        extraction: Some(ExtractionSettings {
+            source_column_id: source,
+            mode: ExtractionMode::Number,
+            instructions: String::new(),
+        }),
+        ..notes
+    };
+    store::create_column(&mut tx, board, &extract).unwrap();
+    let (saved_notes, _) = store::save_cell(
+        &mut tx,
+        board,
+        source,
+        item,
+        1,
+        CellValue::Text(Some(
+            "42 responses, 42 verified, 24h, 1,234.50 and -7".into(),
+        )),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+
+    let mut reopened = reconnect(&config, &schema);
+    let definition = store::read_column_structure(&mut reopened, board).unwrap();
+    assert_eq!(
+        definition
+            .columns
+            .iter()
+            .find(|column| column.id == result)
+            .unwrap()
+            .extraction,
+        extract.extraction,
+    );
+    let suggestion =
+        store::run_extraction(&mut reopened, board, item, result, saved_notes.revision, 1).unwrap();
+    assert_eq!(suggestion.text, "42, 1,234.50, -7");
+    assert!(suggestion.found);
+    assert_eq!(suggestion.source_name, "Notes");
+    let empty = store::current_cell(&mut reopened, board, result, item).unwrap();
+    assert_eq!(empty.value, CellValue::ExtractInfo(None));
+    assert_eq!(empty.revision, saved_notes.revision);
+
+    let mut tx = reopened.transaction().unwrap();
+    let (saved, previous) = store::save_extracted_value(
+        &mut tx,
+        board,
+        item,
+        result,
+        suggestion.item_revision,
+        suggestion.column_revision,
+        "42 responses",
+    )
+    .unwrap();
+    assert_eq!(previous, CellValue::ExtractInfo(None));
+    assert_eq!(
+        saved.value,
+        CellValue::ExtractInfo(Some("42 responses".into()))
+    );
+    assert!(matches!(
+        store::save_extracted_value(
+            &mut tx,
+            board,
+            item,
+            result,
+            suggestion.item_revision,
+            1,
+            "Stale"
+        ),
+        Err(ExtractionError::Conflict(_))
+    ));
+    let (changed_notes, _) = store::save_cell(
+        &mut tx,
+        board,
+        source,
+        item,
+        saved.revision,
+        CellValue::Text(Some("No number".into())),
+    )
+    .unwrap();
+    let no_match =
+        store::run_extraction(&mut tx, board, item, result, changed_notes.revision, 1).unwrap();
+    assert!(!no_match.found);
+    assert_eq!(
+        store::current_cell(&mut tx, board, result, item)
+            .unwrap()
+            .value,
+        saved.value
+    );
+    tx.commit().unwrap();
+
+    let mut tx = reopened.transaction().unwrap();
+    extract.board_revision = definition.board_revision;
+    extract.column_revision = 1;
+    extract.extraction.as_mut().unwrap().source_column_id = Uuid::nil();
+    store::create_column(&mut tx, board, &extract).unwrap();
+    assert!(matches!(
+        store::save_extracted_value(
+            &mut tx,
+            board,
+            item,
+            result,
+            changed_notes.revision,
+            1,
+            "Old settings"
+        ),
+        Err(ExtractionError::Conflict(_))
+    ));
+    let named_source =
+        store::run_extraction(&mut tx, board, item, result, changed_notes.revision, 2).unwrap();
+    assert_eq!(
+        (
+            named_source.source_name.as_str(),
+            named_source.text.as_str()
+        ),
+        ("Item", "42")
+    );
+    tx.commit().unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn extraction_reads_doc_blocks_and_text_files_and_reports_unconfigured_ai() {
+    use store::{
+        CellValue, ColumnKind, DocValue, EXTRACTION_NOT_CONFIGURED_MESSAGE, ExtractionError,
+        ExtractionMode, ExtractionSettings, UploadColumnFile,
+    };
+
+    let config = test_config();
+    let schema = format!("extraction_sources_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let item = ItemId::new(Uuid::new_v4()).unwrap();
+    let actor = Uuid::new_v4();
+    let doc = Uuid::new_v4();
+    let files = Uuid::new_v4();
+    let result = Uuid::new_v4();
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Invoices").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+
+    let mut tx = db.transaction().unwrap();
+    let revision = store::read_column_structure(&mut tx, board)
+        .unwrap()
+        .board_revision;
+    let create = |id, kind, title: &str, position, board_revision| store::CreateColumn {
+        id,
+        kind,
+        title: title.into(),
+        position,
+        board_revision,
+        column_revision: 0,
+        width: 160,
+        button: None,
+        auto_number: None,
+        progress_tracking: None,
+        formula: None,
+        mirror: None,
+        extraction: None,
+        done_status_labels: None,
+    };
+    store::create_column(
+        &mut tx,
+        board,
+        &create(doc, ColumnKind::Doc, "Document", 1, revision),
+    )
+    .unwrap();
+    store::create_column(
+        &mut tx,
+        board,
+        &create(files, ColumnKind::Files, "Files", 2, revision + 1),
+    )
+    .unwrap();
+    let mut extraction = create(
+        result,
+        ColumnKind::ExtractInfo,
+        "Extract info",
+        3,
+        revision + 2,
+    );
+    extraction.extraction = Some(ExtractionSettings {
+        source_column_id: doc,
+        mode: ExtractionMode::NamedField,
+        instructions: "Invoice number".into(),
+    });
+    store::create_column(&mut tx, board, &extraction).unwrap();
+    let (saved_doc, _) = store::save_cell(
+        &mut tx, board, doc, item, 1,
+        CellValue::Doc(Some(DocValue::new("Invoice".into(),
+            "<section><p>Invoice <b>number</b>: A&amp;9</p><p>Invoice number: a&amp;9</p><style>Invoice number: hidden</style><p>Invoice number=B&#x32;</p></section>".into()
+        ))),
+    ).unwrap();
+    let from_doc =
+        store::run_extraction(&mut tx, board, item, result, saved_doc.revision, 1).unwrap();
+    assert_eq!(
+        (from_doc.source_name.as_str(), from_doc.text.as_str()),
+        ("Document", "A&9, B2")
+    );
+
+    extraction.board_revision += 1;
+    extraction.column_revision = 1;
+    extraction.extraction = Some(ExtractionSettings {
+        source_column_id: files,
+        mode: ExtractionMode::Email,
+        instructions: String::new(),
+    });
+    store::create_column(&mut tx, board, &extraction).unwrap();
+    store::upload_file(
+        &mut tx,
+        board,
+        files,
+        item,
+        actor,
+        &UploadColumnFile::new(
+            Uuid::new_v4(),
+            "messages.csv".into(),
+            b"Billing@Example.com,billing@example.com, other@example.net".to_vec(),
+            saved_doc.revision,
+            1,
+        ),
+    )
+    .unwrap();
+    let from_files =
+        store::run_extraction(&mut tx, board, item, result, saved_doc.revision + 1, 2).unwrap();
+    assert_eq!(
+        (from_files.source_name.as_str(), from_files.text.as_str()),
+        ("Files", "Billing@Example.com, other@example.net")
+    );
+
+    store::upload_file(
+        &mut tx,
+        board,
+        files,
+        item,
+        actor,
+        &UploadColumnFile::new(
+            Uuid::new_v4(),
+            "report.pdf".into(),
+            b"%PDF-local fixture".to_vec(),
+            saved_doc.revision + 1,
+            1,
+        ),
+    )
+    .unwrap();
+    assert!(matches!(
+        store::run_extraction(&mut tx, board, item, result, saved_doc.revision + 2, 2),
+        Err(ExtractionError::Invalid(message)) if message.starts_with("Local extraction reads text")
+    ));
+    extraction.board_revision += 1;
+    extraction.column_revision = 2;
+    extraction.extraction.as_mut().unwrap().mode = ExtractionMode::Ai;
+    extraction.extraction.as_mut().unwrap().instructions = "Invoice number".into();
+    store::create_column(&mut tx, board, &extraction).unwrap();
+    assert!(matches!(
+        store::run_extraction(&mut tx, board, item, result, saved_doc.revision + 2, 3),
+        Err(ExtractionError::Unavailable(
+            EXTRACTION_NOT_CONFIGURED_MESSAGE
+        ))
+    ));
+    assert_eq!(
+        store::current_cell(&mut tx, board, result, item)
+            .unwrap()
+            .value,
+        CellValue::ExtractInfo(None)
+    );
+    tx.commit().unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn time_tracking_sums_fractional_periods_before_rounding_after_reconnect() {
     use store::{CellValue, ChangeTimeSession, ColumnKind, TimeSessionAction};
 
@@ -60,6 +381,7 @@ fn time_tracking_sums_fractional_periods_before_rounding_after_reconnect() {
             progress_tracking: None,
             formula: None,
             mirror: None,
+            extraction: None,
             done_status_labels: None,
         },
     )
@@ -165,6 +487,7 @@ fn dependency_edges_reject_transitive_and_concurrent_cycles() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     store::create_column(&mut tx, board, &new_dependency(column, board_revision)).unwrap();
@@ -317,6 +640,7 @@ fn connections_settings_selection_noops_conflicts_unavailable_and_rollback() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let allowed = [board.as_uuid(), other.as_uuid()];
@@ -1083,6 +1407,7 @@ fn hour_upgrade_preserves_minute_text_and_atomic_history() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -1388,6 +1713,7 @@ fn phone_upgrade_keeps_raw_number_country_and_atomic_history() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -1752,6 +2078,7 @@ fn email_upgrade_preserves_nullable_labels_nfc_and_atomic_history() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -2146,6 +2473,7 @@ fn link_upgrade_retains_exact_pairs_nullable_history_and_atomic_recovery() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -2592,6 +2920,7 @@ fn color_picker_upgrade_exact_case_and_failed_transactions_preserve_cells() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -2977,6 +3306,7 @@ fn rating_upgrade_validates_whole_stars_and_preserves_existing_cells() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -3239,6 +3569,7 @@ fn rating_scale_acknowledgements_and_failed_commits_preserve_durable_values() {
             progress_tracking: None,
             formula: None,
             mirror: None,
+            extraction: None,
             done_status_labels: None,
         },
     )
@@ -3509,6 +3840,7 @@ fn long_text_upgrade_multiline_and_empty_values_preserve_cells_and_history() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -3720,6 +4052,7 @@ fn long_text_utf16_history_boundaries_and_commit_failures_are_atomic() {
             progress_tracking: None,
             formula: None,
             mirror: None,
+            extraction: None,
             done_status_labels: None,
         },
     )
@@ -4229,6 +4562,7 @@ fn date_pair_calendar_history_reconnect_and_rollback_are_atomic() {
                 progress_tracking: None,
                 formula: None,
                 mirror: None,
+                extraction: None,
                 done_status_labels: None,
             },
         )
@@ -4480,6 +4814,7 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -4982,6 +5317,7 @@ fn checkbox_upgrade_preserves_populated_scalars_and_records_nullable_values_atom
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -5270,6 +5606,7 @@ fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -5525,6 +5862,7 @@ fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     store::create_column(&mut tx, board, &update).unwrap();
@@ -5767,6 +6105,7 @@ fn country_upgrade_preserves_pairs_and_atomic_history() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -6346,6 +6685,7 @@ fn button_click_receipts_replay_without_repeating_effects_or_revisions() {
             progress_tracking: None,
             formula: None,
             mirror: None,
+            extraction: None,
             done_status_labels: None,
         },
     )
@@ -6626,6 +6966,7 @@ fn week_requires_monday_and_preserves_date_history_atomically() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -6787,6 +7128,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -6848,6 +7190,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -6889,6 +7232,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
                 progress_tracking: None,
                 formula: None,
                 mirror: None,
+                extraction: None,
                 done_status_labels: None,
             }
         ),
@@ -6911,6 +7255,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
                 progress_tracking: None,
                 formula: None,
                 mirror: None,
+                extraction: None,
                 done_status_labels: None,
             }
         ),
@@ -6933,6 +7278,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
                 progress_tracking: None,
                 formula: None,
                 mirror: None,
+                extraction: None,
                 done_status_labels: None,
             }
         ),
@@ -6963,6 +7309,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
             progress_tracking: None,
             formula: None,
             mirror: None,
+            extraction: None,
             done_status_labels: None,
         },
     )
@@ -7020,6 +7367,7 @@ fn column_reorder_swaps_positions_and_rejects_stale_or_partial_lists() {
                 progress_tracking: None,
                 formula: None,
                 mirror: None,
+                extraction: None,
                 done_status_labels: None,
             },
         )
@@ -7127,6 +7475,7 @@ fn column_delete_hides_the_column_and_keeps_values_and_history_for_restore() {
             progress_tracking: None,
             formula: None,
             mirror: None,
+            extraction: None,
             done_status_labels: None,
         },
     )
@@ -7325,6 +7674,7 @@ fn location_keeps_exact_address_coordinates_and_atomic_history() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -7470,6 +7820,7 @@ fn timeline_keeps_start_end_and_atomic_history() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -7599,6 +7950,7 @@ fn world_clock_keeps_recognized_zones_and_atomic_history() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -7712,6 +8064,7 @@ fn doc_keeps_title_and_content_and_atomic_history() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -7834,6 +8187,7 @@ fn vote_keeps_voters_and_atomic_history() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -7944,6 +8298,7 @@ fn item_id_columns_read_the_item_identity_and_reject_writes() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -8048,6 +8403,7 @@ fn audit_columns_read_creation_and_last_update_and_reject_writes() {
             progress_tracking: None,
             formula: None,
             mirror: None,
+            extraction: None,
             done_status_labels: None,
         };
         let mut tx = db.transaction().unwrap();
@@ -8167,6 +8523,7 @@ fn progress_tracking_keeps_weights_and_projects_only_active_done_labels() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -8259,6 +8616,7 @@ fn progress_tracking_keeps_weights_and_projects_only_active_done_labels() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: Some(vec!["done".into(), "done".into()]),
     };
     let mut tx = db.transaction().unwrap();
@@ -8409,6 +8767,7 @@ fn auto_number_settings_rank_active_siblings_before_paging() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -8567,6 +8926,7 @@ fn button_reads_settings_and_rejects_writes() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -8610,6 +8970,7 @@ fn button_reads_settings_and_rejects_writes() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -8642,6 +9003,7 @@ fn button_reads_settings_and_rejects_writes() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -8687,6 +9049,7 @@ fn button_reads_settings_and_rejects_writes() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -8744,6 +9107,7 @@ fn button_reads_settings_and_rejects_writes() {
             progress_tracking: None,
             formula: None,
             mirror: None,
+            extraction: None,
             done_status_labels: None,
         };
         let mut tx = db.transaction().unwrap();
@@ -8773,6 +9137,7 @@ fn button_reads_settings_and_rejects_writes() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -8800,6 +9165,7 @@ fn button_reads_settings_and_rejects_writes() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -8901,6 +9267,7 @@ fn tags_keep_freeform_values_clear_noops_validation_and_atomic_history() {
             progress_tracking: None,
             formula: None,
             mirror: None,
+            extraction: None,
             done_status_labels: None,
         },
     )
@@ -9128,6 +9495,7 @@ fn dropdown_keeps_selected_options_and_atomic_history() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -9240,6 +9608,7 @@ fn dropdown_options_save_rewrites_archives_and_keeps_cells() {
             progress_tracking: None,
             formula: None,
             mirror: None,
+            extraction: None,
             done_status_labels: None,
         },
     )
@@ -9386,6 +9755,7 @@ fn people_keeps_assigned_members_and_atomic_history() {
         progress_tracking: None,
         formula: None,
         mirror: None,
+        extraction: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();

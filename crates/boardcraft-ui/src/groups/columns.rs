@@ -1,4 +1,5 @@
 //! Ordered board columns and the shared Add a column workflow.
+pub(crate) mod extraction;
 mod formula;
 mod mirror;
 pub(super) mod time_tracking;
@@ -50,6 +51,7 @@ pub(super) fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::LastUpdated => "Last updated",
         ColumnKind::ProgressTracking => "Progress tracking",
         ColumnKind::Formula => "Formula",
+        ColumnKind::ExtractInfo => "Extract info",
         ColumnKind::Mirror => "Mirror",
         ColumnKind::TimeTracking => "Time tracking",
         ColumnKind::AutoNumber => "Auto number",
@@ -91,7 +93,7 @@ const SETTINGS_COLUMN_TYPES: [(&str, Option<ColumnKind>); 35] = [
     ("Timeline", Some(ColumnKind::Timeline)),
     ("Checkbox", Some(ColumnKind::Checkbox)),
     ("Formula", Some(ColumnKind::Formula)),
-    ("Extract info", None),
+    ("Extract info", Some(ColumnKind::ExtractInfo)),
     ("Dependency", Some(ColumnKind::Dependency)),
     ("Long text", Some(ColumnKind::LongText)),
     ("Link", Some(ColumnKind::Link)),
@@ -128,6 +130,7 @@ pub(super) struct Columns {
     mirror: Option<Entity<mirror::Cell>>,
     mirror_read_sequence: u64,
     mirror_reads: HashMap<Uuid, u64>,
+    extraction: extraction::Editors,
     timers: time_tracking::Timers,
     pub(super) editor: Option<Entity<ColumnEditor>>,
     pub(super) picker: Option<String>,
@@ -165,6 +168,7 @@ impl Columns {
             mirror: None,
             mirror_read_sequence: 0,
             mirror_reads: HashMap::new(),
+            extraction: extraction::Editors::default(),
             timers: time_tracking::Timers::default(),
             editor: None,
             picker: None,
@@ -285,6 +289,10 @@ impl Table {
             self.columns.files.clear();
             self.columns.connections.clear();
             self.columns.connections_open = false;
+            if self.extraction_open() {
+                w.close_dialog(cx);
+            }
+            self.columns.extraction = extraction::Editors::default();
             self.columns.mirror = None;
             self.columns.mirror_reads.clear();
             self.columns.files_open = false;
@@ -318,6 +326,7 @@ impl Table {
                     | CellValue::LastUpdated(_)
                     | CellValue::ProgressTracking(_)
                     | CellValue::Formula(_)
+                    | CellValue::ExtractInfo(_)
                     | CellValue::Mirror(_)
                     | CellValue::TimeTracking(_)
                     | CellValue::AutoNumber(_)
@@ -550,6 +559,18 @@ impl Table {
         self.accept_cell_write(saved, w, cx);
         if refresh {
             self.refresh_mirror_dependents(self.board, item, column, None, w, cx);
+        }
+    }
+
+    pub(crate) fn accept_item_extraction(
+        &mut self,
+        board: Uuid,
+        saved: TypedCell,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.board == board {
+            self.accept_cell_save(saved, w, cx);
         }
     }
 
@@ -1023,6 +1044,7 @@ impl Table {
                 ColumnKind::Formula => {
                     formula::cell(column, item, self.accepted_value(column.id, item), cx)
                 }
+                ColumnKind::ExtractInfo => extraction::cell(self, column, item, name, cx),
                 ColumnKind::Mirror => mirror::cell(self, column, item, name, cx),
                 ColumnKind::TimeTracking => time_tracking::cell(self, column, item, name, cx),
                 ColumnKind::Text
@@ -1952,6 +1974,8 @@ impl Table {
         let number_popup = popup.clone();
         let useful_owner = owner.clone();
         let useful_popup = popup.clone();
+        let extraction_owner = owner.clone();
+        let extraction_popup = popup.clone();
         let rating_owner = owner.clone();
         let rating_popup = popup.clone();
         let color_owner = owner.clone();
@@ -2144,6 +2168,24 @@ impl Table {
                         )
                 },
             )
+            .when("extract info".contains(&query), |picker| {
+                picker.child(div().text_sm().child("AI-powered")).child(
+                    Button::new("choose-extract-info-column")
+                        .label("Extract info")
+                        .w_full()
+                        .on_click(move |_, w, cx| {
+                            let _ = extraction_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                            let _ = extraction_owner.update(cx, |table, cx| {
+                                table.open_column_form(w, cx);
+                                if let Some(editor) = &table.columns.editor {
+                                    editor.update(cx, |editor, cx| {
+                                        editor.choose_kind(ColumnKind::ExtractInfo, w, cx)
+                                    });
+                                }
+                            });
+                        }),
+                )
+            })
             .when(!query.is_empty() && "rating".contains(&query), |picker| {
                 picker
                     .child(
@@ -3020,6 +3062,7 @@ impl Table {
                     && !"date".contains(&query)
                     && !"checkbox".contains(&query)
                     && !"formula".contains(&query)
+                    && !"extract info".contains(&query)
                     && !"mirror".contains(&query)
                     && !"time tracking".contains(&query)
                     && !"dependency".contains(&query)
@@ -3711,6 +3754,7 @@ pub(super) struct ColumnEditor {
     auto_number_order: Entity<SelectState<Vec<&'static str>>>,
     auto_number_prefix: Entity<InputState>,
     formula: formula::Draft,
+    extraction: Option<extraction::SettingsDraft>,
     mirror: Option<mirror::settings::Draft>,
     status_completion_edits: HashMap<String, bool>,
     pub(super) progress: Option<ProgressDraft>,
@@ -3814,6 +3858,7 @@ impl ColumnEditor {
             auto_number_order,
             auto_number_prefix,
             formula,
+            extraction: None,
             mirror: None,
             status_completion_edits: HashMap::new(),
             progress: None,
@@ -3918,6 +3963,16 @@ impl ColumnEditor {
                 draft.load(self.binding.clone(), self.board, w, cx);
             }
         }
+        if accepted.kind == ColumnKind::ExtractInfo {
+            self.extraction = Some(extraction::SettingsDraft::new(
+                accepted.extraction.as_ref(),
+                snapshot,
+                column,
+                self.binding.clone(),
+                w,
+                cx,
+            ));
+        }
         if accepted.kind == ColumnKind::AutoNumber {
             let auto_number = accepted.auto_number.clone().unwrap_or_default();
             self.auto_number_scope.update(cx, |select, cx| {
@@ -3973,6 +4028,16 @@ impl ColumnEditor {
         }
         if kind == ColumnKind::Mirror && self.mirror.is_none() {
             self.mirror = Some(mirror::settings::Draft::new(None, &self.snapshot, w, cx));
+        }
+        if kind == ColumnKind::ExtractInfo && self.extraction.is_none() {
+            self.extraction = Some(extraction::SettingsDraft::new(
+                None,
+                &self.snapshot,
+                self.id,
+                self.binding.clone(),
+                w,
+                cx,
+            ));
         }
         if kind == ColumnKind::ConnectBoards && changed {
             self.connections
@@ -4096,6 +4161,21 @@ impl ColumnEditor {
         } else {
             None
         };
+        let extraction = if self.kind == ColumnKind::ExtractInfo {
+            let Some(draft) = &self.extraction else {
+                return;
+            };
+            match draft.settings(cx) {
+                Ok(settings) => Some(settings),
+                Err(message) => {
+                    self.error = Some(message.into());
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let mirror = if self.kind == ColumnKind::Mirror {
             let Some(draft) = &self.mirror else {
                 return;
@@ -4147,6 +4227,7 @@ impl ColumnEditor {
             auto_number: (self.kind == ColumnKind::AutoNumber).then(|| self.auto_number_draft(cx)),
             progress_tracking,
             formula,
+            extraction,
             mirror,
             done_status_labels: self.done_status_labels(),
         };
@@ -4167,7 +4248,8 @@ impl ColumnEditor {
                     Err(ColumnSaveError::Edit(error)) => editor.fail_save(error, cx),
                     Err(
                         ColumnSaveError::FormulaInvalid(message)
-                        | ColumnSaveError::MirrorInvalid(message),
+                        | ColumnSaveError::MirrorInvalid(message)
+                        | ColumnSaveError::ExtractionInvalid(message),
                     ) => {
                         editor.uncertain = false;
                         editor.error = Some(message);
@@ -4262,6 +4344,13 @@ impl ColumnEditor {
                         == column.progress_tracking.as_ref())
                 && (self.kind != ColumnKind::Formula
                     || self.formula.settings(cx).ok().as_ref() == column.formula.as_ref())
+                && (self.kind != ColumnKind::ExtractInfo
+                    || self
+                        .extraction
+                        .as_ref()
+                        .and_then(|draft| draft.settings(cx).ok())
+                        .as_ref()
+                        == column.extraction.as_ref())
                 && (self.kind != ColumnKind::Mirror
                     || self.mirror.as_ref().and_then(|draft| draft.retained())
                         == column.mirror.as_ref())
@@ -4393,6 +4482,15 @@ impl Render for ColumnEditor {
                         )
                     },
                 )
+                .when("extract info".contains(&query), |picker| {
+                    picker.child("AI-powered").child(
+                        Button::new("choose-extract-info-column")
+                            .label("Extract info")
+                            .on_click(cx.listener(|editor, _, w, cx| {
+                                editor.choose_kind(ColumnKind::ExtractInfo, w, cx)
+                            })),
+                    )
+                })
                 .when(!query.is_empty() && "rating".contains(&query), |picker| {
                     picker
                         .child(
@@ -4987,6 +5085,7 @@ impl Render for ColumnEditor {
                         && !"date".contains(&query)
                         && !"checkbox".contains(&query)
                         && !"formula".contains(&query)
+                        && !"extract info".contains(&query)
                         && !"mirror".contains(&query)
                         && !"time tracking".contains(&query)
                         && !"dependency".contains(&query)
@@ -5132,6 +5231,15 @@ impl Render for ColumnEditor {
         }
         if self.kind == ColumnKind::Formula {
             body = body.child(self.formula.render(
+                self.interaction_busy(),
+                self.presentation.is_touch(),
+                cx,
+            ));
+        }
+        if self.kind == ColumnKind::ExtractInfo
+            && let Some(extraction) = &self.extraction
+        {
+            body = body.child(extraction.render(
                 self.interaction_busy(),
                 self.presentation.is_touch(),
                 cx,
@@ -5436,6 +5544,7 @@ pub(super) mod tests {
                     connected_boards: Vec::new(),
                     button: None,
                     auto_number: None,
+                    extraction: None,
                     progress_tracking: None,
                     formula: None,
                     mirror: None,
@@ -5453,6 +5562,7 @@ pub(super) mod tests {
                     connected_boards: Vec::new(),
                     button: None,
                     auto_number: None,
+                    extraction: None,
                     progress_tracking: None,
                     formula: None,
                     mirror: None,
@@ -8328,6 +8438,7 @@ pub(super) mod tests {
                 connected_boards: Vec::new(),
                 button: None,
                 auto_number: None,
+                extraction: None,
                 progress_tracking: None,
                 formula: None,
                 mirror: None,

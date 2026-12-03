@@ -65,6 +65,8 @@ pub(crate) enum GqlColumnKind {
     Mirror,
     #[graphql(name = "time_tracking")]
     TimeTracking,
+    #[graphql(name = "EXTRACT_INFO")]
+    ExtractInfo,
     #[graphql(name = "button")]
     Button,
     #[graphql(name = "people")]
@@ -567,6 +569,51 @@ pub(crate) struct GqlFormulaSettings {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "ExtractionMode")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlExtractionMode {
+    #[graphql(name = "NAMED_FIELD")]
+    NamedField,
+    #[graphql(name = "EMAIL")]
+    Email,
+    #[graphql(name = "PHONE")]
+    Phone,
+    #[graphql(name = "URL")]
+    Url,
+    #[graphql(name = "NUMBER")]
+    Number,
+    #[graphql(name = "DATE")]
+    Date,
+    #[graphql(name = "AI")]
+    Ai,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ColumnExtraction")]
+pub(crate) struct GqlExtractionSettings {
+    pub source_column_id: Uuid,
+    pub mode: GqlExtractionMode,
+    pub instructions: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ExtractionAvailability")]
+pub(crate) struct GqlExtractionAvailability {
+    pub ai_configured: bool,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ExtractionResult")]
+pub(crate) struct GqlExtractionResult {
+    pub text: String,
+    pub found: bool,
+    pub item_revision: i32,
+    pub column_revision: i32,
+    pub source_name: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, GraphQLEnum)]
 #[graphql(name = "MirrorNumbers")]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum GqlMirrorNumbers {
@@ -869,6 +916,7 @@ fn payload(kind: GqlColumnKind, value: Value) -> Result<GqlCellPayload, String> 
     Ok(match kind {
         GqlColumnKind::Text
         | GqlColumnKind::LongText
+        | GqlColumnKind::ExtractInfo
         | GqlColumnKind::Status
         | GqlColumnKind::Number
         | GqlColumnKind::Rating
@@ -962,6 +1010,8 @@ pub(crate) struct GqlBoardColumn {
     pub formula: Option<GqlFormulaSettings>,
     #[serde(default)]
     pub mirror: Option<GqlMirrorSettings>,
+    #[serde(default)]
+    pub extraction: Option<GqlExtractionSettings>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

@@ -1,6 +1,7 @@
 //! Native transport and draft storage for the single shared application UI.
 use super::{
-    BoardFuture, BoardTransport, ColumnSaveFuture, FilePickFuture, SelectedFile, StoredCellDraft,
+    BoardFuture, BoardTransport, ColumnSaveFuture, ExtractionFuture, FilePickFuture, SelectedFile,
+    StoredCellDraft,
 };
 use crate::{
     NotificationAction,
@@ -22,6 +23,9 @@ use boardcraft_mobile_edit_client::{
     ChangeTimeSession, ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
     GlobalSearchInput, GlobalSearchPage, MirrorBoardChoice, SaveBoardConnections,
     SavedGlobalSearch, SearchHome, SearchScopeChoicePage, TimeSessionOutcome, TrackedHistory,
+};
+use boardcraft_mobile_edit_client::{
+    ExtractionAvailability, ExtractionRequest, ExtractionResult, SaveExtractedValue,
 };
 use futures::future::LocalBoxFuture;
 use gpui_kit::BackgroundExecutor;
@@ -137,7 +141,10 @@ impl NativeSessionTransport {
     fn draft_file(&self, key: &str) -> Result<PathBuf, EditError> {
         let (suffix, count) = if let Some(suffix) = key.strip_prefix("status-labels:") {
             (suffix, 3)
-        } else if let Some(suffix) = key.strip_prefix("cell:") {
+        } else if let Some(suffix) = key
+            .strip_prefix("cell:")
+            .or_else(|| key.strip_prefix("extraction:"))
+        {
             (suffix, 4)
         } else if let Some(suffix) = key.strip_prefix("column-files:") {
             (suffix, 4)
@@ -232,6 +239,29 @@ impl AutomationTransport for NativeSessionTransport {
 }
 
 impl BoardTransport for NativeSessionTransport {
+    fn extraction_availability(&self) -> BoardFuture<ExtractionAvailability> {
+        self.request(|client| client.extraction_availability())
+    }
+
+    fn run_column_extraction(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        input: ExtractionRequest,
+    ) -> ExtractionFuture<ExtractionResult> {
+        self.request(move |client| client.run_column_extraction(board, item, column, &input))
+    }
+
+    fn save_extracted_value(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        input: SaveExtractedValue,
+    ) -> ExtractionFuture<TypedCell> {
+        self.request(move |client| client.save_extracted_value(board, item, column, &input))
+    }
     fn time_tracking_history(
         &self,
         board: Uuid,

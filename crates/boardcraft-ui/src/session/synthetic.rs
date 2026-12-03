@@ -1,7 +1,7 @@
 //! Unavailable I/O for existing interaction tests that finish before a write.
 use super::*;
 #[cfg(test)]
-use boardcraft_mobile_edit_client::{ColumnKind, FormulaSettings};
+use boardcraft_mobile_edit_client::{ColumnKind, ExtractionSettings, FormulaSettings};
 use std::{cell::RefCell, collections::VecDeque};
 #[derive(Default)]
 struct Unavailable {
@@ -24,6 +24,21 @@ struct Unavailable {
     time_tracking: Option<TimeTrackingTestState>,
     #[cfg(test)]
     dependency: Option<DependencyTestState>,
+    #[cfg(test)]
+    extraction: Option<ExtractionTestState>,
+}
+
+#[cfg(test)]
+struct ExtractionTestState {
+    board: Uuid,
+    item: Uuid,
+    column: Uuid,
+    expected: ExtractionSettings,
+    columns: ColumnTable,
+    runs: RefCell<VecDeque<Result<ExtractionResult, ExtractionError>>>,
+    expected_save: SaveExtractedValue,
+    saved: RefCell<Option<TypedCell>>,
+    drafts: RefCell<HashMap<String, String>>,
 }
 
 #[cfg(test)]
@@ -106,6 +121,59 @@ impl AutomationTransport for Unavailable {
     }
 }
 impl BoardTransport for Unavailable {
+    #[cfg(test)]
+    fn extraction_availability(&self) -> BoardFuture<ExtractionAvailability> {
+        if self.extraction.is_none() {
+            return unavailable();
+        }
+        Box::pin(async {
+            Ok(ExtractionAvailability {
+                ai_configured: false,
+                message: "AI extraction uses the configured OpenAI model. Set ExtractInfo:ApiKey and ExtractInfo:Model on the server; local extraction modes need no service.".into(),
+            })
+        })
+    }
+
+    #[cfg(test)]
+    fn run_column_extraction(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        input: ExtractionRequest,
+    ) -> ExtractionFuture<ExtractionResult> {
+        let result = self
+            .extraction
+            .as_ref()
+            .filter(|state| {
+                (state.board, state.item, state.column) == (board, item, column)
+                    && state.expected_save.expected_revision == input.expected_revision
+                    && state.expected_save.expected_column_revision
+                        == input.expected_column_revision
+            })
+            .and_then(|state| state.runs.borrow_mut().pop_front());
+        Box::pin(async move { result.unwrap_or(Err(EditError::Transport.into())) })
+    }
+
+    #[cfg(test)]
+    fn save_extracted_value(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        input: SaveExtractedValue,
+    ) -> ExtractionFuture<TypedCell> {
+        let saved = self
+            .extraction
+            .as_ref()
+            .filter(|state| {
+                (state.board, state.item, state.column) == (board, item, column)
+                    && state.expected_save == input
+            })
+            .and_then(|state| state.saved.borrow_mut().take());
+        Box::pin(async move { saved.ok_or(EditError::Transport.into()) })
+    }
+
     #[cfg(test)]
     fn connection_items(
         &self,
@@ -292,6 +360,19 @@ impl BoardTransport for Unavailable {
     }
     fn create_column(&self, _board: Uuid, _input: CreateColumn) -> ColumnSaveFuture {
         #[cfg(test)]
+        if let Some(extraction) = &self.extraction {
+            let result = if _board == extraction.board
+                && _input.id == extraction.column
+                && _input.kind == ColumnKind::ExtractInfo
+                && _input.extraction.as_ref() == Some(&extraction.expected)
+            {
+                Ok(extraction.columns.clone())
+            } else {
+                Err(EditError::InvalidDraft.into())
+            };
+            return Box::pin(async move { result });
+        }
+        #[cfg(test)]
         if let Some(dependency) = &self.dependency {
             let error = if _board == dependency.board
                 && _input.kind == ColumnKind::Dependency
@@ -444,15 +525,40 @@ impl BoardTransport for Unavailable {
     ) -> BoardFuture<SavedView> {
         unavailable()
     }
-    fn read_label_draft(&self, _: String) -> BoardFuture<Option<String>> {
+    fn read_label_draft(&self, _key: String) -> BoardFuture<Option<String>> {
+        #[cfg(test)]
+        if let Some(extraction) = self
+            .extraction
+            .as_ref()
+            .filter(|_| _key.starts_with("extraction:"))
+        {
+            let value = extraction.drafts.borrow().get(&_key).cloned();
+            return Box::pin(async move { Ok(value) });
+        }
         Box::pin(async { Ok(None) })
     }
     fn update_label_draft(
         &self,
-        _: String,
-        _: Option<String>,
-        _: Option<String>,
+        _key: String,
+        _expected: Option<String>,
+        _wanted: Option<String>,
     ) -> BoardFuture<bool> {
+        #[cfg(test)]
+        if let Some(extraction) = self
+            .extraction
+            .as_ref()
+            .filter(|_| _key.starts_with("extraction:"))
+        {
+            let mut drafts = extraction.drafts.borrow_mut();
+            if drafts.get(&_key) != _expected.as_ref() {
+                return Box::pin(async { Ok(false) });
+            }
+            if let Some(value) = _wanted {
+                drafts.insert(_key, value);
+            } else {
+                drafts.remove(&_key);
+            }
+        }
         Box::pin(async { Ok(true) })
     }
 }
@@ -648,6 +754,32 @@ impl Session {
                 pages,
                 baselines: RefCell::new(baselines.into()),
                 save,
+            }),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_extraction_for_tests(
+        board: Uuid,
+        expected: ExtractionSettings,
+        columns: ColumnTable,
+        runs: Vec<Result<ExtractionResult, ExtractionError>>,
+        expected_save: SaveExtractedValue,
+        saved: TypedCell,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            columns: Some(columns.clone()),
+            extraction: Some(ExtractionTestState {
+                board,
+                item: saved.item_id,
+                column: saved.column_id,
+                expected,
+                columns,
+                runs: RefCell::new(runs.into()),
+                expected_save,
+                saved: RefCell::new(Some(saved)),
+                drafts: RefCell::new(HashMap::new()),
             }),
             ..Default::default()
         }))

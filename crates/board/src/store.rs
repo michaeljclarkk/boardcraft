@@ -27,6 +27,10 @@ pub use columns::{
     ChangeTimeSession, TimeSessionAction, TimeTrackingError, TimeTrackingValue, TrackedHistory,
     TrackedSession, change_time_session, read_time_tracking_history,
 };
+pub use columns::{
+    EXTRACTION_NOT_CONFIGURED_MESSAGE, ExtractionError, ExtractionMode, ExtractionResult,
+    ExtractionSettings, run_extraction, save_extracted_value,
+};
 pub use files::{
     FileEntry, FileError, FilePage, RemoveColumnFile, UploadColumnFile, read_file, read_files,
     remove_file, upload_file,
@@ -631,6 +635,13 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
     {
         tx.batch_execute(include_str!("../migrations/0059_dependency_columns.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (59)", &[])?;
+    }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=60", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0060_extract_info_columns.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (60)", &[])?;
     }
     tx.commit()
 }

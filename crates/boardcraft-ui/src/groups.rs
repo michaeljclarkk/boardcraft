@@ -32,6 +32,7 @@ use gpui_kit::{
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 use uuid::Uuid;
 mod columns;
+pub(crate) use columns::extraction::MAX_TEXT as MAX_EXTRACTION_TEXT;
 mod connections;
 mod editor;
 mod files;
@@ -422,6 +423,9 @@ impl Table {
             return true;
         }
         if self.dismiss_time_history(w, cx) {
+            return true;
+        }
+        if self.dismiss_extraction(w, cx) {
             return true;
         }
         if self.dismiss_connections(w, cx) {
@@ -881,6 +885,7 @@ impl Table {
             || self.columns.editor.is_some()
             || self.columns.files_open
             || self.columns.connections_open
+            || self.extraction_open()
     }
     fn has_name_work(&self, cx: &App) -> bool {
         self.rows.values().any(|row| {

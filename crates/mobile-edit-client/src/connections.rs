@@ -467,6 +467,7 @@ mod tests {
                     status_completion: Vec::new(),
                     formula: None,
                     mirror: None,
+                    extraction: None,
                 }],
                 hidden_columns: vec![],
                 cells: vec![TypedCell {

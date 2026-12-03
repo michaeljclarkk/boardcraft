@@ -12,6 +12,10 @@ use boardcraft_mobile_edit_client::{
     TrackedHistory, TrackedSession, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
     VoteValue,
 };
+use boardcraft_mobile_edit_client::{
+    ExtractionAvailability, ExtractionMode, ExtractionRequest, ExtractionResult,
+    ExtractionSettings, SaveExtractedValue,
+};
 use postgres::Client;
 use std::collections::{HashMap, HashSet};
 use tiny_http::Method;
@@ -53,6 +57,22 @@ pub(super) fn route(
     let (path, query) = path
         .split_once('?')
         .map_or((path, None), |(path, query)| (path, Some(query)));
+    if path == "/navigation/columns/extraction-availability" {
+        if req.method() != &Method::Get || query.is_some() {
+            return Err(404.into());
+        }
+        let mut tx = db.transaction().map_err(|_| 503u16)?;
+        let account = actor.resolve(&mut tx)?;
+        if account.role.is_read_only() {
+            return Err(403.into());
+        }
+        tx.commit().map_err(|_| 503u16)?;
+        let availability = ExtractionAvailability {
+            ai_configured: false,
+            message: store::EXTRACTION_NOT_CONFIGURED_MESSAGE.into(),
+        };
+        return Ok((serde_json::to_vec(&availability).map_err(|_| 503u16)?, None));
+    }
     if query.is_some() && !path.ends_with("/time-sessions") {
         return Err(404.into());
     }
@@ -68,6 +88,8 @@ pub(super) fn route(
         MirrorChoices(Uuid),
         TimeHistory(Uuid, ItemId),
         ChangeTime(Uuid, ItemId, ChangeTimeSession),
+        RunExtraction(Uuid, ItemId, ExtractionRequest),
+        SaveExtraction(Uuid, ItemId, SaveExtractedValue),
         Create(CreateColumn),
         Reorder(ReorderColumns),
         State(Uuid, SetColumnState),
@@ -96,6 +118,24 @@ pub(super) fn route(
                 column.parse().map_err(|_| 404u16)?,
                 item.parse().ok().and_then(ItemId::new).ok_or(404u16)?,
                 read_json(req)?,
+            )
+        }
+        (&Method::Post, Some(column), Some(item), Some("run-extraction"))
+            if parts.next().is_none() =>
+        {
+            Action::RunExtraction(
+                column.parse().map_err(|_| 404u16)?,
+                item.parse().ok().and_then(ItemId::new).ok_or(404u16)?,
+                read_json(req)?,
+            )
+        }
+        (&Method::Put, Some(column), Some(item), Some("extracted-value"))
+            if parts.next().is_none() =>
+        {
+            Action::SaveExtraction(
+                column.parse().map_err(|_| 404u16)?,
+                item.parse().ok().and_then(ItemId::new).ok_or(404u16)?,
+                read_json_limit(req, 1_200_000)?,
             )
         }
         (&Method::Post, None, None, None) => Action::Create(read_json(req)?),
@@ -139,9 +179,11 @@ pub(super) fn route(
             Action::Create(_) | Action::Reorder(_) | Action::State(..) | Action::Options(..) => {
                 access::Operation::SelectedOwner
             }
-            Action::Save(..) | Action::Run(..) | Action::ChangeTime(..) => {
-                access::Operation::SelectedWrite
-            }
+            Action::Save(..)
+            | Action::Run(..)
+            | Action::ChangeTime(..)
+            | Action::RunExtraction(..)
+            | Action::SaveExtraction(..) => access::Operation::SelectedWrite,
         },
     )?;
     let body = match action {
@@ -214,6 +256,38 @@ pub(super) fn route(
             ))
             .map_err(|_| ApiError::Status(503))
         }
+        Action::RunExtraction(column, item, input) => {
+            let result = store::run_extraction(
+                &mut tx,
+                board,
+                item,
+                column,
+                input.expected_revision,
+                input.expected_column_revision,
+            )
+            .map_err(extraction_error)?;
+            serde_json::to_vec(&ExtractionResult {
+                text: result.text,
+                found: result.found,
+                item_revision: result.item_revision,
+                column_revision: result.column_revision,
+                source_name: result.source_name,
+            })
+            .map_err(|_| ApiError::Status(503))
+        }
+        Action::SaveExtraction(column, item, input) => {
+            let saved = store::save_extracted_value(
+                &mut tx,
+                board,
+                item,
+                column,
+                input.expected_revision,
+                input.expected_column_revision,
+                &input.text,
+            )
+            .map_err(extraction_error)?;
+            finish_cell_save(&mut tx, board, column, item, account.id, saved)
+        }
         Action::Create(input) => {
             let config = input.connection_config.clone();
             let preserve_text = input.preserve_text_on_connect;
@@ -269,6 +343,7 @@ pub(super) fn route(
                 done_status_labels: input.done_status_labels,
                 formula: input.formula.map(to_formula_settings),
                 mirror: input.mirror.map(to_mirror_settings),
+                extraction: input.extraction.map(to_extraction_settings),
             };
             if let Some(config) = config {
                 store::configure_connections(
@@ -330,10 +405,6 @@ pub(super) fn route(
             ) {
                 return Err(422.into());
             }
-            let actor_name: String = tx
-                .query_one("SELECT username FROM accounts WHERE id=$1", &[&account.id])
-                .map_err(|_| 503u16)?
-                .get(0);
             let value = match &input.value {
                 CellValue::Vote(Some(vote)) => {
                     let mut voters = vote.voters().to_vec();
@@ -349,55 +420,9 @@ pub(super) fn route(
                 }
                 _ => to_value(input.value)?,
             };
-            let (accepted, previous) =
-                store::save_cell(&mut tx, board, column, item, input.revision, value)
-                    .map_err(error)?;
-            let before_values = values(&previous);
-            let after_values = values(&accepted.value);
-            if before_values != after_values {
-                automation::apply(
-                    &mut tx,
-                    board,
-                    item,
-                    automation::Event::column_values_changed(
-                        account.id,
-                        &column.to_string(),
-                        before_values,
-                        after_values,
-                        Some(format!("cell:{column}:{}", accepted.revision)),
-                    ),
-                )
-                .map_err(|error| match error {
-                    automation::EngineError::Rejected(message) => {
-                        log::warn!("automation rejected: {message}");
-                        422u16
-                    }
-                    automation::EngineError::Database(error) => {
-                        log::error!("cell automation sqlstate={:?}", error.code());
-                        503u16
-                    }
-                })?;
-            }
-            let durable = store::current_cell(&mut tx, board, column, item).map_err(error)?;
-            history::record_cell_change(
-                &mut tx,
-                board,
-                column,
-                item,
-                durable.revision,
-                accepted.was_created(),
-                &previous,
-                &durable.value,
-                account.id,
-                &actor_name,
-            )
-            .map_err(error)?;
-            serde_json::to_vec(&cell_with_actor(
-                durable.with_accepted_scale(&accepted),
-                account.id,
-                &AuditPresentation::default(),
-            ))
-            .map_err(|_| ApiError::Status(503))
+            let saved = store::save_cell(&mut tx, board, column, item, input.revision, value)
+                .map_err(error)?;
+            finish_cell_save(&mut tx, board, column, item, account.id, saved)
         }
         Action::Run(column, item, click) => {
             let outcome = automation::press_button(&mut tx, board, column, item, account.id, click)
@@ -421,6 +446,80 @@ pub(super) fn route(
     }?;
     tx.commit().map_err(|_| 503u16)?;
     Ok((body, None))
+}
+
+fn finish_cell_save(
+    tx: &mut postgres::Transaction<'_>,
+    board: BoardId,
+    column: Uuid,
+    item: ItemId,
+    actor: Uuid,
+    (accepted, previous): (store::TypedCell, store::CellValue),
+) -> Result<Vec<u8>, ApiError> {
+    let actor_name = crate::history_actor_name(tx, actor)?;
+    let before_values = values(&previous);
+    let after_values = values(&accepted.value);
+    if before_values != after_values {
+        automation::apply(
+            tx,
+            board,
+            item,
+            automation::Event::column_values_changed(
+                actor,
+                &column.to_string(),
+                before_values,
+                after_values,
+                Some(format!("cell:{column}:{}", accepted.revision)),
+            ),
+        )
+        .map_err(|error| match error {
+            automation::EngineError::Rejected(message) => {
+                log::warn!("automation rejected: {message}");
+                422u16
+            }
+            automation::EngineError::Database(error) => {
+                log::error!("cell automation sqlstate={:?}", error.code());
+                503u16
+            }
+        })?;
+    }
+    let durable = store::current_cell(tx, board, column, item).map_err(error)?;
+    history::record_cell_change(
+        tx,
+        board,
+        column,
+        item,
+        durable.revision,
+        accepted.was_created(),
+        &previous,
+        &durable.value,
+        actor,
+        &actor_name,
+    )
+    .map_err(error)?;
+    serde_json::to_vec(&cell_with_actor(
+        durable.with_accepted_scale(&accepted),
+        actor,
+        &AuditPresentation::default(),
+    ))
+    .map_err(|_| ApiError::Status(503))
+}
+
+fn extraction_error(failure: store::ExtractionError) -> ApiError {
+    match failure {
+        store::ExtractionError::Missing(message) => ApiError::ExtractionRejected(404, message),
+        store::ExtractionError::Invalid(message) => ApiError::ExtractionRejected(422, message),
+        store::ExtractionError::Conflict(message) => ApiError::ExtractionRejected(409, message),
+        store::ExtractionError::Unavailable(message) => ApiError::ExtractionUnavailable(message),
+        store::ExtractionError::Cell(store::ColumnError::TextLimit) => {
+            ApiError::ExtractionRejected(422, "Text cells support up to 100,000 characters.")
+        }
+        store::ExtractionError::Cell(failure) => error(failure),
+        store::ExtractionError::Database(error) => {
+            log::error!("extraction sqlstate={:?}", error.code());
+            ApiError::Status(503)
+        }
+    }
 }
 
 fn read_time_history(
@@ -658,6 +757,7 @@ pub(super) fn project_table(
                 status_completion: from_status_completion(column.status_completion),
                 formula: column.formula.map(from_formula_settings),
                 mirror: column.mirror.map(from_mirror_settings),
+                extraction: column.extraction.map(from_extraction_settings),
                 labels: column
                     .labels
                     .into_iter()
@@ -712,6 +812,7 @@ pub(super) fn project_table(
                 status_completion: from_status_completion(column.status_completion),
                 formula: column.formula.map(from_formula_settings),
                 mirror: column.mirror.map(from_mirror_settings),
+                extraction: column.extraction.map(from_extraction_settings),
                 labels: column
                     .labels
                     .into_iter()
@@ -828,6 +929,38 @@ fn from_mirror_settings(settings: store::MirrorSettings) -> MirrorSettings {
             store::MirrorNumbers::Maximum => MirrorNumbers::Maximum,
         },
         done_only: settings.done_only,
+    }
+}
+
+fn to_extraction_settings(settings: ExtractionSettings) -> store::ExtractionSettings {
+    store::ExtractionSettings {
+        source_column_id: settings.source_column_id,
+        mode: match settings.mode {
+            ExtractionMode::NamedField => store::ExtractionMode::NamedField,
+            ExtractionMode::Email => store::ExtractionMode::Email,
+            ExtractionMode::Phone => store::ExtractionMode::Phone,
+            ExtractionMode::Url => store::ExtractionMode::Url,
+            ExtractionMode::Number => store::ExtractionMode::Number,
+            ExtractionMode::Date => store::ExtractionMode::Date,
+            ExtractionMode::Ai => store::ExtractionMode::Ai,
+        },
+        instructions: settings.instructions,
+    }
+}
+
+fn from_extraction_settings(settings: store::ExtractionSettings) -> ExtractionSettings {
+    ExtractionSettings {
+        source_column_id: settings.source_column_id,
+        mode: match settings.mode {
+            store::ExtractionMode::NamedField => ExtractionMode::NamedField,
+            store::ExtractionMode::Email => ExtractionMode::Email,
+            store::ExtractionMode::Phone => ExtractionMode::Phone,
+            store::ExtractionMode::Url => ExtractionMode::Url,
+            store::ExtractionMode::Number => ExtractionMode::Number,
+            store::ExtractionMode::Date => ExtractionMode::Date,
+            store::ExtractionMode::Ai => ExtractionMode::Ai,
+        },
+        instructions: settings.instructions,
     }
 }
 
@@ -1005,6 +1138,7 @@ fn values(value: &store::CellValue) -> Vec<String> {
             }
         }
         store::CellValue::Text(value)
+        | store::CellValue::ExtractInfo(value)
         | store::CellValue::Status(value)
         | store::CellValue::Number(value)
         | store::CellValue::Rating(value)
@@ -1127,6 +1261,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::Formula => store::ColumnKind::Formula,
         ColumnKind::Mirror => store::ColumnKind::Mirror,
         ColumnKind::TimeTracking => store::ColumnKind::TimeTracking,
+        ColumnKind::ExtractInfo => store::ColumnKind::ExtractInfo,
         ColumnKind::Button => store::ColumnKind::Button,
         ColumnKind::People => store::ColumnKind::People,
         ColumnKind::Dropdown => store::ColumnKind::Dropdown,
@@ -1165,6 +1300,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::Formula => ColumnKind::Formula,
         store::ColumnKind::Mirror => ColumnKind::Mirror,
         store::ColumnKind::TimeTracking => ColumnKind::TimeTracking,
+        store::ColumnKind::ExtractInfo => ColumnKind::ExtractInfo,
         store::ColumnKind::Button => ColumnKind::Button,
         store::ColumnKind::People => ColumnKind::People,
         store::ColumnKind::Dropdown => ColumnKind::Dropdown,
@@ -1196,6 +1332,7 @@ fn to_value(value: CellValue) -> Result<store::CellValue, ApiError> {
         ),
         CellValue::Files(count) => store::CellValue::Files(count),
         CellValue::Text(value) => store::CellValue::Text(value),
+        CellValue::ExtractInfo(value) => store::CellValue::ExtractInfo(value),
         CellValue::LongText(value) => store::CellValue::LongText(value),
         CellValue::Hour(value) => store::CellValue::Hour(value),
         CellValue::Status(value) => store::CellValue::Status(value),
@@ -1292,6 +1429,7 @@ fn from_value(value: store::CellValue, actor: Uuid, audit: &AuditPresentation) -
         store::CellValue::Dependency(value) => CellValue::Dependency(from_connection(value)),
         store::CellValue::Files(count) => CellValue::Files(count),
         store::CellValue::Text(value) => CellValue::Text(value),
+        store::CellValue::ExtractInfo(value) => CellValue::ExtractInfo(value),
         store::CellValue::LongText(value) => CellValue::LongText(value),
         store::CellValue::Hour(value) => CellValue::Hour(value),
         store::CellValue::Status(value) => CellValue::Status(value),
@@ -1393,6 +1531,7 @@ pub(super) fn error(error: store::ColumnError) -> ApiError {
         store::ColumnError::Invalid => ApiError::Status(422),
         store::ColumnError::Formula(message) => ApiError::FormulaInvalid(message),
         store::ColumnError::Mirror(message) => ApiError::MirrorInvalid(message),
+        store::ColumnError::Extraction(message) => ApiError::ExtractionInvalid(message),
         store::ColumnError::ConnectionTextConfirmation => ApiError::ConnectionTextConfirmation,
         store::ColumnError::DependencyExists => ApiError::DependencyExists,
         store::ColumnError::NumberFormat => ApiError::NumberFormat,

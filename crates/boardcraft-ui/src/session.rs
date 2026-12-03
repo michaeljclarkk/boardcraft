@@ -1,6 +1,5 @@
 //! Transport boundary used by the single shared board UI.
 use crate::automation::{AutomationFuture, AutomationTransport};
-pub use boardcraft_mobile_edit_client::ColumnSaveError;
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
     CellValue, ChangeTimeSession, ColumnTable, CreateColumn, DirectoryUser, EditError, FileEntry,
@@ -10,9 +9,13 @@ use boardcraft_mobile_edit_client::{
     TableWindow, TimeSessionOutcome, TrackedHistory, TypedCell, UploadColumnFile, UserPresentation,
     UserTimeFormat, ViewFilters,
 };
+pub use boardcraft_mobile_edit_client::{ColumnSaveError, ExtractionError};
 use boardcraft_mobile_edit_client::{
     ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview, MirrorBoardChoice,
     SaveBoardConnections,
+};
+use boardcraft_mobile_edit_client::{
+    ExtractionAvailability, ExtractionRequest, ExtractionResult, SaveExtractedValue,
 };
 use futures::{
     FutureExt,
@@ -36,6 +39,7 @@ pub use native::{NativeSessionTransport, native_file_picker};
 
 pub type BoardFuture<T> = AutomationFuture<T>;
 pub type ColumnSaveFuture = LocalBoxFuture<'static, Result<ColumnTable, ColumnSaveError>>;
+pub type ExtractionFuture<T> = LocalBoxFuture<'static, Result<T, ExtractionError>>;
 
 /// The picker starts in the pointer/keyboard gesture; reading bytes stays lazy.
 pub type FilePickFuture = LocalBoxFuture<'static, Result<Option<Vec<SelectedFile>>, String>>;
@@ -78,6 +82,27 @@ pub struct StoredCellDraft {
 
 /// Shells implement I/O; screen state, controls and result handling stay shared.
 pub trait BoardTransport: AutomationTransport {
+    fn extraction_availability(&self) -> BoardFuture<ExtractionAvailability> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn run_column_extraction(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: ExtractionRequest,
+    ) -> ExtractionFuture<ExtractionResult> {
+        Box::pin(async { Err(EditError::Transport.into()) })
+    }
+    fn save_extracted_value(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: SaveExtractedValue,
+    ) -> ExtractionFuture<TypedCell> {
+        Box::pin(async { Err(EditError::Transport.into()) })
+    }
     fn time_tracking_history(
         &self,
         _: Uuid,
@@ -345,6 +370,32 @@ async fn admit_item_write(state: EditState, board: Uuid) -> Result<ItemWritePerm
 }
 
 impl Session {
+    pub fn extraction_availability(&self) -> BoardFuture<ExtractionAvailability> {
+        self.transport.extraction_availability()
+    }
+
+    pub fn run_column_extraction(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        input: ExtractionRequest,
+    ) -> ExtractionFuture<ExtractionResult> {
+        self.transport
+            .run_column_extraction(board, item, column, input)
+    }
+
+    pub fn save_extracted_value(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        input: SaveExtractedValue,
+    ) -> ExtractionFuture<TypedCell> {
+        self.write_item(board, item, move |transport| {
+            transport.save_extracted_value(board, item, column, input)
+        })
+    }
     pub fn time_tracking_history(
         &self,
         board: Uuid,
@@ -613,12 +664,12 @@ impl Session {
     }
 
     /// Scalar user intent stays ordered per item, with four items in flight per board.
-    fn write_item<T: Clone + 'static>(
+    fn write_item<T: Clone + 'static, E: From<EditError> + Clone + 'static>(
         &self,
         board: Uuid,
         item: Uuid,
-        call: impl FnOnce(Rc<dyn BoardTransport>) -> BoardFuture<T> + 'static,
-    ) -> BoardFuture<T> {
+        call: impl FnOnce(Rc<dyn BoardTransport>) -> LocalBoxFuture<'static, Result<T, E>> + 'static,
+    ) -> LocalBoxFuture<'static, Result<T, E>> {
         let previous = self
             .edits
             .borrow_mut()
@@ -637,11 +688,11 @@ impl Session {
                 previous.await;
             }
             if canceled.get() {
-                return Err(EditError::Transport);
+                return Err(EditError::Transport.into());
             }
             let permit = admit_item_write(state.clone(), board).await?;
             if canceled.get() {
-                return Err(EditError::Transport);
+                return Err(EditError::Transport.into());
             }
             let request = async move {
                 let result = call(transport).await;
