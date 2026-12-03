@@ -1,5 +1,13 @@
 # Workflow and gap register
 
+## 2026-12-04 — Status completion settings
+
+The reference desktop and Android settings show Labels that count as done beneath Width, in the active label order. The default label is managed separately. On Boardcraft's persistent Demo Tasks fixture, Android saved Done and showed the Done rows and group move from 0% to 63%. Windows reopened that choice, added To Do, and showed both groups at 63% on the same board. The final Android build reopened both choices in the compact checkbox row. The rebuilt browser reopened both selections and saved the empty set, returning both groups to 0% without reopening. This restored the original fixture settings. PostgreSQL showed Status definition revision 5 with no selected completion labels and the same three To Do, two In Progress and two Done item cells.
+
+The focused PostgreSQL test passed for duplicate and stale settings rejection, clearing, and atomic recalculation. The protected GraphQL check passed for ordered metadata, multiple selections, omitted fields on older saves, and explicit clearing. The phone-sized GPUI check retained the draft during revision review, preserved a concurrent choice on an untouched label and accepted updated Progress tracking values. Release Windows and browser builds and the signed Android build passed. The full label name and color editor within Column settings, configurable default labels and cross-client live refresh remain open. Foundation is 97%.
+
+Parallel sessions were `/root/auto_number_ui` (`01a23bf0-7861-7e53-9dad-c62dd3ee3659`) and `/root/auto_number_clients` (`01a23bf0-8a82-7ec2-90d8-9fbe47095657`).
+
 ## 2026-12-03 — Progress tracking
 
 Tuesday and Boardcraft used the persistent Demo Tasks board. The reference browser opened Progress tracking with equal Status and Priority weights. It rejected a 112.5% total, retained the draft and accepted 62.5% and 37.5%. On Tuesday Android, those weights appeared in Column settings and the completed row showed 63% on the board and 62.5% in Columns, with the hint to change the selected Status values.

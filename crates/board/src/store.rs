@@ -15,10 +15,11 @@ pub use columns::{
     AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellValue, ColumnError, ColumnKind,
     ColumnState, ColumnTable, CountryValue, CreateColumn, DateValue, DocValue, DropdownOption,
     DropdownValue, EmailValue, ItemAuditStamp, LinkValue, LocationValue, PeopleValue, PhoneValue,
-    ProgressTrackingSettings, ProgressWeight, TagsValue, TimelineValue, TypedCell, UserDateFormat,
-    UserPresentation, UserTimeFormat, VoteValue, change_column_state, create_column, current_cell,
-    list_tags, read_column_structure, read_column_window, read_columns, read_search_columns,
-    read_user_presentation, reorder_columns, save_cell, save_dropdown_options,
+    ProgressTrackingSettings, ProgressWeight, StatusCompletionLabel, TagsValue, TimelineValue,
+    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue, change_column_state,
+    create_column, current_cell, list_tags, read_column_structure, read_column_window,
+    read_columns, read_search_columns, read_user_presentation, reorder_columns, save_cell,
+    save_dropdown_options,
 };
 pub use files::{
     FileEntry, FileError, FilePage, RemoveColumnFile, UploadColumnFile, read_file, read_files,

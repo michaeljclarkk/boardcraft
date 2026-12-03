@@ -395,6 +395,14 @@ pub struct ProgressWeight {
     pub basis_points: u16,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusCompletionLabel {
+    pub key: String,
+    pub label: String,
+    pub is_done: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ButtonOutcome {
@@ -424,6 +432,8 @@ pub struct BoardColumn {
     pub auto_number: Option<AutoNumberSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress_tracking: Option<ProgressTrackingSettings>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub status_completion: Vec<StatusCompletionLabel>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -1147,6 +1157,8 @@ pub struct CreateColumn {
     pub auto_number: Option<AutoNumberSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress_tracking: Option<ProgressTrackingSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_status_labels: Option<Vec<String>>,
 }
 
 impl CreateColumn {
@@ -1396,6 +1408,7 @@ mod tests {
             button: None,
             auto_number: None,
             progress_tracking: None,
+            done_status_labels: None,
         }
         .with_button(settings.clone());
         assert_eq!(request.button, Some(settings));
@@ -1631,6 +1644,7 @@ mod tests {
                 button: None,
                 auto_number: None,
                 progress_tracking: None,
+                status_completion: Vec::new(),
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -1708,6 +1722,7 @@ mod tests {
                 button: None,
                 auto_number: None,
                 progress_tracking: None,
+                status_completion: Vec::new(),
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2696,6 +2711,7 @@ mod tests {
                 button: None,
                 auto_number: None,
                 progress_tracking: None,
+                status_completion: Vec::new(),
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2772,6 +2788,7 @@ mod tests {
                 button: None,
                 auto_number: None,
                 progress_tracking: None,
+                status_completion: Vec::new(),
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2946,6 +2963,7 @@ mod tests {
                 button: None,
                 auto_number: None,
                 progress_tracking: None,
+                status_completion: Vec::new(),
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -3027,6 +3045,7 @@ mod tests {
                 button: None,
                 auto_number: None,
                 progress_tracking: None,
+                status_completion: Vec::new(),
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),

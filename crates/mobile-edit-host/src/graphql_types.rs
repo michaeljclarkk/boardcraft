@@ -531,6 +531,14 @@ pub(crate) struct GqlProgressWeight {
     pub basis_points: i32,
 }
 
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "StatusCompletionLabel")]
+pub(crate) struct GqlStatusCompletionLabel {
+    pub key: String,
+    pub label: String,
+    pub is_done: bool,
+}
+
 /// One typed payload from the shared `CellValue` union.
 #[derive(Clone, Debug, GraphQLObject)]
 #[graphql(name = "TextCellValue")]
@@ -801,6 +809,8 @@ pub(crate) struct GqlBoardColumn {
     pub auto_number: Option<GqlAutoNumberSettings>,
     #[serde(default)]
     pub progress_tracking: Option<GqlProgressTrackingSettings>,
+    #[serde(default)]
+    pub status_completion: Vec<GqlStatusCompletionLabel>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

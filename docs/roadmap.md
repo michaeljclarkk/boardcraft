@@ -1,12 +1,12 @@
 # Roadmap and next task
 
-Updated 2026-12-03. This file holds the one task to work on next. The delivery order lives in [ROADMAP.md](../ROADMAP.md#delivery-order-owner-direction-2026-11-28), and the dated history lives in its [progress log](../ROADMAP.md#progress-log).
+Updated 2026-12-04. This file holds the one task to work on next. The delivery order lives in [ROADMAP.md](../ROADMAP.md#delivery-order-owner-direction-2026-11-28), and the dated history lives in its [progress log](../ROADMAP.md#progress-log).
 
 **Only job:** a 1:1 Rust port of the whole product's C# and React/TSX surface. Write code, run it, test the UI with Computer Use and GPUI Kit tests. No harnesses, orchestrators, packets or new infrastructure.
 
 ## Next task
 
-**Next — Foundation Status completion settings.** Port the reference's Labels that count as done control into the shared Status column settings. Save the completion set with the column revision and verify that a Progress tracking row and group recalculate on the same persistent board. [Progress tracking verification](workflows.md#2026-12-03--progress-tracking)
+**Next — Foundation item move history.** Record the accepted group change with the move and show it in the item's Activity and Last updated on the same persistent board. Compare moving the same item and returning it to its original group. [Latest verified workflow](workflows.md#2026-12-04--status-completion-settings)
 
 **Current owner direction, 2026-12-02 — Mobile is Tuesday mobile's screens, not the desktop layout.** Verified against `../Tuesday/Mobile/Tuesday.Mobile`: native Home (Rise and shine), Chats (Sidekick), My Work, Notifications, the item screen and More, plus the board with a native top bar and dock; More is deprecated into App Settings. `Shell/ShellNavigation.cs` chooses `boardFind` or `writeUpdate`, and `Views/ShellTabBar.xaml` is the five-tab bar shown only on native pages. Each screen is built once in `crates/boardcraft-ui` and presented only on mobile; Windows and browser keep Tuesday's desktop layout from the same shared components, with the board's own mobile conditions inside that shared implementation.
 

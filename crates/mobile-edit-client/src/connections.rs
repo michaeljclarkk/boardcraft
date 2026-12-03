@@ -461,6 +461,7 @@ mod tests {
                     button: None,
                     auto_number: None,
                     progress_tracking: None,
+                    status_completion: Vec::new(),
                 }],
                 hidden_columns: vec![],
                 cells: vec![TypedCell {
