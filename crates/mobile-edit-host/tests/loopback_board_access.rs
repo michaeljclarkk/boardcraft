@@ -5267,6 +5267,10 @@ fn web_selection_move_is_atomic_and_replay_safe() {
     selection_move_checks::replay();
     selection_move_checks::migration();
 }
+#[test]
+fn web_selection_move_appends_to_a_large_group() {
+    selection_move_checks::large_board();
+}
 
 #[test]
 fn web_reorder_requires_current_access_and_anchor() {

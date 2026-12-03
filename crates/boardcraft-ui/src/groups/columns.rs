@@ -6365,7 +6365,10 @@ pub(super) mod tests {
                     table.update(cx, |table, cx| table.open_editor(Kind::Move(item), w, cx));
                 }
                 w.render_frame(cx);
-                assert_eq!(w.find("confirm").label(), Some("Confirm move"));
+                assert_eq!(
+                    w.find("confirm").label(),
+                    Some(if selected { "Confirm" } else { "Confirm move" })
+                );
                 w.click("confirm", cx);
             })
             .unwrap();

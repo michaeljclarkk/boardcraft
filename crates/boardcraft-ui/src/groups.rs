@@ -1062,7 +1062,7 @@ impl Table {
                     action: RootAction::Archive,
                     ..
                 } | TableCommand::Selection {
-                    action: SelectionAction::Archive,
+                    action: SelectionAction::Archive | SelectionAction::Move(_),
                     ..
                 } | TableCommand::Group { .. }
                     | TableCommand::GroupFields { .. }
@@ -1790,6 +1790,10 @@ impl Render for Table {
                         .left_0()
                         .right_0()
                         .bottom_0()
+                        .when(self.presentation.is_touch() && show_dock, |footer| {
+                            footer
+                                .bottom(gpui_kit::rems(crate::board_chrome::BOARD_FIND_DOCK_HEIGHT))
+                        })
                         .flex()
                         .px_3()
                         .py_3()

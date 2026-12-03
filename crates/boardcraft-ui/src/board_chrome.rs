@@ -19,6 +19,8 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
+pub(crate) const BOARD_FIND_DOCK_HEIGHT: f32 = 4.5;
+
 /// Native board quick find. The client owns the query, debounce and focus;
 /// this dock presents the MAUI board-search actions without a second view layer.
 #[derive(IntoElement)]
@@ -150,6 +152,7 @@ impl RenderOnce for BoardFindDock {
             .px_3()
             .pt_2()
             .pb_3()
+            .h(rems(BOARD_FIND_DOCK_HEIGHT))
             .w_full()
             .flex_shrink_0()
             .child(search);

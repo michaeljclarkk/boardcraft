@@ -1,10 +1,12 @@
 use super::{
-    BoardId, GROUPED_ROW_LIMIT, ReorderError,
+    BoardId, ReorderError,
     reorder::{lock_board, lock_group_order, renumber},
 };
 use postgres::{Transaction, types::ToSql};
 use std::collections::HashSet;
 use uuid::Uuid;
+
+const DESTINATION_ORDER_LIMIT: i64 = 100_000;
 
 pub struct SelectionMove<'a> {
     pub operation: Uuid,
@@ -56,8 +58,7 @@ pub fn move_selected_items(
     if revision != cmd.board_revision {
         return Err(Conflict);
     }
-    check_grid_budget(tx, board)?;
-    let siblings = lock_group_order(tx, board, cmd.group)?;
+    let siblings = lock_group_order(tx, board, cmd.group, DESTINATION_ORDER_LIMIT)?;
     let roots = tx.query(
         "SELECT i.id,i.revision,i.group_id FROM unnest($2::uuid[]) WITH ORDINALITY AS r(id,n)
         JOIN board_items i ON i.board_id=$1 AND i.id=r.id AND i.state=0
@@ -80,6 +81,9 @@ pub fn move_selected_items(
         .map(|r| r.get(0))
         .filter(|id| !selected.contains(id))
         .collect();
+    if retained.len() + ids.len() > DESTINATION_ORDER_LIMIT as usize {
+        return Err(TooLarge);
+    }
     renumber(tx, &retained)?;
     let affected: Vec<Uuid> = tx
         .query(
@@ -91,8 +95,6 @@ pub fn move_selected_items(
         .iter()
         .map(|r| r.get(0))
         .collect();
-    // Empty source groups also consume projection rows. Reject before accepting a receipt.
-    check_grid_budget(tx, board)?;
     let mut receipt_args = args.to_vec();
     receipt_args.push(&affected);
     let inserted = tx.execute(
@@ -117,21 +119,4 @@ pub fn move_selected_items(
         &[&board.0],
     )?;
     Ok(affected)
-}
-
-pub(super) fn check_grid_budget(
-    tx: &mut Transaction<'_>,
-    board: BoardId,
-) -> Result<(), ReorderError> {
-    let overflow = tx.query_opt(
-        "SELECT 1 FROM board_groups g LEFT JOIN board_items i
-        ON (i.board_id,i.group_id)=(g.board_id,g.id) AND i.state=0 WHERE g.board_id=$1 AND g.active
-        OFFSET $2 LIMIT 1",
-        &[&board.0, &GROUPED_ROW_LIMIT],
-    )?;
-    if overflow.is_some() {
-        Err(ReorderError::TooLarge)
-    } else {
-        Ok(())
-    }
 }

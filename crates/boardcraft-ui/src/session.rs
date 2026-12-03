@@ -265,6 +265,9 @@ pub trait BoardTransport: AutomationTransport {
     fn table_window(&self, _: Uuid, _: usize, _: usize) -> BoardFuture<TableWindow> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn table_item(&self, board: Uuid, item: Uuid) -> BoardFuture<SavedItem> {
+        self.name_for_retry(board, item)
+    }
     fn command(&self, board: Uuid, command: TableCommand) -> BoardFuture<()>;
     fn recovery(&self, board: Uuid, request: RecoveryRequest) -> BoardFuture<ArchiveRead>;
     fn name_for_retry(&self, board: Uuid, item: Uuid) -> BoardFuture<SavedItem>;
@@ -919,6 +922,13 @@ pub(crate) async fn table_window(
 ) -> Result<TableWindow, EditError> {
     binding.transport.table_window(board, offset, limit).await
 }
+pub(crate) async fn table_item(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+) -> Result<SavedItem, EditError> {
+    binding.transport.table_item(board, item).await
+}
 pub(crate) async fn command(
     binding: &Session,
     board: Uuid,
@@ -1252,6 +1262,9 @@ impl BoardTransport for FileFixtureTransport {
     }
     fn table(&self, b: Uuid) -> BoardFuture<MainTableRead> {
         self.fallback.table(b)
+    }
+    fn table_item(&self, b: Uuid, i: Uuid) -> BoardFuture<SavedItem> {
+        self.fallback.table_item(b, i)
     }
     fn command(&self, b: Uuid, c: TableCommand) -> BoardFuture<()> {
         self.fallback.command(b, c)

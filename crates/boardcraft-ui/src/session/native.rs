@@ -498,6 +498,9 @@ impl BoardTransport for NativeSessionTransport {
     fn table_window(&self, board: Uuid, offset: usize, limit: usize) -> BoardFuture<TableWindow> {
         self.request(move |client| client.read_main_table_window(board, offset, limit))
     }
+    fn table_item(&self, board: Uuid, item: Uuid) -> BoardFuture<SavedItem> {
+        self.request(move |client| client.read_main_table_item(board, item))
+    }
     fn command(&self, board: Uuid, command: TableCommand) -> BoardFuture<()> {
         self.request(move |client| client.submit_table(board, command))
     }
