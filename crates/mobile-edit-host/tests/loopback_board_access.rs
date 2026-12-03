@@ -5197,6 +5197,10 @@ fn web_group_create_requires_current_owner() {
 fn web_group_create_preserves_identity_and_order() {
     group_create_checks::round_trip();
 }
+#[test]
+fn web_group_create_appends_an_empty_group_on_a_large_board() {
+    group_create_checks::large_board();
+}
 #[path = "fixture/group_lifecycle_checks.rs"]
 mod group_lifecycle_checks;
 #[path = "fixture/lifecycle.rs"]

@@ -2719,12 +2719,29 @@ impl Workspace {
         let can_import = table.read(cx).item_import_source().is_some();
         let table = table.downgrade();
         let owner = cx.weak_entity();
-        w.open_dialog(cx, move |dialog, _, _| {
+        w.open_dialog(cx, move |dialog, _, cx| {
+            let can_add_group = table
+                .upgrade()
+                .is_some_and(|table| table.read(cx).can_add_group());
             let table = table.clone();
+            let add_group = table.clone();
             let owner = owner.clone();
             dialog
                 .title("Board actions")
                 .centered()
+                .child(
+                    Button::new("mobile-board-actions-add-group")
+                        .label("Add group")
+                        .large()
+                        .ghost()
+                        .w_full()
+                        .justify_start()
+                        .disabled(!can_add_group)
+                        .on_click(move |_, w, cx| {
+                            w.close_dialog(cx);
+                            let _ = add_group.update(cx, |table, cx| table.open_add_group(w, cx));
+                        }),
+                )
                 .child(
                     Button::new("mobile-board-actions-import-items")
                         .label("Import items")

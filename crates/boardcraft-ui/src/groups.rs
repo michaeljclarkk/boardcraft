@@ -650,9 +650,7 @@ impl Table {
                             PopupMenuItem::new("New group of items")
                                 .disabled(!manageable)
                                 .on_click(move |_, w, cx| {
-                                    let _ = group.update(cx, |t, cx| {
-                                        t.open_editor(Kind::Group(None), w, cx)
-                                    });
+                                    let _ = group.update(cx, |t, cx| t.open_add_group(w, cx));
                                 }),
                         )
                         .item(
@@ -700,9 +698,7 @@ impl Table {
                             PopupMenuItem::new("Add group")
                                 .disabled(busy || !manageable)
                                 .on_click(move |_, w, cx| {
-                                    let _ = add.update(cx, |t, cx| {
-                                        t.open_editor(Kind::Group(None), w, cx)
-                                    });
+                                    let _ = add.update(cx, |t, cx| t.open_add_group(w, cx));
                                 }),
                         )
                         .item(
@@ -1069,6 +1065,7 @@ impl Table {
                     action: SelectionAction::Archive,
                     ..
                 } | TableCommand::Group { .. }
+                    | TableCommand::GroupFields { revision: None, .. }
             );
         let (binding, board, executor) = (
             self.binding.clone(),

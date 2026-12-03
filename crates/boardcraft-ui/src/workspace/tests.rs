@@ -1547,6 +1547,61 @@ fn auxiliary_session_rejection_emits_event_without_generic_failure_page(cx: &mut
 }
 
 #[gpui_kit::test]
+fn mobile_board_actions_open_the_shared_group_editor_first(cx: &mut TestAppContext) {
+    let (window, _) = visit_with_presentation(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        None,
+        Rc::new(Services),
+        UiPresentation::Mobile,
+    );
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.simulate_window_resize(window, size(px(390.), px(844.)));
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        tap_home_control(w, "mobile-board-more", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let actions = w.find_by_label("Board actions").bounds().center();
+        w.dispatch_event(touch(TouchPhase::Started, actions).to_platform_input(), cx);
+        w.dispatch_event(touch(TouchPhase::Ended, actions).to_platform_input(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let id = "mobile-board-actions-add-group";
+        let add = w.find(id);
+        let import = w.find("mobile-board-actions-import-items");
+        assert_eq!(add.label(), Some("Add group"));
+        assert!(add.bounds().center().y < import.bounds().center().y);
+        assert_ne!(add.disabled(), Some(true));
+        tap_home_control(w, id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("mobile-board-actions-add-group").is_none());
+        assert_eq!(w.find("group-name").value(), Some("New group"));
+        assert_eq!(w.find("group-name").focused(), Some(true));
+        assert_eq!(w.find("confirm").label(), Some("Save group"));
+        tap_home_control(w, "cancel", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("group-name").is_none());
+        assert!(w.try_find("mobile-board-more").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn mobile_board_actions_open_the_existing_archived_items_inventory(cx: &mut TestAppContext) {
     use boardcraft_mobile_edit_client::{ArchiveRead, ColumnTable, UserPresentation};
 

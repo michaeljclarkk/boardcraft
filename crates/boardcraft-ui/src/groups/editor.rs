@@ -1,9 +1,19 @@
 //! Stock Kit dialog composition. Raw fields and reviewed baselines belong to this editor.
 use super::*;
-use gpui_kit::component::{
-    IndexPath,
-    select::{Select, SelectItem, SelectState},
+use gpui_kit::{
+    Hsla,
+    component::{
+        Colorize, IndexPath,
+        button::{ButtonCustomVariant, ButtonVariants},
+        color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
+        select::{Select, SelectItem, SelectState},
+    },
 };
+
+const GROUP_COLOURS: [&str; 12] = [
+    "#579bfc", "#00c875", "#fdab3d", "#e2445c", "#a25ddc", "#ffcb00", "#0086c0", "#ff158a",
+    "#9aadbd", "#784bd1", "#037f4c", "#c4c4c4",
+];
 
 #[derive(Clone)]
 struct Destination {
@@ -20,36 +30,6 @@ impl SelectItem for Destination {
     }
 }
 
-#[derive(Clone)]
-struct GroupColour(SharedString);
-impl GroupColour {
-    fn swatch(&self) -> gpui_kit::AnyElement {
-        let mut row = div().flex().items_center().gap_2();
-        if let Some(rgb) = self
-            .0
-            .strip_prefix('#')
-            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-        {
-            row = row.child(div().size_3().rounded_sm().bg(gpui_kit::rgb(rgb)));
-        }
-        row.child(self.0.clone()).into_any_element()
-    }
-}
-impl SelectItem for GroupColour {
-    type Value = SharedString;
-    fn title(&self) -> SharedString {
-        self.0.clone()
-    }
-    fn value(&self) -> &SharedString {
-        &self.0
-    }
-    fn display_title(&self) -> Option<gpui_kit::AnyElement> {
-        Some(self.swatch())
-    }
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.swatch()
-    }
-}
 #[derive(Clone)]
 pub(super) enum Kind {
     Group(Option<String>),
@@ -78,7 +58,8 @@ pub(super) struct Editor {
     items: Vec<(Uuid, i64)>,
     operation: Uuid,
     name: Entity<InputState>,
-    colour: Entity<SelectState<Vec<GroupColour>>>,
+    colour: String,
+    colour_picker: Entity<ColorPickerState>,
     target: Entity<SelectState<Vec<Destination>>>,
     names: Vec<String>,
     confirm_focus: FocusHandle,
@@ -86,6 +67,7 @@ pub(super) struct Editor {
     review: Option<MainTableRead>,
     pub(super) message: SharedString,
     _events: Subscription,
+    _colour_events: Subscription,
 }
 impl Editor {
     fn command(&self, cx: &App) -> Option<TableCommand> {
@@ -101,7 +83,7 @@ impl Editor {
                 revision: self.group_revision,
                 board_revision: self.board_revision,
                 name: self.name.read(cx).value().to_string(),
-                colour: self.colour.read(cx).selected_value()?.to_string(),
+                colour: self.colour.clone(),
             },
             Kind::Move(id) => TableCommand::Move {
                 id: *id,
@@ -232,6 +214,14 @@ impl Editor {
     }
 }
 impl Table {
+    pub(crate) fn can_add_group(&self) -> bool {
+        self.read.is_manageable() && !self.busy()
+    }
+
+    pub(crate) fn open_add_group(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_editor(Kind::Group(None), w, cx);
+    }
+
     pub(super) fn close_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.editor = None;
         w.close_dialog(cx);
@@ -266,24 +256,10 @@ impl Table {
         let name = cx.new(|cx| {
             InputState::new(w, cx).default_value(group.map_or("New group", |g| g.name()))
         });
-        // Stored user colour, not an application theme value. The host validates the raw draft.
-        let accepted = group.map_or("#579bfc", |g| g.colour());
-        let mut colours: Vec<SharedString> = vec!["#579bfc".into(), "#00c875".into()];
-        let index = colours
-            .iter()
-            .position(|c| c.as_ref() == accepted)
-            .unwrap_or_else(|| {
-                colours.push(accepted.to_owned().into());
-                colours.len() - 1
-            });
-        let colour = cx.new(|cx| {
-            SelectState::new(
-                colours.into_iter().map(GroupColour).collect::<Vec<_>>(),
-                Some(IndexPath::new(index)),
-                w,
-                cx,
-            )
-        });
+        let colour = group.map_or(GROUP_COLOURS[0], |g| g.colour()).to_owned();
+        let shown_colour =
+            Hsla::parse_hex(&colour).unwrap_or_else(|_| Hsla::parse_hex(GROUP_COLOURS[0]).unwrap());
+        let colour_picker = cx.new(|cx| ColorPickerState::new(w, cx).default_value(shown_colour));
         let choices: Vec<_> = self
             .read
             .groups()
@@ -327,6 +303,21 @@ impl Table {
                 }
                 cx.notify();
             });
+            let colour_events =
+                cx.subscribe_in(&colour_picker, w, |e: &mut Editor, _, event, _, cx| {
+                    if let ColorPickerEvent::Change(Some(value)) = event
+                        && !matches!(e.phase, Phase::Saving | Phase::Reading)
+                    {
+                        let rgb = gpui_kit::Rgba::from(*value);
+                        e.colour = format!(
+                            "#{:02x}{:02x}{:02x}",
+                            (rgb.r * 255.).round() as u8,
+                            (rgb.g * 255.).round() as u8,
+                            (rgb.b * 255.).round() as u8,
+                        );
+                        cx.notify();
+                    }
+                });
             Editor {
                 owner,
                 presentation: self.presentation,
@@ -338,6 +329,7 @@ impl Table {
                 operation: Uuid::new_v4(),
                 name: name.clone(),
                 colour,
+                colour_picker,
                 target,
                 names,
                 confirm_focus: cx.focus_handle().tab_stop(true),
@@ -345,6 +337,7 @@ impl Table {
                 review: None,
                 message: "".into(),
                 _events: events,
+                _colour_events: colour_events,
             }
         });
         self.editor = Some(editor.clone());
@@ -379,6 +372,8 @@ impl Table {
             }
             dialog
                 .title(title)
+                .when(group, |dialog| dialog.w(gpui_kit::px(560.)))
+                .when(group && !text_close, |dialog| dialog.centered())
                 .close_button(!pending && !text_close)
                 .overlay_closable(false)
                 .keyboard(false)
@@ -406,17 +401,30 @@ impl Table {
             return;
         }
         self.pending = true;
+        let windowed = self.read.is_structure()
+            && !self.is_filtering()
+            && editor
+                .upgrade()
+                .is_some_and(|editor| matches!(editor.read(cx).kind, Kind::Group(None)));
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
             cx.background_executor().clone(),
         );
         self.request = Some(cx.spawn_in(w, async move |t, cx| {
-            let result = session::table(&binding, board, &executor).await;
+            let result = if windowed {
+                row_windows::refresh_structure(&binding, board)
+                    .await
+                    .map(|(read, columns)| (read, columns.map(|columns| (columns, None))))
+            } else {
+                session::table(&binding, board, &executor)
+                    .await
+                    .map(|read| (read, None))
+            };
             let _ = t.update_in(cx, |t, w, cx| {
                 t.pending = false;
                 match result {
-                    Ok(read) => {
+                    Ok((read, staged_values)) => {
                         let _ = editor.update(cx, |e, cx| {
                             let mut summary = vec![format!("Board revision {}", read.revision())];
                             if matches!(e.kind, Kind::Group(_)) {
@@ -454,7 +462,7 @@ impl Table {
                             cx.notify();
                         });
                         t.read = read;
-                        t.mount(w, cx);
+                        t.mount_snapshot(staged_values, w, cx);
                         t.reconcile = false;
                     }
                     Err(e) => {
@@ -479,22 +487,57 @@ impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pending = matches!(self.phase, Phase::Saving | Phase::Reading);
         let touch = self.presentation.is_touch();
+        let group = matches!(self.kind, Kind::Group(_));
         let mut body = div()
             .flex()
             .flex_col()
             .gap_3()
             .capture_key_down(cx.listener(|e, event: &gpui_kit::KeyDownEvent, w, cx| {
                 if event.keystroke.key == "escape" {
-                    e.cancel(w, cx);
+                    if e.colour_picker.read(cx).is_open() {
+                        e.colour_picker
+                            .update(cx, |picker, cx| picker.set_open(false, cx));
+                    } else {
+                        e.cancel(w, cx);
+                    }
                     cx.stop_propagation();
                 }
             }));
-        if matches!(self.kind, Kind::Group(_)) {
+        if group {
+            let current = self.colour_picker.read(cx).value();
+            let palette = div()
+                .flex()
+                .flex_wrap()
+                .gap(gpui_kit::rems(0.5625))
+                .children(GROUP_COLOURS.into_iter().map(|colour| {
+                    let fill = Hsla::parse_hex(colour).unwrap();
+                    let selected = self.colour.eq_ignore_ascii_case(colour);
+                    Button::new(key(format!("group-use-colour-{colour}")))
+                        .accessibility_label(format!("Use colour {colour}"))
+                        .toggled(selected)
+                        .disabled(pending)
+                        .size(gpui_kit::rems(1.625))
+                        .min_w(gpui_kit::rems(1.625))
+                        .p_0()
+                        .rounded_full()
+                        .custom(
+                            ButtonCustomVariant::new(cx)
+                                .color(fill)
+                                .hover(fill.darken(0.08))
+                                .active(fill.darken(0.15)),
+                        )
+                        .bg(fill)
+                        .when(selected, |button| {
+                            button.border_2().border_color(cx.theme().foreground)
+                        })
+                        .on_click(cx.listener(move |e, _, w, cx| {
+                            e.colour = colour.into();
+                            e.colour_picker
+                                .update(cx, |picker, cx| picker.set_value(fill, w, cx));
+                            cx.notify();
+                        }))
+                }));
             body = body
-                .child(status(format!(
-                    "{} · board revision {}",
-                    self.id, self.board_revision
-                )))
                 .child("Group name")
                 .child(
                     Input::new(&self.name)
@@ -503,11 +546,24 @@ impl Render for Editor {
                         .disabled(pending),
                 )
                 .child("Group colour")
-                .child(
-                    Select::new(&self.colour)
-                        .accessibility_label("Group colour")
-                        .disabled(pending),
-                );
+                .when_else(
+                    pending,
+                    |body| {
+                        body.child(
+                            Button::new("group-colour-pending")
+                                .accessibility_label("Group colour")
+                                .disabled(true)
+                                .when_some(current, |button, colour| button.bg(colour)),
+                        )
+                    },
+                    |body| {
+                        body.child(
+                            ColorPicker::new(&self.colour_picker)
+                                .accessibility_label("Group colour"),
+                        )
+                    },
+                )
+                .child(palette);
         }
         if !self.items.is_empty() {
             body = body.child(format!("{} selected", self.items.len()));
@@ -539,7 +595,9 @@ impl Render for Editor {
                 "Restore these items from board Archive."
             });
         }
-        body = body.child(status(self.message.clone()));
+        if !group || (!self.message.is_empty() && self.phase != Phase::Saving) {
+            body = body.child(status(self.message.clone()));
+        }
         if matches!(
             self.phase,
             Phase::Conflict | Phase::Uncertain | Phase::Reviewed
@@ -566,6 +624,7 @@ impl Render for Editor {
             );
         }
         let label = match self.kind {
+            Kind::Group(_) if self.phase == Phase::Saving => "Saving…",
             Kind::Group(_) => "Save group",
             Kind::Move(_) | Kind::MoveSelection => "Confirm move",
             Kind::ArchiveSelection | Kind::ArchiveRoot(_) => "Archive",
@@ -575,9 +634,11 @@ impl Render for Editor {
             div()
                 .flex()
                 .gap_2()
+                .when(group, |row| row.justify_end())
                 .child(
                     Button::new("cancel")
                         .label("Cancel")
+                        .when(group, |button| button.ghost())
                         .when(touch, |button| button.large().min_h(gpui_kit::rems(2.75)))
                         .disabled(pending)
                         .on_click(cx.listener(|e, _, w, cx| e.cancel(w, cx))),
@@ -586,6 +647,7 @@ impl Render for Editor {
                     Button::new("confirm")
                         .track_focus(&self.confirm_focus)
                         .label(label)
+                        .when(group, |button| button.primary())
                         .when(touch, |button| button.large().min_h(gpui_kit::rems(2.75)))
                         .disabled(pending || self.command(cx).is_none())
                         .on_click(cx.listener(|e, _, w, cx| e.save(w, cx))),

@@ -188,3 +188,78 @@ pub fn round_trip() {
     rejected(post(&c, &next), 413);
     check(&c, &full, true, true);
 }
+
+pub fn large_board() {
+    use boardcraft_mobile_edit_client::{Credentials, EditClient, TableCommand};
+
+    let c = owner();
+    let mut db = c.f.connect();
+    db.execute(
+        "UPDATE board_groups SET position=CASE id WHEN 'g-z' THEN 1 ELSE 2 END
+         WHERE board_id=$1 AND id IN ('g-z','g-end')",
+        &[&SELECTED],
+    )
+    .unwrap();
+    let filler: Vec<_> = (1000..1501).map(Uuid::from_u128).collect();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position)
+         SELECT id,$1,'g-old','Other item',n FROM unnest($2::uuid[]) WITH ORDINALITY AS rows(id,n)",
+        &[&SELECTED, &filler],
+    )
+    .unwrap();
+    let native = EditClient::sign_in(
+        c.host.port,
+        Credentials {
+            identifier: "reader".into(),
+            password: c.password.clone(),
+        },
+    )
+    .unwrap();
+    let baseline = native
+        .read_main_table_structure(SELECTED)
+        .unwrap()
+        .revision();
+    let before = Snapshot::read(&c.f);
+    let id = format!("g-{}", Uuid::new_v4());
+    let name = "Planificación • 準備";
+    let command = |name: &str, colour: &str| TableCommand::GroupFields {
+        id: id.clone(),
+        revision: None,
+        board_revision: baseline,
+        name: name.into(),
+        colour: colour.into(),
+    };
+    let browser = |command: &TableCommand| {
+        let result = c.request(
+            Some(&c.pair),
+            command.method(),
+            &format!("/web/api/navigation/boards/{SELECTED}{}", command.path()),
+            &command.body(),
+        );
+        assert_eq!(result.status, 200);
+        command
+            .acknowledge(SELECTED, &serde_json::from_str(&result.body).unwrap())
+            .unwrap();
+    };
+    browser(&command(&format!(" {name} "), GREEN));
+    let created = before.created_group(&c.f, &id, name, GREEN, 3);
+
+    let retry = command("Different", BLUE);
+    native.submit_table(SELECTED, retry.clone()).unwrap();
+    browser(&retry);
+    check(&c, &created, true, true);
+
+    let read = native.read_main_table_structure(SELECTED).unwrap();
+    assert!(read.is_structure());
+    assert_eq!(read.revision(), baseline + 1);
+    assert_eq!(
+        read.groups().iter().map(|g| g.id()).collect::<Vec<_>>(),
+        ["g-old", "g-z", "g-end", id.as_str()]
+    );
+    assert_eq!(read.groups()[0].item_count(), filler.len() + 1);
+    let group = &read.groups()[3];
+    assert_eq!(group.name(), name);
+    assert_eq!(group.colour(), GREEN);
+    assert_eq!(group.item_count(), 0);
+    assert!(group.items().is_empty());
+}
