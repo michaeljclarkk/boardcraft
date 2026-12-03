@@ -758,6 +758,162 @@ fn reordering_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn adding_an_item_inline_keeps_the_accepted_board_windowed(cx: &mut TestAppContext) {
+    use boardcraft_mobile_edit_client::{EditError, SavedItem, TableCommand, TableWindow};
+
+    let title = "Sketch a draft";
+    let other_draft = "Keep this draft";
+    let first = Uuid::from_u128(59);
+    let input = "add-input-work";
+    let other_input = "add-input-other";
+    let add = "create-work";
+    let retry = "retry-create-work";
+    let structure = |item_count| {
+        let groups = serde_json::from_value(json!([
+            {"id":"work","name":"Work","colour":"#443322","revision":1,
+                "collapsed":false,"item_count":item_count,"items":[]},
+            {"id":"other","name":"Other","colour":"#443322","revision":1,
+                "collapsed":false,"item_count":0,"items":[]},
+            {"id":"more","name":"More","colour":"#443322","revision":1,
+                "collapsed":false,"item_count":503,"items":[]}
+        ]))
+        .unwrap();
+        MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap()
+    };
+    let columns = || {
+        let mut columns = super::columns::tests::snapshot(240);
+        columns.board_revision = 7;
+        columns.actor_id = Uuid::nil();
+        columns.cells.clear();
+        columns
+    };
+    let create_session = |id, result| {
+        session::Session::with_windowed_command_for_tests(
+            structure(2),
+            TableWindow {
+                offset: 1,
+                board_revision: 7,
+                view_revision: 1,
+                search_revision: None,
+                items: vec![SavedItem {
+                    id,
+                    revision: 1,
+                    title: title.into(),
+                }],
+                columns: columns(),
+                status: None,
+            },
+            vec![],
+            TableCommand::Create {
+                id,
+                group: "work".into(),
+                title: title.into(),
+            },
+            result,
+        )
+    };
+
+    let (handle, table) = visit_read(cx, structure(1));
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |board, cx| {
+            let initial = TableWindow {
+                offset: 0,
+                board_revision: 7,
+                view_revision: 1,
+                search_revision: None,
+                items: (59..107)
+                    .map(|item| SavedItem {
+                        id: Uuid::from_u128(item),
+                        revision: 1,
+                        title: format!("Item {item}"),
+                    })
+                    .collect(),
+                columns: columns(),
+                status: None,
+            };
+            board.set_column_structure(initial.columns.clone(), None, w, cx);
+            board.complete_window_in_test(initial, w, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let (id, existing, offset, bounds) = cx
+        .update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find(add).is_none());
+            w.click(format!("check-{first}"), cx);
+            w.click(other_input, cx);
+            w.input(other_draft, cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-24.))),
+                cx,
+            );
+            w.click(input, cx);
+            w.input("  ", cx);
+            assert_eq!(w.find(add).label(), Some("Add"));
+            w.press("enter", cx);
+            assert!(!table.read(cx).pending);
+            assert_eq!(w.find(input).value(), Some("  "));
+            w.press("escape", cx);
+            assert!(w.try_find(add).is_none());
+
+            w.input(title, cx);
+            assert_eq!(w.find(add).label(), Some("Add"));
+            let id = table.read(cx).entries["work"].proposed;
+            table.update(cx, |board, _| {
+                board.binding = create_session(id, Err(EditError::Transport));
+            });
+            let existing = table.read(cx).rows[&first].entity_id();
+            let offset = table.read(cx).scroll.offset();
+            let bounds = w.find(format!("row-{first}")).bounds();
+            assert!(offset.y < px(0.));
+            w.click(add, cx);
+            assert!(table.read(cx).pending);
+            assert_eq!(w.find("add-saving").label(), Some("Saving…"));
+            assert_eq!(w.find(add).disabled(), Some(true));
+            (id, existing, offset, bounds)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(table.read(cx).reconcile);
+        assert_eq!(w.find(input).value(), Some(title));
+        assert_eq!(w.find(retry).label(), Some("Retry"));
+        table.update(cx, |board, _| {
+            board.binding = create_session(id, Ok(()));
+        });
+        w.click(retry, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let board = table.read(cx);
+        assert!(!board.pending && !board.reconcile);
+        assert!(board.read.is_structure());
+        assert_eq!(board.read.revision(), 7);
+        assert_eq!(board.read.view_revision(), 1);
+        assert_eq!(board.read.groups()[0].item_count(), 2);
+        assert_eq!(board.read.groups()[2].item_count(), 503);
+        assert_eq!(board.loaded_item(0), Some(first));
+        assert_eq!(board.rows[&first].entity_id(), existing);
+        assert_eq!(board.selection, [first]);
+        assert_eq!(board.scroll.offset(), offset);
+        assert_eq!(w.find(format!("row-{first}")).bounds(), bounds);
+        assert_eq!(w.find(other_input).value(), Some(other_draft));
+        assert_eq!(board.loaded_item(1), Some(id));
+        assert_eq!(board.loaded_item(2), Some(Uuid::from_u128(60)));
+        assert_eq!(board.item_title(id, cx).as_deref(), Some(title));
+        assert_eq!(w.find(format!("item-{id}")).label(), Some(title));
+        assert!(w.try_find(add).is_none());
+        assert!(w.try_find(retry).is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn editing_a_group_on_a_large_board_keeps_the_draft_after_review(cx: &mut TestAppContext) {
     use boardcraft_mobile_edit_client::{EditError, SavedItem, TableCommand, TableWindow};
 

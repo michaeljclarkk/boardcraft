@@ -160,7 +160,10 @@ impl NativeSessionTransport {
             (suffix, 4)
         } else if let Some(suffix) = key.strip_prefix("column-files:") {
             (suffix, 4)
-        } else if let Some(suffix) = key.strip_prefix("item-import:") {
+        } else if let Some(suffix) = key
+            .strip_prefix("item-import:")
+            .or_else(|| key.strip_prefix("item-entry:"))
+        {
             (suffix, 2)
         } else if let Some(actor) = key.strip_prefix("profile-title:") {
             let id = Uuid::parse_str(actor).map_err(|_| EditError::InvalidDraft)?;

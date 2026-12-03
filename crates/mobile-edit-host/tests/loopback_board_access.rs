@@ -5855,6 +5855,100 @@ fn web_create_is_atomic_and_replay_safe() {
 }
 
 #[test]
+fn web_and_native_replay_an_item_at_the_end_of_a_large_group() {
+    use boardcraft_mobile_edit_client::{SavedItem, TableCommand, TableWindow};
+    use selection::SELECTED;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let case = create::Case::new();
+    let token =
+        boardcraft_account::sign_in(&case.f.schema.config, "reader", &case.password).unwrap();
+    let native = EditClient::with_bearer(case.host.port, token.encoded()).unwrap();
+    let group = "g-90";
+    let filler: Vec<_> = (1000..1501).map(Uuid::from_u128).collect();
+    case.f
+        .connect()
+        .execute(
+            "INSERT INTO board_items(id,board_id,group_id,title,position)
+             SELECT id,$1,$2,'Earlier item',10+n FROM unnest($3::uuid[]) WITH ORDINALITY AS rows(id,n)",
+            &[&SELECTED, &group, &filler],
+        )
+        .unwrap();
+
+    let baseline = native.read_main_table_structure(SELECTED).unwrap();
+    assert_eq!(baseline.groups()[0].id(), group);
+    let count = baseline.groups()[0].item_count();
+    assert!(count > 500);
+    let id = Uuid::new_v4();
+    assert!(matches!(
+        native.create_main_table_item(SELECTED, group, id, "   "),
+        Err(EditError::InvalidDraft)
+    ));
+    let title = "  Added after the last item  ";
+    let command = TableCommand::Create {
+        id,
+        group: group.into(),
+        title: title.into(),
+    };
+    let saved = native
+        .create_main_table_item(SELECTED, group, id, title)
+        .unwrap();
+    assert_eq!(
+        saved,
+        SavedItem {
+            id,
+            title: title.trim().into(),
+            revision: 1,
+        }
+    );
+
+    let browser = |method, path: &str, body: &serde_json::Value| {
+        let reply = case.request(Some(&case.pair), method, path, body);
+        assert_eq!(reply.status, 200);
+        serde_json::from_str::<serde_json::Value>(&reply.body).unwrap()
+    };
+    let replay = browser(
+        command.method(),
+        &format!("/web/api/navigation/boards/{SELECTED}{}", command.path()),
+        &command.body(),
+    );
+    command.acknowledge(SELECTED, &replay).unwrap();
+    assert_eq!(
+        replay,
+        json!({"id":id,"group_id":group,"title":saved.title,"revision":saved.revision})
+    );
+
+    let structure = native.read_main_table_structure(SELECTED).unwrap();
+    assert_eq!(structure.groups()[0].item_count(), count + 1);
+    let offset = count - 1;
+    let window = native.read_main_table_window(SELECTED, offset, 2).unwrap();
+    let browser_window = serde_json::from_value::<TableWindow>(browser(
+        "GET",
+        &format!("/web/api/navigation/boards/{SELECTED}/main-table/window/{offset}/2"),
+        &json!(null),
+    ))
+    .unwrap()
+    .checked(offset, 2)
+    .unwrap();
+    assert_eq!(window.items[0].id, *filler.last().unwrap());
+    assert_eq!(window.items[1], saved);
+    assert_eq!(browser_window.items, window.items);
+    for window in [window, browser_window] {
+        assert_eq!(window.board_revision, structure.revision());
+        assert_eq!(window.view_revision, structure.view_revision());
+    }
+    assert_eq!(native.read_main_table_item(SELECTED, id).unwrap(), saved);
+    let browser_row = serde_json::from_value::<SavedItem>(browser(
+        "GET",
+        &format!("/web/api/navigation/boards/{SELECTED}/items/{id}/name"),
+        &json!(null),
+    ))
+    .unwrap();
+    assert_eq!(browser_row, saved);
+}
+
+#[test]
 fn web_browser_session_is_origin_bound() {
     browser_transport::check();
 }

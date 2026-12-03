@@ -124,6 +124,51 @@ impl MainTableRead {
             group.items = items;
         }
     }
+    /// Adopt a verified append without discarding the rows already loaded by this view.
+    pub fn accept_item_append(
+        &mut self,
+        next: &Self,
+        appended: Option<(&str, &SavedItem)>,
+    ) -> bool {
+        if self.revision != next.revision
+            || self.view_revision != next.view_revision
+            || self.editable != next.editable
+            || self.manageable != next.manageable
+            || self.groups.len() != next.groups.len()
+            || self.groups.iter().zip(&next.groups).any(|(before, after)| {
+                before.id != after.id
+                    || before.name != after.name
+                    || before.colour != after.colour
+                    || before.revision != after.revision
+                    || before.collapsed != after.collapsed
+                    || before.item_count()
+                        + usize::from(appended.is_some_and(|(group, _)| group == before.id))
+                        != after.item_count()
+            })
+        {
+            return false;
+        }
+        if let Some((group, item)) = appended {
+            if self
+                .groups
+                .iter()
+                .any(|group| group.items.iter().any(|row| row.id == item.id))
+            {
+                return false;
+            }
+            let Some(group) = self.groups.iter_mut().find(|current| current.id == group) else {
+                return false;
+            };
+            if let Some(count) = &mut group.item_count {
+                *count += 1;
+            }
+            group.items.push(item.clone());
+        } else if self.search_revision != next.search_revision {
+            return false;
+        }
+        self.search_revision = next.search_revision;
+        true
+    }
     /// Accept only a newer name for an existing row. A realtime name event must
     /// not replace group/view state or reset unrelated drafts in the client.
     pub fn accept_item_name(&mut self, saved: &SavedItem) -> bool {
