@@ -1409,14 +1409,8 @@ impl Table {
                             && result.view_revision == table.read.view_revision()
                             && result.search_revision == table.read.search_revision() =>
                     {
-                        let ids = result.items.iter().map(|item| item.id).collect::<Vec<_>>();
-                        let members = ids.iter().copied().collect();
-                        if table.apply_selection(ids, checked) {
-                            if checked {
-                                table.selection_records.extend(
-                                    result.items.into_iter().map(|item| (item.id, item)),
-                                );
-                            }
+                        let members = result.items.iter().map(|item| item.id).collect();
+                        if table.apply_selection_records(result.items, checked) {
                             table.selection_groups.insert(group, members);
                         }
                     }
@@ -1431,6 +1425,61 @@ impl Table {
                     }
                     Err(_) => {
                         table.message = "Could not select items in this group. Try again.";
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn select_windowed_range(
+        &mut self,
+        anchor: Uuid,
+        target: Uuid,
+        checked: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending = true;
+        self.message = "";
+        let (binding, board) = (self.binding.clone(), self.board);
+        let search = self.window_search().to_owned();
+        self.request = Some(cx.spawn_in(w, async move |table, cx| {
+            let result = session::range_selection(&binding, board, anchor, target, &search).await;
+            let _ = table.update_in(cx, |table, _, cx| {
+                table.pending = false;
+                match result {
+                    Ok(result)
+                        if table.read.is_structure()
+                            && table.view_filters == ViewFilters::default()
+                            && table.anchor == Some(anchor)
+                            && table.window_search() == search
+                            && result.board_revision == table.read.revision()
+                            && result.view_revision == table.read.view_revision()
+                            && result.search_revision == table.read.search_revision() =>
+                    {
+                        table.apply_selection_records(result.items, checked);
+                    }
+                    Ok(_) | Err(EditError::Conflict) => {
+                        table.message = "Items changed. Reload the board and select the range again.";
+                    }
+                    Err(EditError::Missing) => {
+                        table.message =
+                            "An item left this view. Reload the board and select the range again.";
+                    }
+                    Err(EditError::SelectionParent) => {
+                        table.message =
+                            "Shift-select between parent items, or between subitems of the same parent.";
+                    }
+                    Err(EditError::InvalidDraft) => {
+                        table.message = "Select up to 10,000 items at a time.";
+                    }
+                    Err(error @ (EditError::PermissionDenied | EditError::SessionRejected)) => {
+                        cx.emit(AccessLost(error));
+                    }
+                    Err(_) => {
+                        table.message = "Could not select this range. Try again.";
                     }
                 }
                 cx.notify();
@@ -1571,6 +1620,19 @@ impl Table {
         }
         true
     }
+
+    fn apply_selection_records(&mut self, items: Vec<SavedItem>, checked: bool) -> bool {
+        let ids = items.iter().map(|item| item.id).collect();
+        if !self.apply_selection(ids, checked) {
+            return false;
+        }
+        if checked {
+            self.selection_records
+                .extend(items.into_iter().map(|item| (item.id, item)));
+        }
+        true
+    }
+
     fn select_row(
         &mut self,
         id: Uuid,
@@ -1583,6 +1645,10 @@ impl Table {
             return;
         }
         if shift && let Some(anchor) = self.anchor {
+            if self.read.is_structure() && self.view_filters == ViewFilters::default() {
+                self.select_windowed_range(anchor, id, checked, w, cx);
+                return;
+            }
             if self.has_unloaded_rows() {
                 self.select_from_unresolved(checked, w, cx, move |read| {
                     let order: Vec<_> = read

@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Range selection across unloaded rows
+
+Tuesday desktop selected the three To do rows between the Shift-click endpoints on Demo Tasks. Shift-clicking the selected endpoint cleared that range and kept the separately selected In progress item.
+
+On Boardcraft's 6,581-item board, the earlier Chromium build kept the selection at two when the second endpoint was outside the loaded rows. The updated build selected 59 top-level items from Legacy POS takes 5 minutes to load at Grill Osaka through the Kiwi Fresh Meats error report. The count was 60 with Button to Pause Bookings also selected. The Move preview showed the unrelated item first, then the ordered range. Cancel kept the selection. Shift-clicking the endpoint again left one selected item, and Clear removed it.
+
+Windows and the dedicated Pixel both retained the first two selected rows while scrolling to the far endpoint. Ordinary pointer and touch selection added the far row as the third item. Windows showed focus on its row checkbox, but Enter and Space did not activate it during the check. Native Windows Shift-click, standalone Chrome Shift-click and Android hardware Shift remain unverified. The Android touch presentation had individual row and group selection. The group header's state when a range covers unloaded members also needs a live comparison. Typed column filters and saved views remain open.
+
+The protected PostgreSQL check returned 505 ordered roots across three groups, handled reversed endpoints and verified siblings, archived rows, permissions and the search revision. Six focused GPUI tests covered the shared checkbox path across sparse windows, ordered previews, stale results and Shift-deselect. Client validation, formatting and all three builds passed. PostgreSQL kept board revision 54, view revision 4 and the same stored rows, with 6,581 active items. Foundation stays at 98%.
+
+UI agent `01a23dae-be09-76f3-b360-886ae047464f`. Cross-platform agent `01a23dae-df89-7af1-8d3a-5b9ae3688a87`.
+
 ## 2026-12-04 — Whole-group selection on large boards
 
 Tuesday desktop and phone checked all three To do items when the group checkbox was tapped on Demo Tasks. The desktop Move preview listed them in display order. With one In progress item also selected, clearing the To do checkbox left one selected item. The phone's dock obscured its selection actions during the check.

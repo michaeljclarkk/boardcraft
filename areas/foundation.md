@@ -68,6 +68,8 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 
 2026-12-04 — Windows, Chrome and Android selected 102 top-level items in Approved New Feature Development and kept a separately selected item. Deselecting the group left the other item selected. PostgreSQL kept all 6,581 active rows. [Workflow register](../docs/workflows.md#2026-12-04--whole-group-selection-on-large-boards)
 
+2026-12-04 — Chromium selected 59 top-level items across unloaded Main table rows, included them in the Move preview and preserved the unrelated selection on Shift-deselect. Windows and Android confirmed individual selection at the same endpoints. Native modifier checks and group header parity remain open. PostgreSQL kept all 6,581 active items and their prior stored rows. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--range-selection-across-unloaded-rows)
+
 2026-12-04 — Windows, Chrome and Android found CodeName: ChatAiMenu at unfiltered row 6,566 and showed its original newsletter group. Clearing restored the same 6,581-item board. PostgreSQL kept the board, view and item records. [Workflow register](../docs/workflows.md#2026-12-04--item-search-on-large-boards)
 
 2026-12-04: Windows and Chrome moved two selected items on the 6,581-item board. Android recovered a stale draft and explicitly confirmed the move back. Chrome restored the starting order after its own round trip. PostgreSQL confirmed the same item IDs in the original order, four move receipts and eight history entries. [Workflow register](../docs/workflows.md#2026-12-04--selected-item-moves-on-large-boards)

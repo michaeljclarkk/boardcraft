@@ -4,11 +4,11 @@ pub use boardcraft_mobile_edit_client::ItemImportError;
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
     CellValue, ChangeTimeSession, ColumnTable, CreateColumn, DirectoryUser, EditError, FileEntry,
-    FilePage, GroupSelection, MainTableRead, NameEdit, RecoveryRequest, RemoveColumnFile,
-    ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView, SetColumnState,
-    StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
-    TableWindow, TimeSessionOutcome, TrackedHistory, TypedCell, UploadColumnFile, UserPresentation,
-    UserTimeFormat, ViewFilters,
+    FilePage, GroupSelection, MainTableRead, NameEdit, RangeSelection, RecoveryRequest,
+    RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SavedItem,
+    SavedView, SetColumnState, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels,
+    StatusTable, TableCommand, TableWindow, TimeSessionOutcome, TrackedHistory, TypedCell,
+    UploadColumnFile, UserPresentation, UserTimeFormat, ViewFilters,
 };
 pub use boardcraft_mobile_edit_client::{ColumnSaveError, ExtractionError};
 use boardcraft_mobile_edit_client::{
@@ -270,6 +270,9 @@ pub trait BoardTransport: AutomationTransport {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn group_selection(&self, _: Uuid, _: &str, _: &str) -> BoardFuture<GroupSelection> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn range_selection(&self, _: Uuid, _: Uuid, _: Uuid, _: &str) -> BoardFuture<RangeSelection> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn table_item(&self, board: Uuid, item: Uuid) -> BoardFuture<SavedItem> {
@@ -950,6 +953,18 @@ pub(crate) async fn group_selection(
     binding
         .transport
         .group_selection(board, group, search)
+        .await
+}
+pub(crate) async fn range_selection(
+    binding: &Session,
+    board: Uuid,
+    anchor: Uuid,
+    target: Uuid,
+    search: &str,
+) -> Result<RangeSelection, EditError> {
+    binding
+        .transport
+        .range_selection(board, anchor, target, search)
         .await
 }
 pub(crate) async fn command(

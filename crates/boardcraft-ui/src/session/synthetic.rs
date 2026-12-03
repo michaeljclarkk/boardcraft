@@ -15,6 +15,8 @@ struct Unavailable {
     #[cfg(test)]
     group_selection: Option<Result<GroupSelection, EditError>>,
     #[cfg(test)]
+    range_selection: Option<Result<RangeSelection, EditError>>,
+    #[cfg(test)]
     expected_search: Option<String>,
     #[cfg(test)]
     same_board_move: Option<(Uuid, String, bool)>,
@@ -488,6 +490,21 @@ impl BoardTransport for Unavailable {
             .and_then(|selection| selection.checked(group, search));
         Box::pin(async move { result })
     }
+    #[cfg(test)]
+    fn range_selection(
+        &self,
+        _: Uuid,
+        anchor: Uuid,
+        target: Uuid,
+        search: &str,
+    ) -> BoardFuture<RangeSelection> {
+        let result = self
+            .range_selection
+            .clone()
+            .unwrap_or(Err(EditError::Transport))
+            .and_then(|selection| selection.checked(anchor, target, search));
+        Box::pin(async move { result })
+    }
     fn command(&self, _: Uuid, _command: TableCommand) -> BoardFuture<()> {
         #[cfg(test)]
         if let Some((expected, result)) = &self.windowed_command {
@@ -771,6 +788,16 @@ impl Session {
     ) -> Self {
         Self::new(Rc::new(Unavailable {
             group_selection: Some(selection),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_range_selection_for_tests(
+        selection: Result<RangeSelection, EditError>,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            range_selection: Some(selection),
             ..Default::default()
         }))
     }

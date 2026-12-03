@@ -5649,6 +5649,148 @@ fn web_and_native_select_a_group_beyond_the_loaded_main_table() {
 }
 
 #[test]
+fn web_and_native_select_a_range_beyond_the_loaded_main_table() {
+    use boardcraft_mobile_edit_client::{RangeSelection, encode_query};
+    use selection::{HIDDEN, SELECTED};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let case = create::Case::new();
+    let token =
+        boardcraft_account::sign_in(&case.f.schema.config, "reader", &case.password).unwrap();
+    let native = EditClient::with_bearer(case.host.port, token.encoded()).unwrap();
+    let anchor = Uuid::from_u128(73);
+    let middle = Uuid::from_u128(61);
+    let target = Uuid::from_u128(59);
+    let intervening = Uuid::from_u128(2100);
+    let filler: Vec<_> = (1000..1501).map(Uuid::from_u128).collect();
+    let mut db = case.f.connect();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position)
+         SELECT id,$1,'g-90','Earlier item',10+n FROM unnest($2::uuid[]) WITH ORDINALITY AS rows(id,n)",
+        &[&SELECTED, &filler],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position)
+         VALUES($1,$2,'g-10','Reserve item',1000)",
+        &[&intervening, &SELECTED],
+    )
+    .unwrap();
+    let first_child = Uuid::from_u128(2200);
+    let last_child = Uuid::from_u128(2202);
+    let other_child = Uuid::from_u128(2203);
+    for (id, position, state, parent) in [
+        (first_child, 2000_i64, 0_i32, Some(anchor)),
+        (Uuid::from_u128(2201), 2001, 1, Some(anchor)),
+        (last_child, 2002, 0, Some(anchor)),
+        (other_child, 2003, 0, Some(middle)),
+    ] {
+        db.execute(
+            "INSERT INTO board_items(id,board_id,group_id,title,position,state,parent_item_id)
+             VALUES($1,$2,'g-90','Child item',$3,$4,$5)",
+            &[&id, &SELECTED, &position, &state, &parent],
+        )
+        .unwrap();
+    }
+
+    let expected: Vec<_> = [anchor, middle]
+        .into_iter()
+        .chain(filler)
+        .chain([intervening, target])
+        .collect();
+    let forward = native
+        .read_range_selection(SELECTED, anchor, target, "")
+        .unwrap();
+    assert_eq!(
+        forward.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+        expected
+    );
+    assert!(forward.search_revision.is_none());
+
+    let browser_path = |board, first, last, search| {
+        format!(
+            "/web/api/navigation/boards/{board}/main-table/range-selection?anchor={first}&target={last}&search={}",
+            encode_query(search),
+        )
+    };
+    let browser_range = |first, last, search| {
+        let reply = case.request(
+            Some(&case.pair),
+            "GET",
+            &browser_path(SELECTED, first, last, search),
+            &json!(null),
+        );
+        assert_eq!(reply.status, 200);
+        serde_json::from_str::<RangeSelection>(&reply.body)
+            .unwrap()
+            .checked(first, last, search)
+            .unwrap()
+    };
+    let reverse = browser_range(target, anchor, "");
+    assert_eq!(reverse.items, forward.items);
+    assert_eq!(reverse.board_revision, forward.board_revision);
+    assert_eq!(reverse.view_revision, forward.view_revision);
+    assert_eq!(reverse.search_revision, forward.search_revision);
+    let same_endpoint = native
+        .read_range_selection(SELECTED, anchor, anchor, "")
+        .unwrap();
+    assert_eq!(same_endpoint.items, forward.items[..1]);
+
+    let siblings = native
+        .read_range_selection(SELECTED, last_child, first_child, "")
+        .unwrap();
+    assert_eq!(
+        siblings
+            .items
+            .iter()
+            .map(|item| item.id)
+            .collect::<Vec<_>>(),
+        [first_child, last_child]
+    );
+    for (first, last) in [(anchor, first_child), (first_child, other_child)] {
+        assert!(matches!(
+            native.read_range_selection(SELECTED, first, last, ""),
+            Err(EditError::SelectionParent)
+        ));
+    }
+    for last in [Uuid::from_u128(57), Uuid::from_u128(2201)] {
+        assert!(matches!(
+            native.read_range_selection(SELECTED, anchor, last, ""),
+            Err(EditError::Missing)
+        ));
+    }
+
+    let search = "  iNk  ";
+    let filtered = browser_range(middle, target, search);
+    assert_eq!(
+        filtered.items,
+        [
+            forward.items[1].clone(),
+            forward.items.last().unwrap().clone()
+        ]
+    );
+    let structure = native
+        .read_main_table_structure_with_search(SELECTED, search)
+        .unwrap();
+    assert_eq!(filtered.search_revision, structure.search_revision());
+    assert!(filtered.search_revision.is_some());
+    assert!(matches!(
+        native.read_range_selection(SELECTED, anchor, target, search),
+        Err(EditError::Missing)
+    ));
+    create::rejected(
+        case.request(
+            Some(&case.pair),
+            "GET",
+            &browser_path(HIDDEN, anchor, target, ""),
+            &json!(null),
+        ),
+        403,
+    );
+}
+
+#[test]
 fn web_reorder_requires_current_access_and_anchor() {
     reorder_checks::access();
 }

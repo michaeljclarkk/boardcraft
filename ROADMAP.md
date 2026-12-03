@@ -16,13 +16,15 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
-**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Windows, Chrome and Android selected all 102 top-level items in a group beyond the loaded rows and kept a separately selected item when clearing the group. The next workflow is range selection on large boards. [Next task](docs/roadmap.md#next-task)
+**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Chromium selected 59 items across unloaded Main table rows and kept a separately selected item when clearing the range. Native modifier and group header checks remain open. [Next task](docs/roadmap.md#next-task)
 
 **Runtime direction, 2026-12-02:** Michael requested the full boardcraft app on a separate Pixel from now on, not a fixture on the old regular emulator. Boardcraft now uses Pixel10 AVD `Tuesday_Test_Pixel_16G`/`emulator-5556` (historical name), alongside Tuesday on `Tuesday_Test_Pixel_10_API_36_1`/`emulator-5554`. The persistent application remains at5085. The runbook records this as the default Android target; this runtime/documentation request does not resume port implementation.
 
 **Owner acceptance and stop, 2026-12-02.** Michael personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: Tuesday mobile does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+**2026-12-04 — Foundation range selection across unloaded rows.** Chromium selected 59 top-level items across groups, showed them in order in the Move preview and kept the unrelated selection on Shift-deselect. Windows and Android selected individual endpoints. The native Shift comparisons remain open. PostgreSQL kept board revision 54, view revision 4 and all 6,581 active rows. Foundation is 98%. UI agent `01a23dae-be09-76f3-b360-886ae047464f`. Cross-platform agent `01a23dae-df89-7af1-8d3a-5b9ae3688a87`. [Workflow checks](docs/workflows.md#2026-12-04--range-selection-across-unloaded-rows)
 
 **2026-12-04 — Foundation whole-group selection on large boards.** Windows, Chrome and Android selected 102 top-level items and retained one selected item in another group. Deselecting the group left that one item selected. PostgreSQL kept the board at revision 54 and all 6,581 active rows. Foundation is 98%. UI agent `01a23da0-cc65-75a1-924f-9bc8f0ae3150`. Cross-platform agent `01a23da0-eb48-7e20-891c-ec0f864fd266`. [Workflow verification](docs/workflows.md#2026-12-04--whole-group-selection-on-large-boards)
 
