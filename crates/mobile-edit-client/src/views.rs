@@ -14,15 +14,15 @@ pub struct ViewFilters {
 impl ViewFilters {
     pub fn matches(&self, status: Option<&str>, group: &str) -> bool {
         (self.group_ids.is_empty() || self.group_ids.iter().any(|id| id == group))
-            && if self.include_empty_status {
-                status.is_none()
-            } else {
-                self.status_values.is_empty()
-                    || match status {
-                        Some(value) => self.status_values.iter().any(|key| key == value),
-                        None => false,
-                    }
-            }
+            && self.matches_status(status)
+    }
+
+    pub fn matches_status(&self, status: Option<&str>) -> bool {
+        if self.include_empty_status {
+            return status.is_none();
+        }
+        self.status_values.is_empty()
+            || status.is_some_and(|value| self.status_values.iter().any(|key| key == value))
     }
 }
 

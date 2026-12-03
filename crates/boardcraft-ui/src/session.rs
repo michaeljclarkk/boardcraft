@@ -263,11 +263,37 @@ pub trait BoardTransport: AutomationTransport {
             Box::pin(async { Err(EditError::Transport) })
         }
     }
+    fn table_structure_with_filters(
+        &self,
+        board: Uuid,
+        search: &str,
+        filters: &ViewFilters,
+    ) -> BoardFuture<MainTableRead> {
+        if *filters == ViewFilters::default() {
+            self.table_structure(board, search)
+        } else {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+    }
     fn column_structure(&self, _: Uuid) -> BoardFuture<Option<ColumnTable>> {
         Box::pin(async { Ok(None) })
     }
     fn table_window(&self, _: Uuid, _: usize, _: usize, _: &str) -> BoardFuture<TableWindow> {
         Box::pin(async { Err(EditError::Transport) })
+    }
+    fn table_window_with_filters(
+        &self,
+        board: Uuid,
+        offset: usize,
+        limit: usize,
+        search: &str,
+        filters: &ViewFilters,
+    ) -> BoardFuture<TableWindow> {
+        if *filters == ViewFilters::default() {
+            self.table_window(board, offset, limit, search)
+        } else {
+            Box::pin(async { Err(EditError::Transport) })
+        }
     }
     fn group_selection(&self, _: Uuid, _: &str, _: &str) -> BoardFuture<GroupSelection> {
         Box::pin(async { Err(EditError::Transport) })
@@ -917,8 +943,18 @@ pub(crate) async fn table_structure(
     board: Uuid,
     search: &str,
 ) -> Result<(MainTableRead, Option<ColumnTable>), EditError> {
+    table_structure_with_filters(binding, board, search, &ViewFilters::default()).await
+}
+pub(crate) async fn table_structure_with_filters(
+    binding: &Session,
+    board: Uuid,
+    search: &str,
+    filters: &ViewFilters,
+) -> Result<(MainTableRead, Option<ColumnTable>), EditError> {
     let (table, columns) = futures::join!(
-        binding.transport.table_structure(board, search),
+        binding
+            .transport
+            .table_structure_with_filters(board, search, filters),
         binding.transport.column_structure(board),
     );
     let table = table?;
@@ -932,9 +968,27 @@ pub(crate) async fn table_window(
     limit: usize,
     search: &str,
 ) -> Result<TableWindow, EditError> {
+    table_window_with_filters(
+        binding,
+        board,
+        offset,
+        limit,
+        search,
+        &ViewFilters::default(),
+    )
+    .await
+}
+pub(crate) async fn table_window_with_filters(
+    binding: &Session,
+    board: Uuid,
+    offset: usize,
+    limit: usize,
+    search: &str,
+    filters: &ViewFilters,
+) -> Result<TableWindow, EditError> {
     binding
         .transport
-        .table_window(board, offset, limit, search)
+        .table_window_with_filters(board, offset, limit, search, filters)
         .await
 }
 pub(crate) async fn table_item(

@@ -1,9 +1,10 @@
 //! Status snapshots carry the owning item's shared revision.
 //! An uncertain write is followed by a read; choosing again is always deliberate.
 use super::*;
+#[cfg(test)]
+use boardcraft_mobile_edit_client::TableWindow;
 use boardcraft_mobile_edit_client::{
-    BoardColumn, CellEdit, CellValue, ColumnKind, StatusCell, StatusChoice, StatusEdit,
-    StatusTable, TableWindow,
+    BoardColumn, CellEdit, CellValue, ColumnKind, StatusCell, StatusChoice, StatusEdit, StatusTable,
 };
 use gpui_kit::{
     AnyElement, Hsla, MouseButton, StyleRefinement,
@@ -66,6 +67,7 @@ struct StatusRowReview {
     target: Target,
     label: String,
     saved: Result<i64, EditError>,
+    leaves_view: bool,
     reload_board: bool,
 }
 
@@ -994,6 +996,7 @@ impl Table {
                     target,
                     label,
                     saved: Err(EditError::Conflict),
+                    leaves_view: false,
                     reload_board: true,
                 },
                 Err(EditError::Conflict),
@@ -1005,12 +1008,14 @@ impl Table {
         self.pending = true;
         self.status.pending = Some(target);
         self.status.notice = None;
+        let filters = self.view_filters.clone();
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
             cx.background_executor().clone(),
         );
         self.status.request = Some(cx.spawn_in(w, async move |table, cx| {
+            let mut leaves_view = false;
             let saved = if primary {
                 session::set_status(
                     &binding,
@@ -1024,7 +1029,10 @@ impl Table {
                     &executor,
                 )
                 .await
-                .map(|cell| cell.revision)
+                .map(|cell| {
+                    leaves_view = !filters.matches_status(cell.value.as_deref());
+                    cell.revision
+                })
             } else {
                 session::save_cell(
                     &binding,
@@ -1044,7 +1052,19 @@ impl Table {
                 Err(error @ (EditError::SessionRejected | EditError::PermissionDenied)) => {
                     Err(error)
                 }
-                _ => row_windows::read_status_row(&binding, board, ordinal, &search).await,
+                Ok(_) if leaves_view => {
+                    row_windows::read_status_removal(
+                        &binding,
+                        board,
+                        target.item,
+                        &search,
+                        &filters,
+                    )
+                    .await
+                }
+                _ => {
+                    row_windows::read_status_row(&binding, board, ordinal, &search, &filters).await
+                }
             };
             let _ = table.update_in(cx, |table, w, cx| {
                 table.finish_windowed_status(
@@ -1052,6 +1072,7 @@ impl Table {
                         target,
                         label,
                         saved,
+                        leaves_view,
                         reload_board: false,
                     },
                     reread,
@@ -1077,8 +1098,20 @@ impl Table {
         self.pending = true;
         self.status.pending = Some(review.target);
         let (binding, board) = (self.binding.clone(), self.board);
+        let filters = self.view_filters.clone();
         self.status.request = Some(cx.spawn_in(w, async move |table, cx| {
-            let reread = row_windows::read_status_row(&binding, board, ordinal, &search).await;
+            let reread = if review.leaves_view {
+                row_windows::read_status_removal(
+                    &binding,
+                    board,
+                    review.target.item,
+                    &search,
+                    &filters,
+                )
+                .await
+            } else {
+                row_windows::read_status_row(&binding, board, ordinal, &search, &filters).await
+            };
             let _ = table.update_in(cx, |table, w, cx| {
                 table.finish_windowed_status(review, reread, w, cx);
             });
@@ -1089,7 +1122,7 @@ impl Table {
     fn finish_windowed_status(
         &mut self,
         mut review: StatusRowReview,
-        reread: Result<(MainTableRead, TableWindow), EditError>,
+        reread: Result<row_windows::StatusRowRead, EditError>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1101,10 +1134,17 @@ impl Table {
         self.status.pending = None;
         self.status.row_review = None;
         let minimum = review.saved.unwrap_or(target.revision);
-        let accepted = reread.and_then(|(layout, row)| {
-            self.accept_status_row(target.item, minimum, layout, row, w, cx)
-                .then_some(())
-                .ok_or(EditError::Conflict)
+        let accepted = reread.and_then(|read| {
+            match read {
+                row_windows::StatusRowRead::Present(layout, row) => {
+                    self.accept_status_row(target.item, minimum, layout, *row, w, cx)
+                }
+                row_windows::StatusRowRead::Removed(layout, columns, saved) => {
+                    self.accept_status_removal(target.item, minimum, layout, columns, saved, cx)
+                }
+            }
+            .then_some(())
+            .ok_or(EditError::Conflict)
         });
         let reason = match review.saved {
             Ok(_) => "Status saved",
@@ -1266,8 +1306,12 @@ mod tests {
     }
 
     fn large_status_structure() -> MainTableRead {
+        large_status_structure_with_first_count(1)
+    }
+
+    fn large_status_structure_with_first_count(count: usize) -> MainTableRead {
         let groups = serde_json::from_value(serde_json::json!([
-            {"id":"g-a", "name":"Work", "colour":"#443322", "revision":1, "collapsed":false, "item_count":1, "items":[]},
+            {"id":"g-a", "name":"Work", "colour":"#443322", "revision":1, "collapsed":false, "item_count":count, "items":[]},
             {"id":"g-b", "name":"Other", "colour":"#443322", "revision":1, "collapsed":false, "item_count":1, "items":[]},
             {"id":"g-more", "name":"More", "colour":"#443322", "revision":1, "collapsed":false, "item_count":504, "items":[]},
         ])).unwrap();
@@ -1359,6 +1403,83 @@ mod tests {
             .status
             .secondary_palettes
             .insert(Uuid::from_u128(503), accepted(None, 1).choices);
+    }
+
+    #[gpui_kit::test]
+    fn status_leaving_a_large_filter_removes_only_that_row(cx: &mut TestAppContext) {
+        let [item, other, column] = [59, 61, 500].map(Uuid::from_u128);
+        let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.update_window(handle, |_, w, cx| {
+            let before = Some(Uuid::from_u128(1000));
+            let after = Some(Uuid::from_u128(1001));
+            let mut initial = status_window(
+                0,
+                &[(59, 1, "Ink"), (61, 1, "Sketch")],
+                "working",
+                "working",
+            );
+            initial.search_revision = before;
+            let columns = initial.columns.clone();
+            table.update(cx, |board, cx| {
+                board.view_filters.status_values.push("working".into());
+                board.read = large_status_structure().with_search_revision(before);
+                board.mount_snapshot(Some((columns.clone(), None)), Some(initial), w, cx);
+            });
+            w.render_frame(cx);
+            w.click(format!("check-{other}"), cx);
+            w.click("add-input-g-b", cx);
+            w.input("Unsent draft", cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-24.))),
+                cx,
+            );
+            let board = table.read(cx);
+            let other_row = board.rows[&other].entity_id();
+            let draft = board.entries["g-b"].input.entity_id();
+            let scroll = board.scroll.offset();
+            assert!(scroll.y < px(0.));
+            table.update(cx, |board, cx| {
+                board.finish_windowed_status(
+                    StatusRowReview {
+                        target: Target {
+                            item,
+                            column,
+                            revision: 1,
+                            generation: board.status.generation,
+                        },
+                        label: "Done".into(),
+                        saved: Ok(2),
+                        leaves_view: true,
+                        reload_board: false,
+                    },
+                    Ok(row_windows::StatusRowRead::Removed(
+                        large_status_structure_with_first_count(0).with_search_revision(after),
+                        columns,
+                        SavedItem {
+                            id: item,
+                            title: "Ink".into(),
+                            revision: 2,
+                        },
+                    )),
+                    w,
+                    cx,
+                );
+            });
+            w.render_frame(cx);
+            let board = table.read(cx);
+            assert_eq!(board.read.search_revision(), after);
+            assert_eq!(board.match_count(cx), 505);
+            assert_eq!(board.loaded_item(0), Some(other));
+            assert_eq!(board.rows[&other].entity_id(), other_row);
+            assert_eq!(board.entries["g-b"].input.entity_id(), draft);
+            assert_eq!(w.find("add-input-g-b").value(), Some("Unsent draft"));
+            assert_eq!(board.selection, [other]);
+            assert_eq!(board.scroll.offset(), scroll);
+            assert!(w.try_find(format!("row-{item}")).is_none());
+            assert!(!board.reconcile);
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

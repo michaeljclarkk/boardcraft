@@ -408,11 +408,20 @@ impl BoardTransport for BrowserSessionTransport {
         Box::pin(async move { session::table(&s.binding, board, &s.executor).await })
     }
     fn table_structure(&self, board: Uuid, search: &str) -> BoardFuture<MainTableRead> {
+        self.table_structure_with_filters(board, search, &ViewFilters::default())
+    }
+    fn table_structure_with_filters(
+        &self,
+        board: Uuid,
+        search: &str,
+        filters: &ViewFilters,
+    ) -> BoardFuture<MainTableRead> {
         let s = self.clone();
         let search = search.to_owned();
-        Box::pin(
-            async move { session::table_structure(&s.binding, board, &search, &s.executor).await },
-        )
+        let filters = filters.clone();
+        Box::pin(async move {
+            session::table_structure(&s.binding, board, &search, &filters, &s.executor).await
+        })
     }
     fn table_window(
         &self,
@@ -421,10 +430,30 @@ impl BoardTransport for BrowserSessionTransport {
         limit: usize,
         search: &str,
     ) -> BoardFuture<TableWindow> {
+        self.table_window_with_filters(board, offset, limit, search, &ViewFilters::default())
+    }
+    fn table_window_with_filters(
+        &self,
+        board: Uuid,
+        offset: usize,
+        limit: usize,
+        search: &str,
+        filters: &ViewFilters,
+    ) -> BoardFuture<TableWindow> {
         let s = self.clone();
         let search = search.to_owned();
+        let filters = filters.clone();
         Box::pin(async move {
-            session::table_window(&s.binding, board, offset, limit, &search, &s.executor).await
+            session::table_window(
+                &s.binding,
+                board,
+                offset,
+                limit,
+                &search,
+                &filters,
+                &s.executor,
+            )
+            .await
         })
     }
     fn group_selection(

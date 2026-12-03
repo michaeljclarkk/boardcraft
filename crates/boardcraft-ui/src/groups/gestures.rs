@@ -472,7 +472,9 @@ impl Table {
         self.read.groups()[index]
             .items()
             .iter()
-            .filter(|item| !self.is_filtering() || self.matches_search(item.id, cx))
+            .filter(|item| {
+                self.read.is_structure() || !self.is_filtering() || self.matches_search(item.id, cx)
+            })
             .map(|item| item.id)
             .collect()
     }
@@ -503,9 +505,7 @@ impl Table {
             rem * if touch { 2.75 } else { 2.25 } + if touch { px(1.) } else { px(0.) };
         let heading_height = rem * if touch { 2.75 } else { 2.375 };
         let columns_height = row_height + if touch { px(1.) } else { px(0.) };
-        let is_filtering = ((self.window_search().is_empty() && !self.result_search.is_empty())
-            || self.view_filters != ViewFilters::default())
-            && !self.has_unloaded_rows();
+        let local_filter = !self.read.is_structure() && self.is_filtering();
         let summary = self.has_column_summary();
         let focused: std::collections::HashSet<_> = self
             .rows
@@ -526,8 +526,7 @@ impl Table {
         for (group, g) in self.read.groups().iter().enumerate() {
             let start = ordinal;
             ordinal += g.item_count();
-            if is_filtering
-                && !self.view_filters.group_ids.is_empty()
+            if !self.view_filters.group_ids.is_empty()
                 && !self.view_filters.group_ids.iter().any(|id| id == g.id())
             {
                 continue;
@@ -536,7 +535,7 @@ impl Table {
                 board.push(Band::Gap, rem * if touch { 1.5 } else { 1.625 });
             }
             let top = board.height;
-            let filtered = is_filtering.then(|| self.group_visible_ids(group, cx));
+            let filtered = local_filter.then(|| self.group_visible_ids(group, cx));
             let count = filtered.as_ref().map_or(g.item_count(), Vec::len);
             let heading = (!name_only).then(|| {
                 let index = board.bands.len();
@@ -547,7 +546,7 @@ impl Table {
                 let index = board.bands.len();
                 board.push(Band::Columns { group, count }, columns_height);
                 for slot in 0..count {
-                    let item = if self.read.is_structure() && !is_filtering {
+                    let item = if self.read.is_structure() {
                         self.loaded_item(start + slot)
                     } else if let Some(filtered) = &filtered {
                         filtered.get(slot).copied()

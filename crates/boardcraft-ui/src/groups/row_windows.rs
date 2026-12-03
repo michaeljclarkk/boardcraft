@@ -16,6 +16,11 @@ pub(super) struct ReorderedRows {
     affected: Range<usize>,
 }
 
+pub(super) enum StatusRowRead {
+    Present(MainTableRead, Box<TableWindow>),
+    Removed(MainTableRead, ColumnTable, SavedItem),
+}
+
 impl ReorderedRows {
     pub(super) async fn read(
         &self,
@@ -65,11 +70,22 @@ pub(super) async fn refresh_structure(
     board: Uuid,
     search: &str,
 ) -> Result<(MainTableRead, Option<ColumnTable>), EditError> {
-    let (read, columns) = session::table_structure(binding, board, search).await?;
+    refresh_filtered_structure(binding, board, search, &ViewFilters::default()).await
+}
+
+pub(super) async fn refresh_filtered_structure(
+    binding: &session::Session,
+    board: Uuid,
+    search: &str,
+    filters: &ViewFilters,
+) -> Result<(MainTableRead, Option<ColumnTable>), EditError> {
+    let (read, columns) =
+        session::table_structure_with_filters(binding, board, search, filters).await?;
     if read.is_structure() && columns.is_none() {
         return Err(EditError::PermissionDenied);
     }
-    if search.is_empty() != read.search_revision().is_none() {
+    if (search.is_empty() && *filters == ViewFilters::default()) != read.search_revision().is_none()
+    {
         return Err(EditError::Transport);
     }
     if columns
@@ -86,9 +102,10 @@ pub(super) async fn read_item_append(
     board: Uuid,
     item: Uuid,
     search: &str,
+    filters: &ViewFilters,
     before: &HashMap<String, usize>,
 ) -> Result<(MainTableRead, Option<(String, TableWindow)>), EditError> {
-    let (next, _) = refresh_structure(binding, board, search).await?;
+    let (next, _) = refresh_filtered_structure(binding, board, search, filters).await?;
     let mut end = 0;
     let mut tail = None;
     for group in next.groups() {
@@ -106,7 +123,8 @@ pub(super) async fn read_item_append(
     let Some((group, ordinal)) = tail else {
         return Ok((next, None));
     };
-    let window = session::table_window(binding, board, ordinal, 1, search).await?;
+    let window =
+        session::table_window_with_filters(binding, board, ordinal, 1, search, filters).await?;
     if window.offset != ordinal || !matches!(window.items.as_slice(), [row] if row.id == item) {
         return Err(EditError::Conflict);
     }
@@ -119,10 +137,11 @@ pub(super) async fn read_status_row(
     board: Uuid,
     ordinal: usize,
     search: &str,
-) -> Result<(MainTableRead, TableWindow), EditError> {
+    filters: &ViewFilters,
+) -> Result<StatusRowRead, EditError> {
     let ((read, columns), row) = futures::try_join!(
-        refresh_structure(binding, board, search),
-        session::table_window(binding, board, ordinal, 1, search),
+        refresh_filtered_structure(binding, board, search, filters),
+        session::table_window_with_filters(binding, board, ordinal, 1, search, filters),
     )?;
     let columns = columns.ok_or(EditError::Transport)?;
     if row.offset != ordinal
@@ -135,15 +154,34 @@ pub(super) async fn read_status_row(
     {
         return Err(EditError::Conflict);
     }
-    Ok((read, row))
+    Ok(StatusRowRead::Present(read, Box::new(row)))
 }
 
-pub(super) async fn search_snapshot(
+pub(super) async fn read_status_removal(
+    binding: &session::Session,
+    board: Uuid,
+    item: Uuid,
+    search: &str,
+    filters: &ViewFilters,
+) -> Result<StatusRowRead, EditError> {
+    let ((read, columns), item) = futures::try_join!(
+        refresh_filtered_structure(binding, board, search, filters),
+        session::table_item(binding, board, item),
+    )?;
+    Ok(StatusRowRead::Removed(
+        read,
+        columns.ok_or(EditError::Transport)?,
+        item,
+    ))
+}
+
+pub(super) async fn filtered_snapshot(
     binding: &session::Session,
     board: Uuid,
     search: &str,
+    filters: &ViewFilters,
 ) -> Result<(MainTableRead, ColumnTable, Option<TableWindow>), EditError> {
-    let (read, columns) = refresh_structure(binding, board, search).await?;
+    let (read, columns) = refresh_filtered_structure(binding, board, search, filters).await?;
     let columns = columns.ok_or(EditError::Transport)?;
     let count = read
         .groups()
@@ -154,7 +192,8 @@ pub(super) async fn search_snapshot(
     if limit == 0 {
         return Ok((read, columns, None));
     }
-    let first = session::table_window(binding, board, 0, limit, search).await?;
+    let first =
+        session::table_window_with_filters(binding, board, 0, limit, search, filters).await?;
     if first.offset != 0
         || first.board_revision != read.revision()
         || first.view_revision != read.view_revision()
@@ -298,6 +337,56 @@ impl Table {
         true
     }
 
+    pub(super) fn accept_status_removal(
+        &mut self,
+        item: Uuid,
+        saved_revision: i64,
+        layout: MainTableRead,
+        columns: ColumnTable,
+        saved: SavedItem,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(ordinal) = self.row_windows.item_ordinal(item) else {
+            return false;
+        };
+        let Some(group) = self
+            .read
+            .groups()
+            .iter()
+            .find(|group| group.items().iter().any(|row| row.id == item))
+        else {
+            return false;
+        };
+        let group = group.id().to_owned();
+        if saved.id != item
+            || saved.revision != saved_revision
+            || self.columns.accepted.as_ref().is_none_or(|current| {
+                current.actor_id != columns.actor_id
+                    || current.board_revision != columns.board_revision
+            })
+            || !self
+                .read
+                .accept_projected_item_removal(&layout, &group, item)
+        {
+            return false;
+        }
+        self.row_windows.slots.remove(ordinal);
+        self.row_windows.invalidate();
+        if let Some(selected) = self.selection_records.get_mut(&item) {
+            *selected = saved.clone();
+        }
+        if let Some(members) = self.selection_groups.get_mut(&group) {
+            members.remove(&item);
+        }
+        if let Some(editor) = self.rows.get(&item) {
+            editor.update(cx, |editor, cx| {
+                editor.sync(&saved, self.read.is_editable(), cx)
+            });
+        }
+        self.cancel_result_drag();
+        true
+    }
+
     pub(super) fn reordered_rows(
         &self,
         group: &str,
@@ -437,6 +526,15 @@ impl Table {
         self.row_windows.slots.get(ordinal).copied().flatten()
     }
 
+    pub(super) fn loaded_range(&self, anchor: Uuid, item: Uuid) -> Option<Vec<Uuid>> {
+        let a = self.row_windows.item_ordinal(anchor)?;
+        let b = self.row_windows.item_ordinal(item)?;
+        self.row_windows.slots[a.min(b)..=a.max(b)]
+            .iter()
+            .copied()
+            .collect()
+    }
+
     pub(super) fn begin_row_windows(
         &mut self,
         mut initial: Option<InitialRows>,
@@ -478,8 +576,7 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.read.is_structure() || self.pending || self.view_filters != ViewFilters::default()
-        {
+        if !self.read.is_structure() || self.pending {
             return;
         }
         let mut visible = None;
@@ -549,6 +646,8 @@ impl Table {
             self.board,
             self.window_search().to_owned(),
         );
+        let filters = self.view_filters.clone();
+        let projected = self.read.search_revision().is_some();
         let page = &self.row_windows.slots
             [offset..(offset + WINDOW_ROWS).min(self.row_windows.slots.len())];
         let first_missing = page
@@ -563,7 +662,12 @@ impl Table {
         let task = cx.spawn_in(w, async move |table, cx| {
             let result = match initial {
                 Some(initial) => initial.await,
-                None => session::table_window(&binding, board, start, limit, &search).await,
+                None => {
+                    session::table_window_with_filters(
+                        &binding, board, start, limit, &search, &filters,
+                    )
+                    .await
+                }
             };
             let _ = table.update_in(cx, |table, w, cx| {
                 if table.row_windows.generation != generation || !table.read.is_structure() {
@@ -576,7 +680,7 @@ impl Table {
                     {
                         table.accept_row_window(window, w, cx);
                     }
-                    Ok(_) if search.is_empty() => table.reload(w, cx),
+                    Ok(_) if !projected => table.reload(w, cx),
                     Ok(_) => {
                         table.row_windows.failed.insert(offset);
                     }

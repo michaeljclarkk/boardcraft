@@ -488,10 +488,21 @@ impl BoardTransport for NativeSessionTransport {
         })
     }
     fn table_structure(&self, board: Uuid, search: &str) -> BoardFuture<MainTableRead> {
+        self.table_structure_with_filters(board, search, &ViewFilters::default())
+    }
+    fn table_structure_with_filters(
+        &self,
+        board: Uuid,
+        search: &str,
+        filters: &ViewFilters,
+    ) -> BoardFuture<MainTableRead> {
         let search = search.to_owned();
+        let filters = filters.clone();
         self.request(move |client| {
-            match client.read_main_table_structure_with_search(board, &search) {
-                Err(EditError::Missing) if search.is_empty() => {
+            match client.read_main_table_structure_with_filters(board, &search, &filters) {
+                Err(EditError::Missing)
+                    if search.is_empty() && filters == ViewFilters::default() =>
+                {
                     let read = client.read_with_access(board)?;
                     MainTableRead::from_flat_response(read.rows, read.can_edit)
                 }
@@ -506,9 +517,20 @@ impl BoardTransport for NativeSessionTransport {
         limit: usize,
         search: &str,
     ) -> BoardFuture<TableWindow> {
+        self.table_window_with_filters(board, offset, limit, search, &ViewFilters::default())
+    }
+    fn table_window_with_filters(
+        &self,
+        board: Uuid,
+        offset: usize,
+        limit: usize,
+        search: &str,
+        filters: &ViewFilters,
+    ) -> BoardFuture<TableWindow> {
         let search = search.to_owned();
+        let filters = filters.clone();
         self.request(move |client| {
-            client.read_main_table_window_with_search(board, offset, limit, &search)
+            client.read_main_table_window_with_filters(board, offset, limit, &search, &filters)
         })
     }
     fn table_item(&self, board: Uuid, item: Uuid) -> BoardFuture<SavedItem> {

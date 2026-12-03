@@ -933,26 +933,49 @@ const MAIN_TABLE_SEARCH_MATCH: &str = "($2::text = '' OR
           AND strpos(lower('#' || tag.value), lower($2)) > 0
     ))))";
 
-/// Names and tags can change the matching rows without a board revision change.
+const PRIMARY_MAIN_TABLE_STATUS: &str = "WITH primary_status AS (
+    SELECT id FROM board_columns
+    WHERE board_id=$1 AND kind='status' AND state=0 ORDER BY position,id LIMIT 1
+)";
+
+const MAIN_TABLE_FILTER_MATCH: &str = "(cardinality($5::text[]) = 0 OR g.id = ANY($5))
+    AND (NOT ($4::boolean OR cardinality($3::text[]) > 0) OR EXISTS (
+        SELECT 1 FROM primary_status s
+        LEFT JOIN item_cells c ON c.board_id=$1 AND c.column_id=s.id AND c.item_id=i.id
+        WHERE CASE WHEN $4 THEN c.value IS NULL ELSE c.value = ANY($3) END
+    ))";
+
+/// Cell edits can change the matching rows without a board revision change.
 /// Read this with the structure or window in the same snapshot.
 pub fn main_table_search_revision(
     client: &mut impl postgres::GenericClient,
     board: BoardId,
     search: &str,
 ) -> Result<Option<uuid::Uuid>, postgres::Error> {
-    if search.is_empty() {
+    main_table_filter_revision(client, board, search, &crate::views::ViewFilters::default())
+}
+
+pub fn main_table_filter_revision(
+    client: &mut impl postgres::GenericClient,
+    board: BoardId,
+    search: &str,
+    filters: &crate::views::ViewFilters,
+) -> Result<Option<uuid::Uuid>, postgres::Error> {
+    if search.is_empty() && *filters == crate::views::ViewFilters::default() {
         return Ok(None);
     }
     let row = client.query_one(
         format!(
-            "SELECT md5(coalesce(string_agg(jsonb_build_array(g.id,i.id,i.revision)::text, ''
+            "{PRIMARY_MAIN_TABLE_STATUS}
+             SELECT md5(coalesce(string_agg(jsonb_build_array(g.id,i.id,i.revision)::text, ''
                         ORDER BY g.position,g.id,i.position,i.created_at NULLS FIRST,i.id), ''))::uuid
              FROM board_groups g
              JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
-             WHERE g.board_id=$1 AND g.active AND i.state=0 AND {MAIN_TABLE_SEARCH_MATCH}"
+             WHERE g.board_id=$1 AND g.active AND i.state=0
+               AND {MAIN_TABLE_SEARCH_MATCH} AND {MAIN_TABLE_FILTER_MATCH}"
         )
         .as_str(),
-        &[&board.0, &search],
+        &[&board.0, &search, &filters.status_values, &filters.include_empty_status, &filters.group_ids],
     )?;
     row.try_get(0).map(Some)
 }
@@ -963,23 +986,45 @@ pub fn load_main_table_structure(
     board: BoardId,
     search: &str,
 ) -> Result<(i64, i64, Vec<ItemGroup>), GroupReadError> {
+    load_main_table_structure_with_filters(
+        client,
+        board,
+        search,
+        &crate::views::ViewFilters::default(),
+    )
+}
+
+pub fn load_main_table_structure_with_filters(
+    client: &mut impl postgres::GenericClient,
+    board: BoardId,
+    search: &str,
+    filters: &crate::views::ViewFilters,
+) -> Result<(i64, i64, Vec<ItemGroup>), GroupReadError> {
     let rows = client
         .query(
             format!(
-                "SELECT g.id, g.name, g.colour, g.revision, f.group_id IS NOT NULL,
+                "{PRIMARY_MAIN_TABLE_STATUS}
+             SELECT g.id, g.name, g.colour, g.revision, f.group_id IS NOT NULL,
                     b.revision, coalesce(v.revision,1), count(i.id)
              FROM boards b
              LEFT JOIN main_tables v ON v.board_id=b.id
              LEFT JOIN board_groups g ON g.board_id=b.id AND g.active
              LEFT JOIN main_table_folds f ON (f.board_id,f.group_id)=(g.board_id,g.id)
              LEFT JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id) AND i.state=0
-                  AND {MAIN_TABLE_SEARCH_MATCH}
+                  AND {MAIN_TABLE_SEARCH_MATCH} AND {MAIN_TABLE_FILTER_MATCH}
              WHERE b.id=$1
              GROUP BY g.id,g.name,g.colour,g.revision,g.position,f.group_id,b.revision,v.revision
-             ORDER BY g.position,g.id LIMIT $3"
+             ORDER BY g.position,g.id LIMIT $6"
             )
             .as_str(),
-            &[&board.0, &search, &(MAIN_TABLE_GROUP_LIMIT + 1)],
+            &[
+                &board.0,
+                &search,
+                &filters.status_values,
+                &filters.include_empty_status,
+                &filters.group_ids,
+                &(MAIN_TABLE_GROUP_LIMIT + 1),
+            ],
         )
         .map_err(GroupReadError::Database)?;
     let first = rows.first().ok_or(GroupReadError::Missing)?;
@@ -1015,6 +1060,24 @@ pub fn load_main_table_window(
     limit: i64,
     search: &str,
 ) -> Result<(i64, i64, Vec<StoredItem>), GroupReadError> {
+    load_main_table_window_with_filters(
+        client,
+        board,
+        offset,
+        limit,
+        search,
+        &crate::views::ViewFilters::default(),
+    )
+}
+
+pub fn load_main_table_window_with_filters(
+    client: &mut impl postgres::GenericClient,
+    board: BoardId,
+    offset: i64,
+    limit: i64,
+    search: &str,
+    filters: &crate::views::ViewFilters,
+) -> Result<(i64, i64, Vec<StoredItem>), GroupReadError> {
     let version = client
         .query_opt(
             "SELECT b.revision,coalesce(v.revision,1) FROM boards b
@@ -1026,13 +1089,23 @@ pub fn load_main_table_window(
     let items = client
         .query(
             format!(
-                "SELECT i.id,i.title,i.revision FROM board_groups g
+                "{PRIMARY_MAIN_TABLE_STATUS}
+             SELECT i.id,i.title,i.revision FROM board_groups g
              JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
-             WHERE g.board_id=$1 AND g.active AND i.state=0 AND {MAIN_TABLE_SEARCH_MATCH}
-             ORDER BY g.position,g.id,i.position,i.created_at NULLS FIRST,i.id OFFSET $3 LIMIT $4"
+             WHERE g.board_id=$1 AND g.active AND i.state=0
+               AND {MAIN_TABLE_SEARCH_MATCH} AND {MAIN_TABLE_FILTER_MATCH}
+             ORDER BY g.position,g.id,i.position,i.created_at NULLS FIRST,i.id OFFSET $6 LIMIT $7"
             )
             .as_str(),
-            &[&board.0, &search, &offset, &limit],
+            &[
+                &board.0,
+                &search,
+                &filters.status_values,
+                &filters.include_empty_status,
+                &filters.group_ids,
+                &offset,
+                &limit,
+            ],
         )
         .map_err(GroupReadError::Database)?
         .into_iter()

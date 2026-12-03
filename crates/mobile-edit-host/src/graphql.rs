@@ -8,7 +8,9 @@
 use std::sync::Mutex;
 
 use boardcraft_account::Account;
-use boardcraft_board::{BoardId, ItemId, automation, columns as status_store, history, store};
+use boardcraft_board::{
+    BoardId, ItemId, automation, columns as status_store, history, store, views::ViewFilters,
+};
 use boardcraft_mobile_edit_client::{MainTableRead, TableWindow};
 use juniper::http::GraphQLRequest;
 use juniper::{
@@ -130,6 +132,7 @@ impl GraphqlContext {
         requested: Uuid,
         include_items: bool,
         search: &str,
+        filters: &ViewFilters,
     ) -> FieldResult<GqlBoardSnapshot> {
         let board = BoardId::new(requested).ok_or_else(|| status_error(ApiError::Status(404)))?;
         if self.mode == Mode::Scoped && (board != self.board || !include_items) {
@@ -141,7 +144,7 @@ impl GraphqlContext {
             access::Operation::SelectedRead
         };
         let mut db = self.db.lock().map_err(|_| internal())?;
-        let isolation = if search.is_empty() {
+        let isolation = if search.is_empty() && *filters == ViewFilters::default() {
             postgres::IsolationLevel::ReadCommitted
         } else {
             postgres::IsolationLevel::RepeatableRead
@@ -164,15 +167,15 @@ impl GraphqlContext {
         let snapshot = if include_items {
             store::load_main_table(&mut tx, board)
         } else {
-            store::load_main_table_structure(&mut tx, board, search)
+            store::load_main_table_structure_with_filters(&mut tx, board, search, filters)
         };
         let (board_revision, view_revision, groups) = snapshot.map_err(|error| match error {
             store::GroupReadError::Missing => status_error(ApiError::Status(404)),
             store::GroupReadError::TooLarge => internal(),
             store::GroupReadError::Database(_) => internal(),
         })?;
-        let search_revision =
-            store::main_table_search_revision(&mut tx, board, search).map_err(|_| internal())?;
+        let search_revision = store::main_table_filter_revision(&mut tx, board, search, filters)
+            .map_err(|_| internal())?;
         let rows = if include_items {
             store::load_items(&mut tx, board)
                 .map_err(|_| internal())?
@@ -569,12 +572,14 @@ impl Query {
         board_id: Uuid,
         #[graphql(default = true)] include_items: bool,
         search: Option<String>,
+        filters: Option<GqlViewFilters>,
     ) -> FieldResult<GqlBoardSnapshot> {
         let search = main_table_search(search.as_deref())?;
-        if include_items && !search.is_empty() {
+        let filters = main_table_filters(filters)?;
+        if include_items && (!search.is_empty() || filters != ViewFilters::default()) {
             return Err(bad_input());
         }
-        context.read_board(board_id, include_items, search)
+        context.read_board(board_id, include_items, search, &filters)
     }
 
     fn main_table_window(
@@ -583,6 +588,7 @@ impl Query {
         offset: i32,
         limit: i32,
         search: Option<String>,
+        filters: Option<GqlViewFilters>,
     ) -> FieldResult<GqlMainTableWindow> {
         if context.mode == Mode::Scoped {
             return Err(status_error(ApiError::Status(404)));
@@ -607,19 +613,21 @@ impl Query {
         )
         .map_err(|status| status_error(ApiError::from(status)))?;
         let search = main_table_search(search.as_deref())?;
-        let (board_revision, view_revision, items) = store::load_main_table_window(
+        let filters = main_table_filters(filters)?;
+        let (board_revision, view_revision, items) = store::load_main_table_window_with_filters(
             &mut tx,
             board,
             i64::from(offset),
             i64::from(limit),
             search,
+            &filters,
         )
         .map_err(|error| match error {
             store::GroupReadError::Missing => status_error(ApiError::Status(404)),
             _ => internal(),
         })?;
-        let search_revision =
-            store::main_table_search_revision(&mut tx, board, search).map_err(|_| internal())?;
+        let search_revision = store::main_table_filter_revision(&mut tx, board, search, &filters)
+            .map_err(|_| internal())?;
         let ids: Vec<_> = items.iter().map(|item| item.id.as_uuid()).collect();
         let projection = store::read_column_window(&mut tx, board, &ids)
             .map_err(|error| status_error(column_cells::error(error)))?;
@@ -1835,6 +1843,34 @@ fn main_table_search(search: Option<&str>) -> FieldResult<&str> {
         return Err(bad_input());
     }
     Ok(search.trim())
+}
+
+#[derive(juniper::GraphQLInputObject)]
+struct GqlViewFilters {
+    status_values: Vec<String>,
+    include_empty_status: bool,
+    group_ids: Vec<String>,
+}
+
+fn main_table_filters(input: Option<GqlViewFilters>) -> FieldResult<ViewFilters> {
+    let Some(input) = input else {
+        return Ok(ViewFilters::default());
+    };
+    if input.status_values.len() > 256
+        || input.group_ids.len() > 256
+        || input
+            .status_values
+            .iter()
+            .chain(&input.group_ids)
+            .any(|key| key.contains('\0'))
+    {
+        return Err(bad_input());
+    }
+    Ok(ViewFilters {
+        status_values: input.status_values,
+        include_empty_status: input.include_empty_status,
+        group_ids: input.group_ids,
+    })
 }
 
 fn bad_input() -> FieldError<DefaultScalarValue> {
