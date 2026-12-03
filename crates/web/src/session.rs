@@ -1242,14 +1242,15 @@ pub(super) async fn table_structure(
     binding: &str,
     board: Uuid,
     search: &str,
+    filters: &ViewFilters,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<MainTableRead, EditError> {
     let (groups, meta) = request::<Vec<MainTableGroup>>(
         binding,
         "GET",
         &format!(
-            "/navigation/boards/{board}/main-table/structure?search={}",
-            boardcraft_mobile_edit_client::encode_query(search),
+            "/navigation/boards/{board}/main-table/structure?{}",
+            filters.main_table_query(search),
         ),
         None,
         executor,
@@ -1271,14 +1272,15 @@ pub(super) async fn table_window(
     offset: usize,
     limit: usize,
     search: &str,
+    filters: &ViewFilters,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<TableWindow, EditError> {
     let (window, _) = request::<TableWindow>(
         binding,
         "GET",
         &format!(
-            "/navigation/boards/{board}/main-table/window/{offset}/{limit}?search={}",
-            boardcraft_mobile_edit_client::encode_query(search),
+            "/navigation/boards/{board}/main-table/window/{offset}/{limit}?{}",
+            filters.main_table_query(search),
         ),
         None,
         executor,

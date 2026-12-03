@@ -5629,6 +5629,232 @@ fn web_and_native_find_items_beyond_the_loaded_main_table() {
 }
 
 #[test]
+fn web_and_native_filter_bounded_main_table_rows() {
+    use boardcraft_mobile_edit_client::{
+        ColumnKind, MainTableGroup, TableWindow, ViewFilters, gql,
+    };
+    use selection::{HIDDEN, SELECTED};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let case = create::Case::new();
+    let token =
+        boardcraft_account::sign_in(&case.f.schema.config, "reader", &case.password).unwrap();
+    let native = EditClient::with_bearer(case.host.port, token.encoded()).unwrap();
+    let primary = native
+        .read_column_structure(SELECTED)
+        .unwrap()
+        .columns
+        .into_iter()
+        .find(|column| column.kind == ColumnKind::Status)
+        .unwrap()
+        .id;
+    let secondary = Uuid::new_v4();
+    let matches: Vec<_> = (1000..1520).map(Uuid::from_u128).collect();
+    let other_group = Uuid::from_u128(59);
+    let archived = Uuid::from_u128(2001);
+    let blank = Uuid::from_u128(2002);
+    let absent = Uuid::from_u128(2003);
+    let mut db = case.f.connect();
+    db.execute(
+        "INSERT INTO board_columns(id,board_id,title,kind,position)
+         VALUES($1,$2,'Secondary status','status',20)",
+        &[&secondary, &SELECTED],
+    )
+    .unwrap();
+    db.execute(
+        "DELETE FROM item_cells WHERE board_id=$1 AND column_id=$2",
+        &[&SELECTED, &primary],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position)
+         SELECT id,$1,'g-90',CASE WHEN n IN (1,520) THEN 'Needle & +%_#?' ELSE 'Filler' END,10+n
+         FROM unnest($2::uuid[]) WITH ORDINALITY AS rows(id,n)",
+        &[&SELECTED, &matches],
+    )
+    .unwrap();
+    for (index, item) in [archived, blank, absent].into_iter().enumerate() {
+        db.execute(
+            "INSERT INTO board_items(id,board_id,group_id,title,position,state)
+             VALUES($1,$2,'g-90','Needle & +%_#?',$3,$4)",
+            &[
+                &item,
+                &SELECTED,
+                &(1000 + index as i64),
+                &i32::from(item == archived),
+            ],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,value,revision)
+         SELECT $1,$2,id,CASE WHEN n % 2 = 0 THEN 'done' ELSE 'stuck' END,1
+         FROM unnest($3::uuid[]) WITH ORDINALITY AS rows(id,n)",
+        &[&SELECTED, &primary, &matches],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,value,revision) VALUES
+         ($1,$2,$3,'done',1),($1,$2,$4,'done',1),($1,$2,$5,NULL,1),($1,$6,$5,'done',1)",
+        &[
+            &SELECTED,
+            &primary,
+            &other_group,
+            &archived,
+            &blank,
+            &secondary,
+        ],
+    )
+    .unwrap();
+
+    let filters = ViewFilters {
+        status_values: vec!["done".into(), "stuck".into()],
+        ..ViewFilters::default()
+    };
+    let snapshot = |db: &mut postgres::Client| -> String {
+        db.query_one(
+            "SELECT md5((SELECT jsonb_agg(i ORDER BY i.id)::text FROM board_items i WHERE board_id=$1)
+             || (SELECT jsonb_agg(c ORDER BY c.item_id,c.column_id)::text FROM item_cells c WHERE board_id=$1)
+             || (SELECT jsonb_agg(g ORDER BY g.id)::text FROM board_groups g WHERE board_id=$1)
+             || (SELECT row_to_json(b)::text FROM boards b WHERE id=$1))",
+            &[&SELECTED],
+        )
+        .unwrap()
+        .get(0)
+    };
+    let unchanged = snapshot(&mut db);
+    let before = native
+        .read_main_table_structure_with_filters(SELECTED, "", &filters)
+        .unwrap();
+    assert!(before.is_structure());
+    let counts = |table: &boardcraft_mobile_edit_client::MainTableRead| {
+        table
+            .groups()
+            .iter()
+            .map(|g| g.item_count())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(counts(&before), [520, 0, 1]);
+    assert!(before.search_revision().is_some());
+    let first = native
+        .read_main_table_window_with_filters(SELECTED, 0, 48, "", &filters)
+        .unwrap();
+    let ids = |window: &TableWindow| window.items.iter().map(|item| item.id).collect::<Vec<_>>();
+    assert_eq!(ids(&first), matches[..48]);
+    assert_eq!(first.search_revision, before.search_revision());
+    let last = native
+        .read_main_table_window_with_filters(SELECTED, 500, 48, "", &filters)
+        .unwrap();
+    assert_eq!(ids(&last), [&matches[500..], &[other_group]].concat());
+    assert_eq!(last.search_revision, before.search_revision());
+
+    let request = |pair, board, endpoint: &str, term, filters: &ViewFilters| {
+        let call = gql::translate(
+            "GET",
+            &format!(
+                "/navigation/boards/{board}/main-table/{endpoint}?{}",
+                filters.main_table_query(term)
+            ),
+            None,
+        )
+        .unwrap();
+        let reply = case.request(
+            pair,
+            "POST",
+            "/web/api/graphql",
+            &json!({"query":call.document,"variables":call.variables}),
+        );
+        (call, reply)
+    };
+    let (call, reply) = request(Some(&case.pair), SELECTED, "structure", "", &filters);
+    assert_eq!(reply.status, 200);
+    let (groups, meta): (Vec<MainTableGroup>, _) =
+        gql::decode(&call, &serde_json::from_str(&reply.body).unwrap()).unwrap();
+    assert_eq!(
+        groups
+            .iter()
+            .map(|g| (g.id(), g.item_count()))
+            .collect::<Vec<_>>(),
+        [("g-90", 520), ("g-10", 0), ("g-20", 1)]
+    );
+    assert_eq!(meta.search_revision, before.search_revision());
+    let (call, reply) = request(Some(&case.pair), SELECTED, "window/500/48", "", &filters);
+    assert_eq!(reply.status, 200);
+    let (browser, _): (TableWindow, _) =
+        gql::decode(&call, &serde_json::from_str(&reply.body).unwrap()).unwrap();
+    assert_eq!(ids(&browser), ids(&last));
+    assert_eq!(browser.search_revision, before.search_revision());
+    let (_, reply) = request(None, SELECTED, "structure", "", &filters);
+    create::rejected(reply, 401);
+    let (call, reply) = request(Some(&case.pair), HIDDEN, "window/0/48", "", &filters);
+    assert_eq!(reply.status, 200);
+    assert!(matches!(
+        gql::decode::<TableWindow>(&call, &serde_json::from_str(&reply.body).unwrap()),
+        Err(EditError::PermissionDenied),
+    ));
+    assert!(matches!(
+        native.read_main_table_structure_with_filters(HIDDEN, "", &filters),
+        Err(EditError::PermissionDenied),
+    ));
+
+    let search = " nEEDlE & +%_#? ";
+    let group = ViewFilters {
+        group_ids: vec!["g-90".into()],
+        ..filters.clone()
+    };
+    let blank_status = ViewFilters {
+        include_empty_status: true,
+        status_values: vec![],
+        ..group.clone()
+    };
+    let empty_group = ViewFilters {
+        group_ids: vec!["g-10".into()],
+        ..group.clone()
+    };
+    for (filter, expected) in [
+        (group, vec![matches[0], matches[519]]),
+        (blank_status, vec![blank, absent]),
+        (empty_group, vec![]),
+    ] {
+        let table = native
+            .read_main_table_structure_with_filters(SELECTED, search, &filter)
+            .unwrap();
+        let window = native
+            .read_main_table_window_with_filters(SELECTED, 0, 48, search, &filter)
+            .unwrap();
+        assert_eq!(counts(&table), [expected.len(), 0, 0]);
+        assert_eq!(ids(&window), expected);
+        assert!(table.search_revision().is_some());
+        assert_eq!(table.search_revision(), window.search_revision);
+    }
+    assert_eq!(snapshot(&mut db), unchanged);
+
+    let removed = native
+        .set_status(SELECTED, primary, matches[500], 1, None)
+        .unwrap();
+    assert_eq!(removed.value, None);
+    native
+        .set_status(SELECTED, primary, blank, 1, Some("stuck".into()))
+        .unwrap();
+    let after = native
+        .read_main_table_structure_with_filters(SELECTED, "", &filters)
+        .unwrap();
+    let changed = native
+        .read_main_table_window_with_filters(SELECTED, 500, 48, "", &filters)
+        .unwrap();
+    assert_eq!(after.revision(), before.revision());
+    assert_eq!(after.view_revision(), before.view_revision());
+    assert_eq!(counts(&after), counts(&before));
+    assert_eq!(after.search_revision(), changed.search_revision);
+    assert_ne!(before.search_revision(), changed.search_revision);
+    assert_eq!(
+        ids(&changed),
+        [&matches[501..], &[blank, other_group]].concat()
+    );
+}
+
+#[test]
 fn web_and_native_select_a_group_beyond_the_loaded_main_table() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, GroupSelection, TagsValue, encode_query,

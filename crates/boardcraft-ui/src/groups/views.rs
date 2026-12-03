@@ -1,10 +1,10 @@
 //! Quick-filter drafts preview into this board visit; saved presets remain host-owned.
 use super::*;
-use boardcraft_mobile_edit_client::{SavedView, StatusTable};
+use boardcraft_mobile_edit_client::{ColumnKind, SavedView, StatusChoice};
 use gpui_kit::{
-    Hsla,
+    AnyElement, Hsla,
     base::{Selectable, StyledExt},
-    component::{Colorize, Placement, button::ButtonVariants},
+    component::{Colorize, Placement, button::ButtonVariants, popover::Popover},
 };
 
 pub(super) struct FilterDialog {
@@ -12,26 +12,26 @@ pub(super) struct FilterDialog {
     baseline: ViewFilters,
     draft: ViewFilters,
     writable: bool,
+    sheet: bool,
     groups: Vec<(String, String)>,
-    rows: Vec<(Uuid, String, String)>,
-    status: Option<StatusTable>,
+    legacy_statuses: Option<Vec<(String, Option<String>)>>,
+    status_title: String,
+    status_scope: Option<(session::Session, Uuid, Uuid)>,
+    status_choices: Option<Vec<StatusChoice>>,
+    status_request: Option<Task<()>>,
     closed: bool,
     preview: Option<Task<()>>,
 }
 
 impl FilterDialog {
-    fn control_size(&self, cx: &App) -> gpui_kit::component::Size {
-        if self
-            .owner
-            .upgrade()
-            .is_some_and(|owner| owner.read(cx).presentation.is_touch())
-        {
+    fn control_size(&self) -> gpui_kit::component::Size {
+        if self.sheet {
             gpui_kit::component::Size::Large
         } else {
             gpui_kit::component::Size::Medium
         }
     }
-    fn publish(&self, filters: ViewFilters, cx: &mut Context<Self>) {
+    fn publish(&self, filters: ViewFilters, w: &mut Window, cx: &mut Context<Self>) {
         let id = cx.entity_id();
         let _ = self.owner.update(cx, |table, cx| {
             if table
@@ -39,12 +39,7 @@ impl FilterDialog {
                 .as_ref()
                 .is_some_and(|d| d.entity_id() == id)
             {
-                table.view_filters = filters;
-                table.drag.borrow_mut().cancel();
-                for drag in table.row_drags.values() {
-                    drag.borrow_mut().cancel();
-                }
-                cx.notify();
+                table.apply_view_filters(filters, w, cx);
             }
         });
     }
@@ -54,10 +49,12 @@ impl FilterDialog {
             cx.background_executor()
                 .timer(Duration::from_millis(200))
                 .await;
-            let _ = dialog.update_in(cx, |dialog, _, cx| {
+            let _ = dialog.update_in(cx, |dialog, w, cx| {
+                dialog.preview = None;
                 if !dialog.closed {
-                    dialog.publish(dialog.draft.clone(), cx);
+                    dialog.publish(dialog.draft.clone(), w, cx);
                 }
+                cx.notify();
             });
         }));
         cx.notify();
@@ -106,19 +103,23 @@ impl FilterDialog {
         self.changed(w, cx);
     }
 
-    fn finish(&mut self, discard: bool, cx: &mut Context<Self>) {
+    fn finish(&mut self, discard: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.closed {
             return;
         }
-        self.preview = None;
-        self.publish(
-            if discard {
-                self.baseline.clone()
-            } else {
-                self.draft.clone()
-            },
-            cx,
-        );
+        let unpublished = self.preview.take().is_some();
+        self.status_request = None;
+        if discard || unpublished {
+            self.publish(
+                if discard {
+                    self.baseline.clone()
+                } else {
+                    self.draft.clone()
+                },
+                w,
+                cx,
+            );
+        }
         self.closed = true;
         let id = cx.entity_id();
         let _ = self.owner.update(cx, |table, cx| {
@@ -133,20 +134,128 @@ impl FilterDialog {
         });
     }
 
-    fn count(&self, status: Option<&str>) -> usize {
-        let Some(table) = &self.status else {
-            return 0;
+    fn close(&mut self, discard: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.finish(discard, w, cx);
+        if self.sheet {
+            w.close_sheet(cx);
+        } else if let Some(owner) = self.owner.upgrade() {
+            let focus = owner.read(cx).filter_focus.clone();
+            focus.focus(w, cx);
+        }
+    }
+
+    fn read_status_choices(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some((binding, board, column)) = self.status_scope.clone() else {
+            return;
         };
-        self.rows
-            .iter()
-            .filter(|(id, group, _)| {
-                (self.draft.group_ids.is_empty() || self.draft.group_ids.contains(group))
-                    && table
-                        .cells
-                        .iter()
-                        .any(|cell| cell.item_id == *id && cell.value.as_deref() == status)
+        if self.closed || self.status_choices.is_some() || self.status_request.is_some() {
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        self.status_request = Some(cx.spawn_in(w, async move |dialog, cx| {
+            let result = session::read_status_labels(&binding, board, column, &executor).await;
+            let _ = dialog.update_in(cx, |dialog, _, cx| {
+                dialog.status_request = None;
+                if let Ok(labels) = result
+                    && labels.column_id == column
+                {
+                    dialog.status_choices = Some(labels.choices);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn count(&self, status: Option<&str>) -> Option<usize> {
+        self.legacy_statuses.as_ref().map(|statuses| {
+            statuses
+                .iter()
+                .filter(|(group, value)| {
+                    (self.draft.group_ids.is_empty() || self.draft.group_ids.contains(group))
+                        && value.as_deref() == status
+                })
+                .count()
+        })
+    }
+
+    fn status_choice(
+        &self,
+        id: gpui_kit::ElementId,
+        label: &str,
+        value: Option<&str>,
+        color: Option<Hsla>,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let count = self.count(value);
+        let selected = value.map_or(self.draft.include_empty_status, |value| {
+            self.draft.status_values.iter().any(|key| key == value)
+        });
+        let value = value.map(str::to_owned);
+        Button::new(id)
+            .with_size(self.control_size())
+            .accessibility_label(
+                count.map_or_else(|| label.to_owned(), |count| format!("{label} ({count})")),
+            )
+            .w_full()
+            .min_h_8()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .w_full()
+                    .when_some(color, |row, color| {
+                        row.child(div().size_2p5().rounded_full().bg(color))
+                    })
+                    .child(div().flex_1().child(label.to_owned()))
+                    .when_some(count.filter(|&count| count != 0), |row, count| {
+                        row.child(
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(count.to_string()),
+                        )
+                    }),
+            )
+            .selected(selected)
+            .toggled(selected)
+            .disabled(!self.writable)
+            .on_click(cx.listener(move |dialog, _, w, cx| {
+                dialog.toggle_status(value.clone(), w, cx);
+            }))
+    }
+
+    fn footer(dialog: &Entity<Self>, cx: &App) -> gpui_kit::Div {
+        let state = dialog.read(cx);
+        let size = state.control_size();
+        let writable = state.writable;
+        let discard = dialog.downgrade();
+        let apply = discard.clone();
+        div()
+            .flex()
+            .justify_end()
+            .gap_2()
+            .w_full()
+            .child(
+                Button::new("filter-discard")
+                    .with_size(size)
+                    .label("Discard draft")
+                    .disabled(!writable)
+                    .on_click(move |_, w, cx| {
+                        let _ = discard.update(cx, |dialog, cx| dialog.close(true, w, cx));
+                    }),
+            )
+            .when(state.sheet, |footer| {
+                footer.child(
+                    Button::new("filter-apply")
+                        .with_size(size)
+                        .label("Apply")
+                        .primary()
+                        .on_click(move |_, w, cx| {
+                            let _ = apply.update(cx, |dialog, cx| dialog.close(false, w, cx));
+                        }),
+                )
             })
-            .count()
     }
 }
 
@@ -159,8 +268,7 @@ impl Render for FilterDialog {
             .capture_key_down(
                 cx.listener(|dialog, event: &gpui_kit::KeyDownEvent, w, cx| {
                     if event.keystroke.key == "escape" {
-                        dialog.finish(false, cx);
-                        w.close_dialog(cx);
+                        dialog.close(false, w, cx);
                         cx.stop_propagation();
                     }
                 }),
@@ -168,95 +276,115 @@ impl Render for FilterDialog {
         if !self.writable {
             body = body.child(status("View settings are read-only for your role."));
         }
-        body = body.child(
-            div()
-                .flex()
-                .justify_between()
-                .items_center()
-                .child(div().font_semibold().child("Status"))
-                .child(
-                    Button::new("filter-clear")
-                        .with_size(self.control_size(cx))
-                        .label("Clear all")
-                        .ghost()
-                        .disabled(!self.writable)
-                        .on_click(cx.listener(|dialog, _, w, cx| {
-                            dialog.draft = ViewFilters::default();
-                            dialog.changed(w, cx);
-                        })),
-                ),
-        );
-        if let Some(table) = &self.status {
-            let mut choices = div().flex().flex_col().gap_1p5().w(gpui_kit::rems(9.375));
-            for choice in table.choices.iter().filter(|choice| choice.key != "empty") {
-                let value = choice.key.clone();
-                let color = Hsla::parse_hex(&choice.color).unwrap_or(cx.theme().muted_foreground);
-                let count = self.count(Some(&choice.key));
-                choices = choices.child(
-                    Button::new(key(format!("filter-status-{}", choice.key)))
-                        .with_size(self.control_size(cx))
-                        .accessibility_label(format!("{} ({count})", choice.label))
-                        .small()
-                        .w_full()
-                        .min_h_8()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .w_full()
-                                .child(div().size_2p5().rounded_full().bg(color))
-                                .child(div().flex_1().child(choice.label.clone()))
-                                .child(div().text_color(cx.theme().muted_foreground).child(
-                                    if count == 0 {
-                                        String::new()
-                                    } else {
-                                        count.to_string()
-                                    },
-                                )),
+        let (count, pending, search_failed) =
+            self.owner.upgrade().map_or((0, false, false), |owner| {
+                let table = owner.read(cx);
+                (
+                    table.match_count(cx),
+                    table.search_task.is_some(),
+                    table.search_failed,
+                )
+            });
+        let mut count = count.to_string();
+        if count.len() > 3 {
+            count.insert(count.len() - 3, ',');
+        }
+        let result = format!("Showing {count} items");
+        body = body
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(div().font_semibold().child("Quick filters"))
+                    .when(!self.sheet, |header| {
+                        header.child(
+                            Button::new("close-filters")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Close)
+                                .accessibility_label("Close filters")
+                                .on_click(cx.listener(|dialog, _, w, cx| {
+                                    dialog.close(false, w, cx);
+                                })),
                         )
-                        .selected(self.draft.status_values.contains(&choice.key))
-                        .toggled(self.draft.status_values.contains(&choice.key))
-                        .disabled(!self.writable)
-                        .on_click(cx.listener(move |dialog, _, w, cx| {
-                            dialog.toggle_status(Some(value.clone()), w, cx)
-                        })),
-                );
-            }
-            let count = self.count(None);
-            choices = choices.child(
-                Button::new("filter-status-blank")
-                    .with_size(self.control_size(cx))
-                    .accessibility_label(format!("Blank ({count})"))
-                    .small()
-                    .w_full()
-                    .min_h_8()
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .w_full()
-                            .child(div().flex_1().child("Blank"))
-                            .child(div().text_color(cx.theme().muted_foreground).child(
-                                if count == 0 {
-                                    String::new()
-                                } else {
-                                    count.to_string()
-                                },
-                            )),
+                            .id("filter-match-count")
+                            .test_support()
+                            .role(Role::Status)
+                            .aria_label(result.clone())
+                            .child(result),
                     )
-                    .selected(self.draft.include_empty_status)
-                    .toggled(self.draft.include_empty_status)
-                    .disabled(!self.writable)
-                    .on_click(cx.listener(|dialog, _, w, cx| dialog.toggle_status(None, w, cx))),
+                    .child(
+                        Button::new("filter-clear")
+                            .with_size(self.control_size())
+                            .label("Clear all")
+                            .ghost()
+                            .disabled(!self.writable)
+                            .on_click(cx.listener(|dialog, _, w, cx| {
+                                dialog.draft = ViewFilters::default();
+                                dialog.changed(w, cx);
+                            })),
+                    ),
             );
-            body = body.child(choices);
-        } else {
-            body = body.child(status(
-                "Status choices are unavailable. Close and reload statuses to filter them.",
-            ));
+        if pending || self.preview.is_some() {
+            body = body.child("Updating filters…");
+        } else if search_failed {
+            body = body
+                .child(status("The filters could not be applied."))
+                .child(
+                    Button::new("filter-retry")
+                        .label("Try again")
+                        .with_size(self.control_size())
+                        .on_click(cx.listener(|dialog, _, w, cx| dialog.changed(w, cx))),
+                );
         }
-        body = body.child(div().font_semibold().child("Groups")).child(
+        let mut options = div().flex().flex_col().gap_3();
+        if let Some(status_choices) = &self.status_choices {
+            let mut choices = div().flex().flex_col().gap_1p5().w(gpui_kit::rems(9.375));
+            for choice in status_choices.iter().filter(|choice| choice.key != "empty") {
+                let color = Hsla::parse_hex(&choice.color).unwrap_or(cx.theme().muted_foreground);
+                choices = choices.child(self.status_choice(
+                    key(format!("filter-status-{}", choice.key)).into(),
+                    &choice.label,
+                    Some(&choice.key),
+                    Some(color),
+                    cx,
+                ));
+            }
+            choices = choices.child(self.status_choice(
+                "filter-status-blank".into(),
+                "Blank",
+                None,
+                None,
+                cx,
+            ));
+            options = options
+                .child(div().font_semibold().child(self.status_title.clone()))
+                .child(choices);
+        } else if self.status_request.is_some() {
+            options = options.child(status("Loading status choices…"));
+        } else if self.status_scope.is_some() {
+            options = options
+                .child(status("Status choices could not be loaded."))
+                .child(
+                    Button::new("filter-retry-status")
+                        .label("Retry")
+                        .with_size(self.control_size())
+                        .on_click(
+                            cx.listener(|dialog, _, w, cx| dialog.read_status_choices(w, cx)),
+                        ),
+                );
+        }
+        options = options.child(div().font_semibold().child("Groups")).child(
             Checkbox::new("filter-all-groups")
                 .label(if cfg!(target_os = "android") {
                     if self.draft.group_ids.is_empty() {
@@ -286,7 +414,7 @@ impl Render for FilterDialog {
             let value = id.clone();
             let selected = self.draft.group_ids.is_empty() || self.draft.group_ids.contains(id);
             let last = selected && (self.groups.len() == 1 || self.draft.group_ids.len() == 1);
-            body = body.child(
+            options = options.child(
                 Checkbox::new(key(format!("filter-group-{id}")))
                     .label(if cfg!(target_os = "android") {
                         format!("[{}] {name}", if selected { "x" } else { " " })
@@ -308,7 +436,7 @@ impl Render for FilterDialog {
             .filter(|id| !self.groups.iter().any(|g| &g.0 == *id))
         {
             let value = id.clone();
-            body = body.child(
+            options = options.child(
                 Checkbox::new(key(format!("filter-group-{id}")))
                     .label(if cfg!(target_os = "android") {
                         "[x] Unavailable group"
@@ -324,32 +452,15 @@ impl Render for FilterDialog {
                     })),
             );
         }
-        body.child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    Button::new("filter-discard")
-                        .with_size(self.control_size(cx))
-                        .label("Discard draft")
-                        .disabled(!self.writable)
-                        .on_click(cx.listener(|dialog, _, w, cx| {
-                            dialog.finish(true, cx);
-                            w.close_dialog(cx);
-                        })),
-                )
-                .child(
-                    Button::new("filter-apply")
-                        .with_size(self.control_size(cx))
-                        .label("Apply")
-                        .primary()
-                        .on_click(cx.listener(|dialog, _, w, cx| {
-                            dialog.finish(false, cx);
-                            w.close_dialog(cx);
-                        })),
-                ),
-        )
+        body.child(if self.sheet {
+            options.into_any_element()
+        } else {
+            options
+                .id("filter-options")
+                .max_h(gpui_kit::rems(22.))
+                .overflow_y_scroll()
+                .into_any_element()
+        })
     }
 }
 
@@ -683,56 +794,143 @@ impl Table {
             .matches(cell.and_then(|cell| cell.value.as_deref()), group.id())
     }
 
+    pub(super) fn filter_trigger(&self, blocked: bool, cx: &Context<Self>) -> AnyElement {
+        let open = self.filter_dialog.is_some();
+        let filters = self
+            .filter_dialog
+            .as_ref()
+            .map(|dialog| &dialog.read(cx).draft)
+            .or(self.requested_filters.as_ref())
+            .unwrap_or(&self.view_filters);
+        let active = filters.status_values.len() + usize::from(filters.include_empty_status);
+        let button = Button::new("board-filter")
+            .label(if active == 0 {
+                "Filter".to_owned()
+            } else {
+                format!("Filter / {active}")
+            })
+            .track_focus(&self.filter_focus)
+            .ghost()
+            .small()
+            .disabled(blocked && !open);
+        if blocked && !open {
+            return button.into_any_element();
+        }
+        let owner = cx.weak_entity();
+        Popover::new("board-filter-popover")
+            .open(open)
+            .trigger(button)
+            .on_open_change(move |open, w, cx| {
+                let Some(owner) = owner.upgrade() else {
+                    return;
+                };
+                if *open {
+                    owner.update(cx, |table, cx| table.open_filters(w, cx));
+                } else if let Some(dialog) = owner.read(cx).filter_dialog.clone() {
+                    dialog.update(cx, |dialog, cx| dialog.close(false, w, cx));
+                }
+            })
+            .when_some(self.filter_dialog.clone(), |popover, dialog| {
+                popover.content(move |_, _, cx| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .w(gpui_kit::rems(22.))
+                        .child(dialog.clone())
+                        .child(FilterDialog::footer(&dialog, cx))
+                })
+            })
+            .into_any_element()
+    }
+
     pub(super) fn open_filters(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.view_actions_blocked(cx) || self.read.is_name_only() {
             return;
         }
-        if self.read.is_structure() {
-            self.open_filters_after_reload = true;
-            self.reload(w, cx);
-            return;
-        }
-        self.filter_focus.focus(w, cx);
-        let search = self.result_search.to_lowercase();
-        let rows = self
-            .read
-            .groups()
-            .iter()
-            .flat_map(|group| {
-                group
-                    .items()
-                    .iter()
-                    .map(|row| (row.id, group.id().to_owned(), row.title.clone()))
-            })
-            .filter(|(_, _, title)| search.is_empty() || title.to_lowercase().contains(&search))
-            .collect();
-        let owner = cx.weak_entity();
-        let dialog = cx.new(|_| FilterDialog {
-            owner,
-            baseline: self.view_filters.clone(),
-            draft: self.view_filters.clone(),
-            writable: self.read.is_editable(),
-            groups: self
-                .read
+        let structured = self.read.is_structure();
+        let sheet = self.presentation.is_touch();
+        let status = self.status.snapshot();
+        let legacy_statuses = (!structured).then(|| {
+            let cells: HashMap<_, _> = status
+                .into_iter()
+                .flat_map(|status| &status.cells)
+                .map(|cell| (cell.item_id, &cell.value))
+                .collect();
+            let search = &self.result_search;
+            self.read
                 .groups()
                 .iter()
-                .map(|g| (g.id().to_owned(), g.name().to_owned()))
-                .collect(),
-            rows,
-            status: self.status.snapshot().cloned(),
-            closed: false,
-            preview: None,
+                .flat_map(|group| {
+                    let cells = &cells;
+                    group.items().iter().filter_map(move |row| {
+                        let value = cells.get(&row.id)?;
+                        (search.is_empty() || row.title.to_lowercase().contains(search))
+                            .then(|| (group.id().to_owned(), (*value).clone()))
+                    })
+                })
+                .collect()
+        });
+        let status_column = self.columns.accepted.as_ref().and_then(|columns| {
+            columns
+                .columns
+                .iter()
+                .find(|column| column.kind == ColumnKind::Status)
+        });
+        let status_title = status_column
+            .map(|column| column.title.clone())
+            .or_else(|| status.map(|status| status.title.clone()))
+            .unwrap_or_else(|| "Status".to_owned());
+        let status_scope =
+            status_column.map(|column| (self.binding.clone(), self.board, column.id));
+        let owner = cx.entity();
+        let filters = self
+            .requested_filters
+            .as_ref()
+            .unwrap_or(&self.view_filters);
+        let dialog = cx.new(|cx| {
+            cx.observe(&owner, |_, _, cx| cx.notify()).detach();
+            FilterDialog {
+                owner: owner.downgrade(),
+                baseline: filters.clone(),
+                draft: filters.clone(),
+                writable: self.read.is_editable(),
+                sheet,
+                groups: self
+                    .read
+                    .groups()
+                    .iter()
+                    .map(|g| (g.id().to_owned(), g.name().to_owned()))
+                    .collect(),
+                legacy_statuses,
+                status_title,
+                status_scope,
+                status_choices: status.map(|status| status.choices.clone()),
+                status_request: None,
+                closed: false,
+                preview: None,
+            }
         });
         self.filter_dialog = Some(dialog.clone());
-        w.open_dialog(cx, move |shell, _, _| {
-            let closed = dialog.downgrade();
-            shell
-                .title("Quick filters")
-                .child(dialog.clone())
-                .on_close(move |_, _, cx| {
-                    let _ = closed.update(cx, |dialog, cx| dialog.finish(false, cx));
-                })
-        });
+        if status.is_none() {
+            dialog.update(cx, |dialog, cx| dialog.read_status_choices(w, cx));
+        }
+        if sheet {
+            w.open_sheet_at(Placement::Bottom, cx, move |sheet, _, cx| {
+                let closed = dialog.downgrade();
+                sheet
+                    .title("Filters")
+                    .size(gpui_kit::px(560.))
+                    .rounded(gpui_kit::px(24.))
+                    .overflow_hidden()
+                    .overlay_closable(true)
+                    .child(dialog.clone())
+                    .footer(FilterDialog::footer(&dialog, cx))
+                    .on_close(move |_, w, cx| {
+                        let _ = closed.update(cx, |dialog, cx| dialog.finish(false, w, cx));
+                    })
+            });
+        }
         cx.notify();
     }
 
@@ -869,7 +1067,7 @@ impl Table {
 mod tests {
     use super::*;
     use crate::groups::tests::visit_titles;
-    use boardcraft_mobile_edit_client::{StatusCell, StatusChoice};
+    use boardcraft_mobile_edit_client::StatusCell;
     use gpui_kit::{
         TestAppContext,
         test::{TestEventExt, TestWindowExt},
@@ -920,6 +1118,10 @@ mod tests {
             w.click("add-input-g-b", cx);
             w.input("Unsubmitted item", cx);
             w.click("board-filter", cx);
+            assert_eq!(
+                w.find("filter-match-count").label(),
+                Some("Showing 2 items")
+            );
             assert_eq!(w.find("filter-status-done").label(), Some("Done (1)"));
             w.click("filter-status-done", cx);
             assert_eq!(table.read(cx).view_filters, ViewFilters::default());
@@ -930,8 +1132,13 @@ mod tests {
         advance(cx, 1);
         cx.update_window(handle, |_, w, cx| {
             assert_eq!(table.read(cx).view_filters.status_values, ["done"]);
-            w.click("filter-apply", cx);
+            assert_eq!(
+                w.find("filter-match-count").label(),
+                Some("Showing 1 items")
+            );
+            w.click("close-filters", cx);
             assert_eq!(w.find("board-filter").focused(), Some(true));
+            assert_eq!(w.find("board-filter").label(), Some("Filter / 1"));
             assert!(w.try_find(format!("item-{sketch}")).is_none());
             assert_eq!(table.read(cx).selection, [sketch]);
             assert_eq!(
@@ -971,6 +1178,43 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn touch_filters_sheet_commits_the_current_choice_on_apply_and_close(cx: &mut TestAppContext) {
+        let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(handle, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(crate::UiPresentation::Mobile, cx);
+                table.status.accept(statuses(), cx);
+                table.open_filters(w, cx);
+            });
+            w.render_frame(cx);
+            assert!(w.has_active_sheet(cx));
+            w.click("filter-status-done", cx);
+            w.click("filter-apply", cx);
+            assert!(!w.has_active_sheet(cx));
+            assert!(table.read(cx).filter_dialog.is_none());
+            assert_eq!(table.read(cx).view_filters.status_values, ["done"]);
+
+            table.update(cx, |table, cx| table.open_filters(w, cx));
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("filter-match-count").label(),
+                Some("Showing 1 items")
+            );
+            w.click("filter-clear", cx);
+            w.within("sheet-content").click("close", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            assert!(!w.has_active_sheet(cx));
+            assert!(table.read(cx).filter_dialog.is_none());
+            assert_eq!(table.read(cx).view_filters, ViewFilters::default());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn touch_views_opens_the_bottom_sheet_and_closing_it_clears_the_block(cx: &mut TestAppContext) {
         let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
         cx.update(|cx| cx.set_reduce_motion(true));
@@ -1002,6 +1246,10 @@ mod tests {
             table.update(cx, |table, cx| table.status.accept(statuses(), cx));
             w.render_frame(cx);
             w.click("board-filter", cx);
+            w.press("escape", cx);
+            assert!(table.read(cx).filter_dialog.is_none());
+            assert_eq!(w.find("board-filter").focused(), Some(true));
+            w.click("board-filter", cx);
             w.click("filter-group-g-a", cx);
             assert_eq!(w.find("filter-group-g-b").disabled(), Some(true));
             w.press("escape", cx);
@@ -1022,6 +1270,27 @@ mod tests {
             assert!(table.read(cx).filter_dialog.is_none());
             assert_eq!(table.read(cx).view_filters, ViewFilters::default());
             assert!(w.try_find("heading-g-a").is_some());
+
+            table.update(cx, |table, cx| {
+                table.apply_view_filters(
+                    ViewFilters {
+                        status_values: vec!["done".into()],
+                        group_ids: vec!["g-b".into()],
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                );
+            });
+            w.render_frame(cx);
+            w.click("review-board-search-filters", cx);
+            assert_eq!(
+                w.find("filter-match-count").label(),
+                Some("Showing 0 items")
+            );
+            w.click("filter-clear", cx);
+            w.click("close-filters", cx);
+            assert_eq!(table.read(cx).view_filters, ViewFilters::default());
         })
         .unwrap();
     }

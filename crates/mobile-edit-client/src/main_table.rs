@@ -1,6 +1,18 @@
 use super::*;
 use std::collections::{HashMap, HashSet};
 
+impl ViewFilters {
+    pub fn main_table_query(&self, search: &str) -> String {
+        let mut query = format!("search={}", crate::encode_query(search));
+        if *self != Self::default() {
+            let filters = serde_json::to_string(self).expect("ViewFilters is JSON serializable");
+            query.push_str("&filters=");
+            query.push_str(&crate::encode_query(&filters));
+        }
+        query
+    }
+}
+
 /// Complete authorized snapshot, independent of whether a body is folded.
 #[derive(Clone)]
 pub struct MainTableRead {
@@ -131,7 +143,7 @@ impl MainTableRead {
         appended: Option<(&str, &SavedItem)>,
     ) -> bool {
         if self.revision != next.revision
-            || !self.same_layout(next, appended.map(|(group, _)| group))
+            || !self.same_layout(next, appended.map(|(group, _)| (group, 1)))
         {
             return false;
         }
@@ -181,7 +193,33 @@ impl MainTableRead {
         true
     }
 
-    fn same_layout(&self, next: &Self, appended_group: Option<&str>) -> bool {
+    /// Keep projected rows already loaded when a confirmed write makes one item leave the view.
+    pub fn accept_projected_item_removal(&mut self, next: &Self, group: &str, item: Uuid) -> bool {
+        if !self.is_structure()
+            || self.revision != next.revision
+            || self.search_revision.is_none()
+            || next.search_revision.is_none()
+            || self.search_revision == next.search_revision
+            || !self.same_layout(next, Some((group, -1)))
+        {
+            return false;
+        }
+        let Some(group) = self.groups.iter_mut().find(|current| current.id == group) else {
+            return false;
+        };
+        let Some(index) = group.items.iter().position(|row| row.id == item) else {
+            return false;
+        };
+        let Some(count) = &mut group.item_count else {
+            return false;
+        };
+        *count -= 1;
+        group.items.remove(index);
+        self.search_revision = next.search_revision;
+        true
+    }
+
+    fn same_layout(&self, next: &Self, changed_count: Option<(&str, isize)>) -> bool {
         self.view_revision == next.view_revision
             && self.editable == next.editable
             && self.manageable == next.manageable
@@ -192,8 +230,11 @@ impl MainTableRead {
                     && before.colour == after.colour
                     && before.revision == after.revision
                     && before.collapsed == after.collapsed
-                    && before.item_count() + usize::from(appended_group == Some(before.id.as_str()))
-                        == after.item_count()
+                    && before.item_count().checked_add_signed(
+                        changed_count
+                            .filter(|(id, _)| *id == before.id)
+                            .map_or(0, |(_, delta)| delta),
+                    ) == Some(after.item_count())
             })
     }
     /// Accept only a newer name for an existing row. A realtime name event must
@@ -528,11 +569,20 @@ impl EditClient {
         board: Uuid,
         search: &str,
     ) -> Result<MainTableRead, EditError> {
+        self.read_main_table_structure_with_filters(board, search, &ViewFilters::default())
+    }
+
+    pub fn read_main_table_structure_with_filters(
+        &self,
+        board: Uuid,
+        search: &str,
+        filters: &ViewFilters,
+    ) -> Result<MainTableRead, EditError> {
         let (groups, meta): (Vec<MainTableGroup>, _) = self.gql_as(
             "GET",
             &format!(
-                "/navigation/boards/{board}/main-table/structure?search={}",
-                crate::encode_query(search),
+                "/navigation/boards/{board}/main-table/structure?{}",
+                filters.main_table_query(search),
             ),
             None,
         )?;
@@ -562,11 +612,28 @@ impl EditClient {
         limit: usize,
         search: &str,
     ) -> Result<TableWindow, EditError> {
+        self.read_main_table_window_with_filters(
+            board,
+            offset,
+            limit,
+            search,
+            &ViewFilters::default(),
+        )
+    }
+
+    pub fn read_main_table_window_with_filters(
+        &self,
+        board: Uuid,
+        offset: usize,
+        limit: usize,
+        search: &str,
+        filters: &ViewFilters,
+    ) -> Result<TableWindow, EditError> {
         let (window, _): (TableWindow, _) = self.gql_as(
             "GET",
             &format!(
-                "/navigation/boards/{board}/main-table/window/{offset}/{limit}?search={}",
-                crate::encode_query(search),
+                "/navigation/boards/{board}/main-table/window/{offset}/{limit}?{}",
+                filters.main_table_query(search),
             ),
             None,
         )?;

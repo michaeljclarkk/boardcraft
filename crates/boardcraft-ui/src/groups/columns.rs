@@ -673,12 +673,16 @@ impl Table {
             self.read.view_revision(),
         );
         let search = self.window_search().to_owned();
+        let filters = self.view_filters.clone();
         self.saves.retain(|task| !task.is_ready());
         self.saves.push(cx.spawn_in(w, async move |table, cx| {
-            let result = session::table_window(&binding, board, ordinal, 1, &search).await;
+            let result =
+                session::table_window_with_filters(&binding, board, ordinal, 1, &search, &filters)
+                    .await;
             let _ = table.update(cx, |table, cx| {
                 if table.board != board
                     || table.window_search() != search
+                    || table.view_filters != filters
                     || table.read.revision() != board_revision
                     || table.read.view_revision() != view_revision
                     || !table.columns.accepted.as_ref().is_some_and(|current| {

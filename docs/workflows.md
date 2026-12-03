@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Status filtering and saves on a large board
+
+Tuesday desktop opened Quick filters from the toolbar. Major Feature in Category changed the local Software Development reference from six matching items to zero, and Clear all restored six. Tuesday mobile showed Status choices and Apply in the Demo Tasks filter sheet. The live Boardcraft copy has 6,582 items and a different data set.
+
+Windows and Chrome opened the toolbar popover. Android opened the Filters sheet from the dock and applied Blank. All three reached the later Software Errors rows, including the sequence around Basker, The Lookout and No. 8 after the first 48 matches. Windows exposed the exact database IDs in the row controls, including `a71c5ab2-224d-cd40-9291-375debab1d14` and `bc001e99-4029-d58d-b47d-e2a9a932a9ce`. Chrome and Android showed the same row sequence. Clear all returned to the existing Main table. The selected sibling and unsent group draft survived clearing the filter on Windows.
+
+Windows saved Investigation for Foundation inline creation check under Blank. The one row left the projection, the count changed from 3,054 to 3,053, and the scroll position, selected sibling and unrelated draft stayed in place. Chrome read Investigation and cleared it under the Investigation filter. Its count went from 169 to 168 without refreshing the surrounding rows. Android saved Bug Fix under Blank plus Quick find and removed just that row while keeping the query and horizontal position. Clear all kept Quick find and showed the seven name matches. Android cleared the test value with Quick find still active, and the row stayed in place.
+
+PostgreSQL retained 6,582 active rows, 3,054 Blank matches, board revision 57, view revision 4 and seven saved views. The test item's revision advanced from 7 to 11 with four activity records, and its Category returned to Blank. Other item records and the 4,020 other Category cells matched their original digests. The protected test checked native and browser requests, exact row ranks beyond 500 matches, literal search, group filters, Blank, denied access and a same-count membership change. The existing protected search test and ten focused shared GPUI tests passed. Windows, Chrome and Android builds ran on the persistent host.
+
+Foundation stays at 98%. The full All columns picker, advanced filters, saving a filter to the current view and filtered group selection across unloaded rows remain open. The mobile Category chips truncate longer labels. UI agent `01a23e18-03f9-73b3-9a83-1450f268ed40`. Cross-platform agent `01a23e17-e8b9-76e1-a921-5922624a8d05`.
+
 ## 2026-12-04 — Status save on a large board
 
 On Demo Tasks, Tuesday desktop and Boardcraft opened the same Status cell with a selected To Do choice, two-column label list, and Clear value. Escape kept the original value. The reference board on the Tuesday Pixel displayed Extract info in place of the Status column. The native item Columns tab exposed Status with search, Save, Cancel and Clear. Cancel kept To Do.

@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::{
     ColumnSaveError, EditError, ExtractionError, ItemImportConfig, ItemImportDuplicates,
-    ItemImportError, TimeSessionOutcome,
+    ItemImportError, TimeSessionOutcome, ViewFilters,
 };
 
 #[derive(Clone, Debug)]
@@ -315,20 +315,17 @@ fn build(
         ("GET", ["navigation", "boards", board]) => snapshot_call(board),
         ("GET", ["boards", board]) => snapshot_call(board),
         ("GET", ["navigation", "boards", board, "main-table"]) => snapshot_call(board),
-        ("GET", ["navigation", "boards", board, "main-table", "structure"]) => match query.get("search").filter(|search| !search.is_empty()) {
-            Some(search) => Ok(Call {
+        ("GET", ["navigation", "boards", board, "main-table", "structure"]) => {
+            let mut variables = json!({"boardId": board});
+            let (declarations, arguments, stamp) = main_table_projection(&query, &mut variables)?;
+            Ok(Call {
                 field: "board",
-                document: "query($boardId: UUID!,$search:String){board(boardId:$boardId,includeItems:false,search:$search){searchRevision groups{id name color revision collapsed itemCount}}}".into(),
-                variables: json!({"boardId": board, "search": search}),
-            }),
-            None => Ok(Call {
-                field: "board",
-                document: "query($boardId: UUID!){board(boardId:$boardId,includeItems:false){groups{id name color revision collapsed itemCount}}}".into(),
-                variables: json!({"boardId": board}),
-            }),
+                document: format!("query($boardId:UUID!{declarations}){{board(boardId:$boardId,includeItems:false{arguments}){{{stamp}groups{{id name color revision collapsed itemCount}}}}}}"),
+                variables,
+            })
         },
         ("GET", ["navigation", "boards", board, "main-table", "window", offset, limit]) => {
-            main_table_window_call(board, offset, limit, query.get("search"))
+            main_table_window_call(board, offset, limit, &query)
         }
         ("GET", ["navigation", "boards", board, "main-table", "group-selection"]) => Ok(Call {
             field: "groupSelection",
@@ -1217,27 +1214,50 @@ fn main_table_window_call(
     board: &str,
     offset: &str,
     limit: &str,
-    search: Option<String>,
+    query: &Query,
 ) -> Result<Call, EditError> {
     let offset: i32 = offset.parse().map_err(|_| EditError::Transport)?;
     let limit: i32 = limit.parse().map_err(|_| EditError::Transport)?;
     let columns = selection_for("columns").expect("typed column selection");
     let status = selection_for("statusTable").expect("status selection");
     let mut variables = json!({"boardId": board, "offset": offset, "limit": limit});
-    let (search_declaration, search_argument, search_field) =
-        if let Some(search) = search.filter(|search| !search.is_empty()) {
-            variables["search"] = json!(search);
-            (",$search:String", ",search:$search", "searchRevision ")
-        } else {
-            ("", "", "")
-        };
+    let (declarations, arguments, stamp) = main_table_projection(query, &mut variables)?;
     Ok(Call {
         field: "mainTableWindow",
         document: format!(
-            "query($boardId:UUID!,$offset:Int!,$limit:Int!{search_declaration}){{mainTableWindow(boardId:$boardId,offset:$offset,limit:$limit{search_argument}){{{search_field}offset boardRevision viewRevision items{{id title revision}} columns{columns} status{status}}}}}"
+            "query($boardId:UUID!,$offset:Int!,$limit:Int!{declarations}){{mainTableWindow(boardId:$boardId,offset:$offset,limit:$limit{arguments}){{{stamp}offset boardRevision viewRevision items{{id title revision}} columns{columns} status{status}}}}}"
         ),
         variables,
     })
+}
+
+fn main_table_projection(
+    query: &Query,
+    variables: &mut Value,
+) -> Result<(&'static str, &'static str, &'static str), EditError> {
+    let search = query.get("search").filter(|search| !search.is_empty());
+    let filters: Option<ViewFilters> = query
+        .get("filters")
+        .map(|filters| serde_json::from_str(&filters))
+        .transpose()
+        .map_err(|_| EditError::Transport)?;
+    let filters = filters.filter(|filters| *filters != ViewFilters::default());
+    if search.is_none() && filters.is_none() {
+        return Ok(("", "", ""));
+    }
+    variables["search"] = json!(search);
+    variables["filters"] = json!(filters.map(|filters| {
+        json!({
+            "statusValues": filters.status_values,
+            "includeEmptyStatus": filters.include_empty_status,
+            "groupIds": filters.group_ids,
+        })
+    }));
+    Ok((
+        ",$search:String,$filters:GqlViewFilters",
+        ",search:$search,filters:$filters",
+        "searchRevision ",
+    ))
 }
 
 fn board_call(board: &str, field: &'static str, kind: &str, arg: &str) -> Result<Call, EditError> {
@@ -1397,9 +1417,10 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
         return Ok((data, Meta::default()));
     }
     let search_revision = if matches!(call.field, "board" | "mainTableWindow")
-        && call.variables["search"]
-            .as_str()
-            .is_some_and(|search| !search.trim().is_empty())
+        && (call.variables["filters"].is_object()
+            || call.variables["search"]
+                .as_str()
+                .is_some_and(|search| !search.trim().is_empty()))
     {
         let revision = payload["searchRevision"]
             .as_str()

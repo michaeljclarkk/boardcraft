@@ -198,7 +198,7 @@ pub struct Table {
     columns: columns::Columns,
     view_filters: ViewFilters,
     filter_dialog: Option<Entity<views::FilterDialog>>,
-    open_filters_after_reload: bool,
+    requested_filters: Option<ViewFilters>,
     saved_views: Option<Entity<views::ViewsDialog>>,
     views_open: bool,
     filter_focus: FocusHandle,
@@ -281,7 +281,7 @@ impl Table {
             columns,
             view_filters: ViewFilters::default(),
             filter_dialog: None,
-            open_filters_after_reload: false,
+            requested_filters: None,
             saved_views: None,
             views_open: false,
             filter_focus: cx.focus_handle().tab_stop(true),
@@ -431,12 +431,7 @@ impl Table {
             self.search_task = None;
             self.search
                 .update(cx, |input, cx| input.set_value("", w, cx));
-            self.view_filters = ViewFilters::default();
-            if self.read.is_structure() {
-                self.search_changed(w, cx);
-            } else {
-                self.result_search.clear();
-            }
+            self.apply_view_filters(ViewFilters::default(), w, cx);
         }
         if let Some(group) = self
             .read
@@ -637,23 +632,58 @@ impl Table {
             })
     }
     fn search_changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let filters = self
+            .requested_filters
+            .as_ref()
+            .unwrap_or(&self.view_filters)
+            .clone();
+        self.project_view(filters, Duration::from_millis(250), w, cx);
+    }
+
+    fn apply_view_filters(&mut self, filters: ViewFilters, w: &mut Window, cx: &mut Context<Self>) {
+        self.project_view(filters, Duration::ZERO, w, cx);
+    }
+
+    fn project_view(
+        &mut self,
+        filters: ViewFilters,
+        delay: Duration,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let query = self.search.read(cx).value().to_string();
         let invalid = query.encode_utf16().count() > 240;
-        let windowed = self.read.is_structure() && self.view_filters == ViewFilters::default();
+        let windowed = self.read.is_structure();
         let query = if windowed {
             query.trim().to_owned()
         } else {
             query.trim().to_lowercase()
         };
-        let project = !invalid && windowed && query != self.window_search();
-        let (binding, board) = (self.binding.clone(), self.board);
+        let project =
+            !invalid && windowed && (query != self.window_search() || filters != self.view_filters);
+        self.requested_filters =
+            (windowed && filters != self.view_filters).then(|| filters.clone());
+        self.search_task = None;
         self.search_failed = false;
+        if delay.is_zero() && !project {
+            self.search_invalid = invalid;
+            if !windowed {
+                self.view_filters = filters;
+                if !invalid {
+                    self.result_search = query;
+                }
+                self.cancel_result_drag();
+            }
+            cx.notify();
+            return;
+        }
+        let (binding, board) = (self.binding.clone(), self.board);
         self.search_task = Some(cx.spawn_in(w, async move |table, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(250))
-                .await;
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
             let snapshot = if project {
-                Some(row_windows::search_snapshot(&binding, board, &query).await)
+                Some(row_windows::filtered_snapshot(&binding, board, &query, &filters).await)
             } else {
                 None
             };
@@ -663,8 +693,7 @@ impl Table {
                 match snapshot {
                     Some(Ok((read, columns, first)))
                         if table.read.is_structure()
-                            && table.view_filters == ViewFilters::default()
-                            && !table.busy()
+                            && !table.busy_except_filter()
                             && !table.status.is_saving()
                             && !table.text_pending(cx)
                             && !table.rows.values().any(|row| row.read(cx).has_request())
@@ -673,15 +702,21 @@ impl Table {
                         let selection = std::mem::take(&mut table.selection);
                         let selection_records = std::mem::take(&mut table.selection_records);
                         let anchor = table.anchor.take();
+                        let search_changed = table.result_search != query;
                         table.result_search = query;
+                        table.view_filters = filters;
+                        table.requested_filters = None;
                         table.read = read;
                         table.mount_snapshot(Some((columns, None)), first, w, cx);
                         table.selection = selection;
                         table.selection_records = selection_records;
                         table.anchor = anchor;
-                        table
-                            .scroll
-                            .set_offset(gpui_kit::point(table.scroll.offset().x, gpui_kit::px(0.)));
+                        if search_changed {
+                            table.scroll.set_offset(gpui_kit::point(
+                                table.scroll.offset().x,
+                                gpui_kit::px(0.),
+                            ));
+                        }
                     }
                     Some(Err(
                         error @ (EditError::PermissionDenied
@@ -695,16 +730,19 @@ impl Table {
                     None => {}
                 }
                 if !invalid && !table.search_failed {
-                    // An old drag's hit regions must not survive a changed result set.
-                    table.drag.borrow_mut().cancel();
-                    for drag in table.row_drags.values() {
-                        drag.borrow_mut().cancel();
-                    }
+                    table.cancel_result_drag();
                 }
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    fn cancel_result_drag(&self) {
+        self.drag.borrow_mut().cancel();
+        for drag in self.row_drags.values() {
+            drag.borrow_mut().cancel();
+        }
     }
 
     fn window_search(&self) -> &str {
@@ -735,9 +773,11 @@ impl Table {
     }
 
     fn matches_search(&self, id: Uuid, cx: &App) -> bool {
+        if self.read.is_structure() {
+            return self.row_windows.item_ordinal(id).is_some();
+        }
         self.matches_view_filters(id)
-            && (!self.window_search().is_empty()
-                || self.result_search.is_empty()
+            && (self.result_search.is_empty()
                 || self.rows.get(&id).is_some_and(|row| {
                     row.read(cx)
                         .accepted_title()
@@ -747,14 +787,18 @@ impl Table {
     }
 
     fn matching_order(&self, cx: &App) -> Vec<Uuid> {
-        self.order()
+        let order = self.order();
+        if self.read.is_structure() {
+            return order;
+        }
+        order
             .into_iter()
             .filter(|id| self.matches_search(*id, cx))
             .collect()
     }
 
     fn match_count(&self, cx: &App) -> usize {
-        if !self.window_search().is_empty() && self.view_filters == ViewFilters::default() {
+        if self.read.is_structure() {
             self.read
                 .groups()
                 .iter()
@@ -850,13 +894,7 @@ impl Table {
             .when(!self.dock_visible, |toolbar| {
                 toolbar.search(&self.search, "board-search-input")
             })
-            .action(
-                Button::new("board-filter")
-                    .label("Filter")
-                    .track_focus(&self.filter_focus)
-                    .disabled(view_blocked)
-                    .on_click(cx.listener(|table, _, w, cx| table.open_filters(w, cx))),
-            )
+            .filters(self.filter_trigger(view_blocked, cx))
             .action(
                 Button::new("board-views")
                     .label("Views")
@@ -1269,6 +1307,10 @@ impl Table {
             .push(cx.observe(&row, |_, _, cx| cx.notify()));
     }
     fn busy(&self) -> bool {
+        self.filter_dialog.is_some() || self.busy_except_filter()
+    }
+
+    fn busy_except_filter(&self) -> bool {
         self.host_busy
             || self.pending
             || self
@@ -1277,7 +1319,6 @@ impl Table {
                 .is_some_and(|drafts| drafts.queued_create.is_some())
             || self.reconcile
             || self.editor.is_some()
-            || self.filter_dialog.is_some()
             || self.views_open
             || self.status.labels_active()
             || self.columns.editor.is_some()
@@ -1337,20 +1378,19 @@ impl Table {
             self.board,
             cx.background_executor().clone(),
         );
-        let open_filters = std::mem::take(&mut self.open_filters_after_reload);
-        let windowed = self.read.is_structure()
-            && self.view_filters == ViewFilters::default()
-            && !open_filters;
+        let windowed = self.read.is_structure();
         let uncertain: Vec<_> = self
             .entries
             .iter()
             .filter_map(|(group, entry)| entry.uncertain.then(|| (group.clone(), entry.proposed)))
             .collect();
         let search = self.window_search().to_owned();
+        let filters = self.view_filters.clone();
+        let projected = self.read.search_revision().is_some();
         let stage_values = self.read.is_structure() || self.row_windows.used();
         self.request = Some(cx.spawn_in(w, async move |t, cx| {
-            let result = if windowed && !search.is_empty() {
-                row_windows::search_snapshot(&binding, board, &search).await
+            let result = if windowed && projected {
+                row_windows::filtered_snapshot(&binding, board, &search, &filters).await
                     .map(|(read, columns, first)| (read, Some((columns, None)), first))
             } else if windowed {
                 row_windows::refresh_structure(&binding, board, &search).await
@@ -1370,7 +1410,7 @@ impl Table {
             let _ = t.update_in(cx, |t, w, cx| {
                 t.pending = false;
                 match result {
-                    Ok((read, _, first)) if !search.is_empty() && !t.search_is_current(&read, first.as_ref()) => {
+                    Ok((read, _, first)) if projected && !t.search_is_current(&read, first.as_ref()) => {
                         t.report(&EditError::Conflict, cx);
                     }
                     Ok((mut read, staged_values, first)) => {
@@ -1401,9 +1441,6 @@ impl Table {
                         t.reconcile = t.entries.values().any(|entry| entry.uncertain);
                         t.message = "";
                         t.mount_snapshot(staged_values, first, w, cx);
-                        if open_filters {
-                            t.open_filters(w, cx);
-                        }
                     }
                     Err(error @ (EditError::PermissionDenied | EditError::Missing)) => cx.emit(AccessLost(error)),
                     Err(e) => t.report(&e, cx),
@@ -1491,6 +1528,7 @@ impl Table {
             cx.background_executor().clone(),
         );
         let search = self.window_search().to_owned();
+        let filters = self.view_filters.clone();
         let counts: HashMap<_, _> = self
             .read
             .groups()
@@ -1500,7 +1538,10 @@ impl Table {
         self.request = Some(cx.spawn_in(w, async move |table, cx| {
             let saved = session::command(&binding, board, &command, &executor).await;
             let append = if saved.is_ok() {
-                Some(row_windows::read_item_append(&binding, board, id, &search, &counts).await)
+                Some(
+                    row_windows::read_item_append(&binding, board, id, &search, &filters, &counts)
+                        .await,
+                )
             } else {
                 None
             };
@@ -1514,7 +1555,10 @@ impl Table {
                         }
                         table.discard_create(&group, w, cx);
                         match append {
-                            Some(Ok((next, row))) if table.window_search() == search => {
+                            Some(Ok((next, row)))
+                                if table.window_search() == search
+                                    && table.view_filters == filters =>
+                            {
                                 table.reconcile = !table.apply_item_append(next, row, w, cx);
                             }
                             Some(Err(
@@ -1584,7 +1628,6 @@ impl Table {
         self.pending = true;
         self.message = "";
         let windowed = self.read.is_structure()
-            && self.view_filters == ViewFilters::default()
             && matches!(
                 command,
                 TableCommand::Root {
@@ -1601,6 +1644,7 @@ impl Table {
                     | TableCommand::GroupOrder { .. }
             );
         let search = self.window_search().to_owned();
+        let filters = self.view_filters.clone();
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
@@ -1610,7 +1654,7 @@ impl Table {
             let saved = session::command(&binding, board, &command, &executor).await;
             let read = if saved.is_ok() || saved == Err(EditError::PermissionDenied) {
                 Some(if windowed {
-                    row_windows::refresh_structure(&binding, board, &search)
+                    row_windows::refresh_filtered_structure(&binding, board, &search, &filters)
                         .await
                         .map(|(read, columns)| (read, columns.map(|columns| (columns, None))))
                 } else {
@@ -1829,8 +1873,20 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read.is_structure() && self.view_filters == ViewFilters::default() {
-            self.select_windowed_group(group, checked, w, cx);
+        if self.read.is_structure() {
+            if self.view_filters == ViewFilters::default() {
+                self.select_windowed_group(group, checked, w, cx);
+            } else if self
+                .read
+                .groups()
+                .iter()
+                .any(|read| read.id() == group && read.item_count() == ids.len())
+            {
+                self.select(ids, checked, w, cx);
+            } else {
+                self.message = "Scroll to load the matching items before selecting them together.";
+                cx.notify();
+            }
             return;
         }
         if !self.has_unloaded_rows() {
@@ -1971,7 +2027,7 @@ impl Table {
         if self.busy() {
             return;
         }
-        if !self.window_search().is_empty() {
+        if self.read.search_revision().is_some() {
             self.message = "Scroll to load the matching items before selecting them together.";
             cx.notify();
             return;
@@ -2018,7 +2074,7 @@ impl Table {
         if self.busy() {
             return;
         }
-        if self.selection_resolved || !self.window_search().is_empty() {
+        if self.selection_resolved || self.read.search_revision().is_some() {
             self.apply_selection(ids, checked);
             cx.notify();
             return;
@@ -2120,6 +2176,17 @@ impl Table {
         if shift && let Some(anchor) = self.anchor {
             if self.read.is_structure() && self.view_filters == ViewFilters::default() {
                 self.select_windowed_range(anchor, id, checked, w, cx);
+                return;
+            }
+            if self.read.is_structure() {
+                match self.loaded_range(anchor, id) {
+                    Some(items) => self.select(items, checked, w, cx),
+                    None => {
+                        self.message =
+                            "Scroll to load the matching items before selecting them together.";
+                        cx.notify();
+                    }
+                }
                 return;
             }
             if self.has_unloaded_rows() {
@@ -2446,13 +2513,15 @@ impl Render for Table {
                                         "Clear filters"
                                     })
                                     .on_click(cx.listener(|t, _, w, cx| {
-                                        t.search.update(cx, |input, cx| {
-                                            input.set_value("", w, cx);
-                                            input.focus(w, cx);
-                                        });
-                                        t.view_filters = ViewFilters::default();
-                                        // Programmatic changes do not emit InputEvent::Change.
-                                        t.search_changed(w, cx);
+                                        if t.view_filters == ViewFilters::default() {
+                                            t.search.update(cx, |input, cx| {
+                                                input.set_value("", w, cx);
+                                                input.focus(w, cx);
+                                            });
+                                            t.search_changed(w, cx);
+                                        } else {
+                                            t.apply_view_filters(ViewFilters::default(), w, cx);
+                                        }
                                     })),
                             )
                             .children((!self.read.is_name_only()).then(|| {
@@ -2574,7 +2643,7 @@ impl Render for Table {
                             .small()
                             .label("Retry")
                             .on_click(cx.listener(|table, _, w, cx| {
-                                if table.window_search().is_empty() {
+                                if table.read.search_revision().is_none() {
                                     table.row_windows.retry();
                                 } else {
                                     table.reload(w, cx);

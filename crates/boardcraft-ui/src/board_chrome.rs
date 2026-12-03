@@ -579,6 +579,7 @@ pub struct BoardToolbar {
     new_item: Option<Button>,
     new_item_options: Option<AnyElement>,
     search: Option<(Entity<InputState>, ElementId)>,
+    filters: Option<AnyElement>,
     tools: Option<AnyElement>,
     trailing: Vec<Button>,
     busy: bool,
@@ -599,6 +600,10 @@ impl BoardToolbar {
     }
     pub fn search(mut self, state: &Entity<InputState>, id: impl Into<ElementId>) -> Self {
         self.search = Some((state.clone(), id.into()));
+        self
+    }
+    pub(crate) fn filters(mut self, filters: impl IntoElement) -> Self {
+        self.filters = Some(filters.into_any_element());
         self
     }
     pub fn tools(mut self, button: impl IntoElement) -> Self {
@@ -678,6 +683,7 @@ impl RenderOnce for BoardToolbar {
             );
         }
         tools
+            .children(self.filters)
             .children(self.trailing.into_iter().map(|button| {
                 if self.presentation.is_touch() {
                     button.large().min_h(rems(2.75))

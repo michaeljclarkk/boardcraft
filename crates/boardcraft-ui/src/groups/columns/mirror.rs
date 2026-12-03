@@ -493,16 +493,24 @@ impl Table {
         }
         let binding = self.binding.clone();
         let search = self.window_search().to_owned();
+        let filters = self.view_filters.clone();
         self.saves.retain(|task| !task.is_ready());
         self.saves.push(cx.spawn_in(w, async move |table, cx| {
             let requests = futures::stream::iter(requests)
                 .map(|(scope, sequence)| {
                     let binding = binding.clone();
                     let search = &search;
+                    let filters = &filters;
                     async move {
-                        let result =
-                            session::table_window(&binding, scope.board, scope.ordinal, 1, search)
-                                .await;
+                        let result = session::table_window_with_filters(
+                            &binding,
+                            scope.board,
+                            scope.ordinal,
+                            1,
+                            search,
+                            filters,
+                        )
+                        .await;
                         (scope, sequence, result)
                     }
                 })
@@ -515,6 +523,7 @@ impl Table {
                     }
                     table.columns.mirror_reads.remove(&scope.item);
                     let received = table.window_search() == search
+                        && table.view_filters == filters
                         && result.is_ok_and(|window| table.accept_mirror_window(scope, window, cx));
                     table.sync_open_mirror(Some(scope.item), received, cx);
                 });
