@@ -29,6 +29,7 @@ pub(super) fn read_as(
     let entries = history::entries(&mut tx, board, item)
         .map_err(|_| 503u16)?
         .into_iter()
+        .filter(|entry| entry.column_id.is_some() || entry.field != "GroupId")
         .map(|e| ActivityEntry {
             id: e.id,
             board_id: board.as_uuid(),

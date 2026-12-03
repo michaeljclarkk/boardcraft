@@ -287,13 +287,13 @@ pub fn migration() {
     };
     let mut tx = db.transaction().unwrap();
     assert!(matches!(
-        store::move_selected_items(&mut tx, actor, board, &batch),
+        store::move_selected_items(&mut tx, actor, "Migrated actor", board, &batch),
         Err(store::ReorderError::Conflict)
     ));
     tx.rollback().unwrap();
     batch.operation = Uuid::new_v4();
     let mut tx = db.transaction().unwrap();
-    store::move_selected_items(&mut tx, actor, board, &batch).unwrap();
+    store::move_selected_items(&mut tx, actor, "Migrated actor", board, &batch).unwrap();
     tx.commit().unwrap();
     assert_eq!(
         store::load_items(&mut connect(), board)

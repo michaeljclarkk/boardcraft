@@ -17,6 +17,7 @@ pub struct SelectionMove<'a> {
 pub fn move_selected_items(
     tx: &mut Transaction<'_>,
     actor: Uuid,
+    actor_name: &str,
     board: BoardId,
     cmd: &SelectionMove<'_>,
 ) -> Result<Vec<Uuid>, ReorderError> {
@@ -58,7 +59,7 @@ pub fn move_selected_items(
     check_grid_budget(tx, board)?;
     let siblings = lock_group_order(tx, board, cmd.group)?;
     let roots = tx.query(
-        "SELECT i.id,i.revision FROM unnest($2::uuid[]) WITH ORDINALITY AS r(id,n)
+        "SELECT i.id,i.revision,i.group_id FROM unnest($2::uuid[]) WITH ORDINALITY AS r(id,n)
         JOIN board_items i ON i.board_id=$1 AND i.id=r.id AND i.state=0
         JOIN board_groups g ON g.board_id=i.board_id AND g.id=i.group_id AND g.active
         ORDER BY r.n FOR UPDATE OF i FOR SHARE OF g",
@@ -101,6 +102,16 @@ pub fn move_selected_items(
     if inserted != 1 {
         return Err(Conflict);
     }
+    let previous_groups: Vec<String> = roots.iter().map(|row| row.get(2)).collect();
+    crate::history::record_group_moves(
+        tx,
+        board,
+        actor,
+        actor_name,
+        cmd.group,
+        &ids,
+        &previous_groups,
+    )?;
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
         &[&board.0],

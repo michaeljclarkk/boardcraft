@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 97
+percent: 98
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -42,10 +42,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Derive Creation log and Last updated from persisted actors and activity, and refresh the edited row after saving
 - [x] Persist exact Progress tracking weights and derive read-only row and group values from Status completion flags
 - [x] Save which Status labels count as done and recalculate Progress tracking without changing the item cells
+- [x] Capture manual same-board group moves with the accepted item revision and refresh Last updated
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04: Single and selected same-board moves now capture the accepted group transition with the item revision. Last updated advanced without reopening in Windows, the integrated browser and the dedicated Android app. [Workflow register](../docs/workflows.md#2026-12-04--item-move-audit)
 
 2026-12-04: The shared Status settings saved and cleared completion labels in Windows, the integrated browser and Android. The open board recalculated Progress tracking values and PostgreSQL confirmed all seven item Status values were preserved. [Workflow register](../docs/workflows.md#2026-12-04--status-completion-settings)
 

@@ -410,6 +410,7 @@ pub fn migration() {
             store::move_selected_items(
                 &mut tx,
                 actor,
+                "Migrated actor",
                 board,
                 &store::SelectionMove {
                     operation: old,

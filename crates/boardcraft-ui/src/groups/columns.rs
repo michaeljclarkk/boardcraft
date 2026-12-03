@@ -5719,6 +5719,98 @@ pub(super) mod tests {
         .unwrap();
     }
     #[gpui_kit::test]
+    fn same_board_moves_refresh_the_visible_audit_value_and_retain_the_entry_draft(
+        cx: &mut TestAppContext,
+    ) {
+        use boardcraft_mobile_edit_client::ItemAuditStamp;
+
+        let item = Uuid::from_u128(61);
+        let audit = Uuid::from_u128(501);
+        let target = "g-a";
+        let cell = format!("text-cell-{audit}-{item}");
+        for selected in [false, true] {
+            let (window, table) = visit(cx);
+            let groups = serde_json::from_value(serde_json::json!([
+                {"id":target,"name":"Work","colour":"#443322","revision":2,"collapsed":false,"items":[
+                    {"id":Uuid::from_u128(59),"revision":1,"title":"Ink"},
+                    {"id":item,"revision":2,"title":"Sketch"}]},
+                {"id":"g-b","name":"Work","colour":"#443322","revision":2,"collapsed":false,"items":[]}
+            ])).unwrap();
+            let moved = MainTableRead::from_response(groups, 8, 1, true, true).unwrap();
+            let mut read = snapshot(160);
+            read.columns[1].kind = ColumnKind::LastUpdated;
+            read.columns[1].title = "Last updated".into();
+            read.cells.remove(0);
+            let stamp = |actor: &str, date: &str| {
+                CellValue::LastUpdated(ItemAuditStamp {
+                    actor_id: Some(read.actor_id),
+                    actor_name: actor.into(),
+                    at: format!("{date}T00:15:00Z"),
+                    local_date: date.into(),
+                    local_time: "10:15".into(),
+                })
+            };
+            read.cells[0].value = stamp("Original actor", "2026-11-30");
+            let mut latest = read.clone();
+            latest.board_revision = 8;
+            latest.cells[0].revision = 2;
+            latest.cells[0].value = stamp("Move actor", "2026-12-01");
+            cx.update_window(window, |_, w, cx| {
+                table.update(cx, |table, cx| {
+                    table.accept_columns(read, w, cx);
+                    table.binding = session::Session::with_same_board_move_for_tests(
+                        moved, latest, item, target, selected,
+                    );
+                });
+                w.render_frame(cx);
+                assert_eq!(
+                    w.find(cell.clone()).label(),
+                    Some("Last updated for Sketch: Original actor · 30 November, 2026 at 10:15")
+                );
+                w.click("add-input-g-a", cx);
+                w.input("Retained entry draft", cx);
+                if selected {
+                    w.click(format!("check-{item}"), cx);
+                    w.click("move-selected", cx);
+                } else {
+                    table.update(cx, |table, cx| table.open_editor(Kind::Move(item), w, cx));
+                }
+                w.render_frame(cx);
+                assert_eq!(w.find("confirm").label(), Some("Confirm move"));
+                w.click("confirm", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                let model = table.read(cx);
+                assert!(model.editor.is_none() && !model.pending && !model.reconcile);
+                assert_eq!(model.read.groups()[0].id(), target);
+                assert_eq!(model.read.groups()[0].items()[1].id, item);
+                assert!(model.read.groups()[1].items().is_empty());
+                // Production mount starts this read; the test mount suppresses automatic I/O.
+                table.update(cx, |table, cx| table.load_columns(w, cx));
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                assert_eq!(
+                    w.find(cell.clone()).label(),
+                    Some("Last updated for Sketch: Move actor · 1 December, 2026 at 10:15")
+                );
+                assert_eq!(
+                    w.find("add-input-g-a").value(),
+                    Some("Retained entry draft")
+                );
+                assert_eq!(
+                    table.read(cx).accepted_value(audit, item).unwrap().revision,
+                    2
+                );
+            })
+            .unwrap();
+        }
+    }
+    #[gpui_kit::test]
     fn progress_tracking_settings_retain_exact_weights_and_calculated_cells_are_read_only(
         cx: &mut TestAppContext,
     ) {
