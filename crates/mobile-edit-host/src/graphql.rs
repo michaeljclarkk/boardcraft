@@ -662,6 +662,67 @@ impl Query {
         })
     }
 
+    fn group_selection(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        group_id: String,
+        search: Option<String>,
+    ) -> FieldResult<GqlGroupSelection> {
+        if context.mode == Mode::Scoped {
+            return Err(status_error(ApiError::Status(404)));
+        }
+        let board = BoardId::new(board_id).ok_or_else(|| status_error(ApiError::Status(404)))?;
+        let search = main_table_search(search.as_deref())?;
+        if group_id.trim().is_empty() {
+            return Err(bad_input());
+        }
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        let mut tx = db
+            .build_transaction()
+            .isolation_level(postgres::IsolationLevel::RepeatableRead)
+            .start()
+            .map_err(|_| internal())?;
+        access::authorize(
+            &mut tx,
+            &context.account,
+            board,
+            access::Operation::SelectedRead,
+        )
+        .map_err(|status| status_error(ApiError::from(status)))?;
+        let (board_revision, view_revision, items) =
+            store::load_main_table_group_selection(&mut tx, board, &group_id, search).map_err(
+                |error| match error {
+                    store::GroupReadError::Missing => status_error(ApiError::Status(404)),
+                    store::GroupReadError::TooLarge => FieldError::new(
+                        "This group has more than 10,000 matching items. Narrow the view before selecting the group.",
+                        graphql_value!({ "http": 422 }),
+                    ),
+                    store::GroupReadError::Database(_) => internal(),
+                },
+            )?;
+        let search_revision =
+            store::main_table_search_revision(&mut tx, board, search).map_err(|_| internal())?;
+        tx.commit().map_err(|_| internal())?;
+        let items = items
+            .into_iter()
+            .map(|item| {
+                Ok(GqlSavedItem {
+                    id: item.id.as_uuid(),
+                    title: item.title,
+                    revision: i32_revision(item.revision)?,
+                    group_id: Some(group_id.clone()),
+                })
+            })
+            .collect::<FieldResult<_>>()?;
+        Ok(GqlGroupSelection {
+            group_id,
+            board_revision: i32_revision(board_revision)?,
+            view_revision: i32_revision(view_revision)?,
+            search_revision,
+            items,
+        })
+    }
+
     /// One accepted row, refreshed after a realtime event.
     fn main_table_item(
         context: &GraphqlContext,

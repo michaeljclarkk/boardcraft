@@ -9,8 +9,8 @@ use crate::{
     session,
 };
 use boardcraft_mobile_edit_client::{
-    ArchiveRead, ColumnTable, EditError, ItemReorder, MainTableRead, RootAction, SelectionAction,
-    StatusTable, TableCommand, UserDateFormat, ViewFilters,
+    ArchiveRead, ColumnTable, EditError, GroupSelection, ItemReorder, MainTableRead, RootAction,
+    SavedItem, SelectionAction, StatusTable, TableCommand, UserDateFormat, ViewFilters,
 };
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -29,7 +29,12 @@ use gpui_kit::{
     div,
     prelude::FluentBuilder,
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::Duration,
+};
 use uuid::Uuid;
 mod columns;
 pub(crate) use columns::extraction::MAX_TEXT as MAX_EXTRACTION_TEXT;
@@ -122,6 +127,8 @@ pub struct Table {
     rows: HashMap<Uuid, Entity<NameRow>>,
     entries: HashMap<String, Entry>,
     selection: Vec<Uuid>,
+    selection_records: HashMap<Uuid, SavedItem>,
+    selection_groups: HashMap<String, HashSet<Uuid>>,
     selection_resolved: bool,
     anchor: Option<Uuid>,
     folds: HashMap<String, bool>,
@@ -202,6 +209,8 @@ impl Table {
             rows: HashMap::new(),
             entries: HashMap::new(),
             selection: Vec::new(),
+            selection_records: HashMap::new(),
+            selection_groups: HashMap::new(),
             selection_resolved: false,
             anchor: None,
             folds: HashMap::new(),
@@ -355,7 +364,7 @@ impl Table {
         {
             self.folds.insert(group.id().to_owned(), false);
         }
-        self.selection.clear();
+        self.clear_selection();
         self.selection.push(item);
         if let Some(row) = self.rows.get(&item) {
             row.update(cx, |row, cx| row.focus(w, cx));
@@ -578,11 +587,13 @@ impl Table {
                             && table.search_is_current(&read, first.as_ref()) =>
                     {
                         let selection = std::mem::take(&mut table.selection);
+                        let selection_records = std::mem::take(&mut table.selection_records);
                         let anchor = table.anchor.take();
                         table.result_search = query;
                         table.read = read;
                         table.mount_snapshot(Some((columns, None)), first, w, cx);
                         table.selection = selection;
+                        table.selection_records = selection_records;
                         table.anchor = anchor;
                         table
                             .scroll
@@ -853,7 +864,7 @@ impl Table {
                 Button::new("clear-selected")
                     .disabled(self.pending)
                     .on_click(cx.listener(|t, _, w, cx| {
-                        t.selection.clear();
+                        t.clear_selection();
                         t.reset_bulk_status_choice();
                         t.search.update(cx, |input, cx| input.focus(w, cx));
                         cx.notify();
@@ -878,11 +889,13 @@ impl Table {
     }
     fn mount_rows(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.selection_resolved = false;
+        self.selection_groups.clear();
         if self.read.is_editable() {
             self.folds.clear();
         }
         let available = self.order();
         self.selection.retain(|id| available.contains(id));
+        self.selection_records.clear();
         if self.anchor.is_some_and(|id| !available.contains(&id)) {
             self.anchor = None;
         }
@@ -1160,7 +1173,9 @@ impl Table {
                     action: RootAction::Archive,
                     ..
                 } | TableCommand::Selection {
-                    action: SelectionAction::Archive | SelectionAction::Move(_),
+                    action: SelectionAction::Archive
+                        | SelectionAction::Delete
+                        | SelectionAction::Move(_),
                     ..
                 } | TableCommand::Group { .. }
                     | TableCommand::GroupFields { .. }
@@ -1201,7 +1216,7 @@ impl Table {
                             e.notice = "";
                         }
                         if matches!(command, TableCommand::Selection { .. }) {
-                            t.selection.clear();
+                            t.clear_selection();
                         }
                         if let Some(Ok((read, staged_values))) = read {
                             if let TableCommand::Group {
@@ -1227,11 +1242,20 @@ impl Table {
                             ) && read.is_structure()
                                 && read.is_editable()
                                 && t.read.revision().checked_add(1) == Some(read.revision()))
-                            .then(|| (std::mem::take(&mut t.selection), t.anchor.take()));
+                            .then(|| {
+                                (
+                                    std::mem::take(&mut t.selection),
+                                    std::mem::take(&mut t.selection_records),
+                                    std::mem::take(&mut t.selection_groups),
+                                    t.anchor.take(),
+                                )
+                            });
                             t.read = read;
                             t.mount_snapshot(staged_values, None, w, cx);
-                            if let Some((selection, anchor)) = retained_selection {
+                            if let Some((selection, records, groups, anchor)) = retained_selection {
                                 t.selection = selection;
+                                t.selection_records = records;
+                                t.selection_groups = groups;
                                 t.anchor = anchor;
                             }
                             t.reconcile = false;
@@ -1338,14 +1362,11 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if (!self.window_search().is_empty()
-            && self
-                .read
-                .groups()
-                .iter()
-                .any(|g| g.id() == group && g.item_count() == ids.len()))
-            || !self.has_unloaded_rows()
-        {
+        if self.read.is_structure() && self.view_filters == ViewFilters::default() {
+            self.select_windowed_group(group, checked, w, cx);
+            return;
+        }
+        if !self.has_unloaded_rows() {
             self.select(ids, checked, w, cx);
             return;
         }
@@ -1358,6 +1379,64 @@ impl Table {
                 .map(|g| g.items().iter().map(|item| item.id).collect())
                 .unwrap_or_default()
         });
+    }
+
+    fn select_windowed_group(
+        &mut self,
+        group: &str,
+        checked: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy() {
+            return;
+        }
+        self.pending = true;
+        self.message = "";
+        let (binding, board) = (self.binding.clone(), self.board);
+        let group = group.to_owned();
+        let search = self.window_search().to_owned();
+        self.request = Some(cx.spawn_in(w, async move |table, cx| {
+            let result = session::group_selection(&binding, board, &group, &search).await;
+            let _ = table.update_in(cx, |table, _, cx| {
+                table.pending = false;
+                match result {
+                    Ok(result)
+                        if table.read.is_structure()
+                            && table.view_filters == ViewFilters::default()
+                            && table.window_search() == search
+                            && result.board_revision == table.read.revision()
+                            && result.view_revision == table.read.view_revision()
+                            && result.search_revision == table.read.search_revision() =>
+                    {
+                        let ids = result.items.iter().map(|item| item.id).collect::<Vec<_>>();
+                        let members = ids.iter().copied().collect();
+                        if table.apply_selection(ids, checked) {
+                            if checked {
+                                table.selection_records.extend(
+                                    result.items.into_iter().map(|item| (item.id, item)),
+                                );
+                            }
+                            table.selection_groups.insert(group, members);
+                        }
+                    }
+                    Ok(_) | Err(EditError::Conflict) => {
+                        table.message = "Items changed. Reload the board and select again.";
+                    }
+                    Err(EditError::InvalidDraft) => {
+                        table.message = "This group has more than 10,000 matching items. Narrow the view before selecting the group.";
+                    }
+                    Err(error @ (EditError::PermissionDenied | EditError::SessionRejected)) => {
+                        cx.emit(AccessLost(error));
+                    }
+                    Err(_) => {
+                        table.message = "Could not select items in this group. Try again.";
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     fn select_from_unresolved(
@@ -1393,11 +1472,10 @@ impl Table {
                         let ids = resolve(&read);
                         table.read = read;
                         table.mount(w, cx);
-                        if same {
-                            table.apply_selection(ids, checked);
-                            table.selection_resolved = true;
-                        } else {
+                        if !same {
                             table.message = "Items changed. Review the board and select again.";
+                        } else if table.apply_selection(ids, checked) {
+                            table.selection_resolved = true;
                         }
                     }
                     Err(
@@ -1447,12 +1525,11 @@ impl Table {
                             });
                         t.read = read;
                         t.mount(w, cx);
-                        if same {
-                            t.apply_selection(ids, checked);
+                        if !same {
+                            t.message = "Items changed. Review the board and select again.";
+                        } else if t.apply_selection(ids, checked) {
                             t.selection_resolved = true;
                             t.message = "";
-                        } else {
-                            t.message = "Items changed. Review the board and select again.";
                         }
                     }
                     Err(error @ (EditError::PermissionDenied | EditError::Missing)) => {
@@ -1465,11 +1542,34 @@ impl Table {
         }));
         cx.notify();
     }
-    fn apply_selection(&mut self, ids: Vec<Uuid>, checked: bool) {
-        self.selection.retain(|id| !ids.contains(id));
+    fn clear_selection(&mut self) {
+        self.selection.clear();
+        self.selection_records.clear();
+        self.selection_groups.clear();
+    }
+
+    fn apply_selection(&mut self, ids: Vec<Uuid>, checked: bool) -> bool {
+        let affected: HashSet<_> = ids.iter().copied().collect();
+        if checked
+            && self
+                .selection
+                .iter()
+                .filter(|id| !affected.contains(id))
+                .count()
+                + ids.len()
+                > GroupSelection::MAX_ITEMS
+        {
+            self.message = "Select up to 10,000 items at a time.";
+            return false;
+        }
+        self.selection.retain(|id| !affected.contains(id));
         if checked {
             self.selection.extend(ids);
+        } else {
+            self.selection_records
+                .retain(|id, _| !affected.contains(id));
         }
+        true
     }
     fn select_row(
         &mut self,
@@ -1510,8 +1610,9 @@ impl Table {
                 cx.notify();
             }
         } else {
-            self.apply_selection(vec![id], checked);
-            self.anchor = Some(id);
+            if self.apply_selection(vec![id], checked) {
+                self.anchor = Some(id);
+            }
             cx.notify();
         }
     }

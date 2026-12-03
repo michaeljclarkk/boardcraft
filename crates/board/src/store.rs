@@ -1045,6 +1045,48 @@ pub fn load_main_table_window(
     Ok((version.get(0), version.get(1), items))
 }
 
+/// Read the ordered root records the Main-table group checkbox selects.
+pub fn load_main_table_group_selection(
+    client: &mut impl postgres::GenericClient,
+    board: BoardId,
+    group: &str,
+    search: &str,
+) -> Result<(i64, i64, Vec<StoredItem>), GroupReadError> {
+    const LIMIT: i64 = 10_000;
+    let rows = client
+        .query(
+            format!(
+                "SELECT b.revision,coalesce(v.revision,1),i.id,i.title,i.revision
+                 FROM board_groups g
+                 JOIN boards b ON b.id=g.board_id
+                 LEFT JOIN main_tables v ON v.board_id=b.id
+                 LEFT JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
+                      AND i.state=0 AND i.parent_item_id IS NULL AND {MAIN_TABLE_SEARCH_MATCH}
+                 WHERE g.board_id=$1 AND g.id=$3 AND g.active
+                 ORDER BY i.position,i.created_at NULLS FIRST,i.id LIMIT $4"
+            )
+            .as_str(),
+            &[&board.0, &search, &group, &(LIMIT + 1)],
+        )
+        .map_err(GroupReadError::Database)?;
+    let first = rows.first().ok_or(GroupReadError::Missing)?;
+    if rows.len() > LIMIT as usize {
+        return Err(GroupReadError::TooLarge);
+    }
+    let items = rows
+        .iter()
+        .filter_map(|row| {
+            let id = row.get::<_, Option<uuid::Uuid>>(2)?;
+            Some(StoredItem {
+                id: ItemId(id),
+                title: row.get(3),
+                revision: row.get(4),
+            })
+        })
+        .collect();
+    Ok((first.get(0), first.get(1), items))
+}
+
 #[derive(Debug)]
 pub enum SaveError {
     Rejected(RenameError),

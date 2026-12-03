@@ -162,6 +162,41 @@ impl MainTableRead {
     }
 }
 
+/// Top-level items currently selectable in one Main table group, in display order.
+#[derive(Clone, Debug, Deserialize)]
+pub struct GroupSelection {
+    pub group_id: String,
+    pub board_revision: i64,
+    pub view_revision: i64,
+    pub search_revision: Option<Uuid>,
+    pub items: Vec<SavedItem>,
+}
+
+impl GroupSelection {
+    pub const MAX_ITEMS: usize = 10_000;
+
+    pub fn checked(self, group: &str, search: &str) -> Result<Self, EditError> {
+        let mut ids = HashSet::with_capacity(self.items.len().min(Self::MAX_ITEMS));
+        if self.group_id != group
+            || self.group_id.trim().is_empty()
+            || self.board_revision < 1
+            || self.view_revision < 1
+            || self.search_revision.is_none() != search.trim().is_empty()
+            || self
+                .search_revision
+                .is_some_and(|revision| revision.is_nil())
+            || self.items.len() > Self::MAX_ITEMS
+            || self
+                .items
+                .iter()
+                .any(|item| item.id.is_nil() || item.revision < 1 || !ids.insert(item.id))
+        {
+            return Err(EditError::Transport);
+        }
+        Ok(self)
+    }
+}
+
 /// Accepted values for a bounded range in the main table's physical item order.
 #[derive(Clone, Deserialize)]
 pub struct TableWindow {
@@ -391,6 +426,24 @@ impl EditClient {
         window.checked(offset, limit)
     }
 
+    pub fn read_group_selection(
+        &self,
+        board: Uuid,
+        group: &str,
+        search: &str,
+    ) -> Result<GroupSelection, EditError> {
+        let (selection, _): (GroupSelection, _) = self.gql_as(
+            "GET",
+            &format!(
+                "/navigation/boards/{board}/main-table/group-selection?group={}&search={}",
+                crate::encode_query(group),
+                crate::encode_query(search),
+            ),
+            None,
+        )?;
+        selection.checked(group, search)
+    }
+
     /// Submit once. A lost acknowledgment must be recovered by reading, not replaying.
     pub fn set_main_table_fold(
         &self,
@@ -413,6 +466,53 @@ impl EditClient {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_selection_checks_identity_order_and_search_revision() {
+        let first = SavedItem {
+            id: Uuid::from_u128(7),
+            title: "Same title".into(),
+            revision: 2,
+        };
+        let last = SavedItem {
+            id: Uuid::from_u128(3),
+            ..first.clone()
+        };
+        let selection = GroupSelection {
+            group_id: "group".into(),
+            board_revision: 1,
+            view_revision: 1,
+            search_revision: None,
+            items: vec![first.clone(), last.clone()],
+        };
+        assert_eq!(
+            selection.clone().checked("group", " ").unwrap().items,
+            [first.clone(), last]
+        );
+        for (group, search) in [("other group", ""), ("group", "term")] {
+            assert!(matches!(
+                selection.clone().checked(group, search),
+                Err(EditError::Transport)
+            ));
+        }
+        let stamped = GroupSelection {
+            search_revision: Some(Uuid::from_u128(31)),
+            ..selection
+        };
+        assert!(stamped.clone().checked("group", "term").is_ok());
+        assert!(matches!(
+            stamped.clone().checked("group", ""),
+            Err(EditError::Transport)
+        ));
+        let duplicate = GroupSelection {
+            items: vec![first.clone(), first],
+            ..stamped
+        };
+        assert!(matches!(
+            duplicate.checked("group", "term"),
+            Err(EditError::Transport)
+        ));
+    }
 
     #[test]
     fn scoped_name_snapshot_keeps_duplicate_titles_order_and_revisions() {

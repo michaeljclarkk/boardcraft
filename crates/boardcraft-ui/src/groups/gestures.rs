@@ -933,14 +933,27 @@ impl Table {
         let id = g.id().to_owned();
         let name = g.name().to_owned();
         let name_only = self.read.is_name_only();
-        let selected = if self.selection.is_empty() {
-            0
-        } else {
-            g.items()
-                .iter()
-                .filter(|item| self.selection.contains(&item.id))
-                .count()
-        };
+        let (selected, selectable) = self.selection_groups.get(&id).map_or_else(
+            || {
+                let selected = if self.selection.is_empty() {
+                    0
+                } else {
+                    g.items()
+                        .iter()
+                        .filter(|item| self.selection.contains(&item.id))
+                        .count()
+                };
+                (selected, count)
+            },
+            |members| {
+                let selected = self
+                    .selection
+                    .iter()
+                    .filter(|id| members.contains(id))
+                    .count();
+                (selected, members.len())
+            },
+        );
         let group = id.clone();
         self.group_grid(
             ix,
@@ -982,9 +995,9 @@ impl Table {
                                     Checkbox::new(key(format!("check-group-{id}")))
                                         .small()
                                         .accessibility_label(format!("Select all items in {name}"))
-                                        .checked(count != 0 && selected == count)
-                                        .indeterminate(selected > 0 && selected < count)
-                                        .disabled(self.busy() || count == 0)
+                                        .checked(selectable != 0 && selected == selectable)
+                                        .indeterminate(selected > 0 && selected < selectable)
+                                        .disabled(self.busy() || selectable == 0)
                                         .on_change(cx.listener(move |t, checked, w, cx| {
                                             t.select_visible_group(&group, *checked, w, cx)
                                         })),

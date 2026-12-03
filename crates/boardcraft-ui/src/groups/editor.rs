@@ -1,6 +1,5 @@
 //! Stock Kit dialog composition. Raw fields and reviewed baselines belong to this editor.
 use super::*;
-use boardcraft_mobile_edit_client::SavedItem;
 use futures::{StreamExt, TryStreamExt};
 use gpui_kit::{
     Hsla,
@@ -294,17 +293,24 @@ impl Table {
             }
             _ => vec![],
         };
-        let rows: Vec<_> = ids
-            .iter()
-            .copied()
-            .filter_map(|id| {
-                self.read
-                    .groups()
-                    .iter()
-                    .flat_map(|g| g.items())
-                    .find(|r| r.id == id)
-            })
-            .collect();
+        let rows = if ids.is_empty() {
+            Vec::new()
+        } else {
+            let loaded: HashMap<_, _> = self
+                .read
+                .groups()
+                .iter()
+                .flat_map(|group| group.items().iter().map(|item| (item.id, item)))
+                .collect();
+            ids.iter()
+                .filter_map(|id| {
+                    [self.selection_records.get(id), loaded.get(id).copied()]
+                        .into_iter()
+                        .flatten()
+                        .max_by_key(|item| item.revision)
+                })
+                .collect()
+        };
         if ids.len() != rows.len() || (rows.is_empty() && !matches!(kind, Kind::Group(_))) {
             return;
         }
@@ -412,7 +418,7 @@ impl Table {
         &mut self,
         editor: WeakEntity<Editor>,
         group: bool,
-        move_items: Option<Vec<Uuid>>,
+        selected_items: Option<Vec<Uuid>>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -420,8 +426,10 @@ impl Table {
             return;
         }
         self.pending = true;
-        let windowed =
-            (group || move_items.is_some()) && self.read.is_structure() && !self.is_filtering();
+        let windowed = (group || selected_items.is_some())
+            && self.read.is_structure()
+            && self.view_filters == ViewFilters::default();
+        let search = self.window_search().to_owned();
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
@@ -439,8 +447,9 @@ impl Table {
                         None,
                     ));
                 }
-                let (read, columns) = row_windows::refresh_structure(&binding, board, "").await?;
-                let Some(ids) = move_items else {
+                let (read, columns) =
+                    row_windows::refresh_structure(&binding, board, &search).await?;
+                let Some(ids) = selected_items else {
                     return Ok((
                         Review {
                             read,
@@ -462,10 +471,17 @@ impl Table {
                     .try_filter_map(|row| async { Ok(row) })
                     .try_collect()
                     .await?;
-                let (latest, columns) = row_windows::refresh_structure(binding, board, "").await?;
-                if (latest.revision(), latest.view_revision())
-                    != (read.revision(), read.view_revision())
-                {
+                let (latest, columns) =
+                    row_windows::refresh_structure(binding, board, &search).await?;
+                if (
+                    latest.revision(),
+                    latest.view_revision(),
+                    latest.search_revision(),
+                ) != (
+                    read.revision(),
+                    read.view_revision(),
+                    read.search_revision(),
+                ) {
                     return Err(EditError::Conflict);
                 }
                 Ok((
@@ -484,8 +500,13 @@ impl Table {
                         let retained_selection = review.selected_rows.as_ref().and_then(|rows| {
                             review.read.is_editable().then(|| {
                                 t.selection.retain(|id| rows.contains_key(id));
+                                let records = t
+                                    .selection
+                                    .iter()
+                                    .map(|id| (*id, rows[id].clone()))
+                                    .collect();
                                 let anchor = t.anchor.take().filter(|id| rows.contains_key(id));
-                                (std::mem::take(&mut t.selection), anchor)
+                                (std::mem::take(&mut t.selection), records, anchor)
                             })
                         });
                         t.read = review.read.clone();
@@ -530,8 +551,9 @@ impl Table {
                             cx.notify();
                         });
                         t.mount_snapshot(columns.map(|columns| (columns, None)), None, w, cx);
-                        if let Some((selection, anchor)) = retained_selection {
+                        if let Some((selection, records, anchor)) = retained_selection {
                             t.selection = selection;
+                            t.selection_records = records;
                             t.anchor = anchor;
                         }
                         t.reconcile = false;
@@ -711,12 +733,15 @@ impl Render for Editor {
                 cx.listener(|e, _, w, cx| {
                     e.phase = Phase::Reading;
                     let group = matches!(e.kind, Kind::Group(_));
-                    let move_items = matches!(e.kind, Kind::MoveSelection)
-                        .then(|| e.items.iter().map(|(id, _)| *id).collect());
+                    let selected_items = matches!(
+                        e.kind,
+                        Kind::MoveSelection | Kind::ArchiveSelection | Kind::DeleteSelection
+                    )
+                    .then(|| e.items.iter().map(|(id, _)| *id).collect());
                     let weak = cx.weak_entity();
-                    let _ = e
-                        .owner
-                        .update(cx, |t, cx| t.review_editor(weak, group, move_items, w, cx));
+                    let _ = e.owner.update(cx, |t, cx| {
+                        t.review_editor(weak, group, selected_items, w, cx)
+                    });
                 }),
             ));
         }

@@ -11,13 +11,13 @@ use crate::{
 use boardcraft_mobile_edit_client::{
     ActivityEntry, ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardSummary,
     ButtonOutcome, CellEdit, ColumnTable, CreateColumn, CreateMyWorkItem, CreatedMyWorkItem,
-    DirectoryUser, EditClient, EditError, FileEntry, FilePage, MY_WORK_WEB_PATH, MainTableRead,
-    MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences, NameEdit, NotificationInbox,
-    PersonalProfile, QuickSearchKind, QuickSearchPage, RecoveryRequest, RemoveColumnFile,
-    ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SaveMyWorkPreferences,
-    SaveProfileTitle, SavedItem, SavedView, SetColumnState, StatusCell, StatusChoice, StatusEdit,
-    StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TableWindow, TypedCell,
-    UploadColumnFile, ViewFilters, WorkspaceDetails,
+    DirectoryUser, EditClient, EditError, FileEntry, FilePage, GroupSelection, MY_WORK_WEB_PATH,
+    MainTableRead, MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences, NameEdit,
+    NotificationInbox, PersonalProfile, QuickSearchKind, QuickSearchPage, RecoveryRequest,
+    RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions,
+    SaveMyWorkPreferences, SaveProfileTitle, SavedItem, SavedView, SetColumnState, StatusCell,
+    StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
+    TableWindow, TypedCell, UploadColumnFile, ViewFilters, WorkspaceDetails,
 };
 use boardcraft_mobile_edit_client::{
     ChangeTimeSession, ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
@@ -510,6 +510,16 @@ impl BoardTransport for NativeSessionTransport {
     }
     fn table_item(&self, board: Uuid, item: Uuid) -> BoardFuture<SavedItem> {
         self.request(move |client| client.read_main_table_item(board, item))
+    }
+    fn group_selection(
+        &self,
+        board: Uuid,
+        group: &str,
+        search: &str,
+    ) -> BoardFuture<GroupSelection> {
+        let group = group.to_owned();
+        let search = search.to_owned();
+        self.request(move |client| client.read_group_selection(board, &group, &search))
     }
     fn command(&self, board: Uuid, command: TableCommand) -> BoardFuture<()> {
         self.request(move |client| client.submit_table(board, command))

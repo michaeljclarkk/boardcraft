@@ -60,10 +60,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Rename and recolour an existing group on an unfiltered board with more than 500 active rows and recover a stale draft
 - [x] Move selected top-level items in order to an existing group on an unfiltered board with more than 500 active rows and recover a stale draft
 - [x] Find an item beyond the loaded Main-table rows and clear the search without reloading the board
+- [x] Select and deselect a large group's top-level items in display order while retaining other selections
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 — Windows, Chrome and Android selected 102 top-level items in Approved New Feature Development and kept a separately selected item. Deselecting the group left the other item selected. PostgreSQL kept all 6,581 active rows. [Workflow register](../docs/workflows.md#2026-12-04--whole-group-selection-on-large-boards)
 
 2026-12-04 — Windows, Chrome and Android found CodeName: ChatAiMenu at unfiltered row 6,566 and showed its original newsletter group. Clearing restored the same 6,581-item board. PostgreSQL kept the board, view and item records. [Workflow register](../docs/workflows.md#2026-12-04--item-search-on-large-boards)
 

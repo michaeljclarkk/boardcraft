@@ -427,6 +427,19 @@ impl BoardTransport for BrowserSessionTransport {
             session::table_window(&s.binding, board, offset, limit, &search, &s.executor).await
         })
     }
+    fn group_selection(
+        &self,
+        board: Uuid,
+        group: &str,
+        search: &str,
+    ) -> BoardFuture<GroupSelection> {
+        let s = self.clone();
+        let group = group.to_owned();
+        let search = search.to_owned();
+        Box::pin(async move {
+            session::group_selection(&s.binding, board, &group, &search, &s.executor).await
+        })
+    }
     fn command(&self, board: Uuid, command: TableCommand) -> BoardFuture<()> {
         let s = self.clone();
         Box::pin(async move { session::command(&s.binding, board, &command, &s.executor).await })

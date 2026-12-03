@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Whole-group selection on large boards
+
+Tuesday desktop and phone checked all three To do items when the group checkbox was tapped on Demo Tasks. The desktop Move preview listed them in display order. With one In progress item also selected, clearing the To do checkbox left one selected item. The phone's dock obscured its selection actions during the check.
+
+The previous Boardcraft build rejected the Approved New Feature Development checkbox on the 6,581-item board. The new Windows, Chrome and Android builds kept an individually selected row in Proposed Fixes & Features, then selected the 102 top-level items in Approved New Feature Development. The group header became checked and the selection bar showed 103 selected. The grid shows 170 physical rows in that group, including imported descendants. Windows and Chrome opened the Move preview and showed the unrelated row first, followed by the group's rows in display order. The Android action strip shifted after a swipe and opened the Delete preview, which showed the same 103 and first rows. All previews were canceled. Deselecting the group left one selected row on all three apps. Clear removed it.
+
+PostgreSQL kept board revision 54, view revision 4 and the same stored item rows, including all 6,581 active items. The protected test covered 504 ordered roots, archived and subitem exclusion, group access, the search revision for Tags matches, accepting 10,000 items, refusing 10,001 and narrowing that group. The focused client validation and eight GPUI tests passed. The GPUI checks covered unloaded rows, stale response preservation, the checked group header, ordered preview, deselection and bulk Status cases. Workspace formatting and all three builds passed.
+
+Foundation stays at 98%. Range selection, grouped descendant presentation and exact phone action-strip behavior remain open.
+
+UI agent `01a23da0-cc65-75a1-924f-9bc8f0ae3150`. Cross-platform agent `01a23da0-eb48-7e20-891c-ec0f864fd266`.
+
 ## 2026-12-04 — Item search on large boards
 
 Tuesday desktop found Approve budget envelope on Demo Tasks with uppercase APPROVE. To do and In progress remained visible with No Items, and Done showed one item. A query with no match showed No results were found, Clear search and Review filters. On Tuesday's phone, Quick find showed the same matching group. Clear restored the rows and kept Quick find focused. Cancel restored Filter and Home.
