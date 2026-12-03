@@ -117,6 +117,162 @@ fn time_tracking_sums_fractional_periods_before_rounding_after_reconnect() {
 }
 
 #[test]
+fn dependency_edges_reject_transitive_and_concurrent_cycles() {
+    use std::sync::Barrier;
+    use store::{
+        CellValue, ColumnError, ColumnKind, ColumnState, ConnectionError, SaveBoardConnections,
+    };
+
+    let config = test_config();
+    let schema = format!("dependency_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let column = Uuid::new_v4();
+    let [first, middle, last, left, right] =
+        std::array::from_fn(|_| ItemId::new(Uuid::new_v4()).unwrap());
+    let mut seed = Board::new(board);
+    for (item, title) in [
+        (first, "First"),
+        (middle, "Middle"),
+        (last, "Last"),
+        (left, "Left"),
+        (right, "Right"),
+    ] {
+        seed.add_item(item, title).unwrap();
+    }
+    store::create_board(&mut db, &seed).unwrap();
+
+    let mut tx = db.transaction().unwrap();
+    let board_revision = store::read_column_structure(&mut tx, board)
+        .unwrap()
+        .board_revision;
+    let new_dependency = |id, board_revision| store::CreateColumn {
+        id,
+        board_revision,
+        column_revision: 0,
+        title: "Dependency".into(),
+        kind: ColumnKind::Dependency,
+        position: 1,
+        width: 160,
+        button: None,
+        auto_number: None,
+        progress_tracking: None,
+        formula: None,
+        mirror: None,
+        done_status_labels: None,
+    };
+    store::create_column(&mut tx, board, &new_dependency(column, board_revision)).unwrap();
+    tx.commit().unwrap();
+
+    let allowed = [board.as_uuid()];
+    let mut tx = db.transaction().unwrap();
+    for (item, predecessor) in [(first, middle), (middle, last)] {
+        let input = SaveBoardConnections::new(1, 1, vec![predecessor.as_uuid()]);
+        store::save_board_connections(&mut tx, board, column, item, &input, &allowed).unwrap();
+    }
+    for rejected in [first, last] {
+        let input = SaveBoardConnections::new(1, 1, vec![rejected.as_uuid()]);
+        assert!(matches!(
+            store::save_board_connections(&mut tx, board, column, last, &input, &allowed),
+            Err(ConnectionError::DependencyCycle)
+        ));
+    }
+    tx.commit().unwrap();
+
+    let ready = Barrier::new(2);
+    let race = |item: ItemId, predecessor: ItemId| {
+        let mut client = reconnect(&config, &schema);
+        let mut tx = client.transaction().unwrap();
+        ready.wait();
+        let input = SaveBoardConnections::new(1, 1, vec![predecessor.as_uuid()]);
+        match store::save_board_connections(&mut tx, board, column, item, &input, &allowed) {
+            Ok(cell) => {
+                assert_eq!(cell.item_revision, 2);
+                tx.commit().unwrap();
+                true
+            }
+            Err(ConnectionError::DependencyCycle) => false,
+            error => panic!("expected one cycle rejection, got {error:?}"),
+        }
+    };
+    let (left_saved, right_saved) = std::thread::scope(|scope| {
+        let opposite = scope.spawn(|| race(right, left));
+        (race(left, right), opposite.join().unwrap())
+    });
+    assert_ne!(left_saved, right_saved);
+
+    let mut reopened = reconnect(&config, &schema);
+    let grid = store::read_columns(&mut reopened, board).unwrap();
+    let dependency = grid
+        .columns
+        .iter()
+        .find(|entry| entry.id == column)
+        .unwrap();
+    assert_eq!(
+        dependency.connection_config,
+        Some(store::ConnectionConfig::new(allowed.to_vec(), true))
+    );
+    let upstream_count = [1, 1, 0, u64::from(left_saved), u64::from(right_saved)];
+    for (item, expected_count) in [first, middle, last, left, right]
+        .into_iter()
+        .zip(upstream_count)
+    {
+        let value = grid
+            .cells
+            .iter()
+            .find(|cell| cell.item_id == item.as_uuid() && cell.column_id == column)
+            .unwrap();
+        assert_eq!(value.revision, 1 + expected_count as i64);
+        assert!(
+            matches!(&value.value, CellValue::Dependency(cell) if cell.total_count == expected_count)
+        );
+    }
+    assert_eq!(
+        reopened
+            .query_one(
+                "SELECT count(*) FROM item_cells WHERE column_id=$1",
+                &[&column]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    let mut tx = reopened.transaction().unwrap();
+    let revision = grid.board_revision;
+    let replacement = Uuid::new_v4();
+    store::change_column_state(&mut tx, board, column, revision, ColumnState::Hidden).unwrap();
+    assert!(matches!(
+        store::create_column(&mut tx, board, &new_dependency(replacement, revision + 1)),
+        Err(ColumnError::DependencyExists)
+    ));
+    store::change_column_state(&mut tx, board, column, revision + 1, ColumnState::Active).unwrap();
+    store::change_column_state(&mut tx, board, column, revision + 2, ColumnState::Deleted).unwrap();
+    store::create_column(&mut tx, board, &new_dependency(replacement, revision + 3)).unwrap();
+    assert!(matches!(
+        store::change_column_state(&mut tx, board, column, revision + 4, ColumnState::Active),
+        Err(ColumnError::DependencyExists)
+    ));
+    assert_eq!(
+        tx.query_one(
+            "SELECT count(*) FROM item_connections WHERE column_id=$1",
+            &[&column],
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        3
+    );
+    tx.commit().unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn connections_settings_selection_noops_conflicts_unavailable_and_rollback() {
     use store::{ConnectionConfig, ConnectionError, SaveBoardConnections};
     let config = test_config();

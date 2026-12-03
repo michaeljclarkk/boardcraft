@@ -6,7 +6,7 @@ Updated 2026-12-04. This file holds the one task to work on next. The delivery o
 
 ## Next task
 
-**Next — Foundation Dependency column.** Compare selecting predecessors from the same board, displaying and reopening them, and feedback for a cycle. Port the durable relationship rules and the shared picker on the platforms the reference app exposes it on. [Latest verified workflow](workflows.md#2026-12-04--time-tracking-column)
+**Next — Foundation Extract info column.** Compare its settings, source selection and the visible result and error states. Port the durable settings, values and shared interaction on the platforms the reference app exposes it on. [Latest verified workflow](workflows.md#2026-12-04--dependency-column)
 
 **Current owner direction, 2026-12-02 — Mobile is the reference mobile app's screens, not the desktop layout.** Verified against `../Reference/Mobile/Reference.Mobile`: native Home (Rise and shine), Chats (Pal), My Work, Notifications, the item screen and More, plus the board with a native top bar and dock; More is deprecated into App Settings. `Shell/ShellNavigation.cs` chooses `boardFind` or `writeUpdate`, and `Views/ShellTabBar.xaml` is the five-tab bar shown only on native pages. Each screen is built once in `crates/boardcraft-ui` and presented only on mobile; Windows and browser keep the reference app's desktop layout from the same shared components, with the board's own mobile conditions inside that shared implementation.
 

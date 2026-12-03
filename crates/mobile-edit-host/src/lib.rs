@@ -49,6 +49,8 @@ type ApiResult<E = u16> = Result<(Vec<u8>, Option<ReadMetadata>), E>;
 enum ApiError {
     Status(u16),
     ConnectionTextConfirmation,
+    DependencyCycle,
+    DependencyExists,
     NumberFormat,
     NumberInexact,
     DateClock,
@@ -89,6 +91,8 @@ impl ApiError {
         match self {
             Self::Status(status) => (*status, None),
             Self::ConnectionTextConfirmation => (422, Some("preserve_connection_text")),
+            Self::DependencyCycle => (422, Some("dependency_cycle")),
+            Self::DependencyExists => (422, Some("dependency_exists")),
             Self::NumberFormat => (422, Some("number_format")),
             Self::NumberInexact => (422, Some("number_inexact")),
             Self::DateClock => (422, Some("date_clock")),

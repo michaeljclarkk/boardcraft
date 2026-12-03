@@ -1,7 +1,7 @@
 //! Unavailable I/O for existing interaction tests that finish before a write.
 use super::*;
 #[cfg(test)]
-use boardcraft_mobile_edit_client::FormulaSettings;
+use boardcraft_mobile_edit_client::{ColumnKind, FormulaSettings};
 use std::{cell::RefCell, collections::VecDeque};
 #[derive(Default)]
 struct Unavailable {
@@ -22,6 +22,18 @@ struct Unavailable {
     mirror: Option<MirrorTestState>,
     #[cfg(test)]
     time_tracking: Option<TimeTrackingTestState>,
+    #[cfg(test)]
+    dependency: Option<DependencyTestState>,
+}
+
+#[cfg(test)]
+struct DependencyTestState {
+    board: Uuid,
+    column: Uuid,
+    item: Uuid,
+    pages: Vec<ConnectionItemPage>,
+    baselines: RefCell<VecDeque<ConnectionCell>>,
+    save: Result<ConnectionCell, EditError>,
 }
 
 #[cfg(test)]
@@ -94,6 +106,55 @@ impl AutomationTransport for Unavailable {
     }
 }
 impl BoardTransport for Unavailable {
+    #[cfg(test)]
+    fn connection_items(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        target: Uuid,
+        _: String,
+        offset: u32,
+    ) -> BoardFuture<ConnectionItemPage> {
+        let page = self
+            .dependency
+            .as_ref()
+            .filter(|state| state.board == board && state.column == column && board == target)
+            .and_then(|state| state.pages.iter().find(|page| page.offset == offset))
+            .cloned();
+        Box::pin(async move { page.ok_or(EditError::Transport) })
+    }
+
+    #[cfg(test)]
+    fn connection_cell(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+    ) -> BoardFuture<ConnectionCell> {
+        let baseline = self
+            .dependency
+            .as_ref()
+            .filter(|state| (state.board, state.column, state.item) == (board, column, item))
+            .and_then(|state| state.baselines.borrow_mut().pop_front());
+        Box::pin(async move { baseline.ok_or(EditError::Transport) })
+    }
+
+    #[cfg(test)]
+    fn save_connections(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        _: SaveBoardConnections,
+    ) -> BoardFuture<ConnectionCell> {
+        let result = self
+            .dependency
+            .as_ref()
+            .filter(|state| (state.board, state.column, state.item) == (board, column, item))
+            .map_or(Err(EditError::Transport), |state| state.save.clone());
+        Box::pin(async move { result })
+    }
+
     #[cfg(test)]
     fn time_tracking_history(
         &self,
@@ -229,7 +290,20 @@ impl BoardTransport for Unavailable {
         let columns = self.columns.clone();
         Box::pin(async move { columns.ok_or(EditError::Transport) })
     }
-    fn create_column(&self, _: Uuid, _input: CreateColumn) -> ColumnSaveFuture {
+    fn create_column(&self, _board: Uuid, _input: CreateColumn) -> ColumnSaveFuture {
+        #[cfg(test)]
+        if let Some(dependency) = &self.dependency {
+            let error = if _board == dependency.board
+                && _input.kind == ColumnKind::Dependency
+                && _input.connection_config.is_none()
+                && !_input.preserve_text_on_connect
+            {
+                EditError::DependencyExists
+            } else {
+                EditError::InvalidDraft
+            };
+            return Box::pin(async move { Err(error.into()) });
+        }
         #[cfg(test)]
         if let Some(formula) = &self.formula_column {
             if _input.formula.as_ref() == Some(&formula.expected) {
@@ -552,6 +626,28 @@ impl Session {
                 history: RefCell::new(initial_history),
                 changes: RefCell::new(changes.into()),
                 retry: Cell::new(None),
+            }),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_dependency_for_tests(
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        pages: Vec<ConnectionItemPage>,
+        baselines: Vec<ConnectionCell>,
+        save: Result<ConnectionCell, EditError>,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            dependency: Some(DependencyTestState {
+                board,
+                column,
+                item,
+                pages,
+                baselines: RefCell::new(baselines.into()),
+                save,
             }),
             ..Default::default()
         }))

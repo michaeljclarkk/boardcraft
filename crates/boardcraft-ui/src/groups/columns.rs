@@ -59,6 +59,7 @@ pub(super) fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::Tags => "Tags",
         ColumnKind::Files => "Files",
         ColumnKind::ConnectBoards => "Connect boards",
+        ColumnKind::Dependency => "Dependency",
         ColumnKind::Status => "Status",
     }
 }
@@ -91,7 +92,7 @@ const SETTINGS_COLUMN_TYPES: [(&str, Option<ColumnKind>); 35] = [
     ("Checkbox", Some(ColumnKind::Checkbox)),
     ("Formula", Some(ColumnKind::Formula)),
     ("Extract info", None),
-    ("Dependency", None),
+    ("Dependency", Some(ColumnKind::Dependency)),
     ("Long text", Some(ColumnKind::LongText)),
     ("Link", Some(ColumnKind::Link)),
     ("Location", Some(ColumnKind::Location)),
@@ -327,13 +328,18 @@ impl Table {
                     | CellValue::Date(_)
                     | CellValue::Files(_)
                     | CellValue::ConnectBoards(_)
+                    | CellValue::Dependency(_)
             )
         });
         self.accept_files_cells(&read, w, cx);
         self.accept_connection_cells(&read, w, cx);
         self.columns.text.retain(|(column, _), _| {
             !read.columns.iter().any(|accepted| {
-                accepted.id == *column && accepted.kind == ColumnKind::ConnectBoards
+                accepted.id == *column
+                    && matches!(
+                        accepted.kind,
+                        ColumnKind::ConnectBoards | ColumnKind::Dependency
+                    )
             })
         });
         self.columns.cell_index = read
@@ -590,7 +596,7 @@ impl Table {
         {
             if matches!(
                 other.value.kind(),
-                ColumnKind::ConnectBoards | ColumnKind::Mirror
+                ColumnKind::ConnectBoards | ColumnKind::Dependency | ColumnKind::Mirror
             ) || derived_kind(other.value.kind(), true)
             {
                 continue;
@@ -994,7 +1000,7 @@ impl Table {
             let column = &columns[index];
             let style = tracks.style(index);
             let cell = match column.kind {
-                ColumnKind::ConnectBoards => self
+                ColumnKind::ConnectBoards | ColumnKind::Dependency => self
                     .columns
                     .connections
                     .get(&(column.id, item))
@@ -1984,6 +1990,8 @@ impl Table {
         let mirror_popup = popup.clone();
         let time_tracking_owner = owner.clone();
         let time_tracking_popup = popup.clone();
+        let dependency_owner = owner.clone();
+        let dependency_popup = popup.clone();
         let auto_number_owner = owner.clone();
         let auto_number_popup = popup.clone();
         let button_owner = owner.clone();
@@ -2829,6 +2837,24 @@ impl Table {
                     )
                 },
             )
+            .when("dependency".contains(&query), |picker| {
+                picker.child(div().text_sm().child("Board Power-Up")).child(
+                    Button::new("choose-dependency-column")
+                        .label("Dependency")
+                        .w_full()
+                        .on_click(move |_, w, cx| {
+                            let _ = dependency_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                            let _ = dependency_owner.update(cx, |table, cx| {
+                                table.open_column_form(w, cx);
+                                if let Some(editor) = &table.columns.editor {
+                                    editor.update(cx, |editor, cx| {
+                                        editor.choose_kind(ColumnKind::Dependency, w, cx)
+                                    });
+                                }
+                            });
+                        }),
+                )
+            })
             .when(!query.is_empty() && "mirror".contains(&query), |picker| {
                 picker.child(div().text_sm().child("More columns")).child(
                     Button::new("choose-mirror-column")
@@ -2996,6 +3022,7 @@ impl Table {
                     && !"formula".contains(&query)
                     && !"mirror".contains(&query)
                     && !"time tracking".contains(&query)
+                    && !"dependency".contains(&query)
                     && !"rating".contains(&query)
                     && !"color picker".contains(&query)
                     && !"long text".contains(&query)
@@ -4154,10 +4181,13 @@ impl ColumnEditor {
     fn fail_save(&mut self, error: EditError, cx: &mut Context<Self>) {
         self.uncertain = !matches!(
             error,
-            EditError::InvalidDraft | EditError::ConnectionTextConfirmation
+            EditError::InvalidDraft
+                | EditError::ConnectionTextConfirmation
+                | EditError::DependencyExists
         );
         self.error = Some(match error {
             EditError::ConnectionTextConfirmation => "Confirm that the original text should be retained as a source note before configuring connections.",
+            EditError::DependencyExists => "This board already has an active Dependency column.",
             EditError::InvalidDraft => "The column could not be saved. Check its name and width.",
             EditError::Conflict => "The board changed. Review the latest board before applying your retained draft.",
             _ => "The column could not be confirmed. Your draft is retained. Review the latest board before retrying.",
@@ -4845,6 +4875,15 @@ impl Render for ColumnEditor {
                         )
                     },
                 )
+                .when("dependency".contains(&query), |picker| {
+                    picker.child(div().text_sm().child("Board Power-Up")).child(
+                        Button::new("choose-dependency-column")
+                            .label("Dependency")
+                            .on_click(cx.listener(|editor, _, w, cx| {
+                                editor.choose_kind(ColumnKind::Dependency, w, cx)
+                            })),
+                    )
+                })
                 .when(!query.is_empty() && "mirror".contains(&query), |picker| {
                     picker.child(div().text_sm().child("More columns")).child(
                         Button::new("choose-mirror-column")
@@ -4950,6 +4989,7 @@ impl Render for ColumnEditor {
                         && !"formula".contains(&query)
                         && !"mirror".contains(&query)
                         && !"time tracking".contains(&query)
+                        && !"dependency".contains(&query)
                         && !"rating".contains(&query)
                         && !"color picker".contains(&query)
                         && !"long text".contains(&query)
@@ -5049,7 +5089,7 @@ impl Render for ColumnEditor {
                         Some(ColumnKind::ProgressTracking) => IconName::Activity,
                         Some(ColumnKind::TimeTracking) => IconName::Clock,
                         Some(ColumnKind::Files | ColumnKind::Doc) => IconName::File,
-                        Some(ColumnKind::ConnectBoards | ColumnKind::Link) => IconName::ExternalLink,
+                        Some(ColumnKind::ConnectBoards | ColumnKind::Dependency | ColumnKind::Link) => IconName::ExternalLink,
                         Some(ColumnKind::Checkbox | ColumnKind::Status) => IconName::Check,
                         Some(ColumnKind::Rating | ColumnKind::Vote) => IconName::Star,
                         Some(ColumnKind::Dropdown | ColumnKind::Tags) => IconName::ChevronDown,
@@ -5187,6 +5227,19 @@ impl Render for ColumnEditor {
             if self.original_kind == Some(ColumnKind::Text) {
                 body = body.child(Checkbox::new("connection-preserve-text").label("Keep original text and link unique matching item names on the selected boards").checked(self.preserve_text_on_connect).disabled(self.interaction_busy()).when(self.presentation.is_touch(), |checkbox| checkbox.min_h(rems(2.75))).on_click(cx.listener(|editor, checked, _, cx| { editor.preserve_text_on_connect = *checked; cx.notify(); })));
             }
+        }
+        if self.kind == ColumnKind::Dependency {
+            let hint = "Choose predecessors from this board. Dates are scheduled manually.";
+            body = body.child(
+                div()
+                    .id("column-dependency-hint")
+                    .test_support()
+                    .aria_label(hint)
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .whitespace_normal()
+                    .child(hint),
+            );
         }
         if self.kind == ColumnKind::Status && !self.status_completion().is_empty() {
             let legend = "Labels that count as done";
@@ -7896,6 +7949,50 @@ pub(super) mod tests {
         })
         .unwrap();
     }
+    #[gpui_kit::test]
+    fn dependency_column_settings_retain_name_and_width_on_duplicate(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, _| {
+                table.binding = session::Session::with_dependency_for_tests(
+                    table.board,
+                    Uuid::nil(),
+                    Uuid::nil(),
+                    Vec::new(),
+                    Vec::new(),
+                    Err(EditError::Transport),
+                );
+            });
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            w.input("dependency", cx);
+            w.click("choose-dependency-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Dependency"));
+            assert_eq!(w.find("column-width").value(), Some("160"));
+            assert_eq!(
+                w.find("column-dependency-hint").label(),
+                Some("Choose predecessors from this board. Dates are scheduled manually.")
+            );
+            assert!(w.try_find("connection-settings-form").is_none());
+            w.press("secondary-a", cx);
+            w.input("Predecessors", cx);
+            w.click("column-create", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("column-save-error").label(),
+                Some("This board already has an active Dependency column.")
+            );
+            assert_eq!(w.find("column-name").value(), Some("Predecessors"));
+            assert_eq!(w.find("column-width").value(), Some("160"));
+            assert_ne!(w.find("column-create").disabled(), Some(true));
+        })
+        .unwrap();
+    }
+
     #[gpui_kit::test]
     fn checkbox_column_picker_resets_name_when_the_new_column_type_changes(
         cx: &mut TestAppContext,

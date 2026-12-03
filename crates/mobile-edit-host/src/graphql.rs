@@ -1570,6 +1570,10 @@ fn status_error(error: ApiError) -> FieldError<DefaultScalarValue> {
             message.as_str()
         }
         (ApiError::TimeTrackingRejected(_, message), _) => message,
+        (ApiError::DependencyCycle, _) => {
+            "This dependency would create a cycle. Choose another item."
+        }
+        (ApiError::DependencyExists, _) => "This board already has an active Dependency column.",
         (_, 401) => "Sign in to continue.",
         (_, 403) => "This action is not available.",
         (_, 404) => "This record is unavailable.",

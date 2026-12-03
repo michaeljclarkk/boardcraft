@@ -450,6 +450,7 @@ impl ItemScreen {
                                     | ColumnKind::Formula
                                     | ColumnKind::Mirror
                                     | ColumnKind::TimeTracking
+                                    | ColumnKind::Dependency
                             ),
                         |field| {
                             let notice = match column.kind {
@@ -464,6 +465,9 @@ impl ItemScreen {
                                 }
                                 ColumnKind::TimeTracking => {
                                     "Open the board timer to start, pause or edit sessions."
+                                }
+                                ColumnKind::Dependency => {
+                                    "Open the Dependency cell on the board to choose predecessors."
                                 }
                                 _ => "This column is read-only here.",
                             };
@@ -1357,6 +1361,53 @@ mod tests {
 
     fn field_id(id: u128) -> String {
         format!("mobile-item-value-{}", Uuid::from_u128(id))
+    }
+
+    #[gpui_kit::test]
+    fn mobile_item_dependency_displays_predecessors_and_board_hint(cx: &mut TestAppContext) {
+        use boardcraft_mobile_edit_client::{
+            ConnectionBoardChoice, ConnectionCell, ConnectionConfig, ConnectionLink,
+        };
+
+        let mut read = snapshot();
+        let board = Uuid::from_u128(BOARD);
+        let column = &mut read.columns.columns[1];
+        column.kind = ColumnKind::Dependency;
+        column.title = "Dependency".into();
+        column.connection_config = Some(ConnectionConfig::new(vec![board], true));
+        column.connected_boards = vec![ConnectionBoardChoice::new(
+            board,
+            "Demo Tasks".into(),
+            "Workspace".into(),
+        )];
+        read.columns.cells[1].value = CellValue::Dependency(ConnectionCell::new(
+            1,
+            1,
+            vec![ConnectionLink::new(
+                Uuid::from_u128(61),
+                board,
+                "Draft project brief".into(),
+                true,
+            )],
+            1,
+            false,
+        ));
+        let (window, _) = visit(cx, Fixture::new([Ok(read)]));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(field_id(NOTES)).label(),
+                Some("Draft project brief")
+            );
+            assert_eq!(
+                window
+                    .find(format!("mobile-item-read-only-{}", Uuid::from_u128(NOTES)))
+                    .label(),
+                Some("Open the Dependency cell on the board to choose predecessors.")
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

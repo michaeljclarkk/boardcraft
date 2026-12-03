@@ -258,7 +258,7 @@ pub(crate) fn display_cell(
                 .collect::<Vec<_>>()
                 .join(" ")
         }),
-        CellValue::ConnectBoards(value) => {
+        CellValue::ConnectBoards(value) | CellValue::Dependency(value) => {
             if value.links.is_empty() {
                 value.original_text.clone().unwrap_or_default()
             } else {

@@ -40,6 +40,8 @@ pub enum ColumnKind {
     Dropdown,
     Tags,
     ConnectBoards,
+    #[serde(alias = "DEPENDENCY")]
+    Dependency,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -705,6 +707,7 @@ pub enum CellValue {
     Dropdown(Option<DropdownValue>),
     Tags(Option<TagsValue>),
     ConnectBoards(crate::ConnectionCell),
+    Dependency(crate::ConnectionCell),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -755,6 +758,7 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::ConnectBoards, Payload::ConnectBoards(value)) => {
                 Ok(Self::ConnectBoards(value))
             }
+            (ColumnKind::Dependency, Payload::ConnectBoards(value)) => Ok(Self::Dependency(value)),
             (ColumnKind::Files, Payload::Unsigned(value)) => Ok(Self::Files(value)),
             (ColumnKind::ProgressTracking, Payload::Unsigned(value)) if value <= 10_000 => {
                 Ok(Self::ProgressTracking(value as u16))
@@ -834,6 +838,7 @@ impl CellValue {
     pub fn kind(&self) -> ColumnKind {
         match self {
             Self::ConnectBoards(_) => ColumnKind::ConnectBoards,
+            Self::Dependency(_) => ColumnKind::Dependency,
             Self::Files(_) => ColumnKind::Files,
             Self::Text(_) => ColumnKind::Text,
             Self::LongText(_) => ColumnKind::LongText,
@@ -870,7 +875,9 @@ impl CellValue {
     }
     pub fn content(&self) -> Option<&str> {
         match self {
-            Self::ConnectBoards(value) => value.links.first().map(|link| link.item_name.as_str()),
+            Self::ConnectBoards(value) | Self::Dependency(value) => {
+                value.links.first().map(|link| link.item_name.as_str())
+            }
             Self::Files(count) => (*count > 0).then_some("files"),
             Self::Text(value)
             | Self::LongText(value)
@@ -1037,7 +1044,7 @@ impl TypedCell {
             && !self.item_id.is_nil()
             && self.revision > 0
             && match &self.value {
-                CellValue::ConnectBoards(value) => {
+                CellValue::ConnectBoards(value) | CellValue::Dependency(value) => {
                     value.item_revision == self.revision && value.clone().checked().is_ok()
                 }
                 CellValue::Number(Some(value)) => valid_number_text(value),
@@ -1314,12 +1321,21 @@ impl ColumnTable {
         let mut columns = HashMap::new();
         let mut cells = HashSet::new();
         let valid_connections = |column: &BoardColumn| {
-            if column.kind != ColumnKind::ConnectBoards {
+            if !matches!(
+                column.kind,
+                ColumnKind::ConnectBoards | ColumnKind::Dependency
+            ) {
                 return column.connection_config.is_none() && column.connected_boards.is_empty();
             }
             let Some(config) = &column.connection_config else {
-                return column.connected_boards.is_empty();
+                return column.kind == ColumnKind::ConnectBoards
+                    && column.connected_boards.is_empty();
             };
+            if column.kind == ColumnKind::Dependency
+                && (config.board_ids.len() != 1 || !config.allow_multiple)
+            {
+                return false;
+            }
             let ids: HashSet<_> = config.board_ids.iter().copied().collect();
             let mut names = HashSet::new();
             ids.len() == config.board_ids.len()

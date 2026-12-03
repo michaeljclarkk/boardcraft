@@ -75,6 +75,8 @@ pub(crate) enum GqlColumnKind {
     Tags,
     #[graphql(name = "connect_boards")]
     ConnectBoards,
+    #[graphql(name = "DEPENDENCY")]
+    Dependency,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
@@ -927,7 +929,9 @@ fn payload(kind: GqlColumnKind, value: Value) -> Result<GqlCellPayload, String> 
         GqlColumnKind::People => GqlCellPayload::People(read(value, "people")?),
         GqlColumnKind::Dropdown => GqlCellPayload::Dropdown(read(value, "dropdown")?),
         GqlColumnKind::Tags => GqlCellPayload::Tags(read(value, "tags")?),
-        GqlColumnKind::ConnectBoards => GqlCellPayload::ConnectBoards(read(value, "connection")?),
+        GqlColumnKind::ConnectBoards | GqlColumnKind::Dependency => {
+            GqlCellPayload::ConnectBoards(read(value, "connection")?)
+        }
     })
 }
 

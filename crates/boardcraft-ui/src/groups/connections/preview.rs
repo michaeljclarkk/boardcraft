@@ -16,6 +16,7 @@ pub(super) struct LinkedItemPreview {
     owner: WeakEntity<ConnectionPicker>,
     link: ConnectionLink,
     board_name: String,
+    dependency: bool,
     presentation: UiPresentation,
     data: Option<ConnectionPreview>,
     loading: bool,
@@ -48,6 +49,7 @@ impl ConnectionPicker {
                 owner,
                 link,
                 board_name,
+                dependency: self.column.kind == ColumnKind::Dependency,
                 presentation: self.presentation,
                 data: None,
                 loading: false,
@@ -132,8 +134,7 @@ impl LinkedItemPreview {
         cx.notify();
     }
 
-    fn open_board(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let board = self.link.board_id;
+    fn navigate(&mut self, event: ConnectionEvent, w: &mut Window, cx: &mut Context<Self>) {
         w.close_dialog(cx);
         let _ = self.owner.update(cx, |picker, cx| {
             picker.linked_preview = None;
@@ -141,7 +142,7 @@ impl LinkedItemPreview {
             picker.reader = None;
             picker.finder = None;
             picker.generation += 1;
-            cx.emit(ConnectionEvent::OpenBoard(board));
+            cx.emit(event);
             cx.notify();
         });
     }
@@ -157,7 +158,9 @@ fn field_icon(kind: ColumnKind) -> IconName {
         ColumnKind::ProgressTracking => IconName::Activity,
         ColumnKind::People => IconName::User,
         ColumnKind::Dropdown | ColumnKind::Tags => IconName::ChevronDown,
-        ColumnKind::ConnectBoards | ColumnKind::Link => IconName::ExternalLink,
+        ColumnKind::ConnectBoards | ColumnKind::Dependency | ColumnKind::Link => {
+            IconName::ExternalLink
+        }
         ColumnKind::Rating => IconName::Star,
         ColumnKind::ColorPicker => IconName::Palette,
         ColumnKind::Country | ColumnKind::WorldClock => IconName::Globe,
@@ -276,7 +279,13 @@ impl Render for LinkedItemPreview {
                             .min_w_0()
                             .text_color(cx.theme().info)
                             .label(format!("{board} Board"))
-                            .on_click(cx.listener(|preview, _, w, cx| preview.open_board(w, cx))),
+                            .on_click(cx.listener(|preview, _, w, cx| {
+                                preview.navigate(
+                                    ConnectionEvent::OpenBoard(preview.link.board_id),
+                                    w,
+                                    cx,
+                                )
+                            })),
                     )
                     .child(div().flex_1())
                     .child(
@@ -286,8 +295,24 @@ impl Render for LinkedItemPreview {
                             .px_0()
                             .text_xs()
                             .label("Open item")
-                            .disabled(true)
-                            .tooltip("Item details are not available yet."),
+                            .disabled(!self.dependency || self.data.is_none())
+                            .when(!self.dependency, |button| {
+                                button.tooltip("Item details are not available yet.")
+                            })
+                            .on_click(cx.listener(|preview, _, w, cx| {
+                                let Some(data) = &preview.data else { return };
+                                if preview.dependency {
+                                    preview.navigate(
+                                        ConnectionEvent::OpenItem(OpenLinkedItem {
+                                            board: preview.link.board_id,
+                                            item: preview.link.item_id,
+                                            title: data.item_name.clone(),
+                                        }),
+                                        w,
+                                        cx,
+                                    );
+                                }
+                            })),
                     ),
             );
         if let Some(error) = self.error {
