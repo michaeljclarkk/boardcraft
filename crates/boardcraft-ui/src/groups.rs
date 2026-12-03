@@ -87,6 +87,8 @@ pub struct OpenView(pub Uuid);
 impl EventEmitter<OpenView> for Table {}
 pub struct TableHome;
 impl EventEmitter<TableHome> for Table {}
+pub(crate) struct OpenItemImport;
+impl EventEmitter<OpenItemImport> for Table {}
 struct Entry {
     input: Entity<InputState>,
     proposed: Uuid,
@@ -256,6 +258,13 @@ impl Table {
 
     pub(crate) fn is_editable(&self) -> bool {
         self.read.is_editable()
+    }
+
+    pub(crate) fn item_import_source(
+        &self,
+    ) -> Option<(&MainTableRead, &boardcraft_mobile_edit_client::ColumnTable)> {
+        let columns = self.columns.accepted.as_ref()?;
+        (self.read.is_manageable() && columns.can_manage).then_some((&self.read, columns))
     }
 
     fn has_unloaded_rows(&self) -> bool {
@@ -610,6 +619,7 @@ impl Table {
         let group = cx.weak_entity();
         let tools = cx.weak_entity();
         let manageable = self.read.is_manageable();
+        let can_import = self.item_import_source().is_some();
         let busy = self.busy();
         let view_blocked = self.view_actions_blocked(cx);
         let reload_blocked =
@@ -635,6 +645,7 @@ impl Table {
                     .disabled(busy)
                     .dropdown_menu(move |menu, _, _| {
                         let group = group.clone();
+                        let import = group.clone();
                         menu.item(
                             PopupMenuItem::new("New group of items")
                                 .disabled(!manageable)
@@ -642,6 +653,13 @@ impl Table {
                                     let _ = group.update(cx, |t, cx| {
                                         t.open_editor(Kind::Group(None), w, cx)
                                     });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new("Import items")
+                                .disabled(!can_import)
+                                .on_click(move |_, _, cx| {
+                                    let _ = import.update(cx, |_, cx| cx.emit(OpenItemImport));
                                 }),
                         )
                     }),

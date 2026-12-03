@@ -1,0 +1,285 @@
+use crate::EditError;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub const MAXIMUM_ITEM_IMPORT_BYTES: u64 = 50 * 1024 * 1024;
+pub const MAXIMUM_ITEM_IMPORT_RESPONSE: usize = 8 * 1024 * 1024;
+pub const ITEM_IMPORT_SIZE_MESSAGE: &str = "Choose a non-empty spreadsheet up to 50 MB.";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemImportRecord {
+    pub id: Uuid,
+    pub file_name: String,
+    pub revision: i64,
+    pub state: ItemImportState,
+    pub preview: Option<ItemImportPreview>,
+    pub configuration: Option<ItemImportConfig>,
+    pub issues: Vec<ItemImportIssue>,
+    pub error: Option<String>,
+    pub receipt: Option<ItemImportReceipt>,
+}
+
+impl ItemImportRecord {
+    pub fn checked(self, expected_id: Uuid) -> Result<Self, ItemImportError> {
+        if expected_id.is_nil() || self.id != expected_id || self.revision < 1 {
+            return Err(EditError::Transport.into());
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemImportState {
+    #[serde(alias = "UPLOADED")]
+    Uploaded,
+    #[serde(alias = "INVALID")]
+    Invalid,
+    #[serde(alias = "READY")]
+    Ready,
+    #[serde(alias = "COMPLETED")]
+    Completed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemImportPreview {
+    pub headers: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    pub distinct_values: Vec<Vec<String>>,
+    pub total_rows: u32,
+    pub header_row: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemImportIssue {
+    pub row: u32,
+    pub column: String,
+    pub value: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemImportReceipt {
+    pub added: u32,
+    pub updated: u32,
+    pub skipped: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemImportConfig {
+    pub board_revision: i64,
+    pub group_id: Option<String>,
+    pub header_row: u32,
+    pub item_name_index: u32,
+    pub duplicates: ItemImportDuplicates,
+    pub match_column_id: String,
+    pub columns: Vec<ItemImportColumn>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemImportDuplicates {
+    #[serde(alias = "ADD")]
+    Add,
+    #[serde(alias = "SKIP")]
+    Skip,
+    #[serde(alias = "UPDATE")]
+    Update,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemImportColumn {
+    pub source_index: u32,
+    pub column_id: Option<Uuid>,
+    pub create_column: bool,
+    pub date_format: String,
+    pub number_format: String,
+    pub people: Vec<ItemImportPerson>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemImportPerson {
+    pub source: String,
+    pub person_ids: Vec<Uuid>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ItemImportError {
+    Request(EditError),
+    Conflict(String),
+    Rejected(String),
+}
+
+impl From<EditError> for ItemImportError {
+    fn from(error: EditError) -> Self {
+        Self::Request(error)
+    }
+}
+
+impl ItemImportError {
+    pub fn from_http(status: u16, body: &[u8]) -> Self {
+        #[derive(Deserialize)]
+        struct Rejection {
+            code: String,
+            message: String,
+        }
+        if matches!(status, 409 | 422)
+            && let Ok(err) = serde_json::from_slice::<Rejection>(body)
+            && err.code == "item_import_rejected"
+            && !err.message.trim().is_empty()
+        {
+            return if status == 409 {
+                Self::Conflict(err.message)
+            } else {
+                Self::Rejected(err.message)
+            };
+        }
+        Self::Request(match status {
+            400 | 413 | 415 | 422 => EditError::InvalidDraft,
+            401 => EditError::SessionRejected,
+            403 => EditError::PermissionDenied,
+            404 => EditError::Missing,
+            409 => EditError::Conflict,
+            503 => EditError::AccessUnavailable,
+            _ => EditError::HostFault,
+        })
+    }
+}
+
+pub fn item_import_upload_path(
+    board: Uuid,
+    id: Uuid,
+    file_name: &str,
+    size: usize,
+) -> Result<String, ItemImportError> {
+    if board.is_nil() || id.is_nil() {
+        return Err(EditError::InvalidDraft.into());
+    }
+    if size == 0 || size as u64 > MAXIMUM_ITEM_IMPORT_BYTES {
+        return Err(ItemImportError::Rejected(ITEM_IMPORT_SIZE_MESSAGE.into()));
+    }
+    Ok(format!(
+        "/navigation/item-imports/{board}/{id}/upload?name={}",
+        crate::encode_query(file_name)
+    ))
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl crate::EditClient {
+    pub fn upload_item_import(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ItemImportRecord, ItemImportError> {
+        let path = item_import_upload_path(board, id, name, bytes.len())?;
+        let request = self
+            .http
+            .post(format!("{}{path}", self.origin()))
+            .config()
+            .http_status_as_error(false)
+            .build();
+        let mut response = self
+            .authorize(request)
+            .header("Content-Type", "application/octet-stream")
+            .send(bytes)
+            .map_err(crate::request_error)?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            let body = if matches!(status, 409 | 422) {
+                response
+                    .body_mut()
+                    .with_config()
+                    .limit(4096)
+                    .read_to_vec()
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            return Err(ItemImportError::from_http(status, &body));
+        }
+        if response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            != Some("application/json")
+        {
+            return Err(EditError::Transport.into());
+        }
+        let record: ItemImportRecord = response
+            .body_mut()
+            .with_config()
+            .limit(MAXIMUM_ITEM_IMPORT_RESPONSE as u64)
+            .read_json()
+            .map_err(|_| EditError::Transport)?;
+        record.checked(id)
+    }
+
+    pub fn read_item_import(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        header_row: u32,
+    ) -> Result<ItemImportRecord, ItemImportError> {
+        let (record, _): (ItemImportRecord, _) = self.gql_with_decoder(
+            "GET",
+            &format!("/navigation/item-imports/{board}/{id}?header_row={header_row}"),
+            None,
+            crate::gql::decode_item_import,
+        )?;
+        record.checked(id)
+    }
+
+    pub fn recent_item_imports(
+        &self,
+        board: Uuid,
+    ) -> Result<Vec<ItemImportRecord>, ItemImportError> {
+        let (records, _) = self.gql_with_decoder(
+            "GET",
+            &format!("/navigation/item-imports/{board}"),
+            None,
+            crate::gql::decode_item_import,
+        )?;
+        Ok(records)
+    }
+
+    pub fn validate_item_import(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        expected_revision: i64,
+        config: &ItemImportConfig,
+    ) -> Result<ItemImportRecord, ItemImportError> {
+        let value = serde_json::to_value(config).map_err(|_| EditError::InvalidDraft)?;
+        let (record, _): (ItemImportRecord, _) = self.gql_with_decoder(
+            "POST",
+            &format!("/navigation/item-imports/{board}/{id}/validate?revision={expected_revision}"),
+            Some(value),
+            crate::gql::decode_item_import,
+        )?;
+        record.checked(id)
+    }
+
+    pub fn apply_item_import(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        expected_revision: i64,
+    ) -> Result<ItemImportRecord, ItemImportError> {
+        let (record, _): (ItemImportRecord, _) = self.gql_with_decoder(
+            "POST",
+            &format!("/navigation/item-imports/{board}/{id}/apply?revision={expected_revision}"),
+            None,
+            crate::gql::decode_item_import,
+        )?;
+        record.checked(id)
+    }
+}

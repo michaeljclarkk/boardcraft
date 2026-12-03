@@ -15,12 +15,13 @@ use juniper::{
     DefaultScalarValue, EmptySubscription, FieldError, FieldResult, RootNode, graphql_object,
     graphql_value,
 };
-use postgres::{Client, Config, NoTls};
+use postgres::{Client, Config, NoTls, Transaction};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tiny_http::Method;
 use uuid::Uuid;
 
+use crate::item_import::{self, GqlItemImportRecord, GqlValidateItemImport};
 use crate::wire::{BufferedRequest, WireRequest};
 use crate::{ApiError, ApiResult, Mode, ReadMetadata, access, column_cells, columns, realtime};
 
@@ -103,6 +104,25 @@ impl GraphqlContext {
 
     fn table_path(&self, board: Uuid, tail: &str) -> String {
         format!("/navigation/boards/{board}/main-table{tail}")
+    }
+
+    fn item_import<T: serde::Serialize, R: DeserializeOwned>(
+        &self,
+        requested: Uuid,
+        call: impl FnOnce(&mut Transaction<'_>, BoardId, Uuid) -> Result<T, ApiError>,
+    ) -> FieldResult<R> {
+        if self.mode == Mode::Scoped {
+            return Err(status_error(ApiError::Status(404)));
+        }
+        let board = BoardId::new(requested).ok_or_else(|| status_error(ApiError::Status(404)))?;
+        let mut db = self.db.lock().map_err(|_| internal())?;
+        let result = item_import::with_owner(&mut db, board, &self.actor, |tx, actor| {
+            call(tx, board, actor)
+        })
+        .map_err(status_error)?;
+        serde_json::to_value(result)
+            .and_then(serde_json::from_value)
+            .map_err(|_| internal())
     }
 
     fn read_board(&self, requested: Uuid, include_items: bool) -> FieldResult<GqlBoardSnapshot> {
@@ -851,6 +871,28 @@ impl Query {
         )?)
     }
 
+    fn csv_import(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        id: Uuid,
+        header_row: i32,
+    ) -> FieldResult<GqlItemImportRecord> {
+        let header_row = u32::try_from(header_row).map_err(|_| bad_input())?;
+        context.item_import(board_id, |tx, board, actor| {
+            store::item_import::read(tx, board, actor, id, header_row)
+                .map_err(item_import::import_error)
+        })
+    }
+
+    fn csv_imports(
+        context: &GraphqlContext,
+        board_id: Uuid,
+    ) -> FieldResult<Vec<GqlItemImportRecord>> {
+        context.item_import(board_id, |tx, board, actor| {
+            store::item_import::recent(tx, board, actor).map_err(item_import::import_error)
+        })
+    }
+
     fn connection_items(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -1306,6 +1348,39 @@ impl Mutation {
         )?)
     }
 
+    fn validate_item_import(
+        context: &GraphqlContext,
+        input: GqlValidateItemImport,
+    ) -> FieldResult<GqlItemImportRecord> {
+        let config = serde_json::to_value(input.configuration)
+            .and_then(serde_json::from_value)
+            .map_err(|_| bad_input())?;
+        context.item_import(input.board_id, |tx, board, actor| {
+            store::item_import::validate(
+                tx,
+                board,
+                actor,
+                input.id,
+                i64::from(input.revision),
+                config,
+            )
+            .map_err(item_import::import_error)
+        })
+    }
+
+    fn import_spreadsheet_items(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        id: Uuid,
+        revision: i32,
+    ) -> FieldResult<GqlItemImportRecord> {
+        context.item_import(board_id, |tx, board, actor| {
+            let name = crate::history_actor_name(tx, actor)?;
+            store::item_import::apply(tx, board, actor, &name, id, i64::from(revision))
+                .map_err(item_import::import_error)
+        })
+    }
+
     fn save_extracted_value(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -1602,9 +1677,12 @@ fn bad_input() -> FieldError<DefaultScalarValue> {
 fn status_error(error: ApiError) -> FieldError<DefaultScalarValue> {
     let (status, code) = error.wire();
     let message = match (&error, status) {
-        (ApiError::FormulaInvalid(message) | ApiError::MirrorInvalid(message), _) => {
-            message.as_str()
-        }
+        (
+            ApiError::FormulaInvalid(message)
+            | ApiError::MirrorInvalid(message)
+            | ApiError::ItemImportRejected(_, message),
+            _,
+        ) => message.as_str(),
         (
             ApiError::TimeTrackingRejected(_, message)
             | ApiError::ExtractionInvalid(message)

@@ -1,7 +1,7 @@
 //! Native transport and draft storage for the single shared application UI.
 use super::{
-    BoardFuture, BoardTransport, ColumnSaveFuture, ExtractionFuture, FilePickFuture, SelectedFile,
-    StoredCellDraft,
+    BoardFuture, BoardTransport, ColumnSaveFuture, ExtractionFuture, FilePickFuture,
+    ItemImportFuture, SelectedFile, StoredCellDraft,
 };
 use crate::{
     NotificationAction,
@@ -27,6 +27,7 @@ use boardcraft_mobile_edit_client::{
 use boardcraft_mobile_edit_client::{
     ExtractionAvailability, ExtractionRequest, ExtractionResult, SaveExtractedValue,
 };
+use boardcraft_mobile_edit_client::{ItemImportConfig, ItemImportRecord};
 use futures::future::LocalBoxFuture;
 use gpui_kit::BackgroundExecutor;
 use std::{
@@ -54,56 +55,67 @@ pub fn native_file_picker(cx: &mut gpui_kit::App) -> FilePickFuture {
         let Some(paths) = paths else {
             return Ok(None);
         };
-        let details = executor
-            .spawn(async move {
-                paths
-                    .into_iter()
-                    .map(|path| {
-                        let metadata = fs::metadata(&path)
-                            .map_err(|_| "Could not read the selected file.".to_owned())?;
-                        if !metadata.is_file() {
-                            return Err("Choose a file rather than a folder.".to_owned());
-                        }
-                        let name = path
-                            .file_name()
-                            .and_then(|name| name.to_str())
-                            .ok_or_else(|| "The file name could not be read.".to_owned())?
-                            .to_owned();
-                        Ok((path, name, metadata.len()))
-                    })
-                    .collect::<Result<Vec<_>, String>>()
-            })
-            .await?;
-        let files = details
-            .into_iter()
-            .map(|(path, name, size)| {
-                let executor = executor.clone();
-                SelectedFile::new(name, size, move || {
-                    let path = path.clone();
-                    let work = executor.spawn(async move {
-                        let file = fs::File::open(path).map_err(|_| {
+        selected_files(paths, executor).await
+    })
+}
+
+pub(crate) fn native_selected_files(paths: Vec<PathBuf>, cx: &mut gpui_kit::App) -> FilePickFuture {
+    Box::pin(selected_files(paths, cx.background_executor().clone()))
+}
+
+async fn selected_files(
+    paths: Vec<PathBuf>,
+    executor: BackgroundExecutor,
+) -> Result<Option<Vec<SelectedFile>>, String> {
+    let details = executor
+        .spawn(async move {
+            paths
+                .into_iter()
+                .map(|path| {
+                    let metadata = fs::metadata(&path)
+                        .map_err(|_| "Could not read the selected file.".to_owned())?;
+                    if !metadata.is_file() {
+                        return Err("Choose a file rather than a folder.".to_owned());
+                    }
+                    let name = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .ok_or_else(|| "The file name could not be read.".to_owned())?
+                        .to_owned();
+                    Ok((path, name, metadata.len()))
+                })
+                .collect::<Result<Vec<_>, String>>()
+        })
+        .await?;
+    let files = details
+        .into_iter()
+        .map(|(path, name, size)| {
+            let executor = executor.clone();
+            SelectedFile::with_bounded_read(name, size, move |limit| {
+                let path = path.clone();
+                let work = executor.spawn(async move {
+                    let file = fs::File::open(path).map_err(|_| {
+                        "Could not read the selected file. Select it again.".to_owned()
+                    })?;
+                    let mut bytes = Vec::new();
+                    file.take(limit.saturating_add(1))
+                        .read_to_end(&mut bytes)
+                        .map_err(|_| {
                             "Could not read the selected file. Select it again.".to_owned()
                         })?;
-                        let mut bytes = Vec::new();
-                        file.take(boardcraft_mobile_edit_client::MAXIMUM_FILE_BYTES + 1)
-                            .read_to_end(&mut bytes)
-                            .map_err(|_| {
-                                "Could not read the selected file. Select it again.".to_owned()
-                            })?;
-                        if bytes.is_empty()
-                            || bytes.len() as u64
-                                > boardcraft_mobile_edit_client::MAXIMUM_FILE_BYTES
-                        {
-                            return Err("Choose a non-empty file up to 10 MiB.".to_owned());
-                        }
-                        Ok(bytes)
-                    });
-                    Box::pin(work)
-                })
+                    if bytes.is_empty() || bytes.len() as u64 > limit {
+                        return Err(format!(
+                            "Choose a non-empty file up to {} MiB.",
+                            limit / (1024 * 1024)
+                        ));
+                    }
+                    Ok(bytes)
+                });
+                Box::pin(work)
             })
-            .collect();
-        Ok(Some(files))
-    })
+        })
+        .collect();
+    Ok(Some(files))
 }
 
 pub struct NativeSessionTransport {
@@ -148,6 +160,8 @@ impl NativeSessionTransport {
             (suffix, 4)
         } else if let Some(suffix) = key.strip_prefix("column-files:") {
             (suffix, 4)
+        } else if let Some(suffix) = key.strip_prefix("item-import:") {
+            (suffix, 2)
         } else if let Some(actor) = key.strip_prefix("profile-title:") {
             let id = Uuid::parse_str(actor).map_err(|_| EditError::InvalidDraft)?;
             if id.is_nil() || actor != id.to_string() {
@@ -239,6 +253,46 @@ impl AutomationTransport for NativeSessionTransport {
 }
 
 impl BoardTransport for NativeSessionTransport {
+    fn upload_item_import(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> ItemImportFuture<ItemImportRecord> {
+        self.request(move |client| client.upload_item_import(board, id, &name, &bytes))
+    }
+    fn read_item_import(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        header_row: u32,
+    ) -> ItemImportFuture<ItemImportRecord> {
+        self.request(move |client| client.read_item_import(board, id, header_row))
+    }
+    fn recent_item_imports(&self, board: Uuid) -> ItemImportFuture<Vec<ItemImportRecord>> {
+        self.request(move |client| client.recent_item_imports(board))
+    }
+    fn validate_item_import(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        expected_revision: i64,
+        config: ItemImportConfig,
+    ) -> ItemImportFuture<ItemImportRecord> {
+        self.request(move |client| {
+            client.validate_item_import(board, id, expected_revision, &config)
+        })
+    }
+    fn apply_item_import(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        expected_revision: i64,
+    ) -> ItemImportFuture<ItemImportRecord> {
+        self.request(move |client| client.apply_item_import(board, id, expected_revision))
+    }
+
     fn extraction_availability(&self) -> BoardFuture<ExtractionAvailability> {
         self.request(|client| client.extraction_availability())
     }

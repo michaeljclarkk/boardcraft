@@ -5,7 +5,8 @@ use crate::{
     board_chrome::BoardViewRow,
     global_search::{GlobalSearch, GlobalSearchEvent, MobileSearchCommand},
     groups::{
-        AccessLost, OpenActivity, OpenBoard, OpenItem, OpenLinkedItem, OpenView, Table, TableHome,
+        AccessLost, OpenActivity, OpenBoard, OpenItem, OpenItemImport, OpenLinkedItem, OpenView,
+        Table, TableHome,
     },
     home::{self, HomeAction, HomeContent},
     item::{ItemScreen, ItemScreenEvent},
@@ -48,6 +49,7 @@ use std::{future::Future, pin::Pin, rc::Rc};
 use uuid::Uuid;
 
 pub(crate) mod desktop;
+mod item_import;
 mod mobile_browse;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests;
@@ -282,6 +284,7 @@ pub struct Workspace {
     boards: Vec<BoardSummary>,
     destination: Option<BoardDestination>,
     table: Option<Entity<Table>>,
+    item_import: Option<item_import::ItemImportDialog>,
     page: Page,
     message: String,
     pending: bool,
@@ -483,6 +486,7 @@ impl Workspace {
             boards: Vec::new(),
             destination,
             table: None,
+            item_import: None,
             page: Page::Loading,
             message: String::new(),
             pending: false,
@@ -703,6 +707,11 @@ impl Workspace {
                 let destination = *destination;
                 cx.emit(WorkspaceEvent::BoardChanged(Some(destination)));
                 cx.notify();
+            }),
+        );
+        self.events.push(
+            cx.subscribe_in(table, w, |view, _, _: &OpenItemImport, w, cx| {
+                view.open_item_import(w, cx);
             }),
         );
     }
@@ -948,6 +957,14 @@ impl Workspace {
         if self.is_busy(cx) {
             return;
         }
+        if self
+            .item_import
+            .as_ref()
+            .is_some_and(|dialog| dialog.is_busy(cx))
+        {
+            return;
+        }
+        self.dismiss_item_import(window, cx);
         self.navigation
             .update(cx, |nav, cx| nav.set_my_work_active(false, cx));
         if destination.is_none() && self.presentation.is_touch() {
@@ -2260,6 +2277,9 @@ impl Workspace {
     }
 
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.dismiss_item_import(window, cx) {
+            return true;
+        }
         if self.global_search_open {
             if !self
                 .global_search
@@ -2696,21 +2716,41 @@ impl Workspace {
         else {
             return;
         };
+        let can_import = table.read(cx).item_import_source().is_some();
         let table = table.downgrade();
+        let owner = cx.weak_entity();
         w.open_dialog(cx, move |dialog, _, _| {
             let table = table.clone();
-            dialog.title("Board actions").centered().child(
-                Button::new("mobile-board-actions-archived")
-                    .label("Archived & deleted content")
-                    .large()
-                    .ghost()
-                    .w_full()
-                    .justify_start()
-                    .on_click(move |_, w, cx| {
-                        w.close_dialog(cx);
-                        let _ = table.update(cx, |table, cx| table.open_archived_content(w, cx));
-                    }),
-            )
+            let owner = owner.clone();
+            dialog
+                .title("Board actions")
+                .centered()
+                .child(
+                    Button::new("mobile-board-actions-import-items")
+                        .label("Import items")
+                        .large()
+                        .ghost()
+                        .w_full()
+                        .justify_start()
+                        .disabled(!can_import)
+                        .on_click(move |_, w, cx| {
+                            w.close_dialog(cx);
+                            let _ = owner.update(cx, |view, cx| view.open_item_import(w, cx));
+                        }),
+                )
+                .child(
+                    Button::new("mobile-board-actions-archived")
+                        .label("Archived & deleted content")
+                        .large()
+                        .ghost()
+                        .w_full()
+                        .justify_start()
+                        .on_click(move |_, w, cx| {
+                            w.close_dialog(cx);
+                            let _ =
+                                table.update(cx, |table, cx| table.open_archived_content(w, cx));
+                        }),
+                )
         });
     }
 }
@@ -2775,12 +2815,14 @@ impl Render for Workspace {
                 } else {
                     let mut header = BoardHeader::new(title.to_owned());
                     if !name_only {
-                        header = header.actions(self.button("share", "Share", cx).on_click(
-                            cx.listener(|v, _, _, cx| {
-                                v.share = !v.share;
-                                cx.notify();
-                            }),
-                        ));
+                        header = header.title_action(self.item_import_menu(cx)).actions(
+                            self.button("share", "Share", cx).on_click(cx.listener(
+                                |v, _, _, cx| {
+                                    v.share = !v.share;
+                                    cx.notify();
+                                },
+                            )),
+                        );
                     }
                     content = content
                         .child(header)

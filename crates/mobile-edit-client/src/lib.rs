@@ -25,6 +25,7 @@ mod group_fields;
 #[cfg(not(target_family = "wasm"))]
 mod group_order;
 mod home;
+mod item_import;
 mod item_placement;
 mod main_table;
 mod my_work;
@@ -68,6 +69,12 @@ pub use directory::{DirectoryUser, encode_query};
 pub use global_search::*;
 pub use group_fields::GroupFields;
 pub use home::{HomeData, HomeDestination, HomeWorkspace, ThemePalette};
+pub use item_import::{
+    ITEM_IMPORT_SIZE_MESSAGE, ItemImportColumn, ItemImportConfig, ItemImportDuplicates,
+    ItemImportError, ItemImportIssue, ItemImportPerson, ItemImportPreview, ItemImportReceipt,
+    ItemImportRecord, ItemImportState, MAXIMUM_ITEM_IMPORT_BYTES, MAXIMUM_ITEM_IMPORT_RESPONSE,
+    item_import_upload_path,
+};
 pub use item_placement::ItemReorder;
 pub use main_table::{MainTableRead, TableWindow};
 pub use my_work::{

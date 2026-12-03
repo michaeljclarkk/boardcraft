@@ -23,6 +23,340 @@ fn reconnect(config: &Config, schema: &str) -> Client {
 }
 
 #[test]
+fn item_import_keeps_reviews_and_replays_a_duplicate_only_receipt() {
+    use store::item_import::{
+        self, ItemImportConfig, ItemImportDuplicates, ItemImportError, ItemImportReceipt,
+        ItemImportState,
+    };
+
+    let config = test_config();
+    let schema = format!("item_import_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let mut seed = Board::new(board);
+    for name in ["Kickoff survey sent to team", "Collect vendor quotes"] {
+        seed.add_item(ItemId::new(Uuid::new_v4()).unwrap(), name)
+            .unwrap();
+    }
+    store::create_board(&mut db, &seed).unwrap();
+    let actor = Uuid::new_v4();
+    let import = Uuid::new_v4();
+    let bytes = b"Item,Notes\r\nKickoff survey sent to team,\"42 responses, confirmed\"\r\nCollect vendor quotes,Three quotes minimum";
+    let baseline = store::read_column_structure(&mut db, board)
+        .unwrap()
+        .board_revision;
+
+    let mut tx = db.transaction().unwrap();
+    let uploaded = item_import::upload(&mut tx, board, actor, import, "items.csv", bytes).unwrap();
+    let preview = uploaded.preview.unwrap();
+    assert_eq!(preview.headers, ["Item", "Notes"]);
+    assert_eq!(preview.total_rows, 2);
+    assert_eq!(preview.rows[0][1], "42 responses, confirmed");
+    tx.commit().unwrap();
+
+    let mut reopened = reconnect(&config, &schema);
+    let mut tx = reopened.transaction().unwrap();
+    assert!(matches!(
+        item_import::read(&mut tx, board, Uuid::new_v4(), import, 1),
+        Err(ItemImportError::Missing)
+    ));
+    assert_eq!(item_import::recent(&mut tx, board, actor).unwrap().len(), 1);
+    let ready = item_import::validate(
+        &mut tx,
+        board,
+        actor,
+        import,
+        uploaded.revision,
+        ItemImportConfig {
+            board_revision: baseline,
+            group_id: None,
+            header_row: 1,
+            item_name_index: 0,
+            duplicates: ItemImportDuplicates::Skip,
+            match_column_id: "$name".into(),
+            columns: vec![],
+        },
+    )
+    .unwrap();
+    assert_eq!(ready.state, ItemImportState::Ready);
+    tx.commit().unwrap();
+
+    let mut tx = reopened.transaction().unwrap();
+    let completed =
+        item_import::apply(&mut tx, board, actor, "Owner", import, ready.revision).unwrap();
+    assert_eq!(completed.state, ItemImportState::Completed);
+    assert_eq!(
+        completed.receipt,
+        Some(ItemImportReceipt {
+            added: 0,
+            updated: 0,
+            skipped: 2
+        })
+    );
+    tx.commit().unwrap();
+
+    let mut tx = db.transaction().unwrap();
+    let replayed =
+        item_import::apply(&mut tx, board, actor, "Owner", import, ready.revision).unwrap();
+    assert_eq!(replayed.revision, completed.revision);
+    assert_eq!(replayed.receipt, completed.receipt);
+    assert_eq!(
+        store::read_column_structure(&mut tx, board)
+            .unwrap()
+            .board_revision,
+        baseline
+    );
+    let counts: (i64, i64) = tx
+        .query_one(
+            "SELECT (SELECT count(*) FROM board_items WHERE board_id=$1),
+                (SELECT count(*) FROM board_groups WHERE board_id=$1)",
+            &[&board.as_uuid()],
+        )
+        .map(|row| (row.get(0), row.get(1)))
+        .unwrap();
+    assert_eq!(counts, (2, 1));
+    tx.commit().unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn item_import_validates_exact_cells_and_commits_one_batch_with_durable_identity() {
+    use store::item_import::{
+        self, ItemImportColumn, ItemImportConfig, ItemImportDuplicates, ItemImportError,
+        ItemImportReceipt, ItemImportState,
+    };
+
+    let config = test_config();
+    let schema = format!("item_import_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    store::create_board(&mut db, &Board::new(board)).unwrap();
+    let actor = Uuid::new_v4();
+    let estimate = Uuid::new_v4();
+    let mut tx = db.transaction().unwrap();
+    let baseline = store::read_column_structure(&mut tx, board)
+        .unwrap()
+        .board_revision;
+    store::create_column(
+        &mut tx,
+        board,
+        &store::CreateColumn {
+            id: estimate,
+            board_revision: baseline,
+            column_revision: 0,
+            title: "Estimate".into(),
+            kind: store::ColumnKind::Number,
+            position: 1,
+            width: 160,
+            button: None,
+            auto_number: None,
+            progress_tracking: None,
+            formula: None,
+            mirror: None,
+            extraction: None,
+            done_status_labels: None,
+        },
+    )
+    .unwrap();
+    let current = store::read_column_structure(&mut tx, board)
+        .unwrap()
+        .board_revision;
+    let map = |source_index, column_id, create_column| ItemImportColumn {
+        source_index,
+        column_id,
+        create_column,
+        date_format: "iso".into(),
+        number_format: "dot".into(),
+        people: vec![],
+    };
+    let settings = ItemImportConfig {
+        board_revision: current,
+        group_id: None,
+        header_row: 1,
+        item_name_index: 0,
+        duplicates: ItemImportDuplicates::Add,
+        match_column_id: "$name".into(),
+        columns: vec![
+            map(1, Some(estimate.to_string()), false),
+            map(2, None, true),
+        ],
+    };
+    let invalid = Uuid::new_v4();
+    item_import::upload(
+        &mut tx,
+        board,
+        actor,
+        invalid,
+        "bad.tsv",
+        b"Item\tEstimate\tNotes\nBad number\t1.234.56\tKeep none",
+    )
+    .unwrap();
+    let rejected =
+        item_import::validate(&mut tx, board, actor, invalid, 1, settings.clone()).unwrap();
+    assert_eq!(rejected.state, ItemImportState::Invalid);
+    assert_eq!(rejected.issues[0].row, 2);
+    assert!(matches!(
+        item_import::apply(&mut tx, board, actor, "Owner", invalid, rejected.revision),
+        Err(ItemImportError::Rejected(_))
+    ));
+    assert!(
+        store::load_items(&mut tx, board)
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store::read_column_structure(&mut tx, board)
+            .unwrap()
+            .board_revision,
+        current
+    );
+    tx.commit().unwrap();
+
+    let good = Uuid::new_v4();
+    let mut tx = db.transaction().unwrap();
+    item_import::upload(&mut tx, board, actor, good, "good.tsv",
+        b"Item\tEstimate\tNotes\nNew survey\t1,234.5600\t\"First line\nSecond line\"\nNew brief\t2\tKeep this").unwrap();
+    let mut stale = settings.clone();
+    stale.board_revision -= 1;
+    assert!(matches!(
+        item_import::validate(&mut tx, board, actor, good, 1, stale),
+        Err(ItemImportError::Conflict(_))
+    ));
+    let ready = item_import::validate(&mut tx, board, actor, good, 1, settings).unwrap();
+    tx.commit().unwrap();
+
+    let mut tx = db.transaction().unwrap();
+    let saved = item_import::apply(&mut tx, board, actor, "Owner", good, ready.revision).unwrap();
+    assert_eq!(
+        saved.receipt,
+        Some(ItemImportReceipt {
+            added: 2,
+            updated: 0,
+            skipped: 0
+        })
+    );
+    tx.commit().unwrap();
+
+    let mut db = reconnect(&config, &schema);
+    let mut tx = db.transaction().unwrap();
+    let review = item_import::read(&mut tx, board, actor, good, 1).unwrap();
+    assert_eq!(review.state, ItemImportState::Completed);
+    assert_eq!(review.receipt, saved.receipt);
+    let replay = item_import::apply(&mut tx, board, actor, "Owner", good, ready.revision).unwrap();
+    assert_eq!(replay.revision, review.revision);
+    let data = store::load_items(&mut tx, board).unwrap().unwrap();
+    assert_eq!(data.len(), 2);
+    let survey = data.iter().find(|item| item.title == "New survey").unwrap();
+    let table = store::read_column_structure(&mut tx, board).unwrap();
+    let notes = table
+        .columns
+        .iter()
+        .find(|column| column.title == "Notes")
+        .unwrap();
+    assert_eq!(
+        store::current_cell(&mut tx, board, notes.id, survey.id)
+            .unwrap()
+            .value
+            .content(),
+        Some("First line\nSecond line")
+    );
+    assert!(
+        tx.query_one(
+            "SELECT number_value=1234.56 FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            &[&estimate, &survey.id.as_uuid()]
+        )
+        .unwrap()
+        .get::<_, bool>(0)
+    );
+
+    let update_settings = ItemImportConfig {
+        board_revision: table.board_revision,
+        group_id: None,
+        header_row: 1,
+        item_name_index: 0,
+        duplicates: ItemImportDuplicates::Update,
+        match_column_id: estimate.to_string(),
+        columns: vec![
+            map(1, Some(estimate.to_string()), false),
+            map(2, Some(notes.id.to_string()), false),
+        ],
+    };
+    let ambiguous = Uuid::new_v4();
+    item_import::upload(
+        &mut tx,
+        board,
+        actor,
+        ambiguous,
+        "matches.csv",
+        b"Item,Estimate,Notes\nFirst rename,1234.56,One\nSecond rename,1234.5600,Two",
+    )
+    .unwrap();
+    let ready = item_import::validate(&mut tx, board, actor, ambiguous, 1, update_settings.clone())
+        .unwrap();
+    assert!(matches!(
+        item_import::apply(&mut tx, board, actor, "Owner", ambiguous, ready.revision),
+        Err(ItemImportError::Rejected(ref message)) if message.starts_with("More than one row")
+    ));
+    assert_eq!(
+        store::current_item(&mut tx, board, survey.id)
+            .unwrap()
+            .title,
+        "New survey"
+    );
+
+    let update = Uuid::new_v4();
+    item_import::upload(
+        &mut tx,
+        board,
+        actor,
+        update,
+        "update.csv",
+        b"Item,Estimate,Notes\nReviewed survey,1234.56,Updated through exact match",
+    )
+    .unwrap();
+    let ready = item_import::validate(&mut tx, board, actor, update, 1, update_settings).unwrap();
+    let accepted =
+        item_import::apply(&mut tx, board, actor, "Owner", update, ready.revision).unwrap();
+    assert_eq!(
+        accepted.receipt,
+        Some(ItemImportReceipt {
+            added: 0,
+            updated: 1,
+            skipped: 0
+        })
+    );
+    assert_eq!(
+        store::current_item(&mut tx, board, survey.id)
+            .unwrap()
+            .title,
+        "Reviewed survey"
+    );
+    assert_eq!(
+        store::current_cell(&mut tx, board, notes.id, survey.id)
+            .unwrap()
+            .value
+            .content(),
+        Some("Updated through exact match")
+    );
+    assert_eq!(store::load_items(&mut tx, board).unwrap().unwrap().len(), 2);
+    tx.commit().unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn extraction_suggests_without_writing_and_requires_current_revisions_to_save() {
     use store::{CellValue, ColumnKind, ExtractionError, ExtractionMode, ExtractionSettings};
 

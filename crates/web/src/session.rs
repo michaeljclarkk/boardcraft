@@ -16,9 +16,126 @@ use boardcraft_mobile_edit_client::{
     ExtractionAvailability, ExtractionError, ExtractionRequest, ExtractionResult,
     SaveExtractedValue,
 };
+use boardcraft_mobile_edit_client::{
+    ItemImportConfig, ItemImportError, ItemImportRecord, MAXIMUM_ITEM_IMPORT_RESPONSE,
+    item_import_upload_path,
+};
 use futures::{FutureExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
+
+pub(super) async fn upload_item_import(
+    binding: &str,
+    board: Uuid,
+    id: Uuid,
+    name: &str,
+    bytes: &[u8],
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ItemImportRecord, ItemImportError> {
+    let path = item_import_upload_path(board, id, name, bytes.len())?;
+    let reply = binary_request_with_decoder(
+        binding,
+        "POST",
+        &path,
+        Some(bytes),
+        MAXIMUM_ITEM_IMPORT_RESPONSE,
+        executor,
+        ItemImportError::from_http,
+    )
+    .await?;
+    let record: ItemImportRecord =
+        serde_json::from_slice(&reply).map_err(|_| EditError::Transport)?;
+    record.checked(id)
+}
+
+pub(super) async fn read_item_import(
+    binding: &str,
+    board: Uuid,
+    id: Uuid,
+    header_row: u32,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ItemImportRecord, ItemImportError> {
+    let record: ItemImportRecord = item_import_request(
+        binding,
+        "GET",
+        &format!("/navigation/item-imports/{board}/{id}?header_row={header_row}"),
+        None,
+        executor,
+    )
+    .await?;
+    record.checked(id)
+}
+
+pub(super) async fn recent_item_imports(
+    binding: &str,
+    board: Uuid,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<Vec<ItemImportRecord>, ItemImportError> {
+    item_import_request(
+        binding,
+        "GET",
+        &format!("/navigation/item-imports/{board}"),
+        None,
+        executor,
+    )
+    .await
+}
+
+pub(super) async fn validate_item_import(
+    binding: &str,
+    board: Uuid,
+    id: Uuid,
+    revision: i64,
+    config: &ItemImportConfig,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ItemImportRecord, ItemImportError> {
+    let record: ItemImportRecord = item_import_request(
+        binding,
+        "POST",
+        &format!("/navigation/item-imports/{board}/{id}/validate?revision={revision}"),
+        body(config)?,
+        executor,
+    )
+    .await?;
+    record.checked(id)
+}
+
+pub(super) async fn apply_item_import(
+    binding: &str,
+    board: Uuid,
+    id: Uuid,
+    revision: i64,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ItemImportRecord, ItemImportError> {
+    let record: ItemImportRecord = item_import_request(
+        binding,
+        "POST",
+        &format!("/navigation/item-imports/{board}/{id}/apply?revision={revision}"),
+        None,
+        executor,
+    )
+    .await?;
+    record.checked(id)
+}
+
+async fn item_import_request<T: DeserializeOwned>(
+    binding: &str,
+    method: &str,
+    path: &str,
+    input: Option<String>,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<T, ItemImportError> {
+    request_with_decoder(
+        binding,
+        method,
+        path,
+        input,
+        executor,
+        boardcraft_mobile_edit_client::gql::decode_item_import,
+    )
+    .await
+    .map(|(value, _)| value)
+}
 
 pub(super) async fn extraction_availability(
     binding: &str,
@@ -450,35 +567,43 @@ async fn request_with_decoder<T: DeserializeOwned, E: From<EditError>>(
 }
 
 async fn read_validation_error(response: &Response) -> EditError {
-    let Some(stream) = response.body() else {
-        return EditError::InvalidDraft;
-    };
-    let Ok(reader) = web_sys::ReadableStreamDefaultReader::new(&stream) else {
-        return EditError::InvalidDraft;
-    };
+    response_bytes(response, 128)
+        .await
+        .ok()
+        .and_then(|body| {
+            std::str::from_utf8(&body)
+                .ok()
+                .map(EditError::from_validation_body)
+        })
+        .unwrap_or(EditError::InvalidDraft)
+}
+
+async fn response_bytes(response: &Response, limit: usize) -> Result<Vec<u8>, EditError> {
+    let stream = response.body().ok_or(EditError::Transport)?;
+    let reader =
+        web_sys::ReadableStreamDefaultReader::new(&stream).map_err(|_| EditError::Transport)?;
     let mut body = Vec::new();
     loop {
-        let Ok(result) = JsFuture::from(reader.read()).await else {
-            return EditError::InvalidDraft;
-        };
+        let result = JsFuture::from(reader.read())
+            .await
+            .map_err(|_| EditError::Transport)?;
         // A stream read result is a dictionary, not a runtime class.
         let result: web_sys::ReadableStreamReadResult = result.unchecked_into();
         if result.get_done() == Some(true) {
             break;
         }
-        let Ok(chunk) = result.get_value().dyn_into::<web_sys::js_sys::Uint8Array>() else {
-            return EditError::InvalidDraft;
-        };
+        let chunk = result
+            .get_value()
+            .dyn_into::<web_sys::js_sys::Uint8Array>()
+            .map_err(|_| EditError::Transport)?;
         // Check the browser chunk before copying any bytes into Rust. The existing
         // request AbortOnDrop cancels the stream on oversize, failure or timeout.
-        if chunk.length() as usize > 128 - body.len() {
-            return EditError::InvalidDraft;
+        if chunk.length() as usize > limit - body.len() {
+            return Err(EditError::Transport);
         }
         body.extend(chunk.to_vec());
     }
-    std::str::from_utf8(&body)
-        .map(EditError::from_validation_body)
-        .unwrap_or(EditError::InvalidDraft)
+    Ok(body)
 }
 
 /// Same-origin navigation I/O for shared screens beyond the board table.
@@ -511,6 +636,37 @@ async fn binary_request(
     limit: usize,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<Vec<u8>, EditError> {
+    binary_request_with_decoder(
+        binding,
+        method,
+        path,
+        content,
+        limit,
+        executor,
+        |status, body| match status {
+            401 => EditError::SessionRejected,
+            403 => EditError::PermissionDenied,
+            404 => EditError::Missing,
+            409 => EditError::Conflict,
+            422 => std::str::from_utf8(body)
+                .map(EditError::from_validation_body)
+                .unwrap_or(EditError::InvalidDraft),
+            503 => EditError::AccessUnavailable,
+            _ => EditError::HostFault,
+        },
+    )
+    .await
+}
+
+async fn binary_request_with_decoder<E: From<EditError>>(
+    binding: &str,
+    method: &str,
+    path: &str,
+    content: Option<&[u8]>,
+    limit: usize,
+    executor: &gpui_kit::BackgroundExecutor,
+    decode_error: fn(u16, &[u8]) -> E,
+) -> Result<Vec<u8>, E> {
     let controller = web_sys::AbortController::new().map_err(|_| EditError::Transport)?;
     let _abort = AbortOnDrop(controller.clone());
     let work = async {
@@ -542,15 +698,14 @@ async fn binary_request(
             .map_err(|_| EditError::Transport)?
             .dyn_into()
             .map_err(|_| EditError::Transport)?;
-        match response.status() {
-            200 => (),
-            401 => return Err(EditError::SessionRejected),
-            403 => return Err(EditError::PermissionDenied),
-            404 => return Err(EditError::Missing),
-            409 => return Err(EditError::Conflict),
-            422 => return Err(read_validation_error(&response).await),
-            503 => return Err(EditError::AccessUnavailable),
-            _ => return Err(EditError::HostFault),
+        let status = response.status();
+        if status != 200 {
+            let body = if matches!(status, 409 | 422) {
+                response_bytes(&response, 4096).await.unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            return Err(decode_error(status, &body));
         }
         let expected = if method == "GET" {
             "application/octet-stream"
@@ -565,31 +720,11 @@ async fn binary_request(
             .as_deref()
             != Some(expected)
         {
-            return Err(EditError::Transport);
+            return Err(EditError::Transport.into());
         }
-        let stream = response.body().ok_or(EditError::Transport)?;
-        let reader =
-            web_sys::ReadableStreamDefaultReader::new(&stream).map_err(|_| EditError::Transport)?;
-        let mut bytes = Vec::new();
-        loop {
-            let result = JsFuture::from(reader.read())
-                .await
-                .map_err(|_| EditError::Transport)?;
-            let result: web_sys::ReadableStreamReadResult = result.unchecked_into();
-            if result.get_done() == Some(true) {
-                break;
-            }
-            let chunk = result
-                .get_value()
-                .dyn_into::<web_sys::js_sys::Uint8Array>()
-                .map_err(|_| EditError::Transport)?;
-            if chunk.length() as usize > limit.saturating_sub(bytes.len()) {
-                return Err(EditError::Transport);
-            }
-            bytes.extend(chunk.to_vec());
-        }
+        let bytes = response_bytes(&response, limit).await?;
         if bytes.is_empty() {
-            return Err(EditError::Transport);
+            return Err(EditError::Transport.into());
         }
         Ok(bytes)
     }
@@ -603,7 +738,7 @@ async fn binary_request(
     .await
     {
         Either::Left((result, _)) => result,
-        Either::Right(_) => Err(EditError::Transport),
+        Either::Right(_) => Err(EditError::Transport.into()),
     }
 }
 

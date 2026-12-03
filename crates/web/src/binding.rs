@@ -146,6 +146,8 @@ fn draft_key(key: &str) -> Result<(), ()> {
         (suffix, 4)
     } else if let Some(suffix) = key.strip_prefix("column-files:") {
         (suffix, 4)
+    } else if let Some(suffix) = key.strip_prefix("item-import:") {
+        (suffix, 2)
     } else if let Some(actor) = key.strip_prefix("profile-title:") {
         let id = uuid::Uuid::parse_str(actor).map_err(|_| ())?;
         if id.is_nil() || actor != id.to_string() {

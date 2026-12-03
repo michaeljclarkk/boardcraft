@@ -10,6 +10,7 @@ mod files;
 mod global_search;
 mod graphql;
 mod home;
+mod item_import;
 mod my_work;
 mod notifications;
 mod quick_search;
@@ -79,6 +80,7 @@ enum ApiError {
     ExtractionInvalid(&'static str),
     ExtractionRejected(u16, &'static str),
     ExtractionUnavailable(&'static str),
+    ItemImportRejected(u16, String),
 }
 
 impl From<u16> for ApiError {
@@ -124,6 +126,7 @@ impl ApiError {
             Self::ExtractionInvalid(_) => (422, Some("extraction_invalid")),
             Self::ExtractionRejected(status, _) => (*status, Some("extraction_rejected")),
             Self::ExtractionUnavailable(_) => (422, Some("extraction_not_configured")),
+            Self::ItemImportRejected(status, _) => (*status, Some("item_import_rejected")),
         }
     }
 }
@@ -360,9 +363,15 @@ impl Host {
                     }
                     Err(error) => {
                         let (status, code) = error.wire();
-                        let body = code
-                            .map(|code| format!(r#"{{"code":"{code}"}}"#).into_bytes())
-                            .unwrap_or_default();
+                        let body = match (&error, code) {
+                            (ApiError::ItemImportRejected(_, message), Some(code)) => {
+                                serde_json::json!({ "code": code, "message": message })
+                                    .to_string()
+                                    .into_bytes()
+                            }
+                            (_, Some(code)) => format!(r#"{{"code":"{code}"}}"#).into_bytes(),
+                            _ => Vec::new(),
+                        };
                         Response::from_data(body)
                             .with_status_code(status)
                             .with_header(
@@ -520,6 +529,13 @@ fn dispatch(
         "/session/logout" => logout(config, req)
             .map(|body| (body, None))
             .map_err(ApiError::from),
+        _ if mode != Mode::Scoped && item_import::is_upload(req.method(), &path) => {
+            let actor = match &session_actor {
+                Some(actor) => actor.clone(),
+                None => access::Actor::Session(access::bearer(req)?),
+            };
+            item_import::upload(db, req, &path, &actor)
+        }
         _ if mode != Mode::Scoped
             && (files::is_content_request(req.method(), &path)
                 || (path.starts_with("/navigation/files/") && req.method() == &Method::Post)) =>

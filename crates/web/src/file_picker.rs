@@ -4,8 +4,6 @@ use futures::FutureExt;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 
-const MAXIMUM_BYTES: usize = 10 * 1024 * 1024;
-
 fn call(receiver: &JsValue, method: &str) -> Result<Promise, JsValue> {
     Reflect::get(receiver, &method.into())?
         .dyn_into::<Function>()?
@@ -71,11 +69,17 @@ pub(super) fn pick(_: &mut gpui_kit::App) -> FilePickFuture {
                 })
                 .ok_or_else(|| "The selected file has no readable size.".to_owned())?
                 as u64;
-            selected.push(SelectedFile::new(name, size, move || {
+            selected.push(SelectedFile::with_bounded_read(name, size, move |limit| {
                 let file = file.clone();
                 async move {
-                    if size == 0 || size > MAXIMUM_BYTES as u64 {
-                        return Err("Choose a non-empty file up to 10 MiB.".into());
+                    let size_error = || {
+                        format!(
+                            "Choose a non-empty file up to {} MiB.",
+                            limit / (1024 * 1024)
+                        )
+                    };
+                    if size == 0 || size > limit {
+                        return Err(size_error());
                     }
                     let promise = call(&file, "arrayBuffer").map_err(|_| {
                         "The selected file could not be read. Select it again.".to_owned()
@@ -86,8 +90,8 @@ pub(super) fn pick(_: &mut gpui_kit::App) -> FilePickFuture {
                             "The selected file could not be read. Select it again.".to_owned()
                         })?;
                     let bytes = Uint8Array::new(&buffer);
-                    if bytes.length() == 0 || bytes.length() as usize > MAXIMUM_BYTES {
-                        return Err("Choose a non-empty file up to 10 MiB.".into());
+                    if bytes.length() == 0 || u64::from(bytes.length()) > limit {
+                        return Err(size_error());
                     }
                     Ok(bytes.to_vec())
                 }
