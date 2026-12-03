@@ -821,6 +821,26 @@ impl Table {
                 .disabled(busy)
                 .dropdown_menu(move |menu, _, _| {
                     let mut menu = menu;
+                    for all in [false, true] {
+                        let weak = weak.clone();
+                        let id = menu_id.clone();
+                        let label = match (collapsed, all) {
+                            (true, false) => "Expand group",
+                            (true, true) => "Expand all groups",
+                            (false, false) => "Collapse group",
+                            (false, true) => "Collapse all groups",
+                        };
+                        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, w, cx| {
+                            let _ = weak.update(cx, |t, cx| {
+                                let ids = if all {
+                                    t.read.groups().iter().map(|g| g.id().to_owned()).collect()
+                                } else {
+                                    vec![id.clone()]
+                                };
+                                t.fold(ids, !collapsed, w, cx);
+                            });
+                        }));
+                    }
                     for (label, delta, enabled) in
                         [("Move group up", -1, ix > 0), ("Move group down", 1, !last)]
                     {
@@ -845,26 +865,6 @@ impl Table {
                                 });
                             },
                         ));
-                    }
-                    for all in [false, true] {
-                        let weak = weak.clone();
-                        let id = menu_id.clone();
-                        let label = match (collapsed, all) {
-                            (true, false) => "Expand group",
-                            (true, true) => "Expand all groups",
-                            (false, false) => "Collapse group",
-                            (false, true) => "Collapse all groups",
-                        };
-                        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, w, cx| {
-                            let _ = weak.update(cx, |t, cx| {
-                                let ids = if all {
-                                    t.read.groups().iter().map(|g| g.id().to_owned()).collect()
-                                } else {
-                                    vec![id.clone()]
-                                };
-                                t.fold(ids, !collapsed, w, cx);
-                            });
-                        }));
                     }
                     let select = weak.clone();
                     let selection_group = menu_id.clone();

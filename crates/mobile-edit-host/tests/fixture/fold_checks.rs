@@ -124,6 +124,102 @@ pub fn scope() {
     assert!(!g[0].collapsed);
 }
 
+pub fn large_board() {
+    use boardcraft_mobile_edit_client::{Credentials, EditError, MainTableGroup, TableCommand};
+
+    let c = owner();
+    let filler: Vec<_> = (1000..1501).map(Uuid::from_u128).collect();
+    c.f.connect()
+        .execute(
+            "INSERT INTO board_items(id,board_id,group_id,title,position)
+             SELECT id,$1,$2,'Other item',n FROM unnest($3::uuid[]) WITH ORDINALITY AS rows(id,n)",
+            &[&SELECTED, &A, &filler],
+        )
+        .unwrap();
+    let client = EditClient::sign_in(
+        c.host.port,
+        Credentials {
+            identifier: "reader".into(),
+            password: c.password.clone(),
+        },
+    )
+    .unwrap();
+    let check = |board_revision, view_revision, folded: &[&str]| {
+        let read = client.read_main_table_structure(SELECTED).unwrap();
+        assert!(read.is_structure());
+        assert_eq!(
+            (read.revision(), read.view_revision()),
+            (board_revision, view_revision)
+        );
+        assert_eq!(
+            read.groups()
+                .iter()
+                .map(|group| (group.id(), group.item_count(), group.is_collapsed()))
+                .collect::<Vec<_>>(),
+            [
+                (A, 502, folded.contains(&A)),
+                (B, 2, folded.contains(&B)),
+                (C, 0, folded.contains(&C)),
+            ]
+        );
+        let window = client.read_main_table_window(SELECTED, 499, 5).unwrap();
+        assert_eq!(
+            (window.board_revision, window.view_revision),
+            (board_revision, view_revision)
+        );
+        assert_eq!(
+            window
+                .items
+                .iter()
+                .map(|row| (row.id.as_u128(), row.revision))
+                .collect::<Vec<_>>(),
+            [(1498, 1), (1499, 1), (1500, 1), (61, 1), (63, 1)]
+        );
+    };
+    let before = Snapshot::read(&c.f);
+    check(7, 1, &[]);
+    let all = [A, B, C];
+    let collapse = TableCommand::Fold {
+        view_revision: 1,
+        ids: all.map(str::to_owned).to_vec(),
+        collapsed: true,
+    };
+    let reply = post(&c, collapse.body());
+    assert_eq!(reply.status, 200);
+    collapse
+        .acknowledge(SELECTED, &serde_json::from_str(&reply.body).unwrap())
+        .unwrap();
+    let collapsed = before.folded(&c.f, 2, &all);
+    check(8, 2, &all);
+
+    let expand = [A.to_owned()];
+    assert_eq!(
+        client.set_main_table_fold(SELECTED, 1, &expand, false),
+        Err(EditError::Conflict)
+    );
+    assert_eq!(Snapshot::read(&c.f), collapsed);
+    client
+        .set_main_table_fold(SELECTED, 2, &expand, false)
+        .unwrap();
+    collapsed.folded(&c.f, 3, &[B, C]);
+    check(9, 3, &[B, C]);
+    let reply = c.request(
+        Some(&c.pair),
+        "GET",
+        &(path() + "/main-table/structure"),
+        &Value::Null,
+    );
+    assert_eq!(reply.status, 200);
+    let groups: Vec<MainTableGroup> = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(
+        groups
+            .iter()
+            .map(|group| (group.id(), group.is_collapsed()))
+            .collect::<Vec<_>>(),
+        [(A, false), (B, true), (C, true)]
+    );
+}
+
 pub fn access() {
     let c = owner();
     let mut db = c.f.connect();

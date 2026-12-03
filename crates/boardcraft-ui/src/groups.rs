@@ -1066,6 +1066,7 @@ impl Table {
                     ..
                 } | TableCommand::Group { .. }
                     | TableCommand::GroupFields { revision: None, .. }
+                    | TableCommand::Fold { .. }
             );
         let (binding, board, executor) = (
             self.binding.clone(),
@@ -1114,8 +1115,19 @@ impl Table {
                                 t.undo_group =
                                     Some((id.clone(), group.name().to_owned(), read.revision()));
                             }
+                            // A fold changes presentation without removing rows. Adjacent
+                            // revisions rule out another write that could remove a selection.
+                            let retained_selection = (matches!(command, TableCommand::Fold { .. })
+                                && read.is_structure()
+                                && read.is_editable()
+                                && t.read.revision().checked_add(1) == Some(read.revision()))
+                            .then(|| (std::mem::take(&mut t.selection), t.anchor.take()));
                             t.read = read;
                             t.mount_snapshot(staged_values, w, cx);
+                            if let Some((selection, anchor)) = retained_selection {
+                                t.selection = selection;
+                                t.anchor = anchor;
+                            }
                             t.reconcile = false;
                         } else {
                             t.reconcile = true;

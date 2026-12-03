@@ -1,7 +1,4 @@
-use super::{
-    BoardId, GROUPED_ROW_LIMIT, ReorderError, reorder::lock_board,
-    selection_move::check_grid_budget,
-};
+use super::{BoardId, GROUPED_ROW_LIMIT, ReorderError, reorder::lock_board};
 use postgres::Transaction;
 use std::collections::HashSet;
 
@@ -36,7 +33,6 @@ pub fn set_main_table_fold(
     if current != baseline {
         return Err(ReorderError::Conflict);
     }
-    check_grid_budget(tx, board)?;
     let targets = tx.query("SELECT id FROM board_groups WHERE board_id=$1 AND active AND NOT deleted AND id=ANY($2) ORDER BY id FOR SHARE", &[&board.0, &ids])?;
     if targets.len() != ids.len() {
         return Err(ReorderError::Missing);
