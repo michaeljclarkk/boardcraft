@@ -7,7 +7,7 @@ use super::*;
 use boardcraft_mobile_edit_client::{
     AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellValue, ColumnKind, ColumnState,
     ColumnTable, CreateColumn, DropdownOption, ReorderColumns, SaveDropdownOptions, SetColumnState,
-    TableWindow, TypedCell, UserDateFormat,
+    StatusCompletionLabel, TableWindow, TypedCell, UserDateFormat,
 };
 use gpui_kit::{
     AnyElement, Hsla, ScrollHandle, StyleRefinement,
@@ -3576,6 +3576,7 @@ pub(super) struct ColumnEditor {
     auto_number_scope: Entity<SelectState<Vec<&'static str>>>,
     auto_number_order: Entity<SelectState<Vec<&'static str>>>,
     auto_number_prefix: Entity<InputState>,
+    status_completion_edits: HashMap<String, bool>,
     pub(super) progress: Option<ProgressDraft>,
     button_text: Entity<InputState>,
     button_color: Entity<ColorPickerState>,
@@ -3675,6 +3676,7 @@ impl ColumnEditor {
             auto_number_scope,
             auto_number_order,
             auto_number_prefix,
+            status_completion_edits: HashMap::new(),
             progress: None,
             button_text,
             button_color,
@@ -3744,6 +3746,7 @@ impl ColumnEditor {
         self.kind = accepted.kind;
         self.original_kind = Some(accepted.kind);
         self.preserve_text_on_connect = false;
+        self.status_completion_edits.clear();
         if accepted.kind == ColumnKind::ConnectBoards {
             self.connections
                 .update(cx, |settings, cx| settings.prepare(Some(accepted), w, cx));
@@ -3846,6 +3849,35 @@ impl ColumnEditor {
             prefix: self.auto_number_prefix.read(cx).value().to_string(),
         }
     }
+
+    fn status_completion(&self) -> &[StatusCompletionLabel] {
+        self.snapshot
+            .columns
+            .iter()
+            .find(|column| column.id == self.id)
+            .map_or(&[], |column| column.status_completion.as_slice())
+    }
+
+    fn done_status_labels(&self) -> Option<Vec<String>> {
+        if self.kind != ColumnKind::Status || self.status_completion_edits.is_empty() {
+            return None;
+        }
+        let mut changed = false;
+        let mut keys = Vec::new();
+        for label in self.status_completion() {
+            let done = self
+                .status_completion_edits
+                .get(&label.key)
+                .copied()
+                .unwrap_or(label.is_done);
+            changed |= done != label.is_done;
+            if done {
+                keys.push(label.key.clone());
+            }
+        }
+        changed.then_some(keys)
+    }
+
     pub(super) fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.interaction_busy() || self.uncertain || self.name.read(cx).value().trim().is_empty()
         {
@@ -3930,6 +3962,7 @@ impl ColumnEditor {
             button,
             auto_number: (self.kind == ColumnKind::AutoNumber).then(|| self.auto_number_draft(cx)),
             progress_tracking,
+            done_status_labels: self.done_status_labels(),
         };
         let (binding, board, executor) = (
             self.binding.clone(),
@@ -4037,6 +4070,14 @@ impl ColumnEditor {
                             self.button_text.read(cx).value().trim().to_owned(),
                             self.button_color_value.clone(),
                         )))
+                && self.done_status_labels().is_none_or(|keys| {
+                    let mut done = column
+                        .status_completion
+                        .iter()
+                        .filter(|label| label.is_done);
+                    done.clone().count() == keys.len()
+                        && done.all(|label| keys.contains(&label.key))
+                })
             {
                 let open_button_automation = self.kind == ColumnKind::Button && !self.editing;
                 let button_column = self.id;
@@ -4911,6 +4952,59 @@ impl Render for ColumnEditor {
                 body = body.child(Checkbox::new("connection-preserve-text").label("Keep original text and link unique matching item names on the selected boards").checked(self.preserve_text_on_connect).disabled(self.interaction_busy()).when(self.presentation.is_touch(), |checkbox| checkbox.min_h(rems(2.75))).on_click(cx.listener(|editor, checked, _, cx| { editor.preserve_text_on_connect = *checked; cx.notify(); })));
             }
         }
+        if self.kind == ColumnKind::Status && !self.status_completion().is_empty() {
+            let legend = "Labels that count as done";
+            body = body.child(
+                div()
+                    .id("status-completion-labels")
+                    .role(Role::Group)
+                    .aria_label(legend)
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .p_3()
+                    .child(legend)
+                    .child(div().flex().flex_wrap().gap_2().children(
+                        self.status_completion().iter().map(|label| {
+                            let baseline = label.is_done;
+                            let label_key = label.key.clone();
+                            Checkbox::new(key(format!("status-completion-{}", label.key)))
+                                .label(if label.label.is_empty() {
+                                    "Empty".into()
+                                } else {
+                                    label.label.clone()
+                                })
+                                .checked(
+                                    self.status_completion_edits
+                                        .get(&label.key)
+                                        .copied()
+                                        .unwrap_or(baseline),
+                                )
+                                .disabled(self.interaction_busy())
+                                .when(self.presentation.is_touch(), |checkbox| {
+                                    checkbox.min_h(rems(2.75))
+                                })
+                                .on_change(cx.listener(move |editor, checked, _, cx| {
+                                    if editor.interaction_busy() {
+                                        return;
+                                    }
+                                    if *checked == baseline {
+                                        editor.status_completion_edits.remove(&label_key);
+                                    } else {
+                                        editor
+                                            .status_completion_edits
+                                            .insert(label_key.clone(), *checked);
+                                    }
+                                    cx.notify();
+                                }))
+                        }),
+                    )),
+            );
+        }
         let feedback = self.error.as_ref().map(|error| {
             div()
                 .flex()
@@ -4956,6 +5050,13 @@ impl Render for ColumnEditor {
                     }
                     if let Some(settings) = &column.auto_number {
                         accepted.push_str(&format!(" · {} · {} · Prefix: {:?}", AUTO_NUMBER_SCOPE[usize::from(settings.across_board)], AUTO_NUMBER_ORDER[usize::from(settings.descending)], settings.prefix));
+                    }
+                    if column.kind == ColumnKind::Status {
+                        let names = column.status_completion.iter().filter(|label| label.is_done)
+                            .map(|label| if label.label.is_empty() { "Empty" } else { &label.label })
+                            .collect::<Vec<_>>();
+                        let shown = if names.is_empty() { "None".into() } else { names.join(", ") };
+                        accepted.push_str(&format!(" · Labels that count as done: {shown}"));
                     }
                     accepted
                 }))
@@ -5041,6 +5142,7 @@ pub(super) mod tests {
                     button: None,
                     auto_number: None,
                     progress_tracking: None,
+                    status_completion: Vec::new(),
                 },
                 BoardColumn {
                     id: Uuid::from_u128(501),
@@ -5055,6 +5157,7 @@ pub(super) mod tests {
                     button: None,
                     auto_number: None,
                     progress_tracking: None,
+                    status_completion: Vec::new(),
                 },
             ],
             cells: [59, 61]
@@ -6308,6 +6411,100 @@ pub(super) mod tests {
         .unwrap();
     }
     #[gpui_kit::test]
+    fn status_completion_retains_draft_across_review_and_applies_the_derived_progress(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = visit(cx);
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(390.), gpui_kit::px(844.)),
+        );
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let status = Uuid::from_u128(500);
+        let tracker = Uuid::from_u128(501);
+        let ink = Uuid::from_u128(59);
+        let mut read = snapshot(160);
+        read.columns[0].status_completion = [
+            ("empty", "", false),
+            ("working", "Working on it", false),
+            ("done", "Done", true),
+        ]
+        .into_iter()
+        .map(|(key, label, is_done)| StatusCompletionLabel {
+            key: key.into(),
+            label: label.into(),
+            is_done,
+        })
+        .collect();
+        read.columns[1].kind = ColumnKind::ProgressTracking;
+        read.columns[1].title = "Progress tracking".into();
+        read.cells[0].value = CellValue::ProgressTracking(0);
+        read.cells.truncate(1);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                table.accept_columns(read.clone(), w, cx);
+                table.open_column_settings(status, w, cx);
+            });
+            w.render_frame(cx);
+            let editor = table.read(cx).columns.editor.clone().unwrap();
+            w.scroll(
+                "column-form-content",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::Pixels::ZERO,
+                    -w.viewport_size().height * 4.,
+                )),
+                cx,
+            );
+            assert_eq!(
+                w.find("status-completion-labels").label(),
+                Some("Labels that count as done")
+            );
+            assert_eq!(w.find("status-completion-empty").label(), Some("Empty"));
+            assert_eq!(w.find("status-completion-done").checked(), Some(true));
+            assert_eq!(editor.read(cx).done_status_labels(), None);
+            w.click("status-completion-done", cx);
+            assert_eq!(editor.read(cx).done_status_labels(), Some(Vec::new()));
+            w.click("status-completion-empty", cx);
+            assert_eq!(
+                editor.read(cx).done_status_labels(),
+                Some(vec!["empty".into()])
+            );
+
+            let mut latest = read.clone();
+            latest.board_revision += 1;
+            latest.columns[0].revision += 1;
+            latest.columns[0].status_completion[1].is_done = true;
+            editor.update(cx, |editor, cx| editor.accept_review(latest.clone(), w, cx));
+            w.render_frame(cx);
+            assert_eq!(w.find("column-create").disabled(), Some(true));
+            w.scroll(
+                "column-form-content",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::Pixels::ZERO,
+                    -w.viewport_size().height * 4.,
+                )),
+                cx,
+            );
+            w.click("column-use-revision", cx);
+            assert_eq!(editor.read(cx).column_revision, 2);
+            assert_eq!(
+                editor.read(cx).done_status_labels(),
+                Some(vec!["empty".into(), "working".into()])
+            );
+            latest.columns[0].status_completion[0].is_done = true;
+            latest.columns[0].status_completion[2].is_done = false;
+            latest.cells[0].value = CellValue::ProgressTracking(10_000);
+            editor.update(cx, |editor, cx| editor.accept_review(latest, w, cx));
+            assert!(table.read(cx).columns.editor.is_none());
+            assert_eq!(
+                table.read(cx).accepted_value(tracker, ink).unwrap().value,
+                CellValue::ProgressTracking(10_000)
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
     fn dropdown_options_editor_lists_and_adds_options(cx: &mut TestAppContext) {
         let (window, table) = visit(cx);
         cx.update_window(window, |_, w, cx| {
@@ -7264,6 +7461,7 @@ pub(super) mod tests {
                 button: None,
                 auto_number: None,
                 progress_tracking: None,
+                status_completion: Vec::new(),
             });
             editor.update(cx, |editor, cx| {
                 editor.uncertain = true;

@@ -65,6 +65,7 @@ fn connections_settings_selection_noops_conflicts_unavailable_and_rollback() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let allowed = [board.as_uuid(), other.as_uuid()];
     let mut rejected = db.transaction().unwrap();
@@ -828,6 +829,7 @@ fn hour_upgrade_preserves_minute_text_and_atomic_history() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -1130,6 +1132,7 @@ fn phone_upgrade_keeps_raw_number_country_and_atomic_history() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -1491,6 +1494,7 @@ fn email_upgrade_preserves_nullable_labels_nfc_and_atomic_history() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -1882,6 +1886,7 @@ fn link_upgrade_retains_exact_pairs_nullable_history_and_atomic_recovery() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -2325,6 +2330,7 @@ fn color_picker_upgrade_exact_case_and_failed_transactions_preserve_cells() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -2707,6 +2713,7 @@ fn rating_upgrade_validates_whole_stars_and_preserves_existing_cells() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -2966,6 +2973,7 @@ fn rating_scale_acknowledgements_and_failed_commits_preserve_durable_values() {
             button: None,
             auto_number: None,
             progress_tracking: None,
+            done_status_labels: None,
         },
     )
     .unwrap();
@@ -3233,6 +3241,7 @@ fn long_text_upgrade_multiline_and_empty_values_preserve_cells_and_history() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -3441,6 +3450,7 @@ fn long_text_utf16_history_boundaries_and_commit_failures_are_atomic() {
             button: None,
             auto_number: None,
             progress_tracking: None,
+            done_status_labels: None,
         },
     )
     .unwrap();
@@ -3947,6 +3957,7 @@ fn date_pair_calendar_history_reconnect_and_rollback_are_atomic() {
                 button: None,
                 auto_number: None,
                 progress_tracking: None,
+                done_status_labels: None,
             },
         )
         .unwrap();
@@ -4195,6 +4206,7 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &input).unwrap();
@@ -4694,6 +4706,7 @@ fn checkbox_upgrade_preserves_populated_scalars_and_records_nullable_values_atom
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     let input = definition(checkbox, "Checkbox", 1, 3);
@@ -4979,6 +4992,7 @@ fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &input).unwrap();
@@ -5231,6 +5245,7 @@ fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     store::create_column(&mut tx, board, &update).unwrap();
     store::create_column(&mut tx, board, &input).unwrap(); // old creation never overwrites the update
@@ -5470,6 +5485,7 @@ fn country_upgrade_preserves_pairs_and_atomic_history() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -6046,6 +6062,7 @@ fn button_click_receipts_replay_without_repeating_effects_or_revisions() {
             button: None,
             auto_number: None,
             progress_tracking: None,
+            done_status_labels: None,
         },
     )
     .unwrap();
@@ -6323,6 +6340,7 @@ fn week_requires_monday_and_preserves_date_history_atomically() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -6481,6 +6499,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -6539,6 +6558,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &settings).unwrap();
@@ -6577,6 +6597,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
                 button: None,
                 auto_number: None,
                 progress_tracking: None,
+                done_status_labels: None,
             }
         ),
         Err(ColumnError::Conflict)
@@ -6596,6 +6617,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
                 button: None,
                 auto_number: None,
                 progress_tracking: None,
+                done_status_labels: None,
             }
         ),
         Err(ColumnError::Missing)
@@ -6615,6 +6637,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
                 button: None,
                 auto_number: None,
                 progress_tracking: None,
+                done_status_labels: None,
             }
         ),
         Err(ColumnError::Invalid)
@@ -6642,6 +6665,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
             button: None,
             auto_number: None,
             progress_tracking: None,
+            done_status_labels: None,
         },
     )
     .unwrap();
@@ -6696,6 +6720,7 @@ fn column_reorder_swaps_positions_and_rejects_stale_or_partial_lists() {
                 button: None,
                 auto_number: None,
                 progress_tracking: None,
+                done_status_labels: None,
             },
         )
         .unwrap();
@@ -6800,6 +6825,7 @@ fn column_delete_hides_the_column_and_keeps_values_and_history_for_restore() {
             button: None,
             auto_number: None,
             progress_tracking: None,
+            done_status_labels: None,
         },
     )
     .unwrap();
@@ -6995,6 +7021,7 @@ fn location_keeps_exact_address_coordinates_and_atomic_history() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -7137,6 +7164,7 @@ fn timeline_keeps_start_end_and_atomic_history() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -7263,6 +7291,7 @@ fn world_clock_keeps_recognized_zones_and_atomic_history() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -7373,6 +7402,7 @@ fn doc_keeps_title_and_content_and_atomic_history() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -7492,6 +7522,7 @@ fn vote_keeps_voters_and_atomic_history() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -7599,6 +7630,7 @@ fn item_id_columns_read_the_item_identity_and_reject_writes() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -7700,6 +7732,7 @@ fn audit_columns_read_creation_and_last_update_and_reject_writes() {
             button: None,
             auto_number: None,
             progress_tracking: None,
+            done_status_labels: None,
         };
         let mut tx = db.transaction().unwrap();
         store::create_column(&mut tx, board, &definition).unwrap();
@@ -7816,6 +7849,7 @@ fn progress_tracking_keeps_weights_and_projects_only_active_done_labels() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -7888,12 +7922,44 @@ fn progress_tracking_keeps_weights_and_projects_only_active_done_labels() {
             .value,
         CellValue::ProgressTracking(10000)
     );
-    db.execute(
-        "UPDATE status_labels SET is_done=false WHERE column_id=$1 AND key='done'",
-        &[&status_b],
-    )
-    .unwrap();
+    let before = store::read_column_structure(&mut db, board).unwrap();
+    let review = before
+        .columns
+        .iter()
+        .find(|column| column.id == status_b)
+        .unwrap();
+    let mut completion = CreateColumn {
+        id: status_b,
+        board_revision: before.board_revision,
+        column_revision: review.revision,
+        title: review.title.clone(),
+        kind: ColumnKind::Status,
+        position: review.position,
+        width: review.width,
+        button: None,
+        auto_number: None,
+        progress_tracking: None,
+        done_status_labels: Some(vec!["done".into(), "done".into()]),
+    };
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::create_column(&mut tx, board, &completion),
+        Err(ColumnError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    completion.done_status_labels = Some(Vec::new());
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &completion).unwrap();
+    tx.commit().unwrap();
     let window = store::read_column_window(&mut db, board, &[item.as_uuid()]).unwrap();
+    let saved = window
+        .columns
+        .iter()
+        .find(|column| column.id == status_b)
+        .unwrap();
+    assert_eq!(window.board_revision, before.board_revision + 1);
+    assert_eq!(saved.revision, completion.column_revision + 1);
+    assert!(saved.status_completion.iter().all(|label| !label.is_done));
     let progress = window
         .cells
         .into_iter()
@@ -7906,6 +7972,31 @@ fn progress_tracking_keeps_weights_and_projects_only_active_done_labels() {
             .unwrap()
             .value,
         CellValue::ProgressTracking(0)
+    );
+    completion.done_status_labels = Some(vec!["working".into()]);
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::create_column(&mut tx, board, &completion),
+        Err(ColumnError::Conflict)
+    ));
+    completion.board_revision = window.board_revision;
+    completion.column_revision = saved.revision;
+    store::create_column(&mut tx, board, &completion).unwrap();
+    tx.commit().unwrap();
+    let saved = store::read_column_structure(&mut db, board).unwrap();
+    let saved = saved
+        .columns
+        .iter()
+        .find(|column| column.id == status_b)
+        .unwrap();
+    assert_eq!(
+        saved
+            .status_completion
+            .iter()
+            .filter(|label| label.is_done)
+            .map(|label| label.key.as_str())
+            .collect::<Vec<_>>(),
+        ["working"]
     );
     db.execute("UPDATE board_columns SET state=1 WHERE id=$1", &[&status_a])
         .unwrap();
@@ -7996,6 +8087,7 @@ fn auto_number_settings_rank_active_siblings_before_paging() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -8151,6 +8243,7 @@ fn button_reads_settings_and_rejects_writes() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -8191,6 +8284,7 @@ fn button_reads_settings_and_rejects_writes() {
         button: Some(custom.clone()),
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &update).unwrap();
@@ -8220,6 +8314,7 @@ fn button_reads_settings_and_rejects_writes() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &preserve).unwrap();
@@ -8262,6 +8357,7 @@ fn button_reads_settings_and_rejects_writes() {
         button: Some(boundary.clone()),
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &boundary_update).unwrap();
@@ -8316,6 +8412,7 @@ fn button_reads_settings_and_rejects_writes() {
             button: Some(invalid),
             auto_number: None,
             progress_tracking: None,
+            done_status_labels: None,
         };
         let mut tx = db.transaction().unwrap();
         assert!(matches!(
@@ -8342,6 +8439,7 @@ fn button_reads_settings_and_rejects_writes() {
         button: Some(ButtonColumnSettings::new("Stale".into(), "#abcdef".into())),
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     assert!(matches!(
@@ -8366,6 +8464,7 @@ fn button_reads_settings_and_rejects_writes() {
         button: Some(ButtonColumnSettings::default()),
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     assert!(matches!(
@@ -8464,6 +8563,7 @@ fn tags_keep_freeform_values_clear_noops_validation_and_atomic_history() {
             button: None,
             auto_number: None,
             progress_tracking: None,
+            done_status_labels: None,
         },
     )
     .unwrap();
@@ -8688,6 +8788,7 @@ fn dropdown_keeps_selected_options_and_atomic_history() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -8797,6 +8898,7 @@ fn dropdown_options_save_rewrites_archives_and_keeps_cells() {
             button: None,
             auto_number: None,
             progress_tracking: None,
+            done_status_labels: None,
         },
     )
     .unwrap();
@@ -8940,6 +9042,7 @@ fn people_keeps_assigned_members_and_atomic_history() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();

@@ -6,8 +6,8 @@ use boardcraft_mobile_edit_client::{
     ColumnState, ColumnTable, CountryValue, CreateColumn, DateValue, DocValue, DropdownOption,
     DropdownValue, EmailValue, ItemAuditStamp, LinkValue, LocationValue, PeopleValue, PhoneValue,
     ProgressTrackingSettings, ProgressWeight, ReorderColumns, SaveDropdownOptions, SetColumnState,
-    TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
-    VoteValue,
+    StatusCompletionLabel, TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
+    UserTimeFormat, VoteValue,
 };
 use postgres::Client;
 use std::collections::{HashMap, HashSet};
@@ -175,6 +175,7 @@ pub(super) fn route(
                     .progress_tracking
                     .map(to_progress_tracking)
                     .transpose()?,
+                done_status_labels: input.done_status_labels,
             };
             if let Some(config) = config {
                 store::configure_connections(
@@ -472,6 +473,7 @@ pub(super) fn project_table(
                     .map(|button| ButtonColumnSettings::new(button.text, button.color)),
                 auto_number: column.auto_number.map(auto_number_settings),
                 progress_tracking: column.progress_tracking.map(from_progress_tracking),
+                status_completion: from_status_completion(column.status_completion),
                 labels: column
                     .labels
                     .into_iter()
@@ -523,6 +525,7 @@ pub(super) fn project_table(
                     .map(|button| ButtonColumnSettings::new(button.text, button.color)),
                 auto_number: column.auto_number.map(auto_number_settings),
                 progress_tracking: column.progress_tracking.map(from_progress_tracking),
+                status_completion: from_status_completion(column.status_completion),
                 labels: column
                     .labels
                     .into_iter()
@@ -540,6 +543,17 @@ pub(super) fn project_table(
             .collect(),
     })
 }
+fn from_status_completion(labels: Vec<store::StatusCompletionLabel>) -> Vec<StatusCompletionLabel> {
+    labels
+        .into_iter()
+        .map(|label| StatusCompletionLabel {
+            key: label.key,
+            label: label.label,
+            is_done: label.is_done,
+        })
+        .collect()
+}
+
 fn auto_number_settings(settings: store::AutoNumberSettings) -> AutoNumberSettings {
     AutoNumberSettings {
         across_board: settings.across_board,

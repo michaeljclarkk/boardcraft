@@ -51,8 +51,8 @@ pub use columns::{
     ColumnKind, ColumnState, ColumnTable, CountryValue, CreateColumn, DateValue, DocValue,
     DropdownOption, DropdownValue, EmailValue, ItemAuditStamp, LinkValue, LocationValue,
     PeopleValue, PhoneValue, ProgressTrackingSettings, ProgressWeight, ReorderColumns,
-    SaveDropdownOptions, SetColumnState, TagsValue, TimelineValue, TypedCell, UserDateFormat,
-    UserPresentation, UserTimeFormat, VoteValue, sum_number_texts,
+    SaveDropdownOptions, SetColumnState, StatusCompletionLabel, TagsValue, TimelineValue,
+    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue, sum_number_texts,
 };
 pub use connections::{
     ConnectionBoardChoice, ConnectionBoardPage, ConnectionCell, ConnectionConfig,

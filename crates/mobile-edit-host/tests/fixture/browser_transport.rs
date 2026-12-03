@@ -765,6 +765,7 @@ fn browser_typed_text_columns_share_values_and_reject_unbound_writes() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let body = serde_json::to_string(&input).unwrap();
     assert_eq!(
@@ -981,6 +982,7 @@ fn browser_typed_long_text_preserves_multiline_and_requires_bound_typed_writes()
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let created = send(
         host.port,
@@ -1136,6 +1138,7 @@ fn browser_typed_number_columns_preserve_digits_and_require_bound_typed_writes()
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let response = send(
         host.port,
@@ -1336,6 +1339,7 @@ fn browser_typed_rating_requires_explicit_typed_values_and_keeps_accepted_scale(
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         send(
@@ -1521,6 +1525,7 @@ fn browser_typed_hour_preserves_minutes_and_rejects_malformed_or_inexact_frames(
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         send(
@@ -1720,6 +1725,7 @@ fn browser_typed_phone_preserves_strict_pairs_country_and_typed_rejections() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         send(
@@ -1967,6 +1973,7 @@ fn browser_typed_country_preserves_exact_pairs_and_typed_rejections() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         send(
@@ -2139,6 +2146,7 @@ fn browser_typed_week_preserves_monday_keys_and_rejects_other_days() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         send(
@@ -2292,6 +2300,7 @@ fn browser_typed_email_preserves_pair_shape_nullable_events_and_typed_rejections
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         send(
@@ -2544,6 +2553,7 @@ fn browser_typed_link_requires_complete_pairs_and_preserves_nullable_labels() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         send(
@@ -2768,6 +2778,7 @@ fn browser_typed_color_picker_requires_exact_frames_and_preserves_case_changes()
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         send(
@@ -2951,6 +2962,7 @@ fn browser_typed_checkbox_columns_reject_coercion_and_share_nullable_boolean_val
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let response = send(
         host.port,
@@ -3209,6 +3221,7 @@ fn browser_typed_date_columns_require_complete_civil_pairs_and_bound_writes() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let response = send(
         host.port,

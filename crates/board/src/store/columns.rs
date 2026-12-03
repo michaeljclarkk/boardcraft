@@ -1,6 +1,6 @@
 use crate::{BoardId, ItemId};
 use postgres::GenericClient;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 mod email;
@@ -551,6 +551,14 @@ pub struct BoardColumn {
     pub button: Option<ButtonColumnSettings>,
     pub auto_number: Option<AutoNumberSettings>,
     pub progress_tracking: Option<ProgressTrackingSettings>,
+    pub status_completion: Vec<StatusCompletionLabel>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusCompletionLabel {
+    pub key: String,
+    pub label: String,
+    pub is_done: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -655,6 +663,7 @@ pub struct CreateColumn {
     pub button: Option<ButtonColumnSettings>,
     pub auto_number: Option<AutoNumberSettings>,
     pub progress_tracking: Option<ProgressTrackingSettings>,
+    pub done_status_labels: Option<Vec<String>>,
 }
 
 impl CreateColumn {
@@ -760,11 +769,11 @@ fn read_column_table(
     rows: ColumnRows<'_>,
 ) -> Result<ColumnTable, ColumnError> {
     let board_revision = board_revision(db, board)?;
-    let columns = read_column_definitions(db, board, 0)?;
+    let columns = read_column_definitions(db, board, 0, !matches!(rows, ColumnRows::Search(_)))?;
     let hidden_columns = if matches!(rows, ColumnRows::Search(_)) {
         Vec::new()
     } else {
-        read_column_definitions(db, board, 1)?
+        read_column_definitions(db, board, 1, false)?
     };
     if matches!(rows, ColumnRows::Structure | ColumnRows::Window([])) {
         return Ok(ColumnTable {
@@ -1160,6 +1169,10 @@ pub fn create_column(
                 || settings.prefix.encode_utf16().count() > 160
         })
         || (input.progress_tracking.is_some() && input.kind != ColumnKind::ProgressTracking)
+        || input
+            .done_status_labels
+            .as_ref()
+            .is_some_and(|labels| input.kind != ColumnKind::Status || labels.len() > 250)
     {
         return Err(ColumnError::Invalid);
     }
@@ -1203,6 +1216,22 @@ pub fn create_column(
             .as_ref()
             .map(|settings| progress_settings(db, board, Some(settings)))
             .transpose()?;
+        if let Some(done) = &input.done_status_labels {
+            let valid: i64 = db
+                .query_one(
+                    "SELECT count(*) FROM status_labels WHERE column_id=$1 AND key<>'empty' AND key=ANY($2)",
+                    &[&input.id, done],
+                )?
+                .get(0);
+            if valid as usize != done.len() {
+                return Err(ColumnError::Invalid);
+            }
+            db.execute(
+                "UPDATE status_labels SET is_done=(key=ANY($2)) WHERE column_id=$1 AND key<>'empty'
+                 AND is_done IS DISTINCT FROM (key=ANY($2))",
+                &[&input.id, done],
+            )?;
+        }
         db.execute(
             "UPDATE board_columns SET title=$3,position=$4,width=$5,revision=revision+1,
             auto_number_prefix=COALESCE($6,auto_number_prefix),
@@ -1455,6 +1484,7 @@ fn read_column_definitions(
     db: &mut impl GenericClient,
     board: BoardId,
     state: i16,
+    include_status_completion: bool,
 ) -> Result<Vec<BoardColumn>, ColumnError> {
     let definitions = db
         .query(
@@ -1488,6 +1518,7 @@ fn read_column_definitions(
                         .map(|(column_id, weight)| ProgressWeight { column_id, basis_points: weight as u16 })
                         .collect(),
                 }),
+                status_completion: Vec::new(),
             })
         })
         .collect::<Result<Vec<_>, ColumnError>>()?;
@@ -1528,6 +1559,35 @@ fn read_column_definitions(
                     archived: *archived,
                 })
                 .collect();
+        }
+    }
+    if include_status_completion {
+        let status_ids = definitions
+            .iter()
+            .filter(|column| column.kind == ColumnKind::Status)
+            .map(|column| column.id)
+            .collect::<Vec<_>>();
+        if !status_ids.is_empty() {
+            let mut choices = HashMap::<Uuid, Vec<StatusCompletionLabel>>::new();
+            for row in db.query(
+                "SELECT column_id,key,label,is_done FROM status_labels
+                 WHERE column_id=ANY($1) AND key<>'empty' ORDER BY column_id,position",
+                &[&status_ids],
+            )? {
+                choices
+                    .entry(row.get(0))
+                    .or_default()
+                    .push(StatusCompletionLabel {
+                        key: row.get(1),
+                        label: row.get(2),
+                        is_done: row.get(3),
+                    });
+            }
+            for column in &mut definitions {
+                if let Some(labels) = choices.remove(&column.id) {
+                    column.status_completion = labels;
+                }
+            }
         }
     }
     Ok(definitions)

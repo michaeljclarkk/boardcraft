@@ -298,6 +298,7 @@ fn auto_number_settings_round_trip_through_the_shared_column_operations() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let created = client.create_column(f.board, &draft).unwrap();
     let definition = created
@@ -350,6 +351,155 @@ fn auto_number_settings_round_trip_through_the_shared_column_operations() {
         )
         .unwrap();
     assert_eq!(hidden.hidden_columns[0].auto_number, draft.auto_number);
+}
+
+#[test]
+fn status_completion_selection_round_trips_without_changing_labels_or_cells() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, CreateColumn, EditClient,
+    };
+
+    let f = Fixture::with_titles(["First", "Second"]);
+    let owner = f.seed_account("status-owner", "password", Role::Owner);
+    let workspace = Uuid::new_v4();
+    let mut db = f.connect();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Visible',0,true,false)",
+        &[&workspace, &owner],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_policies(board_id,creator_id,workspace_id,name,position) VALUES($1,$2,$3,'Visible',0)",
+        &[&f.board, &owner, &workspace],
+    )
+    .unwrap();
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "status-owner", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let column_id = client.read_column_structure(f.board).unwrap().columns[0].id;
+    client
+        .save_cell(
+            f.board,
+            column_id,
+            FIRST,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Status(Some("working".into())),
+            },
+        )
+        .unwrap();
+    let initial = client.read_columns(f.board).unwrap();
+    let column = &initial.columns[0];
+    assert_eq!(
+        column
+            .status_completion
+            .iter()
+            .filter(|label| label.is_done)
+            .map(|label| label.key.as_str())
+            .collect::<Vec<_>>(),
+        ["done"]
+    );
+    let choices = client
+        .read_status_labels(f.board, column_id)
+        .unwrap()
+        .choices;
+    assert_eq!(
+        column
+            .status_completion
+            .iter()
+            .map(|label| (&label.key, &label.label))
+            .collect::<Vec<_>>(),
+        choices
+            .iter()
+            .filter(|label| label.key != "empty")
+            .map(|label| (&label.key, &label.label))
+            .collect::<Vec<_>>()
+    );
+    let done = vec!["done".to_owned(), "working".to_owned()];
+    let mut draft = CreateColumn {
+        id: column_id,
+        board_revision: initial.board_revision,
+        column_revision: column.revision,
+        title: column.title.clone(),
+        kind: ColumnKind::Status,
+        position: column.position,
+        width: column.width,
+        connection_config: None,
+        preserve_text_on_connect: false,
+        button: None,
+        auto_number: None,
+        progress_tracking: None,
+        done_status_labels: Some(done.clone()),
+    };
+    let selected = client.create_column(f.board, &draft).unwrap();
+    let mut expected = column.clone();
+    expected.revision += 1;
+    for label in &mut expected.status_completion {
+        label.is_done = done.contains(&label.key);
+    }
+    assert_eq!(selected.columns, vec![expected.clone()]);
+    assert_eq!(selected.cells, initial.cells);
+    assert_eq!(
+        client
+            .read_status_labels(f.board, column_id)
+            .unwrap()
+            .choices,
+        choices
+    );
+    assert_eq!(
+        client
+            .read_main_table_window(f.board, 0, 1)
+            .unwrap()
+            .columns
+            .columns,
+        selected.columns
+    );
+
+    draft.board_revision = selected.board_revision;
+    draft.column_revision = expected.revision;
+    draft.title = "Stage".into();
+    draft.done_status_labels = None;
+    let legacy = gql(
+        host.port,
+        Some(token.encoded()),
+        json!({
+            "query":"mutation($id:UUID!,$input:String!){saveColumn(boardId:$id,input:$input){columns{id title width revision}}}",
+            "variables":{"id": f.board, "input":serde_json::to_string(&draft).unwrap()},
+        }),
+    );
+    assert_eq!(legacy.status, 200);
+    let legacy = json_body(&legacy);
+    assert!(legacy["errors"].is_null(), "{legacy}");
+    assert_eq!(
+        payload(&legacy, "saveColumn")["columns"][0]["title"],
+        "Stage"
+    );
+
+    let renamed = client.read_column_structure(f.board).unwrap();
+    assert_eq!(
+        renamed.columns[0].status_completion,
+        expected.status_completion
+    );
+    draft.board_revision = renamed.board_revision;
+    draft.column_revision = renamed.columns[0].revision;
+    draft.done_status_labels = Some(Vec::new());
+    let cleared = client.create_column(f.board, &draft).unwrap();
+    assert_eq!(cleared.cells, initial.cells);
+    for label in &mut expected.status_completion {
+        label.is_done = false;
+    }
+    assert_eq!(
+        cleared.columns[0].status_completion,
+        expected.status_completion
+    );
+    assert_eq!(
+        client
+            .read_status_labels(f.board, column_id)
+            .unwrap()
+            .choices,
+        choices
+    );
 }
 
 #[test]
@@ -408,6 +558,7 @@ fn progress_tracking_round_trips_weights_and_bounded_derived_values() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let weights = |a, b| {
         Some(ProgressTrackingSettings {
@@ -611,6 +762,7 @@ fn audit_columns_project_viewer_local_stamps_and_keep_legacy_text() {
                     button: None,
                     auto_number: None,
                     progress_tracking: None,
+                    done_status_labels: None,
                 },
             )
             .unwrap()

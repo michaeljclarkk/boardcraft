@@ -43,6 +43,7 @@ fn connection_text_conversion_preserves_notes_matches_and_manual_clears() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let text = c.create_column(SELECTED, &input).unwrap();
     let source = [
@@ -574,6 +575,7 @@ fn connections_http_native_browser_visibility_conflicts_and_retained_removal() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let table = c.create_column(SELECTED, &create).unwrap();
     let definition = table
@@ -821,6 +823,7 @@ fn button_settings_native_browser_http_round_trip_and_validation() {
         )),
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let created = c.create_column(SELECTED, &create).unwrap();
     assert_eq!(
@@ -892,6 +895,7 @@ fn button_settings_native_browser_http_round_trip_and_validation() {
         )),
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let reply = browser_transport::send(
         web.port,
@@ -1917,6 +1921,7 @@ fn typed_text_column_create_edit_clear_reopen_and_atomic_failures() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -2131,6 +2136,7 @@ fn typed_long_text_columns_preserve_raw_strings_limits_and_reopened_reads() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -2295,6 +2301,7 @@ fn typed_number_columns_keep_exact_values_history_effects_and_clear_after_reopen
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     let created = c.create_column(SELECTED, &input).unwrap();
     assert_eq!(c.create_column(SELECTED, &input).unwrap(), created);
@@ -2547,6 +2554,7 @@ fn typed_number_scale_only_ack_differs_from_durable_read_and_drives_effects_once
             button: None,
             auto_number: None,
             progress_tracking: None,
+            done_status_labels: None,
         },
     )
     .unwrap();
@@ -2768,6 +2776,7 @@ fn typed_rating_columns_keep_stars_scale_history_and_reopened_values() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -2999,6 +3008,7 @@ fn typed_hour_preserves_minutes_null_noops_history_effects_and_atomic_reopen() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -3181,6 +3191,7 @@ fn typed_country_pair_preserves_code_name_events_errors_and_atomic_reopen() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -3385,6 +3396,7 @@ fn typed_week_preserves_monday_keys_events_and_atomic_reopen() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -3569,6 +3581,7 @@ fn typed_phone_pair_preserves_raw_country_events_errors_and_atomic_reopen() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -3778,6 +3791,7 @@ fn typed_email_pair_keeps_nullable_labels_exact_events_errors_and_atomic_reopen(
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -4005,6 +4019,7 @@ fn typed_link_pairs_preserve_raw_fields_noops_activity_events_and_atomic_reopen(
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -4221,6 +4236,7 @@ fn typed_color_picker_preserves_case_events_history_and_atomic_reopened_values()
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -4459,6 +4475,7 @@ fn typed_checkbox_columns_keep_false_null_history_and_atomic_effects_after_reope
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -4798,6 +4815,7 @@ fn typed_date_columns_preserve_optional_seconds_history_effects_and_recovery() {
         button: None,
         auto_number: None,
         progress_tracking: None,
+        done_status_labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -6489,6 +6507,7 @@ fn typed_text_and_automation_routes_save_list_toggle_archive_and_record_runs() {
             button: None,
             auto_number: None,
             progress_tracking: None,
+            done_status_labels: None,
         },
     )
     .unwrap();

@@ -1189,6 +1189,7 @@ mod tests {
             button: None,
             auto_number: None,
             progress_tracking: None,
+            status_completion: Vec::new(),
         };
         let columns = ColumnTable {
             actor_id: actor,

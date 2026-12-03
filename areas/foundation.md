@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 96
+percent: 97
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -41,10 +41,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Persist Auto number scope, order and prefix, and derive read-only sibling ranks before paging
 - [x] Derive Creation log and Last updated from persisted actors and activity, and refresh the edited row after saving
 - [x] Persist exact Progress tracking weights and derive read-only row and group values from Status completion flags
+- [x] Save which Status labels count as done and recalculate Progress tracking without changing the item cells
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04: The shared Status settings saved and cleared completion labels in Windows, the integrated browser and Android. The open board recalculated Progress tracking values and PostgreSQL confirmed all seven item Status values were preserved. [Workflow register](../docs/workflows.md#2026-12-04--status-completion-settings)
 
 2026-12-03: Progress tracking stores the configured Status sources and exact weights. The shared settings and derived values were exercised on the persistent Demo Tasks board in Windows, the integrated browser and the dedicated Pixel. The completion flag for the test board was prepared directly in Boardcraft's database and restored after comparison. [Workflow register](../docs/workflows.md#2026-12-03--progress-tracking)
 
