@@ -209,7 +209,7 @@ impl ConnectionPreview {
                         .first()
                         .is_some_and(|first| first.revision != cell.revision)
                     || match &cell.value {
-                        CellValue::ConnectBoards(value) => self
+                        CellValue::ConnectBoards(value) | CellValue::Dependency(value) => self
                             .columns
                             .columns
                             .iter()

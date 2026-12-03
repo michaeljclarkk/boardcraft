@@ -22,6 +22,7 @@ pub(super) enum ConnectionEvent {
     Changed,
     Configure(Uuid),
     OpenBoard(Uuid),
+    OpenItem(OpenLinkedItem),
     AccessLost(EditError),
 }
 impl EventEmitter<ConnectionEvent> for ConnectionPicker {}
@@ -87,6 +88,7 @@ fn failure(error: EditError) -> &'static str {
         EditError::InvalidDraft => {
             "These connections could not be saved. Check the selected items."
         }
+        EditError::DependencyCycle => "This dependency would create a cycle. Choose another item.",
         EditError::Transport => {
             "The server could not be reached. Retry when the connection is restored."
         }
@@ -104,7 +106,8 @@ impl ConnectionPicker {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let CellValue::ConnectBoards(preview) = &accepted.value else {
+        let (CellValue::ConnectBoards(preview) | CellValue::Dependency(preview)) = &accepted.value
+        else {
             unreachable!("connection cells only")
         };
         let search = cx.new(|cx| InputState::new(w, cx).placeholder("Search or add item"));
@@ -379,6 +382,9 @@ impl ConnectionPicker {
                     .iter()
                     .map(|choice| choice.id)
                     .collect::<std::collections::HashSet<_>>();
+                if self.column.kind == ColumnKind::Dependency {
+                    ids.insert(self.item);
+                }
                 self.choices.extend(
                     page.items
                         .into_iter()
@@ -521,14 +527,18 @@ impl ConnectionPicker {
     fn content(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let touch = self.presentation.is_touch();
         let width = (w.viewport_size().width - w.rem_size() * 1.5).min(w.rem_size() * 25.);
+        let dependency = self.column.kind == ColumnKind::Dependency;
+        let title = if dependency {
+            "Depends on"
+        } else if self.editable {
+            "Choose items"
+        } else {
+            "Linked items"
+        };
         let mut body = div()
             .id("connection-picker")
             .role(Role::Dialog)
-            .aria_label(if self.editable {
-                "Choose items"
-            } else {
-                "Linked items"
-            })
+            .aria_label(title)
             .test_support()
             .flex()
             .flex_col()
@@ -554,14 +564,14 @@ impl ConnectionPicker {
                     .items_center()
                     .gap(rems(0.375))
                     .mb(rems(1.375))
-                    .child(div().flex_1().text_size(rems(1.)).font_medium().child(
-                        if self.editable {
-                            "Choose items"
-                        } else {
-                            "Linked items"
-                        },
-                    ))
-                    .when(self.editable, |header| {
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(rems(1.))
+                            .font_medium()
+                            .child(title),
+                    )
+                    .when(self.editable && !dependency, |header| {
                         header.child(
                             Button::new("connection-settings")
                                 .ghost()
@@ -614,7 +624,7 @@ impl ConnectionPicker {
             .connection_config
             .as_ref()
             .map_or(&[][..], |c| c.board_ids.as_slice());
-        if boards.len() > 1 {
+        if !dependency && boards.len() > 1 {
             let target = self.target;
             let owner = cx.weak_entity();
             let known = self.column.connected_boards.clone();
@@ -657,19 +667,23 @@ impl ConnectionPicker {
                     }),
             );
         } else {
+            let title = self
+                .column
+                .connected_boards
+                .first()
+                .map_or(self.column.title.as_str(), |board| board.name.as_str())
+                .to_owned();
             body = body.child(
                 div()
+                    .id("connection-fixed-board")
+                    .test_support()
+                    .aria_label(title.clone())
                     .font_semibold()
                     .flex_shrink_0()
                     .text_size(rems(1.))
                     .px_2()
                     .mb(rems(0.625))
-                    .child(
-                        self.column
-                            .connected_boards
-                            .first()
-                            .map_or(self.column.title.clone(), |board| board.name.clone()),
-                    ),
+                    .child(title),
             );
         }
         body = body.child(
@@ -1651,6 +1665,110 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn dependency_picker_excludes_itself_and_recovers_a_rejected_cycle(cx: &mut TestAppContext) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let board = Uuid::from_u128(201);
+        let (column, item) = ids();
+        let other = Uuid::from_u128(61);
+        let candidate = |id, name: &str| {
+            ConnectionItemChoice::new(
+                id,
+                board,
+                name.into(),
+                "Review".into(),
+                "work".into(),
+                "Work".into(),
+                "#0073ea".into(),
+            )
+        };
+        let empty = ConnectionCell::new(1, 2, Vec::new(), 0, false);
+        let binding = session::Session::with_dependency_for_tests(
+            board,
+            column,
+            item,
+            vec![ConnectionItemPage::new(
+                vec![candidate(item, "Ink"), candidate(other, "Sketch")],
+                false,
+                0,
+            )],
+            vec![empty.clone(), empty.clone()],
+            Err(EditError::DependencyCycle),
+        );
+        let mut read = snapshot(true);
+        let definition = &mut read.columns[1];
+        definition.kind = ColumnKind::Dependency;
+        definition.title = "Dependency".into();
+        definition.connection_config = Some(ConnectionConfig::new(vec![board], true));
+        definition.connected_boards = vec![ConnectionBoardChoice::new(
+            board,
+            "Review".into(),
+            "Workspace".into(),
+        )];
+        for cell in &mut read.cells {
+            cell.value = CellValue::Dependency(empty.clone());
+        }
+        let picker = cx
+            .update_window(window, |_, w, cx| {
+                table.update(cx, |table, cx| {
+                    table.binding = binding;
+                    table.accept_columns(read, w, cx);
+                });
+                w.render_frame(cx);
+                w.click(trigger(), cx);
+                table.read(cx).columns.connections[&(column, item)].clone()
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let choose = format!("connection-choice-{other}");
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("connection-picker").label(), Some("Depends on"));
+            assert_eq!(w.find("connection-fixed-board").label(), Some("Review"));
+            assert!(w.try_find("connection-settings").is_none());
+            assert!(w.try_find("connection-board").is_none());
+            assert!(w.try_find(format!("connection-choice-{item}")).is_none());
+            assert_eq!(picker.read(cx).next_offset, 2);
+            assert_eq!(w.find(choose.clone()).checked(), Some(false));
+            w.click(choose.clone(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("connection-error").role(), Some(Role::Alert));
+            assert_eq!(
+                picker.read(cx).error.as_deref(),
+                Some("This dependency would create a cycle. Choose another item.")
+            );
+            assert_eq!(picker.read(cx).selected[0].item_id, other);
+            assert_eq!(w.find("connection-close").disabled(), Some(true));
+            w.click("connection-retry-save", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(picker.read(cx).failed);
+            w.click("connection-review", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("connection-use-revision").is_some());
+            assert_eq!(picker.read(cx).selected[0].item_id, other);
+            w.click("connection-discard", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("connection-error").is_none());
+            assert_eq!(w.find(choose).checked(), Some(false));
+            w.press("escape", cx);
+            assert!(!picker.read(cx).is_open());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn connections_single_mode_replaces_and_readonly_has_no_mutation_controls(
         cx: &mut TestAppContext,
     ) {
@@ -1792,7 +1910,10 @@ impl Table {
         for (id, cell) in &self.columns.connections {
             if !read.cells.iter().any(|accepted| {
                 (accepted.column_id, accepted.item_id) == *id
-                    && matches!(accepted.value, CellValue::ConnectBoards(_))
+                    && matches!(
+                        accepted.value,
+                        CellValue::ConnectBoards(_) | CellValue::Dependency(_)
+                    )
             }) {
                 cell.update(cx, |cell, cx| {
                     if cell.available && cell.open {
@@ -1807,7 +1928,11 @@ impl Table {
         }
         for accepted in &read.cells {
             let Some(column) = read.columns.iter().find(|column| {
-                column.id == accepted.column_id && column.kind == ColumnKind::ConnectBoards
+                column.id == accepted.column_id
+                    && matches!(
+                        column.kind,
+                        ColumnKind::ConnectBoards | ColumnKind::Dependency
+                    )
             }) else {
                 continue;
             };
@@ -1839,7 +1964,8 @@ impl Table {
                         }
                     }
                     if !cell.open
-                        && let CellValue::ConnectBoards(preview) = &accepted.value
+                        && let CellValue::ConnectBoards(preview) | CellValue::Dependency(preview) =
+                            &accepted.value
                     {
                         cell.preview = preview.clone();
                     }
@@ -1872,6 +1998,14 @@ impl Table {
                             ConnectionEvent::OpenBoard(board) => {
                                 table.columns.connections_open = false;
                                 cx.emit(OpenBoard(*board));
+                            }
+                            ConnectionEvent::OpenItem(item) => {
+                                table.columns.connections_open = false;
+                                cx.emit(OpenLinkedItem {
+                                    board: item.board,
+                                    item: item.item,
+                                    title: item.title.clone(),
+                                });
                             }
                             ConnectionEvent::AccessLost(error) => cx.emit(AccessLost(*error)),
                         }

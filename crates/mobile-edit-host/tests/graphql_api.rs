@@ -356,6 +356,220 @@ fn auto_number_settings_round_trip_through_the_shared_column_operations() {
 }
 
 #[test]
+fn dependency_reuses_protected_connections_and_preserves_edges_on_cycle() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, CreateColumn, EditClient, EditError, SaveBoardConnections,
+    };
+
+    let f = Fixture::with_titles(["Plan", "Approve"]);
+    let owner = f.seed_account("dependency-owner", "password", Role::Owner);
+    f.seed_account("dependency-editor", "password", Role::Member);
+    let workspace = Uuid::new_v4();
+    let other_board = Uuid::new_v4();
+    let outside = Uuid::new_v4();
+    let archived = Uuid::new_v4();
+    let excluded = Uuid::new_v4();
+    let mut db = f.connect();
+    let mut other = Board::new(BoardId::new(other_board).unwrap());
+    other
+        .add_item(ItemId::new(outside).unwrap(), "Other board item")
+        .unwrap();
+    store::create_board(&mut db, &other).unwrap();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Open',0,true,true)",
+        &[&workspace, &owner],
+    ).unwrap();
+    for (board, name) in [(f.board, "Planning"), (other_board, "Other board")] {
+        db.execute(
+            "INSERT INTO board_policies(board_id,creator_id,workspace_id,name,position,kind) VALUES($1,$2,$3,$4,0,'main')",
+            &[&board, &owner, &workspace, &name],
+        ).unwrap();
+    }
+    let group: String = db
+        .query_one("SELECT group_id FROM board_items WHERE id=$1", &[&FIRST])
+        .unwrap()
+        .get(0);
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position,state) VALUES($1,$2,$3,'Archived parent',100,1)",
+        &[&archived, &f.board, &group],
+    ).unwrap();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position,parent_item_id) VALUES($1,$2,$3,'Excluded child',101,$4)",
+        &[&excluded, &f.board, &group, &archived],
+    ).unwrap();
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let owner_token = sign_in(&f.schema.config, "dependency-owner", "password").unwrap();
+    let editor_token = sign_in(&f.schema.config, "dependency-editor", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, owner_token.encoded()).unwrap();
+    let editor = EditClient::with_bearer(host.port, editor_token.encoded()).unwrap();
+    let column = Uuid::new_v4();
+    let mut draft = CreateColumn {
+        id: column,
+        board_revision: client
+            .read_column_structure(f.board)
+            .unwrap()
+            .board_revision,
+        column_revision: 0,
+        title: "Dependency".into(),
+        kind: ColumnKind::Dependency,
+        position: 1,
+        width: 160,
+        connection_config: None,
+        preserve_text_on_connect: false,
+        button: None,
+        auto_number: None,
+        progress_tracking: None,
+        done_status_labels: None,
+        formula: None,
+        mirror: None,
+    };
+    assert_eq!(
+        editor.create_column(f.board, &draft),
+        Err(EditError::PermissionDenied)
+    );
+    let accepted = client.create_column(f.board, &draft).unwrap();
+    let definition = accepted
+        .columns
+        .iter()
+        .find(|entry| entry.id == column)
+        .unwrap();
+    let config = definition.connection_config.as_ref().unwrap();
+    assert_eq!(config.board_ids, vec![f.board]);
+    assert!(config.allow_multiple);
+    let raw = gql(
+        host.port,
+        Some(editor_token.encoded()),
+        json!({
+            "query":"query($board:UUID!){columns(boardId:$board){columns{id kind}}}",
+            "variables":{"board":f.board}
+        }),
+    );
+    let kinds = payload(&json_body(&raw), "columns");
+    assert!(
+        kinds["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == column.to_string() && entry["kind"] == "DEPENDENCY")
+    );
+
+    draft.id = Uuid::new_v4();
+    draft.title = "Another dependency".into();
+    draft.board_revision = accepted.board_revision;
+    assert_eq!(
+        client.create_column(f.board, &draft),
+        Err(EditError::DependencyExists)
+    );
+    assert_eq!(client.read_columns(f.board).unwrap(), accepted);
+    let choices = editor
+        .connection_items(f.board, column, f.board, "", 0)
+        .unwrap();
+    assert!(choices.items.iter().any(|item| item.id == SECOND));
+    assert!(!choices.items.iter().any(|item| item.id == excluded));
+    assert_eq!(
+        editor.connection_items(f.board, column, other_board, "", 0),
+        Err(EditError::InvalidDraft)
+    );
+
+    let original = editor.connection_cell(f.board, column, FIRST).unwrap();
+    for invalid in [outside, excluded] {
+        assert_eq!(
+            editor.save_connections(
+                f.board,
+                column,
+                FIRST,
+                &SaveBoardConnections::new(
+                    original.item_revision,
+                    original.column_revision,
+                    vec![invalid]
+                )
+            ),
+            Err(EditError::InvalidDraft)
+        );
+    }
+    let link = editor
+        .save_connections(
+            f.board,
+            column,
+            FIRST,
+            &SaveBoardConnections::new(
+                original.item_revision,
+                original.column_revision,
+                vec![SECOND],
+            ),
+        )
+        .unwrap();
+    assert_eq!(link.item_revision, original.item_revision + 1);
+    assert_eq!(link.links[0].item_id, SECOND);
+    let reverse_original = editor.connection_cell(f.board, column, SECOND).unwrap();
+    let reverse = SaveBoardConnections::new(
+        reverse_original.item_revision,
+        reverse_original.column_revision,
+        vec![FIRST],
+    );
+    assert_eq!(
+        editor.save_connections(f.board, column, SECOND, &reverse),
+        Err(EditError::DependencyCycle)
+    );
+    let raw = gql(
+        host.port,
+        Some(editor_token.encoded()),
+        json!({
+            "query":"mutation($board:UUID!,$column:UUID!,$item:UUID!,$input:String!){saveBoardConnections(boardId:$board,columnId:$column,itemId:$item,input:$input){itemRevision}}",
+            "variables":{"board":f.board,"column":column,"item":SECOND,"input":serde_json::to_string(&reverse).unwrap()}
+        }),
+    );
+    let rejection = &json_body(&raw)["errors"][0];
+    assert_eq!(
+        rejection["message"],
+        "This dependency would create a cycle. Choose another item."
+    );
+    assert_eq!(rejection["extensions"]["code"], "dependency_cycle");
+    assert_eq!(
+        editor.save_connections(
+            f.board,
+            column,
+            SECOND,
+            &SaveBoardConnections::new(
+                reverse_original.item_revision,
+                reverse_original.column_revision,
+                vec![SECOND]
+            )
+        ),
+        Err(EditError::DependencyCycle)
+    );
+    assert_eq!(
+        editor.connection_cell(f.board, column, SECOND).unwrap(),
+        reverse_original
+    );
+    assert_eq!(
+        editor.connection_cell(f.board, column, FIRST).unwrap(),
+        link
+    );
+    assert_eq!(
+        editor.save_cell(
+            f.board,
+            column,
+            FIRST,
+            &CellEdit {
+                revision: link.item_revision,
+                value: CellValue::Dependency(link.clone()),
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    );
+
+    let window = editor.read_main_table_window(f.board, 0, 1).unwrap();
+    let preview = editor.connection_preview(f.board, FIRST).unwrap();
+    for table in [window.columns, preview.columns] {
+        assert!(table.cells.iter().any(|cell| cell.item_id == FIRST
+            && cell.column_id == column
+            && cell.value == CellValue::Dependency(link.clone())));
+    }
+}
+
+#[test]
 fn mirror_reads_and_edits_only_authorized_linked_targets() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, ColumnSaveError, CreateColumn, EditClient, EditError,

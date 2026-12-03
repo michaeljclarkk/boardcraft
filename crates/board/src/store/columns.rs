@@ -27,6 +27,7 @@ pub enum ColumnState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColumnKind {
     ConnectBoards,
+    Dependency,
     Files,
     Text,
     LongText,
@@ -65,6 +66,7 @@ impl ColumnKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ConnectBoards => "connect_boards",
+            Self::Dependency => "dependency",
             Self::Files => "files",
             Self::Text => "text",
             Self::LongText => "long_text",
@@ -103,6 +105,7 @@ impl ColumnKind {
     fn read(value: &str) -> Result<Self, ColumnError> {
         match value {
             "connect_boards" => Ok(Self::ConnectBoards),
+            "dependency" => Ok(Self::Dependency),
             "files" => Ok(Self::Files),
             "text" => Ok(Self::Text),
             "long_text" => Ok(Self::LongText),
@@ -143,6 +146,7 @@ impl ColumnKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CellValue {
     ConnectBoards(super::connections::ConnectionCell),
+    Dependency(super::connections::ConnectionCell),
     Files(u64),
     Text(Option<String>),
     LongText(Option<String>),
@@ -181,6 +185,7 @@ impl CellValue {
     pub fn kind(&self) -> ColumnKind {
         match self {
             Self::ConnectBoards(_) => ColumnKind::ConnectBoards,
+            Self::Dependency(_) => ColumnKind::Dependency,
             Self::Files(_) => ColumnKind::Files,
             Self::Text(_) => ColumnKind::Text,
             Self::LongText(_) => ColumnKind::LongText,
@@ -218,7 +223,9 @@ impl CellValue {
 
     pub fn content(&self) -> Option<&str> {
         match self {
-            Self::ConnectBoards(value) => value.links.first().map(|link| link.item_name.as_str()),
+            Self::ConnectBoards(value) | Self::Dependency(value) => {
+                value.links.first().map(|link| link.item_name.as_str())
+            }
             Self::Files(count) => (*count > 0).then_some("files"),
             Self::Text(value)
             | Self::LongText(value)
@@ -711,6 +718,7 @@ pub enum ColumnError {
     Missing,
     Invalid,
     ConnectionTextConfirmation,
+    DependencyExists,
     Formula(String),
     Mirror(String),
     NumberFormat,
@@ -844,7 +852,7 @@ fn read_column_table(
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
-        WHERE c.board_id=$1 AND c.state=0 AND c.kind NOT IN ('connect_boards','files','item_id','creation_log','last_updated','auto_number','button','formula','time_tracking') AND {row_scope}
+        WHERE c.board_id=$1 AND c.state=0 AND c.kind NOT IN ('connect_boards','dependency','files','item_id','creation_log','last_updated','auto_number','button','formula','time_tracking') AND {row_scope}
         ORDER BY c.position,c.id,g.position,g.id,i.position,i.id"),
             row_params,
         )?
@@ -864,18 +872,24 @@ fn read_column_table(
     {
         time_tracking::append_values(db, row_scope, row_params, &mut cells)?;
     }
-    if columns
-        .iter()
-        .any(|column| column.kind == ColumnKind::ConnectBoards)
-    {
-        for (column_id, item_id, value) in
+    if columns.iter().any(|column| {
+        matches!(
+            column.kind,
+            ColumnKind::ConnectBoards | ColumnKind::Dependency
+        )
+    }) {
+        for (column_id, item_id, dependency, value) in
             super::connections::grid_connection_cells(db, row_scope, row_params, link_limit)?
         {
             cells.push(TypedCell {
                 column_id,
                 item_id,
                 revision: value.item_revision,
-                value: CellValue::ConnectBoards(value),
+                value: if dependency {
+                    CellValue::Dependency(value)
+                } else {
+                    CellValue::ConnectBoards(value)
+                },
                 stored_revision: None,
                 created: false,
             });
@@ -1162,6 +1176,24 @@ fn progress_settings(
         .unzip())
 }
 
+fn require_single_dependency(
+    db: &mut postgres::Transaction<'_>,
+    board: BoardId,
+    column: Uuid,
+) -> Result<(), ColumnError> {
+    if db
+        .query_opt(
+            "SELECT id FROM board_columns WHERE board_id=$1 AND id<>$2
+             AND kind='dependency' AND state IN (0,1)",
+            &[&board.as_uuid(), &column],
+        )?
+        .is_some()
+    {
+        return Err(ColumnError::DependencyExists);
+    }
+    Ok(())
+}
+
 /// Repeated client identity is a read of the original creation, never a second column.
 pub fn create_column(
     db: &mut postgres::Transaction<'_>,
@@ -1178,6 +1210,7 @@ pub fn create_column(
             input.kind,
             ColumnKind::Text
                 | ColumnKind::ConnectBoards
+                | ColumnKind::Dependency
                 | ColumnKind::Files
                 | ColumnKind::LongText
                 | ColumnKind::ColorPicker
@@ -1333,6 +1366,9 @@ pub fn create_column(
     if input.board_revision != revision || input.column_revision != 0 {
         return Err(ColumnError::Conflict);
     }
+    if input.kind == ColumnKind::Dependency {
+        require_single_dependency(db, board, input.id)?;
+    }
     // Name is already the fixed system column; include it in the reference's 200-column budget.
     let count: i64 = db
         .query_one(
@@ -1360,8 +1396,9 @@ pub fn create_column(
         mirror::validate_settings(db, board, settings)?;
     }
     db.execute("INSERT INTO board_columns(board_id,id,title,kind,position,width,button_text,button_color,
-        auto_number_prefix,auto_number_across_board,auto_number_descending,progress_sources,progress_weights,formula_expression,formula_scope)
-        VALUES($1,$2,$3,$4,$5,$6,COALESCE($7,'Click me'),COALESCE($8,'#0073ea'),COALESCE($9,''),COALESCE($10,false),COALESCE($11,false),$12,$13,$14,COALESCE($15,0::smallint))",
+        auto_number_prefix,auto_number_across_board,auto_number_descending,progress_sources,progress_weights,formula_expression,formula_scope,connected_board_ids)
+        VALUES($1,$2,$3,$4,$5,$6,COALESCE($7,'Click me'),COALESCE($8,'#0073ea'),COALESCE($9,''),COALESCE($10,false),COALESCE($11,false),$12,$13,$14,COALESCE($15,0::smallint),
+          CASE WHEN $4='dependency' THEN ARRAY[$1::uuid] ELSE '{}'::uuid[] END)",
         &[&board.as_uuid(),&input.id,&title,&input.kind.as_str(),&input.position,&input.width,
           &button_text,&button_color,&auto_number_prefix,&auto_number_across_board,&auto_number_descending,
           &progress_sources,&progress_weights,
@@ -1534,13 +1571,13 @@ pub fn change_column_state(
     if baseline != revision {
         return Err(ColumnError::Conflict);
     }
-    let state = db
+    let column_row = db
         .query_opt(
-            "SELECT state FROM board_columns WHERE board_id=$1 AND id=$2 FOR UPDATE",
+            "SELECT state,kind='dependency' FROM board_columns WHERE board_id=$1 AND id=$2 FOR UPDATE",
             &[&board.as_uuid(), &column],
         )?
-        .ok_or(ColumnError::Missing)?
-        .get::<_, i16>(0);
+        .ok_or(ColumnError::Missing)?;
+    let state = column_row.get::<_, i16>(0);
     let (allowed, next): (bool, i16) = match target {
         ColumnState::Active => ((1..=2).contains(&state), 0),
         ColumnState::Hidden => (state == 0, 1),
@@ -1548,6 +1585,9 @@ pub fn change_column_state(
     };
     if !allowed {
         return Err(ColumnError::Missing);
+    }
+    if target == ColumnState::Active && column_row.get::<_, bool>(1) {
+        require_single_dependency(db, board, column)?;
     }
     db.execute(
         "UPDATE board_columns SET state=$3, revision=revision+1 WHERE board_id=$1 AND id=$2",
@@ -1586,7 +1626,8 @@ fn read_column_definitions(
                 width: row.get(4),
                 revision: row.get(5),
                 labels: Vec::new(),
-                connection_config: (row.get::<_, &str>(2) == "connect_boards").then(|| super::connections::ConnectionConfig::new(row.get(6),row.get(7))),
+                connection_config: matches!(kind, ColumnKind::ConnectBoards | ColumnKind::Dependency)
+                    .then(|| super::connections::ConnectionConfig::new(row.get(6),row.get(7))),
                 button: (kind == ColumnKind::Button)
                     .then(|| ButtonColumnSettings::new(row.get(8), row.get(9))),
                 auto_number: (kind == ColumnKind::AutoNumber).then(|| AutoNumberSettings {
@@ -1692,7 +1733,9 @@ const PROGRESS_VALUE: &str = "CASE WHEN c.kind='progress_tracking' THEN (
 
 fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
     let value = match ColumnKind::read(row.get(3))? {
-        ColumnKind::Files | ColumnKind::ConnectBoards => return Err(ColumnError::Invalid),
+        ColumnKind::Files | ColumnKind::ConnectBoards | ColumnKind::Dependency => {
+            return Err(ColumnError::Invalid);
+        }
         ColumnKind::Text => CellValue::Text(row.get(4)),
         ColumnKind::LongText => CellValue::LongText(row.get(4)),
         ColumnKind::ColorPicker => CellValue::ColorPicker(row.get(4)),
@@ -1799,7 +1842,7 @@ pub fn current_cell(
     item: ItemId,
 ) -> Result<TypedCell, ColumnError> {
     let derived_kind = db.query_opt(
-        "SELECT kind FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('connect_boards','formula','time_tracking') AND state=0",
+        "SELECT kind FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('connect_boards','dependency','formula','time_tracking') AND state=0",
         &[&board.as_uuid(), &column],
     )?;
     let derived_kind = derived_kind.as_ref().map(|row| row.get::<_, &str>(0));
@@ -1810,12 +1853,13 @@ pub fn current_cell(
             .find(|cell| cell.column_id == column)
             .ok_or(ColumnError::Missing);
     }
-    if derived_kind == Some("connect_boards") {
+    if matches!(derived_kind, Some("connect_boards" | "dependency")) {
         let value =
             super::connections::read_connection_cell(db, board, column, item).map_err(|error| {
                 match error {
                     super::connections::ConnectionError::Missing => ColumnError::Missing,
-                    super::connections::ConnectionError::Invalid => ColumnError::Invalid,
+                    super::connections::ConnectionError::Invalid
+                    | super::connections::ConnectionError::DependencyCycle => ColumnError::Invalid,
                     super::connections::ConnectionError::Conflict => ColumnError::Conflict,
                     super::connections::ConnectionError::Database(error) => {
                         ColumnError::Database(error)
@@ -1826,7 +1870,11 @@ pub fn current_cell(
             column_id: column,
             item_id: item.as_uuid(),
             revision: value.item_revision,
-            value: CellValue::ConnectBoards(value),
+            value: if derived_kind == Some("dependency") {
+                CellValue::Dependency(value)
+            } else {
+                CellValue::ConnectBoards(value)
+            },
             stored_revision: None,
             created: false,
         });
@@ -2166,6 +2214,7 @@ pub fn save_cell(
         CellValue::Tags(_) => None,
         CellValue::ItemId(_)
         | CellValue::ConnectBoards(_)
+        | CellValue::Dependency(_)
         | CellValue::Files(_)
         | CellValue::CreationLog(_)
         | CellValue::LastUpdated(_)
@@ -2351,7 +2400,7 @@ fn scalar_value(
     options: Option<Vec<String>>,
 ) -> CellValue {
     match kind {
-        ColumnKind::Files | ColumnKind::ConnectBoards => {
+        ColumnKind::Files | ColumnKind::ConnectBoards | ColumnKind::Dependency => {
             unreachable!("Attachments and relationships are not scalar cells")
         }
         ColumnKind::Text => CellValue::Text(value),

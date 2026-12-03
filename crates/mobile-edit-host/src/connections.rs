@@ -174,9 +174,22 @@ pub(super) fn route(
             let visible = access::visible_connection_boards(&mut tx, account.id, &[target])?;
             let target_name = visible.iter().find(|entry| entry.id == target).ok_or(403u16)?.name.clone();
             access::authorize(&mut tx, &account, BoardId::new(target).ok_or(404u16)?, access::Operation::SelectedRead)?;
-            let configured: bool = tx.query_opt("SELECT $3=ANY(connected_board_ids) FROM board_columns WHERE board_id=$1 AND id=$2 AND kind='connect_boards' AND state=0 FOR SHARE", &[&board.as_uuid(), &column, &target]).map_err(|_| 503u16)?.ok_or(404u16)?.get(0);
-            if !configured { return Err(422.into()); }
-            let rows = tx.query("SELECT i.id,i.title,g.id,g.name,g.colour FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.board_id=$1 AND i.state=0 AND g.active AND strpos(lower(i.title),lower($2))>0 ORDER BY g.position,g.id,i.position,i.id LIMIT 51 OFFSET $3", &[&target, &query.search, &i64::from(query.offset)]).map_err(|error| { log::error!("connection_items sqlstate={:?}", error.code()); 503u16 })?;
+            let config = tx.query_opt(
+                "SELECT $3=ANY(connected_board_ids),kind='dependency' FROM board_columns
+                 WHERE board_id=$1 AND id=$2 AND kind IN ('connect_boards','dependency') AND state=0 FOR SHARE",
+                &[&board.as_uuid(), &column, &target],
+            ).map_err(|_| 503u16)?.ok_or(404u16)?;
+            if !config.get::<_, bool>(0) { return Err(422.into()); }
+            let dependency: bool = config.get(1);
+            let rows = tx.query(
+                "SELECT i.id,i.title,g.id,g.name,g.colour FROM board_items i
+                 JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
+                 WHERE i.board_id=$1 AND i.state=0 AND g.active AND strpos(lower(i.title),lower($2))>0
+                 AND (NOT $4 OR i.parent_item_id IS NULL OR EXISTS (
+                     SELECT 1 FROM board_items p WHERE (p.board_id,p.id)=(i.board_id,i.parent_item_id) AND p.state=0))
+                 ORDER BY g.position,g.id,i.position,i.id LIMIT 51 OFFSET $3",
+                &[&target, &query.search, &i64::from(query.offset), &dependency],
+            ).map_err(|error| { log::error!("connection_items sqlstate={:?}", error.code()); 503u16 })?;
             let has_more = rows.len() > 50;
             let items = rows.into_iter().take(50).map(|row| ConnectionItemChoice::new(row.get(0), target, row.get(1), target_name.clone(), row.get(2), row.get(3), row.get(4))).collect();
             serde_json::to_vec(&ConnectionItemPage::new(items, has_more, query.offset))
@@ -188,7 +201,7 @@ pub(super) fn route(
             serde_json::to_vec(&masked(cell, &visible))
         }
         Action::Save(column, item, input) => {
-            let configured: Vec<Uuid> = tx.query_opt("SELECT connected_board_ids FROM board_columns WHERE board_id=$1 AND id=$2 AND kind='connect_boards' AND state=0", &[&board.as_uuid(), &column]).map_err(|_| 503u16)?.ok_or(404u16)?.get(0);
+            let configured: Vec<Uuid> = tx.query_opt("SELECT connected_board_ids FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('connect_boards','dependency') AND state=0", &[&board.as_uuid(), &column]).map_err(|_| 503u16)?.ok_or(404u16)?.get(0);
             let visible = access::visible_connection_boards(&mut tx, account.id, &configured)?;
             let mut allowed: Vec<_> = visible.iter().map(|entry| entry.id).collect();
             allowed.sort_unstable();
@@ -238,6 +251,7 @@ pub(super) fn error(error: store::ConnectionError) -> ApiError {
         store::ConnectionError::Missing => 404.into(),
         store::ConnectionError::Invalid => 422.into(),
         store::ConnectionError::Conflict => 409.into(),
+        store::ConnectionError::DependencyCycle => ApiError::DependencyCycle,
         store::ConnectionError::Database(error) => {
             log::error!("connections sqlstate={:?}", error.code());
             503.into()

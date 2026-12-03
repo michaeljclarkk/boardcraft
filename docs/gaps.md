@@ -2,7 +2,9 @@
 
 Updated 2026-12-04. This is the short list of what is not done or not verified. A gap leaves this file when the running app shows it fixed, not when a test passes.
 
-**Derived columns, 2026-12-04.** Formula settings, numeric results, scope and calculation errors were exercised on the persistent board. Date formulas passed Rust checks and still need a live comparison. Android showed the calculated values during a pan and in the item screen. On one pan the right edge bounced back and clipped the values after release. Dependency and Extract info remain open. [Formula checks](workflows.md#2026-12-04--formula-column)
+**Derived columns, 2026-12-04.** Formula settings, numeric results, scope and calculation errors were exercised on the persistent board. Date formulas passed Rust checks and still need a live comparison. Android showed the calculated values during a pan and in the item screen. On one pan the right edge bounced back and clipped the values after release. Extract info remains open. [Formula checks](workflows.md#2026-12-04--formula-column)
+
+**Dependency column, 2026-12-04.** Android verified creation, immediate selection, reverse-cycle recovery and the native item field. Windows verified duplicate refusal, and the integrated browser reopened the linked item after reload. Shared picker placement at the viewport edge, imported relationship provenance, the Tuesday phone comparison and standalone Chrome remain open. [Dependency checks](workflows.md#2026-12-04--dependency-column)
 
 **Time tracking, 2026-12-04.** The dedicated Pixel started and paused a timer, Windows read it and saved a manual entry, and the integrated browser edited it. Remove passed the protected PostgreSQL and GraphQL workflow. A live Remove check, Tuesday's phone comparison, standalone Chrome, imported time history and refreshing other open clients remain open. [Time tracking checks](workflows.md#2026-12-04--time-tracking-column)
 

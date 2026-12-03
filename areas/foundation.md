@@ -48,10 +48,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Persist Formula settings and derive read-only numeric results, scope and calculation errors
 - [x] Persist Mirror settings, read authorized linked fields and save edits to the linked item
 - [x] Start, pause, add and edit durable Time tracking sessions through the shared board
+- [x] Persist same-board predecessors with one active Dependency column and reject cycles atomically
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 Dependency's same-board selection, reverse-cycle refusal and linked item preview were exercised on Demo Tasks. The dedicated Pixel saved the one predecessor, Windows rejected a duplicate column, and the integrated browser reopened the linked item after reload. PostgreSQL kept both due dates, one native edge and no scalar Dependency cell. Picker placement, imported relationships and the Tuesday phone comparison remain open. [Workflow register](../docs/workflows.md#2026-12-04--dependency-column)
 
 2026-12-04 Time tracking sessions were started and paused on the dedicated Pixel, read and edited on Windows and edited in the integrated browser. PostgreSQL kept the accepted sessions and activity without storing a second scalar cell. Imported time history and a live comparison on the Tuesday phone remain open. [Workflow register](../docs/workflows.md#2026-12-04--time-tracking-column)
 

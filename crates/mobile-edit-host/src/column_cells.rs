@@ -324,7 +324,10 @@ pub(super) fn route(
         }
         Action::Save(column, item, input) => {
             // Connect boards must use its dedicated revision and eligibility operation.
-            if matches!(input.value, CellValue::ConnectBoards(_)) {
+            if matches!(
+                input.value,
+                CellValue::ConnectBoards(_) | CellValue::Dependency(_)
+            ) {
                 return Err(422.into());
             }
             let actor_name: String = tx
@@ -493,12 +496,15 @@ pub(super) fn read_table(
         read.hidden_columns.clear();
         read.cells.retain(|cell| cell.item_id == item.as_uuid());
         for cell in &mut read.cells {
-            if matches!(cell.value, store::CellValue::ConnectBoards(_)) {
-                let value = store::read_connection_cell(tx, board, cell.column_id, item)
-                    .map_err(crate::connections::error)?;
-                cell.revision = value.item_revision;
-                cell.value = store::CellValue::ConnectBoards(value);
-            }
+            let connection: fn(store::ConnectionCell) -> store::CellValue = match cell.value {
+                store::CellValue::ConnectBoards(_) => store::CellValue::ConnectBoards,
+                store::CellValue::Dependency(_) => store::CellValue::Dependency,
+                _ => continue,
+            };
+            let value = store::read_connection_cell(tx, board, cell.column_id, item)
+                .map_err(crate::connections::error)?;
+            cell.revision = value.item_revision;
+            cell.value = connection(value);
         }
     }
     project_table(tx, board, actor_id, can_manage, read, false)
@@ -553,23 +559,24 @@ pub(super) fn project_table(
         }
     }
 
-    let mut target_ids: Vec<_> = read
-        .columns
-        .iter()
-        .chain(&read.hidden_columns)
-        .filter_map(|column| column.connection_config.as_ref())
-        .flat_map(|config| config.board_ids.iter().copied())
-        .chain(read.cells.iter().flat_map(|cell| {
-            match &cell.value {
-                store::CellValue::ConnectBoards(value) => value
-                    .links
-                    .iter()
-                    .map(|link| link.board_id)
-                    .collect::<Vec<_>>(),
-                _ => Vec::new(),
-            }
-        }))
-        .collect();
+    let mut target_ids: Vec<_> =
+        read.columns
+            .iter()
+            .chain(&read.hidden_columns)
+            .filter_map(|column| column.connection_config.as_ref())
+            .flat_map(|config| config.board_ids.iter().copied())
+            .chain(read.cells.iter().flat_map(|cell| {
+                match &cell.value {
+                    store::CellValue::ConnectBoards(value)
+                    | store::CellValue::Dependency(value) => value
+                        .links
+                        .iter()
+                        .map(|link| link.board_id)
+                        .collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                }
+            }))
+            .collect();
     target_ids.sort_unstable();
     target_ids.dedup();
     let visible = access::visible_connection_boards(tx, actor_id, &target_ids)?;
@@ -582,7 +589,9 @@ pub(super) fn project_table(
         }
     }
     for cell in &mut read.cells {
-        if let store::CellValue::ConnectBoards(value) = &mut cell.value {
+        if let store::CellValue::ConnectBoards(value) | store::CellValue::Dependency(value) =
+            &mut cell.value
+        {
             if limit_to_visible_targets {
                 value
                     .links
@@ -983,7 +992,7 @@ fn cell_with_actor(cell: store::TypedCell, actor: Uuid, audit: &AuditPresentatio
 }
 fn values(value: &store::CellValue) -> Vec<String> {
     match value {
-        store::CellValue::ConnectBoards(value) => value
+        store::CellValue::ConnectBoards(value) | store::CellValue::Dependency(value) => value
             .links
             .iter()
             .map(|link| link.item_id.to_string())
@@ -1089,6 +1098,7 @@ fn values(value: &store::CellValue) -> Vec<String> {
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {
     match kind {
         ColumnKind::ConnectBoards => store::ColumnKind::ConnectBoards,
+        ColumnKind::Dependency => store::ColumnKind::Dependency,
         ColumnKind::Files => store::ColumnKind::Files,
         ColumnKind::Text => store::ColumnKind::Text,
         ColumnKind::LongText => store::ColumnKind::LongText,
@@ -1126,6 +1136,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
 fn from_kind(kind: store::ColumnKind) -> ColumnKind {
     match kind {
         store::ColumnKind::ConnectBoards => ColumnKind::ConnectBoards,
+        store::ColumnKind::Dependency => ColumnKind::Dependency,
         store::ColumnKind::Files => ColumnKind::Files,
         store::ColumnKind::Text => ColumnKind::Text,
         store::ColumnKind::LongText => ColumnKind::LongText,
@@ -1236,7 +1247,8 @@ fn to_value(value: CellValue) -> Result<store::CellValue, ApiError> {
         | CellValue::ProgressTracking(_)
         | CellValue::Formula(_)
         | CellValue::Mirror(_)
-        | CellValue::TimeTracking(_) => {
+        | CellValue::TimeTracking(_)
+        | CellValue::Dependency(_) => {
             return Err(422.into());
         }
         CellValue::AutoNumber(value) => store::CellValue::AutoNumber(value),
@@ -1252,29 +1264,32 @@ fn to_value(value: CellValue) -> Result<store::CellValue, ApiError> {
         }
     })
 }
+fn from_connection(value: store::ConnectionCell) -> boardcraft_mobile_edit_client::ConnectionCell {
+    boardcraft_mobile_edit_client::ConnectionCell::new(
+        value.item_revision,
+        value.column_revision,
+        value
+            .links
+            .into_iter()
+            .map(|link| {
+                boardcraft_mobile_edit_client::ConnectionLink::new(
+                    link.item_id,
+                    link.board_id,
+                    link.item_name,
+                    link.available,
+                )
+            })
+            .collect(),
+        value.total_count,
+        value.has_more,
+    )
+    .with_original_text(value.original_text)
+}
+
 fn from_value(value: store::CellValue, actor: Uuid, audit: &AuditPresentation) -> CellValue {
     match value {
-        store::CellValue::ConnectBoards(value) => CellValue::ConnectBoards(
-            boardcraft_mobile_edit_client::ConnectionCell::new(
-                value.item_revision,
-                value.column_revision,
-                value
-                    .links
-                    .into_iter()
-                    .map(|link| {
-                        boardcraft_mobile_edit_client::ConnectionLink::new(
-                            link.item_id,
-                            link.board_id,
-                            link.item_name,
-                            link.available,
-                        )
-                    })
-                    .collect(),
-                value.total_count,
-                value.has_more,
-            )
-            .with_original_text(value.original_text),
-        ),
+        store::CellValue::ConnectBoards(value) => CellValue::ConnectBoards(from_connection(value)),
+        store::CellValue::Dependency(value) => CellValue::Dependency(from_connection(value)),
         store::CellValue::Files(count) => CellValue::Files(count),
         store::CellValue::Text(value) => CellValue::Text(value),
         store::CellValue::LongText(value) => CellValue::LongText(value),
@@ -1379,6 +1394,7 @@ pub(super) fn error(error: store::ColumnError) -> ApiError {
         store::ColumnError::Formula(message) => ApiError::FormulaInvalid(message),
         store::ColumnError::Mirror(message) => ApiError::MirrorInvalid(message),
         store::ColumnError::ConnectionTextConfirmation => ApiError::ConnectionTextConfirmation,
+        store::ColumnError::DependencyExists => ApiError::DependencyExists,
         store::ColumnError::NumberFormat => ApiError::NumberFormat,
         store::ColumnError::NumberInexact => ApiError::NumberInexact,
         store::ColumnError::DateClock => ApiError::DateClock,

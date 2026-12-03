@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Dependency column
+
+Tuesday's Demo Tasks board accepted one Dependency column and showed the same-board predecessor hint beneath the width setting. Depends on listed the board's items in their groups and excluded the current item. Selecting Draft project brief for Collect vendor quotes appeared immediately. The selected link opened a preview with Open item. The reverse choice returned “This dependency would create a cycle. Choose another item.” and kept Retry save, Review latest connections and Discard unsaved selection available. Another Dependency column returned “This board already has an active Dependency column.”
+
+The dedicated Pixel created the column and saved that same predecessor. The picker showed the accepted link, opened Draft project brief in a preview and then opened its native item screen. Back kept the board at the same position. The original item's Columns showed Draft project brief with the hint to edit predecessors on the board. Android rejected the reverse choice, showed No linked items under Latest saved connections and cleared the rejected draft on Discard. Windows independently read the saved predecessor, opened the preview and full item, and closed it back to the board. The final Windows build refused a duplicate with Tuesday's text and retained the name and width. The integrated browser read the saved link after a server restart. Open item visited the linked address, reload kept Draft project brief open, and closing returned to the board address.
+
+The first live Android attempt found that the shared form sent a connection setting that the server already owns. The corrected shared request lets migration 59 set the current board and allow multiple predecessors. The final Android build saved through the ordinary form. Three focused GPUI checks passed including the actual form submission and cycle recovery. The 14 shared connection checks and three protected GraphQL checks passed. PostgreSQL tests covered transitive and self cycles, concurrent opposite links, duplicate restoration, retention of deleted-column edges and the existing Connect boards selection behavior.
+
+The live PostgreSQL board was at revision 47 with one Dependency definition, one native edge and zero scalar values for the column. Collect vendor quotes advanced to item revision 27 and kept its 10 December due date. The rejected reverse choice left Draft project brief at revision 13 with its 5 December due date. Foundation stays at 98%. At 1280×720 Tuesday opened its picker above the selected cell. Boardcraft's shared picker kept its taller panel inside the bottom edge of the window. Shared picker placement, imported relationships, the Tuesday phone comparison and standalone Chrome remain open.
+
+UI agent `01a23bf0-7861-7e53-9dad-c62dd3ee3659`. Cross-platform agent `01a23bf0-8a82-7ec2-90d8-9fbe47095657`.
+
 ## 2026-12-04 — Time tracking column
 
 On Tuesday's Demo Tasks board, Time tracking could be added with a name and width. Collect vendor quotes counted up on the board and showed Alex · Owner and Running in history. Pausing produced a 14-second entry with Edit and Remove. Adding 3 December 2026, 10:25–10:30 in Brisbane time marked the new entry Edited and made the total 00:05:14.

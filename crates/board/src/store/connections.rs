@@ -1,4 +1,4 @@
-//! Native Connect boards operations. The caller owns authorization and the transaction.
+//! Native Connect boards and Dependency operations. The caller owns authorization and the transaction.
 use super::columns::{ColumnError, ColumnKind, CreateColumn};
 use crate::{BoardId, ItemId};
 use postgres::{GenericClient, Transaction};
@@ -94,6 +94,7 @@ pub enum ConnectionError {
     Missing,
     Invalid,
     Conflict,
+    DependencyCycle,
     Database(postgres::Error),
 }
 impl From<postgres::Error> for ConnectionError {
@@ -366,15 +367,23 @@ fn context(
     db: &mut impl GenericClient,
     board: BoardId,
     column: Uuid,
-) -> Result<(i64, ConnectionConfig), ConnectionError> {
-    db.query_opt(
-        "SELECT id FROM boards WHERE id=$1 FOR SHARE",
-        &[&board.as_uuid()],
-    )?
-    .ok_or(ConnectionError::Missing)?;
-    let row = db.query_opt("SELECT revision,connected_board_ids,allow_multiple_connections FROM board_columns WHERE board_id=$1 AND id=$2 AND kind='connect_boards' AND state=0 FOR SHARE",
+    exclusive: bool,
+) -> Result<(i64, ConnectionConfig, bool), ConnectionError> {
+    let board_query = if exclusive {
+        "SELECT id FROM boards WHERE id=$1 FOR UPDATE"
+    } else {
+        "SELECT id FROM boards WHERE id=$1 FOR SHARE"
+    };
+    db.query_opt(board_query, &[&board.as_uuid()])?
+        .ok_or(ConnectionError::Missing)?;
+    let row = db.query_opt("SELECT revision,connected_board_ids,allow_multiple_connections,kind='dependency'
+        FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('connect_boards','dependency') AND state=0 FOR SHARE",
         &[&board.as_uuid(), &column])?.ok_or(ConnectionError::Missing)?;
-    Ok((row.get(0), ConnectionConfig::new(row.get(1), row.get(2))))
+    Ok((
+        row.get(0),
+        ConnectionConfig::new(row.get(1), row.get(2)),
+        row.get(3),
+    ))
 }
 
 /// Full picker selection, bounded to 100 links. Truncation disables editing in the UI.
@@ -384,11 +393,17 @@ pub fn read_connection_cell(
     column: Uuid,
     item: ItemId,
 ) -> Result<ConnectionCell, ConnectionError> {
-    let (column_revision, _) = context(db, board, column)?;
+    let (column_revision, _, dependency) = context(db, board, column, false)?;
     let revision = db.query_opt("SELECT i.revision FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.board_id=$1 AND i.id=$2 AND i.state=0 AND g.active FOR SHARE OF i,g",
         &[&board.as_uuid(), &item.as_uuid()])?.ok_or(ConnectionError::Missing)?.get(0);
-    let rows = db.query("SELECT t.id,t.board_id,t.title,(t.state=0 AND g.active),count(*) OVER() FROM item_connections e JOIN board_items t ON t.id=e.target_item_id JOIN board_groups g ON (g.board_id,g.id)=(t.board_id,t.group_id) WHERE e.board_id=$1 AND e.column_id=$2 AND e.item_id=$3 ORDER BY t.id LIMIT 100",
-        &[&board.as_uuid(), &column, &item.as_uuid()])?;
+    let rows = db.query("SELECT t.id,t.board_id,t.title,
+        COALESCE(t.state=0 AND g.active AND (NOT $4 OR t.parent_item_id IS NULL OR (p.state=0 AND p.board_id=t.board_id)),false),
+        count(*) OVER()
+        FROM item_connections e JOIN board_items t ON t.id=e.target_item_id
+        JOIN board_groups g ON (g.board_id,g.id)=(t.board_id,t.group_id)
+        LEFT JOIN board_items p ON p.id=t.parent_item_id
+        WHERE e.board_id=$1 AND e.column_id=$2 AND e.item_id=$3 ORDER BY t.id LIMIT 100",
+        &[&board.as_uuid(), &column, &item.as_uuid(), &dependency])?;
     let total = rows.first().map_or(0, |row| row.get::<_, i64>(4) as u64);
     let links = rows
         .iter()
@@ -434,7 +449,15 @@ pub fn save_board_connections(
     {
         return Err(ConnectionError::Invalid);
     }
-    let (column_revision, config) = context(db, board, column)?;
+    let dependency: bool = db
+        .query_opt(
+            "SELECT kind='dependency' FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('connect_boards','dependency')",
+            &[&board.as_uuid(), &column],
+        )?
+        .ok_or(ConnectionError::Missing)?
+        .get(0);
+    // The kind is fixed for a Dependency column. Serialise graph validation before item locks.
+    let (column_revision, config, _) = context(db, board, column, dependency)?;
     if column_revision != input.column_revision {
         return Err(ConnectionError::Conflict);
     }
@@ -463,9 +486,29 @@ pub fn save_board_connections(
         .map(|row| row.get(0))
         .collect();
     let additions: Vec<_> = selected.difference(&prior).copied().collect();
+    if dependency
+        && !additions.is_empty()
+        && db
+            .query_one(
+                "WITH RECURSIVE upstream(id) AS (
+                     SELECT unnest($3::uuid[])
+                     UNION
+                     SELECT e.target_item_id FROM item_connections e
+                     JOIN upstream p ON p.id=e.item_id WHERE e.board_id=$1 AND e.column_id=$2
+                 ) SELECT EXISTS (SELECT 1 FROM upstream WHERE id=$4)",
+                &[&board.as_uuid(), &column, &additions, &item.as_uuid()],
+            )?
+            .get::<_, bool>(0)
+    {
+        return Err(ConnectionError::DependencyCycle);
+    }
     // Target item/group locks keep validation true through commit without locking target boards out of order.
-    let valid = db.query("SELECT t.id FROM board_items t JOIN board_groups g ON (g.board_id,g.id)=(t.board_id,t.group_id) WHERE t.id=ANY($1) AND t.board_id=ANY($2) AND t.board_id=ANY($3) AND t.state=0 AND g.active ORDER BY t.id FOR SHARE OF t,g",
-        &[&additions,&config.board_ids,&allowed_boards])?;
+    let valid = db.query("SELECT t.id FROM board_items t JOIN board_groups g ON (g.board_id,g.id)=(t.board_id,t.group_id)
+        WHERE t.id=ANY($1) AND t.board_id=ANY($2) AND t.board_id=ANY($3) AND t.state=0 AND g.active
+        AND (NOT $4 OR t.parent_item_id IS NULL OR EXISTS (SELECT 1 FROM board_items p
+            WHERE p.id=t.parent_item_id AND p.board_id=t.board_id AND p.state=0 FOR SHARE))
+        ORDER BY t.id FOR SHARE OF t,g",
+        &[&additions,&config.board_ids,&allowed_boards,&dependency])?;
     if valid.len() != additions.len() {
         return Err(ConnectionError::Invalid);
     }
@@ -492,8 +535,10 @@ pub(super) fn grid_connection_cells(
     row_scope: &str,
     row_params: &[&(dyn postgres::types::ToSql + Sync)],
     link_limit: usize,
-) -> Result<Vec<(Uuid, Uuid, ConnectionCell)>, postgres::Error> {
-    let rows = db.query(&format!("SELECT c.id,i.id,i.revision,c.revision,t.id,t.board_id,t.title,(t.state=0 AND tg.active),e.total,v.text_value
+) -> Result<Vec<(Uuid, Uuid, bool, ConnectionCell)>, postgres::Error> {
+    let rows = db.query(&format!("SELECT c.id,i.id,i.revision,c.revision,t.id,t.board_id,t.title,
+        (t.state=0 AND tg.active AND (c.kind<>'dependency' OR t.parent_item_id IS NULL OR (p.state=0 AND p.board_id=t.board_id))),
+        e.total,v.text_value,c.kind='dependency'
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON (v.column_id,v.item_id)=(c.id,i.id)
@@ -501,19 +546,21 @@ pub(super) fn grid_connection_cells(
             WHERE column_id=c.id AND item_id=i.id ORDER BY target_item_id LIMIT {link_limit}) e ON true
         LEFT JOIN board_items t ON t.id=e.target_item_id
         LEFT JOIN board_groups tg ON (tg.board_id,tg.id)=(t.board_id,t.group_id)
-        WHERE c.board_id=$1 AND c.kind='connect_boards' AND c.state=0 AND {row_scope}
+        LEFT JOIN board_items p ON p.id=t.parent_item_id
+        WHERE c.board_id=$1 AND c.kind IN ('connect_boards','dependency') AND c.state=0 AND {row_scope}
         ORDER BY c.id,i.id,t.id"), row_params)?;
-    let mut cells: Vec<(Uuid, Uuid, ConnectionCell)> = Vec::new();
+    let mut cells: Vec<(Uuid, Uuid, bool, ConnectionCell)> = Vec::new();
     for row in rows {
         let id = (row.get::<_, Uuid>(0), row.get::<_, Uuid>(1));
         if cells
             .last()
-            .is_none_or(|(col, item, _)| (*col, *item) != id)
+            .is_none_or(|(col, item, _, _)| (*col, *item) != id)
         {
             let total = row.get::<_, Option<i64>>(8).unwrap_or(0) as u64;
             cells.push((
                 id.0,
                 id.1,
+                row.get(10),
                 ConnectionCell::new(
                     row.get(2),
                     row.get(3),
@@ -526,7 +573,7 @@ pub(super) fn grid_connection_cells(
         }
         if let Some(target) = row.get::<_, Option<Uuid>>(4) {
             let available = row.get::<_, Option<bool>>(7).unwrap_or(false);
-            if let Some((_, _, cell)) = cells.last_mut() {
+            if let Some((_, _, _, cell)) = cells.last_mut() {
                 cell.links.push(ConnectionLink::new(
                     target,
                     row.get(5),
