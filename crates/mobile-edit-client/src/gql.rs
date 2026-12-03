@@ -295,11 +295,18 @@ fn build(
                 variables: json!({"boardId": board, "offset": offset, "limit": limit}),
             })
         }
-        ("GET", ["navigation", "boards", board, "main-table", kind]) if *kind == "archive" => {
-            lifecycle(board, "ARCHIVED", &[], None)
-        }
-        ("GET", ["navigation", "boards", board, "main-table", kind]) if *kind == "trash" => {
-            lifecycle(board, "DELETED", &[], None)
+        ("GET", ["navigation", "boards", board, "main-table", kind]) if matches!(*kind, "archive" | "trash") => {
+            let state = if *kind == "trash" { "DELETED" } else { "ARCHIVED" };
+            if query.get("item_offset").is_some() || query.get("search").is_some() {
+                let group_revision = query.get("group_revision").as_deref().map(int).transpose()?;
+                let group_offset = query.get("group_offset").as_deref().map(int).transpose()?;
+                lifecycle(board, state,
+                    &[("itemOffset", "Int!"), ("search", "String!"), ("groupRevision", "Int"), ("groupOffset", "Int")],
+                    Some(json!({"itemOffset": query.int("item_offset", 0)?, "search": query.get("search").unwrap_or_default(),
+                                "groupRevision": group_revision, "groupOffset": group_offset})))
+            } else {
+                lifecycle(board, state, &[], None)
+            }
         }
         ("GET", ["navigation", "boards", board, kind]) if *kind == "archive" => {
             lifecycle(board, "ARCHIVED", &[], None)
@@ -1003,7 +1010,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
     );
     const ACTIVITY: &str =
         "{id boardId itemId actorId actorName occurredAt field before after revision}";
-    const ARCHIVE: &str = "{boardRevision canManage total hasMore items{id title groupName revision state effectiveState restorable groupActive} groups{id name revision} nextGroupOffset}";
+    const ARCHIVE: &str = "{boardRevision canManage total hasMore itemOffset items{id title groupName parentName revision state effectiveState restorable groupActive restoreBlockReason} groups{id name revision deleted} nextGroupOffset columns{id title kind}}";
     const GROUP_RECEIPT: &str = "{boardId groupId boardRevision}";
     const FOLD_RECEIPT: &str = "{boardId viewRevision}";
     const ORDER_RECEIPT: &str = "{boardId boardRevision}";

@@ -2,9 +2,9 @@
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
     ColumnState, ColumnTable, CreateColumn, EditError, FileEntry, FilePage, MAXIMUM_FILE_BYTES,
-    MainTableGroup, MainTableRead, NameEdit, RemoveColumnFile, ReorderColumns, SaveAutomationRule,
-    SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell, StatusEdit, StatusTable,
-    TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFilters,
+    MainTableGroup, MainTableRead, NameEdit, RecoveryRequest, RemoveColumnFile, ReorderColumns,
+    SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell,
+    StatusEdit, StatusTable, TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
     ChangeDecoder, ChangeEvent, ConnectionBoardPage, ConnectionCell, ConnectionItemPage,
@@ -1020,17 +1020,12 @@ pub(super) async fn command(
 pub(super) async fn recovery(
     binding: &str,
     board: Uuid,
-    trash: bool,
-    cursor: Option<(i64, i64)>,
+    recovery: RecoveryRequest,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ArchiveRead, EditError> {
-    let kind = if trash { "trash" } else { "archive" };
-    let mut path = format!("/navigation/boards/{board}/main-table/{kind}");
-    if let Some((revision, offset)) = cursor {
-        path += &format!("/groups/{revision}/{offset}");
-    }
-    let (read, _) = request::<ArchiveRead>(binding, "GET", &path, None, executor).await?;
-    read.checked(trash, cursor)
+    let (read, _) =
+        request::<ArchiveRead>(binding, "GET", &recovery.path(board), None, executor).await?;
+    read.checked_for(&recovery)
 }
 pub(super) async fn rename(
     binding: &str,

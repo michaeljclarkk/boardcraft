@@ -13,6 +13,8 @@ pub struct ArchivedRoot {
     pub revision: i64,
     pub state: i32,
     pub group_active: bool,
+    pub parent_name: Option<String>,
+    pub parent_active: bool,
 }
 
 pub struct ArchivePage {
@@ -24,34 +26,63 @@ pub struct ArchivePage {
 /// Keep the board revision even for an empty archive. Deleted (own or inherited)
 /// takes precedence over Archived; Staging by itself is not a recovery state.
 pub fn archive_page(tx: &mut Transaction<'_>, board: BoardId) -> Result<ArchivePage, ReorderError> {
-    recovery_page(tx, board, false)
+    read_recovery_items(tx, board, false, 0, "", false)
 }
 
 /// Deleted on the root or its group takes precedence over Archive.
 pub fn trash_page(tx: &mut Transaction<'_>, board: BoardId) -> Result<ArchivePage, ReorderError> {
-    recovery_page(tx, board, true)
+    read_recovery_items(tx, board, true, 0, "", false)
 }
-fn recovery_page(
+
+pub fn search_recovery_items(
     tx: &mut Transaction<'_>,
     board: BoardId,
     trash: bool,
+    offset: i32,
+    search: &str,
 ) -> Result<ArchivePage, ReorderError> {
+    read_recovery_items(tx, board, trash, offset, search, true)
+}
+
+fn read_recovery_items(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+    trash: bool,
+    offset: i32,
+    search: &str,
+    include_parent: bool,
+) -> Result<ArchivePage, ReorderError> {
+    if !(0..=100_000).contains(&offset) || search.encode_utf16().count() > 240 {
+        return Err(ReorderError::Invalid);
+    }
+    let search = search.trim();
     let rows = tx.query(
-        "SELECT b.revision,p.id,p.title,p.group_id,p.name,p.revision,p.state,p.active,p.total
-        FROM boards b LEFT JOIN LATERAL (
-        SELECT i.id,i.title,i.group_id,g.name,i.revision,i.state,(g.active AND NOT g.deleted) AS active,count(*) OVER () AS total,
-               i.position,i.created_at
-        FROM board_items i JOIN board_groups g ON (i.board_id,i.group_id)=(g.board_id,g.id)
-        WHERE i.board_id=b.id AND CASE WHEN $2 THEN (g.deleted OR i.state=2)
-          ELSE NOT g.deleted AND i.state<>2 AND (i.state=1 OR NOT g.active) END
-        ORDER BY i.position,i.created_at NULLS FIRST,i.id LIMIT 100
-    ) p ON true WHERE b.id=$1 ORDER BY p.position,p.created_at NULLS FIRST,p.id",
-        &[&board.0, &trash],
+        "WITH matching AS (
+            SELECT i.id,i.title,i.group_id,g.name AS group_name,i.revision,i.state,
+                   g.active AS group_active,parent.title AS parent_name,
+                   COALESCE(parent.state=0,true) AS parent_active,
+                   i.position,i.created_at
+            FROM board_items i
+            JOIN board_groups g ON (i.board_id,i.group_id)=(g.board_id,g.id)
+            LEFT JOIN board_items parent ON $5
+                 AND (parent.board_id,parent.id)=(i.board_id,i.parent_item_id)
+            WHERE i.board_id=$1 AND CASE
+                WHEN $2 THEN g.deleted OR i.state=2 OR parent.state=2
+                ELSE NOT g.deleted AND i.state<>2 AND parent.state IS DISTINCT FROM 2
+                     AND (i.state=1 OR NOT g.active OR parent.state=1)
+            END AND ($3='' OR strpos(i.title,$3)>0)
+        )
+        SELECT b.revision,p.id,p.title,p.group_id,p.group_name,p.revision,p.state,
+               p.group_active,p.parent_name,p.parent_active,(SELECT count(*) FROM matching)
+        FROM boards b LEFT JOIN (
+            SELECT * FROM matching ORDER BY position,created_at NULLS FIRST,id LIMIT 100 OFFSET $4::int4
+        ) p ON true WHERE b.id=$1 ORDER BY p.position,p.created_at NULLS FIRST,p.id",
+        &[&board.0, &trash, &search, &offset, &include_parent],
     )?;
     let first = rows.first().ok_or(ReorderError::Missing)?;
     Ok(ArchivePage {
         revision: first.get(0),
-        total: first.get::<_, Option<i64>>(8).unwrap_or(0),
+        total: first.get(10),
         items: rows
             .into_iter()
             .filter_map(|r| {
@@ -63,10 +94,36 @@ fn recovery_page(
                     revision: r.get(5),
                     state: r.get(6),
                     group_active: r.get(7),
+                    parent_name: r.get(8),
+                    parent_active: r.get(9),
                 })
             })
             .collect(),
     })
+}
+
+pub struct RecoveryColumn {
+    pub id: Uuid,
+    pub title: String,
+    pub kind: String,
+}
+
+pub fn recovery_columns(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+) -> Result<Vec<RecoveryColumn>, ReorderError> {
+    Ok(tx
+        .query(
+            "SELECT id,title,kind FROM board_columns WHERE board_id=$1 AND state=2 ORDER BY position,id",
+            &[&board.0],
+        )?
+        .into_iter()
+        .map(|row| RecoveryColumn {
+            id: row.get(0),
+            title: row.get(1),
+            kind: row.get(2),
+        })
+        .collect())
 }
 
 #[derive(Clone, Copy)]
@@ -125,14 +182,6 @@ pub fn transition_root(
         return Err(Conflict);
     }
     validate_roots(tx, board, &[item.0], &[cmd.item_revision], cmd.action)?;
-    if matches!(cmd.action, Lifecycle::Restore | Lifecycle::RestoreDeleted)
-        && !recovery_page(tx, board, matches!(cmd.action, Lifecycle::RestoreDeleted))?
-            .items
-            .iter()
-            .any(|r| r.id == item.0)
-    {
-        return Err(Missing);
-    }
     apply_transition(tx, board, &[item.0], cmd.action)?;
     let inserted = tx.execute(
         "INSERT INTO group_reorder_receipts(operation_id,actor_id,board_id,item_id,
@@ -287,6 +336,10 @@ fn validate_roots(
         "SELECT i.revision,i.state FROM unnest($2::uuid[]) WITH ORDINALITY r(id,n)
         JOIN board_items i ON i.board_id=$1 AND i.id=r.id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) AND g.active AND NOT g.deleted
+        WHERE NOT EXISTS (
+            SELECT 1 FROM board_items parent
+            WHERE (parent.board_id,parent.id)=(i.board_id,i.parent_item_id) AND parent.state<>0
+        )
         ORDER BY r.n FOR UPDATE OF i FOR SHARE OF g",
         &[&board.0, &ids],
     )?;

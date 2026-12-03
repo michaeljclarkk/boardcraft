@@ -37,6 +37,7 @@ mod editor;
 mod files;
 mod gestures;
 mod progress_tracking;
+mod recovery;
 mod rename;
 mod row_windows;
 mod status_column;
@@ -118,7 +119,7 @@ pub struct Table {
     reconcile: bool,
     message: &'static str,
     editor: Option<Entity<Editor>>,
-    inventory: Option<(bool, Vec<ArchiveRead>)>,
+    recovery: Option<Entity<recovery::RecoveryDialog>>,
     undo_group: Option<(String, String, i64)>,
     drag: Rc<RefCell<HeadingDrag>>,
     row_drags: HashMap<String, Rc<RefCell<HeadingDrag>>>,
@@ -197,7 +198,7 @@ impl Table {
             reconcile: false,
             message: "",
             editor: None,
-            inventory: None,
+            recovery: None,
             undo_group: None,
             drag: Rc::new(RefCell::new(HeadingDrag::default())),
             row_drags: HashMap::new(),
@@ -405,6 +406,11 @@ impl Table {
     }
 
     pub(crate) fn dismiss_top(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.recovery.take().is_some() {
+            w.close_dialog(cx);
+            cx.notify();
+            return true;
+        }
         if self.dismiss_connections(w, cx) {
             return true;
         }
@@ -996,20 +1002,10 @@ impl Table {
             self.board,
             cx.background_executor().clone(),
         );
-        let inventory = self.inventory.as_ref().map(|(trash, _)| *trash);
         self.request = Some(cx.spawn_in(w, async move |t, cx| {
             let saved = session::command(&binding, board, &command, &executor).await;
             let read = if saved.is_ok() || saved == Err(EditError::PermissionDenied) {
                 Some(session::table(&binding, board, &executor).await)
-            } else {
-                None
-            };
-            let recovery = if saved.is_ok() {
-                if let Some(trash) = inventory {
-                    Some(session::recovery(&binding, board, trash, None, &executor).await)
-                } else {
-                    None
-                }
             } else {
                 None
             };
@@ -1053,15 +1049,6 @@ impl Table {
                                 cx.emit(AccessLost(error));
                             }
                         }
-                        if let Some(result) = recovery {
-                            match result {
-                                Ok(r) => t.inventory = Some((inventory.unwrap_or(false), vec![r])),
-                                Err(e) => {
-                                    t.reconcile = true;
-                                    t.report(&e, cx);
-                                }
-                            }
-                        }
                         if editor.is_some() {
                             t.close_editor(w, cx);
                         }
@@ -1071,7 +1058,6 @@ impl Table {
                             if editor.is_some() {
                                 t.close_editor(w, cx);
                             }
-                            t.inventory = None;
                             t.undo_group = None;
                             if let Some(Ok(read)) = read {
                                 t.read = read;
@@ -1321,55 +1307,6 @@ impl Table {
             cx.notify();
         }
     }
-    pub(crate) fn open_archived_content(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.open_inventory(false, None, w, cx);
-    }
-
-    fn open_inventory(
-        &mut self,
-        trash: bool,
-        cursor: Option<(i64, i64)>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.pending || self.editor.is_some() || (self.reconcile && self.inventory.is_none()) {
-            return;
-        }
-        self.pending = true;
-        let (binding, board, executor) = (
-            self.binding.clone(),
-            self.board,
-            cx.background_executor().clone(),
-        );
-        self.request = Some(cx.spawn_in(w, async move |t, cx| {
-            let result = session::recovery(&binding, board, trash, cursor, &executor).await;
-            let _ = t.update_in(cx, |t, _, cx| {
-                t.pending = false;
-                match result {
-                    Ok(read) => {
-                        if cursor.is_some()
-                            && let Some((_, pages)) = &mut t.inventory
-                        {
-                            pages.push(read);
-                        } else {
-                            t.inventory = Some((trash, vec![read]));
-                        }
-                        t.reconcile = false;
-                        t.message = "";
-                    }
-                    Err(e) => {
-                        if matches!(e, EditError::PermissionDenied | EditError::Missing) {
-                            cx.emit(AccessLost(e.clone()));
-                        }
-                        t.reconcile = true;
-                        t.report(&e, cx);
-                    }
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
     fn group_order(&mut self, id: &str, delta: isize, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy() || !self.read.is_manageable() {
             return;
@@ -1548,244 +1485,108 @@ impl Render for Table {
                     cx.notify();
                 }
             }));
-        if let Some((trash, pages)) = &self.inventory {
-            let trash = *trash;
+        // The phone carries view commands in its own bar and quick find in
+        // the dock; the desktop toolbar never renders in the touch layout.
+        if !self.presentation.is_touch() {
+            body = body.child(self.toolbar(cx));
+        }
+        if self.search_invalid {
+            body = body.child(
+                div()
+                    .id("board-search-error")
+                    .role(Role::Status)
+                    .text_color(cx.theme().danger)
+                    .child("Search is limited to 240 characters."),
+            );
+        }
+        if !self.result_search.is_empty() || self.view_filters != ViewFilters::default() {
+            body = body.child(
+                div()
+                    .id("board-match-summary")
+                    .role(Role::Status)
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{} matching items", self.matching_order(cx).len())),
+            );
+        }
+        if let Some((id, name, revision)) = self.undo_group.clone() {
             body = body.child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
+                    .child(format!("{name} was archived"))
                     .child(
-                        Button::new("archive")
-                            .small()
-                            .label("Archive")
-                            .disabled(self.pending || !trash)
-                            .on_click(
-                                cx.listener(|t, _, w, cx| t.open_inventory(false, None, w, cx)),
-                            ),
+                        Button::new("undo-group")
+                            .label("Undo")
+                            .disabled(self.busy() || !self.read.is_manageable())
+                            .on_click(cx.listener(move |t, _, w, cx| {
+                                t.submit(
+                                    TableCommand::Group {
+                                        id: id.clone(),
+                                        board_revision: revision,
+                                        restore: true,
+                                    },
+                                    None,
+                                    None,
+                                    w,
+                                    cx,
+                                );
+                            })),
                     )
                     .child(
-                        Button::new("trash")
-                            .small()
-                            .label("Trash")
-                            .disabled(self.pending || trash)
-                            .on_click(
-                                cx.listener(|t, _, w, cx| t.open_inventory(true, None, w, cx)),
-                            ),
+                        Button::new("dismiss-undo")
+                            .label("Dismiss")
+                            .on_click(cx.listener(|t, _, _, cx| {
+                                t.undo_group = None;
+                                cx.notify();
+                            })),
                     ),
             );
-            for (ix, page) in pages.iter().enumerate() {
-                if ix == 0 {
-                    body = body.child(format!("{} items", page.total()));
-                    if page.has_more() {
-                        body = body.child("More items exist beyond this bounded inventory.");
-                    }
-                    for item in page.items() {
-                        let (id, revision) = (item.id(), item.revision());
-                        let board_revision = page.revision();
-                        body = body.child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(item.title().to_owned())
-                                .child(item.group_name().to_owned())
-                                .child(if !item.is_group_active() {
-                                    "Restore its group first"
-                                } else if !page.is_manageable() {
-                                    "Owner access required"
-                                } else {
-                                    ""
-                                })
-                                .child(
-                                    Button::new(key(format!("restore-{id}")))
-                                        .label("Restore item")
-                                        .accessibility_id(id.to_string())
-                                        .disabled(
-                                            !item.is_restorable() || self.pending || self.reconcile,
-                                        )
-                                        .on_click(cx.listener(move |t, _, w, cx| {
-                                            t.submit(
-                                                TableCommand::Root {
-                                                    id,
-                                                    revision,
-                                                    board_revision,
-                                                    operation: Uuid::new_v4(),
-                                                    action: if trash {
-                                                        RootAction::RestoreDeleted
-                                                    } else {
-                                                        RootAction::Restore
-                                                    },
-                                                },
-                                                None,
-                                                None,
-                                                w,
-                                                cx,
-                                            )
-                                        })),
-                                ),
-                        );
-                    }
-                }
-                for group in page.groups() {
-                    let id = group.id().to_owned();
-                    let board_revision = page.revision();
-                    body = body.child(
-                        div().flex().gap_2().child(group.name().to_owned()).child(
-                            Button::new(key(format!("restore-group-{id}")))
-                                .label("Restore group")
-                                .accessibility_id(id.clone())
-                                .disabled(!page.is_manageable() || self.pending || self.reconcile)
-                                .on_click(cx.listener(move |t, _, w, cx| {
-                                    t.submit(
-                                        TableCommand::Group {
-                                            id: id.clone(),
-                                            board_revision,
-                                            restore: true,
-                                        },
-                                        None,
-                                        None,
-                                        w,
-                                        cx,
-                                    )
-                                })),
-                        ),
-                    );
-                }
-            }
-            if let Some(last) = pages.last()
-                && let Some(offset) = last.next_group_offset()
-            {
-                let cursor = (last.revision(), offset);
-                body = body.child(
-                    Button::new("more-groups")
-                        .label("More archived groups")
-                        .disabled(self.busy())
-                        .on_click(cx.listener(move |t, _, w, cx| {
-                            t.open_inventory(trash, Some(cursor), w, cx)
-                        })),
-                );
-            }
-            body = body
-                .child(
-                    Button::new("reload-inventory")
-                        .label("Reload recovery list")
-                        .disabled(self.pending)
-                        .on_click(
-                            cx.listener(move |t, _, w, cx| t.open_inventory(trash, None, w, cx)),
-                        ),
-                )
-                .child(
-                    Button::new("close-inventory")
-                        .label("Back to board")
-                        .disabled(self.pending)
-                        .on_click(cx.listener(|t, _, w, cx| {
-                            t.inventory = None;
-                            t.reload(w, cx);
-                        })),
-                );
+        }
+        for failure in &self.failed_renames {
+            body = body.child(self.rename_notice(failure, cx));
+        }
+        if let Some(notice) = self.status_notice(cx) {
+            body = body.child(notice);
+        }
+        body = body.children(self.column_notices(w, cx));
+        if !self.has_unloaded_rows()
+            && (!self.result_search.is_empty() || self.view_filters != ViewFilters::default())
+            && self.matching_order(cx).is_empty()
+        {
+            body = body.child(
+                div()
+                    .id("board-no-results")
+                    .role(Role::Status)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_3()
+                    .py_6()
+                    .child(IconName::Search)
+                    .child(div().text_lg().child("No results were found"))
+                    .child("Try another search or review this view’s filters.")
+                    .child(
+                        Button::new("clear-board-search")
+                            .label(if self.view_filters == ViewFilters::default() {
+                                "Clear search"
+                            } else {
+                                "Clear filters"
+                            })
+                            .on_click(cx.listener(|t, _, w, cx| {
+                                t.search.update(cx, |input, cx| {
+                                    input.set_value("", w, cx);
+                                    input.focus(w, cx);
+                                });
+                                // Programmatic changes do not emit InputEvent::Change.
+                                t.search_changed(w, cx);
+                                t.view_filters = ViewFilters::default();
+                            })),
+                    ),
+            );
         } else {
-            // The phone carries view commands in its own bar and quick find in
-            // the dock; the desktop toolbar never renders in the touch layout.
-            if !self.presentation.is_touch() {
-                body = body.child(self.toolbar(cx));
-            }
-            if self.search_invalid {
-                body = body.child(
-                    div()
-                        .id("board-search-error")
-                        .role(Role::Status)
-                        .text_color(cx.theme().danger)
-                        .child("Search is limited to 240 characters."),
-                );
-            }
-            if !self.result_search.is_empty() || self.view_filters != ViewFilters::default() {
-                body = body.child(
-                    div()
-                        .id("board-match-summary")
-                        .role(Role::Status)
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("{} matching items", self.matching_order(cx).len())),
-                );
-            }
-            if let Some((id, name, revision)) = self.undo_group.clone() {
-                body =
-                    body.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(format!("{name} was archived"))
-                            .child(
-                                Button::new("undo-group")
-                                    .label("Undo")
-                                    .disabled(self.busy() || !self.read.is_manageable())
-                                    .on_click(cx.listener(move |t, _, w, cx| {
-                                        t.submit(
-                                            TableCommand::Group {
-                                                id: id.clone(),
-                                                board_revision: revision,
-                                                restore: true,
-                                            },
-                                            None,
-                                            None,
-                                            w,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(Button::new("dismiss-undo").label("Dismiss").on_click(
-                                cx.listener(|t, _, _, cx| {
-                                    t.undo_group = None;
-                                    cx.notify();
-                                }),
-                            )),
-                    );
-            }
-            for failure in &self.failed_renames {
-                body = body.child(self.rename_notice(failure, cx));
-            }
-            if let Some(notice) = self.status_notice(cx) {
-                body = body.child(notice);
-            }
-            body = body.children(self.column_notices(w, cx));
-            if !self.has_unloaded_rows()
-                && (!self.result_search.is_empty() || self.view_filters != ViewFilters::default())
-                && self.matching_order(cx).is_empty()
-            {
-                body = body.child(
-                    div()
-                        .id("board-no-results")
-                        .role(Role::Status)
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_3()
-                        .py_6()
-                        .child(IconName::Search)
-                        .child(div().text_lg().child("No results were found"))
-                        .child("Try another search or review this view’s filters.")
-                        .child(
-                            Button::new("clear-board-search")
-                                .label(if self.view_filters == ViewFilters::default() {
-                                    "Clear search"
-                                } else {
-                                    "Clear filters"
-                                })
-                                .on_click(cx.listener(|t, _, w, cx| {
-                                    t.search.update(cx, |input, cx| {
-                                        input.set_value("", w, cx);
-                                        input.focus(w, cx);
-                                    });
-                                    // Programmatic changes do not emit InputEvent::Change.
-                                    t.search_changed(w, cx);
-                                    t.view_filters = ViewFilters::default();
-                                })),
-                        ),
-                );
-            } else {
-                body = body.child(self.render_groups(w, cx));
-            }
+            body = body.child(self.render_groups(w, cx));
         }
         body = body.child(status(if self.pending && !self.status.is_saving() {
             "Working…"
@@ -1846,7 +1647,7 @@ impl Render for Table {
                             .pr(gpui_kit::rems(right_inset))
                             // Leave the final row reachable above the floating actions
                             // without shrinking the table's scrolling viewport.
-                            .pb(if self.inventory.is_none() && !self.selection.is_empty() {
+                            .pb(if !self.selection.is_empty() {
                                 gpui_kit::rems(7.)
                             } else {
                                 gpui_kit::rems(1.5)
@@ -1854,13 +1655,11 @@ impl Render for Table {
                             .child(body),
                     ),
             )
-            .children(
-                (!self.presentation.is_touch() && self.inventory.is_none()).then(|| {
-                    Scrollbar::new(&self.scroll)
-                        .id("board-grid-scrollbars")
-                        .mode(ScrollbarMode::Always)
-                }),
-            )
+            .children((!self.presentation.is_touch()).then(|| {
+                Scrollbar::new(&self.scroll)
+                    .id("board-grid-scrollbars")
+                    .mode(ScrollbarMode::Always)
+            }))
             .children(self.row_windows.load_failed().then(|| {
                 div()
                     .id("items-load-error")
@@ -1887,10 +1686,7 @@ impl Render for Table {
                     )
             }))
             .children(
-                (!self.read.is_name_only()
-                    && self.inventory.is_none()
-                    && !self.selection.is_empty())
-                .then(|| {
+                (!self.read.is_name_only() && !self.selection.is_empty()).then(|| {
                     let footer = div()
                         .id("selection-overlay")
                         .absolute()

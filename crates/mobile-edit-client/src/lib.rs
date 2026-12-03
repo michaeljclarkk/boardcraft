@@ -38,7 +38,7 @@ mod table_contract;
 mod views;
 mod workspace;
 pub use activity::ActivityEntry;
-pub use archive::{ArchiveRead, ArchivedGroup, ArchivedItem};
+pub use archive::{ArchiveRead, ArchivedGroup, ArchivedItem, RecoveryColumn, RecoveryRequest};
 pub use automation::{
     AutomationAction, AutomationActionGroup, AutomationActionKind, AutomationCatalog,
     AutomationChoice, AutomationColumn, AutomationCondition, AutomationConditionMode,

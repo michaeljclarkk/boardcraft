@@ -3,7 +3,7 @@ use crate::automation::{AutomationFuture, AutomationTransport};
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
     CellValue, ColumnTable, CreateColumn, DirectoryUser, EditError, FileEntry, FilePage,
-    MainTableRead, NameEdit, RemoveColumnFile, ReorderColumns, SaveAutomationRule,
+    MainTableRead, NameEdit, RecoveryRequest, RemoveColumnFile, ReorderColumns, SaveAutomationRule,
     SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell, StatusChoice,
     StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TableWindow, TypedCell,
     UploadColumnFile, UserPresentation, UserTimeFormat, ViewFilters,
@@ -174,12 +174,7 @@ pub trait BoardTransport: AutomationTransport {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn command(&self, board: Uuid, command: TableCommand) -> BoardFuture<()>;
-    fn recovery(
-        &self,
-        board: Uuid,
-        trash: bool,
-        cursor: Option<(i64, i64)>,
-    ) -> BoardFuture<ArchiveRead>;
+    fn recovery(&self, board: Uuid, request: RecoveryRequest) -> BoardFuture<ArchiveRead>;
     fn name_for_retry(&self, board: Uuid, item: Uuid) -> BoardFuture<SavedItem>;
     fn rename(&self, board: Uuid, item: Uuid, edit: NameEdit) -> BoardFuture<SavedItem>;
     fn read_status(&self, board: Uuid) -> BoardFuture<StatusTable>;
@@ -730,11 +725,10 @@ pub(crate) async fn command(
 pub(crate) async fn recovery(
     binding: &Session,
     board: Uuid,
-    trash: bool,
-    cursor: Option<(i64, i64)>,
+    request: RecoveryRequest,
     _: &BackgroundExecutor,
 ) -> Result<ArchiveRead, EditError> {
-    binding.transport.recovery(board, trash, cursor).await
+    binding.transport.recovery(board, request).await
 }
 pub(crate) async fn name_for_retry(
     binding: &Session,
@@ -1057,8 +1051,8 @@ impl BoardTransport for FileFixtureTransport {
     fn command(&self, b: Uuid, c: TableCommand) -> BoardFuture<()> {
         self.fallback.command(b, c)
     }
-    fn recovery(&self, b: Uuid, t: bool, c: Option<(i64, i64)>) -> BoardFuture<ArchiveRead> {
-        self.fallback.recovery(b, t, c)
+    fn recovery(&self, b: Uuid, request: RecoveryRequest) -> BoardFuture<ArchiveRead> {
+        self.fallback.recovery(b, request)
     }
     fn name_for_retry(&self, b: Uuid, i: Uuid) -> BoardFuture<SavedItem> {
         self.fallback.name_for_retry(b, i)

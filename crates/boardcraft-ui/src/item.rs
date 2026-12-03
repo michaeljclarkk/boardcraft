@@ -907,10 +907,10 @@ mod tests {
     use boardcraft_mobile_edit_client::{
         ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardColumn,
         ButtonOutcome, CellEdit, ColumnTable, CreateColumn, DirectoryUser, FileEntry, FilePage,
-        LinkValue, MainTableRead, NameEdit, RemoveColumnFile, ReorderColumns, SaveAutomationRule,
-        SaveBoardConnections, SaveDropdownOptions, SavedItem, SavedView, SetColumnState,
-        StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable,
-        UploadColumnFile, UserPresentation, ViewFilters,
+        LinkValue, MainTableRead, NameEdit, RecoveryRequest, RemoveColumnFile, ReorderColumns,
+        SaveAutomationRule, SaveBoardConnections, SaveDropdownOptions, SavedItem, SavedView,
+        SetColumnState, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels,
+        StatusTable, UploadColumnFile, UserPresentation, ViewFilters,
     };
     use gpui_kit::{
         AnyWindowHandle, AppContext, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
@@ -1002,7 +1002,7 @@ mod tests {
         ) -> BoardFuture<()> {
             unavailable()
         }
-        fn recovery(&self, _: Uuid, _: bool, _: Option<(i64, i64)>) -> BoardFuture<ArchiveRead> {
+        fn recovery(&self, _: Uuid, _: RecoveryRequest) -> BoardFuture<ArchiveRead> {
             unavailable()
         }
         fn name_for_retry(&self, _: Uuid, _: Uuid) -> BoardFuture<SavedItem> {

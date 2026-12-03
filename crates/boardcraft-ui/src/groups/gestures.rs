@@ -1325,7 +1325,7 @@ impl Table {
                         return;
                     }
                     let _ = weak.update(cx, |t, cx| {
-                        if t.exact_commands_blocked(cx) || t.inventory.is_some() {
+                        if t.exact_commands_blocked(cx) || t.recovery.is_some() {
                             return;
                         }
                         if t.read.is_manageable() && t.view_filters == ViewFilters::default() {

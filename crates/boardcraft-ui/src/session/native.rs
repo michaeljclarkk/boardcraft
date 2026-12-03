@@ -10,11 +10,11 @@ use boardcraft_mobile_edit_client::{
     ButtonOutcome, CellEdit, ColumnTable, CreateColumn, CreateMyWorkItem, CreatedMyWorkItem,
     DirectoryUser, EditClient, EditError, FileEntry, FilePage, MY_WORK_WEB_PATH, MainTableRead,
     MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences, NameEdit, NotificationInbox,
-    PersonalProfile, QuickSearchKind, QuickSearchPage, RemoveColumnFile, ReorderColumns,
-    SaveAutomationRule, SaveDropdownOptions, SaveMyWorkPreferences, SaveProfileTitle, SavedItem,
-    SavedView, SetColumnState, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels,
-    StatusTable, TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFilters,
-    WorkspaceDetails,
+    PersonalProfile, QuickSearchKind, QuickSearchPage, RecoveryRequest, RemoveColumnFile,
+    ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SaveMyWorkPreferences,
+    SaveProfileTitle, SavedItem, SavedView, SetColumnState, StatusCell, StatusChoice, StatusEdit,
+    StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TableWindow, TypedCell,
+    UploadColumnFile, ViewFilters, WorkspaceDetails,
 };
 use boardcraft_mobile_edit_client::{
     ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview, GlobalSearchInput,
@@ -387,13 +387,8 @@ impl BoardTransport for NativeSessionTransport {
     fn command(&self, board: Uuid, command: TableCommand) -> BoardFuture<()> {
         self.request(move |client| client.submit_table(board, command))
     }
-    fn recovery(
-        &self,
-        board: Uuid,
-        trash: bool,
-        cursor: Option<(i64, i64)>,
-    ) -> BoardFuture<ArchiveRead> {
-        self.request(move |client| client.read_recovery(board, cursor, trash))
+    fn recovery(&self, board: Uuid, request: RecoveryRequest) -> BoardFuture<ArchiveRead> {
+        self.request(move |client| client.read_recovery(board, request))
     }
     fn name_for_retry(&self, board: Uuid, item: Uuid) -> BoardFuture<SavedItem> {
         self.request(

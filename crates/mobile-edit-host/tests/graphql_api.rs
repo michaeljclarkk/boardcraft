@@ -354,6 +354,236 @@ fn auto_number_settings_round_trip_through_the_shared_column_operations() {
 }
 
 #[test]
+fn recovery_dialog_searches_pages_and_restores_under_selected_board_access() {
+    use boardcraft_mobile_edit_client::{EditClient, EditError, RecoveryRequest, TableCommand};
+
+    let f = Fixture::with_titles(["Archived parent", "vendor % & quotes child"]);
+    let owner = f.seed_account("recovery-owner", "password", Role::Owner);
+    f.seed_account("recovery-viewer", "password", Role::Viewer);
+    let workspace = Uuid::new_v4();
+    let deleted_column = Uuid::new_v4();
+    let inherited = Uuid::new_v4();
+    let mut db = f.connect();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Visible',0,true,true)",
+        &[&workspace, &owner],
+    ).unwrap();
+    db.execute(
+        "INSERT INTO board_policies(board_id,creator_id,workspace_id,name,position,kind) VALUES($1,$2,$3,'Visible',0,'main')",
+        &[&f.board, &owner, &workspace],
+    ).unwrap();
+    db.execute(
+        "UPDATE board_items SET state=1 WHERE board_id=$1 AND id=$2",
+        &[&f.board, &FIRST],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_items SET parent_item_id=$3 WHERE board_id=$1 AND id=$2",
+        &[&f.board, &SECOND, &FIRST],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_items(board_id,id,group_id,title,position,state)
+         SELECT $1,gen_random_uuid(),'main','vendor % & quotes # '||n,n+10,1 FROM generate_series(1,103) n",
+        &[&f.board],
+    ).unwrap();
+    db.execute(
+        "INSERT INTO board_groups(board_id,id,name,position,active,deleted) VALUES
+         ($1,'deleted','Deleted group',1,false,true),($1,'archived','Archived group',2,false,false)",
+        &[&f.board],
+    ).unwrap();
+    db.execute(
+        "INSERT INTO board_items(board_id,id,group_id,title,position) VALUES($1,$2,'deleted','Inherited deleted group',0)",
+        &[&f.board,&inherited],
+    ).unwrap();
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position,state) VALUES
+         ($1,$2,'Removed text','text',1,2),($1,gen_random_uuid(),'Hidden text','text',2,1)",
+        &[&f.board, &deleted_column],
+    )
+    .unwrap();
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "recovery-owner", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let mut request = RecoveryRequest {
+        search: "  vendor % & quotes  ".into(),
+        ..Default::default()
+    };
+    let first_page = client.read_recovery(f.board, request.clone()).unwrap();
+    assert_eq!(
+        (
+            first_page.total(),
+            first_page.items().len(),
+            first_page.item_offset(),
+            first_page.has_more()
+        ),
+        (104, 100, 0, true)
+    );
+    let child = &first_page.items()[0];
+    assert_eq!(child.id(), SECOND);
+    assert_eq!(child.parent_name(), Some("Archived parent"));
+    assert_eq!(
+        child.restore_block_reason(),
+        Some("Restore this item's parent first.")
+    );
+    assert!(!child.is_restorable());
+    assert_eq!(
+        first_page
+            .groups()
+            .iter()
+            .map(|group| (group.id(), group.is_deleted()))
+            .collect::<Vec<_>>(),
+        [("deleted", true), ("archived", false)]
+    );
+    assert_eq!(
+        first_page
+            .columns()
+            .iter()
+            .map(|column| (column.id, column.title.as_str(), column.kind.as_str()))
+            .collect::<Vec<_>>(),
+        [(deleted_column, "Removed text", "text")]
+    );
+
+    request.item_offset = 100;
+    let tail = client.read_recovery(f.board, request.clone()).unwrap();
+    assert_eq!(
+        (
+            tail.total(),
+            tail.items().len(),
+            tail.item_offset(),
+            tail.has_more()
+        ),
+        (104, 4, 100, false)
+    );
+    let target = &tail.items()[0];
+    assert!(target.is_restorable());
+    client
+        .archive_main_table_item(
+            f.board,
+            target.id(),
+            Uuid::new_v4(),
+            tail.revision(),
+            target.revision(),
+            true,
+        )
+        .unwrap();
+    let retained_query = client.read_recovery(f.board, request.clone()).unwrap();
+    assert_eq!(
+        (retained_query.total(), retained_query.items().len()),
+        (103, 3)
+    );
+    request.item_offset = 105;
+    let past_end = client.read_recovery(f.board, request.clone()).unwrap();
+    assert_eq!(
+        (
+            past_end.total(),
+            past_end.items().len(),
+            past_end.item_offset(),
+            past_end.has_more()
+        ),
+        (103, 0, 105, false)
+    );
+    let case_changed = client
+        .read_recovery(
+            f.board,
+            RecoveryRequest {
+                search: "VENDOR".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(case_changed.total(), 0);
+    assert_eq!(case_changed.columns()[0].id, deleted_column);
+    assert!(matches!(
+        client.read_recovery(
+            f.board,
+            RecoveryRequest {
+                item_offset: 100_001,
+                ..Default::default()
+            }
+        ),
+        Err(EditError::InvalidDraft)
+    ));
+    assert!(matches!(
+        client.read_recovery(
+            f.board,
+            RecoveryRequest {
+                group_cursor: Some((first_page.revision(), 100)),
+                ..Default::default()
+            }
+        ),
+        Err(EditError::Conflict)
+    ));
+    assert!(matches!(
+        client.read_recovery(Uuid::new_v4(), RecoveryRequest::default()),
+        Err(EditError::PermissionDenied)
+    ));
+
+    let viewer_token = sign_in(&f.schema.config, "recovery-viewer", "password").unwrap();
+    let viewer = EditClient::with_bearer(host.port, viewer_token.encoded()).unwrap();
+    let read_only = viewer
+        .read_recovery(f.board, RecoveryRequest::default())
+        .unwrap();
+    assert!(!read_only.is_manageable());
+    assert!(read_only.items().iter().all(|item| !item.is_restorable()
+        && item.restore_block_reason() == Some("Only the development Owner can restore items.")));
+
+    let legacy = client.read_main_table_archive(f.board, None).unwrap();
+    assert!(legacy.groups().iter().all(|group| !group.is_deleted()));
+    assert!(legacy.items().iter().all(|item| item.id() != SECOND));
+    assert!(
+        client
+            .read_main_table_trash(f.board)
+            .unwrap()
+            .groups()
+            .is_empty()
+    );
+    let trash = client
+        .read_recovery(
+            f.board,
+            RecoveryRequest {
+                trash: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(trash.columns()[0].id, deleted_column);
+    assert_eq!(trash.items()[0].id(), inherited);
+    assert_eq!(
+        trash.items()[0].restore_block_reason(),
+        Some("Restore this item's group first.")
+    );
+    client
+        .submit_table(
+            f.board,
+            TableCommand::Group {
+                id: "deleted".into(),
+                board_revision: trash.revision(),
+                restore: true,
+            },
+        )
+        .unwrap();
+    let after = client.read_main_table(f.board).unwrap();
+    let restored_group = after
+        .groups()
+        .iter()
+        .find(|group| group.id() == "deleted")
+        .unwrap();
+    assert_eq!(restored_group.items()[0].id, inherited);
+    let emptied = client
+        .read_recovery(
+            f.board,
+            RecoveryRequest {
+                trash: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(emptied.items().is_empty());
+}
+
+#[test]
 fn archive_restore_advances_board_audit_and_preserves_item_history() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, CreateColumn, EditClient, EditError,

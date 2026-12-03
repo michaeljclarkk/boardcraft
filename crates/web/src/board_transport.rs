@@ -298,16 +298,9 @@ impl BoardTransport for BrowserSessionTransport {
         let s = self.clone();
         Box::pin(async move { session::command(&s.binding, board, &command, &s.executor).await })
     }
-    fn recovery(
-        &self,
-        board: Uuid,
-        trash: bool,
-        cursor: Option<(i64, i64)>,
-    ) -> BoardFuture<ArchiveRead> {
+    fn recovery(&self, board: Uuid, request: RecoveryRequest) -> BoardFuture<ArchiveRead> {
         let s = self.clone();
-        Box::pin(
-            async move { session::recovery(&s.binding, board, trash, cursor, &s.executor).await },
-        )
+        Box::pin(async move { session::recovery(&s.binding, board, request, &s.executor).await })
     }
     fn name_for_retry(&self, board: Uuid, item: Uuid) -> BoardFuture<SavedItem> {
         let s = self.clone();
