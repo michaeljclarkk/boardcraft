@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-03 — Auto number settings and derived ranks
+
+The persistent Demo Tasks board (`b3e6d1a4-7f2c-4a58-9d13-6e8f0c2a5b71`) has the same seven items and three groups in both apps. The reference browser showed Within each group, Ascending and a blank Prefix by default. It accepted Across the board, Descending and `DT-` in the draft, which was canceled. One Rust column editor presents the fields in the same order on all three clients.
+
+Windows created the column with the reference draft settings and reopened them. The seven ranks read `DT-7` through `DT-1`. The rebuilt browser reopened those settings, saved Within each group, Ascending and `Group-`, and showed ranks restarting at `Group-1` in each group. The rebuilt and signed Android app installed in place on `emulator-5556`, reopened those settings and changed Order to Descending. The reopened Windows and browser boards showed the final ranks `Group-3`/`Group-2`/`Group-1`, `Group-2`/`Group-1`, and `Group-2`/`Group-1`. PostgreSQL confirmed revision 3 and zero stored cells for the column. The open browser required reopening the board to pick up Android’s change.
+
+The PostgreSQL rank check covered active sibling partitions, archived parents, ranking before paging, exact prefixes, stale edits, and legacy saves without settings. Existing column and Button settings checks passed. The protected GraphQL test covered the create/save structure and paged reads plus hidden column settings. Two GPUI Kit tests passed for read-only display, default settings, selection, UTF-16 validation, retaining an unconfirmed draft, and reopening accepted settings. Windows and the host linked successfully. The running binaries were copied from their build outputs because the existing executable paths were locked. The release browser bundle and signed Android APK built successfully.
+
+Auto number sort/filter, native reference screen comparison, browser paste truncation and live cross-client refresh remain open. In portrait at the far horizontal edge, the fixed item lane clips the start of ranks in the Android board. The whole rank is available on the item screen. Rotation returned the emulator to Home, and Boardcraft needed a process restart to reopen in portrait. Foundation is 94%.
+
+Parallel sessions were `/root/auto_number_ui` (`01a23bf0-7861-7e53-9dad-c62dd3ee3659`) and `/root/auto_number_clients` (`01a23bf0-8a82-7ec2-90d8-9fbe47095657`).
+
 ## 2026-12-03 — GPUI Pre baseline for the paged Main table
 
 Michael chose GPUI Pre for the next port work following the S23 comparison. The locked Windows, browser and Android trees resolve GPUI Pre 0.3.14. Android uses the restored pinned Pre host and WGPU renderer. The development optimizations, Release ThinLTO profiles and opt-in Rust frame replay remain available.

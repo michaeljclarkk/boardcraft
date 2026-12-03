@@ -508,6 +508,14 @@ pub(crate) struct GqlButtonColumnSettings {
     pub color: String,
 }
 
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "AutoNumberSettings")]
+pub(crate) struct GqlAutoNumberSettings {
+    pub across_board: bool,
+    pub descending: bool,
+    pub prefix: String,
+}
+
 /// One typed payload from the shared `CellValue` union.
 #[derive(Clone, Debug, GraphQLObject)]
 #[graphql(name = "TextCellValue")]
@@ -728,6 +736,8 @@ pub(crate) struct GqlBoardColumn {
     pub connected_boards: Vec<GqlConnectionBoardChoice>,
     #[serde(default)]
     pub button: Option<GqlButtonColumnSettings>,
+    #[serde(default)]
+    pub auto_number: Option<GqlAutoNumberSettings>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

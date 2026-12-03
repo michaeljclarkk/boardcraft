@@ -16,11 +16,15 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
+**Foundation and Database, 2026-12-03.** Michael resumed work toward verified 100%. Auto number settings and derived ranks brought Foundation to 94%. Continue with Creation log and Last updated. [Next task](docs/roadmap.md#next-task)
+
 **Runtime direction, 2026-12-02:** Michael requested the full boardcraft app on a separate Pixel from now on, not a fixture on the old regular emulator. Boardcraft now uses Pixel10 AVD `Tuesday_Test_Pixel_16G`/`emulator-5556` (historical name), alongside Tuesday on `Tuesday_Test_Pixel_10_API_36_1`/`emulator-5554`. The persistent application remains at5085. The runbook records this as the default Android target; this runtime/documentation request does not resume port implementation.
 
 **Owner acceptance and stop, 2026-12-02.** Michael personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: Tuesday mobile does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+**2026-12-03 — Foundation Auto number.** Windows created a descending board-wide rank, the browser changed it to ascending within each group, and Android saved descending within each group. The reopened Windows and browser boards showed the final ranks. The database recorded revision 3 with no stored cell values. The two parallel agent sessions and remaining gaps are recorded in the [workflow register](docs/workflows.md#2026-12-03--auto-number-settings-and-derived-ranks).
 
 **2026-12-03 — GPUI Pre baseline for the paged Main table.** Restored GPUI Pre 0.3.14 across Windows, browser and the pinned Android host at Michael’s direction. The Main table keeps bounded row loading, the visible-band layout and the Rust frame replay. The Windows and browser Release builds passed, and the signed APK installed and launched on the dedicated Pixel. [Verification](docs/workflows.md#2026-12-03--gpui-pre-baseline-for-the-paged-main-table)
 

@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 93
+percent: 94
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -38,10 +38,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Persist ordered freeform Tags, exact array history and authorized suggestions through the shared clients
 - [x] Persist Files assets, derived counts and independent uploads with scoped binary reads and retained pending metadata
 - [x] Persist native Connect boards settings and complete selections with bounded masked reads, field conflicts and immediate shared editing
+- [x] Persist Auto number scope, order and prefix, and derive read-only sibling ranks before paging
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-03: Auto number settings and durable rank recalculation were verified across Windows, the integrated browser and the dedicated Pixel on the same Demo Tasks board. Migration 54 makes the existing parent relationship available to the store so subitems rank separately. The final save left descending group ranks at column revision 3 with zero stored cell values. The [workflow register](../docs/workflows.md#2026-12-03--auto-number-settings-and-derived-ranks) records the checks and remaining gaps.
 
 2026-12-02: Michael personally tested Windows Luna Button, closed the Button gap and requested that work stop. Settings/automation handoff and actual Windows/Android runs were observed on persistent Review; identified-click transaction/replay checks and final Button GPUI11 pass. The final focus change was not rebuilt live after interrupted builds; owner acceptance applies to the reopened last successful Windows executable. Preserve the changes without automatic continuation. Tuesday mobile automation-management availability is a separate mismatch, not a mandate to expose desktop features there. Foundation remains93%; see the progress/workflow entries for both Luna xhigh session IDs and exact evidence.
 

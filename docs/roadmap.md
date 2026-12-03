@@ -1,12 +1,12 @@
 # Roadmap and next task
 
-Updated 2026-12-02. This file holds the one task to work on next. The delivery order lives in [ROADMAP.md](../ROADMAP.md#delivery-order-owner-direction-2026-11-28); the dated history lives in its [progress log](../ROADMAP.md#progress-log).
+Updated 2026-12-03. This file holds the one task to work on next. The delivery order lives in [ROADMAP.md](../ROADMAP.md#delivery-order-owner-direction-2026-11-28), and the dated history lives in its [progress log](../ROADMAP.md#progress-log).
 
 **Only job:** a 1:1 Rust port of the whole product's C# and React/TSX surface. Write code, run it, test the UI with Computer Use and GPUI Kit tests. No harnesses, orchestrators, packets or new infrastructure.
 
 ## Next task
 
-**Next — Application performance (UI components).** Michael reported visible Windows lag while Boardcraft showed roughly 15% GPU usage. Start with a repeatable interaction on the persistent fixture at port 5085, then compare representative application workflows across Windows, the integrated browser and the dedicated Android Pixel. Measure where time is spent before changing shared Rust code. Search is accepted at its current scope. See the [workflow register](workflows.md) and [current gaps](gaps.md).
+**Next — Foundation derived activity fields.** Michael resumed the Foundation and Database goal on 2026-12-03. Verify Creation log and Last updated on the same persistent board in all clients. Use the stored actor and time, follow the reference’s creation fallback when there is no later activity, and compare the board caption and mobile item detail. Auto number settings and recalculation are verified at the current scope. [Workflow register](workflows.md#2026-12-03--auto-number-settings-and-derived-ranks)
 
 **Current owner direction, 2026-12-02 — Mobile is Tuesday mobile's screens, not the desktop layout.** Verified against `../Tuesday/Mobile/Tuesday.Mobile`: native Home (Rise and shine), Chats (Sidekick), My Work, Notifications, the item screen and More, plus the board with a native top bar and dock; More is deprecated into App Settings. `Shell/ShellNavigation.cs` chooses `boardFind` or `writeUpdate`, and `Views/ShellTabBar.xaml` is the five-tab bar shown only on native pages. Each screen is built once in `crates/boardcraft-ui` and presented only on mobile; Windows and browser keep Tuesday's desktop layout from the same shared components, with the board's own mobile conditions inside that shared implementation.
 

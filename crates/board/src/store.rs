@@ -12,13 +12,13 @@ pub use connections::{
 mod files;
 pub(crate) use columns::set_date_automatic;
 pub use columns::{
-    BoardColumn, ButtonColumnSettings, CellValue, ColumnError, ColumnKind, ColumnState,
-    ColumnTable, CountryValue, CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue,
-    EmailValue, LinkValue, LocationValue, PeopleValue, PhoneValue, TagsValue, TimelineValue,
-    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue, change_column_state,
-    create_column, current_cell, list_tags, read_column_structure, read_column_window,
-    read_columns, read_search_columns, read_user_presentation, reorder_columns, save_cell,
-    save_dropdown_options,
+    AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellValue, ColumnError, ColumnKind,
+    ColumnState, ColumnTable, CountryValue, CreateColumn, DateValue, DocValue, DropdownOption,
+    DropdownValue, EmailValue, LinkValue, LocationValue, PeopleValue, PhoneValue, TagsValue,
+    TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue,
+    change_column_state, create_column, current_cell, list_tags, read_column_structure,
+    read_column_window, read_columns, read_search_columns, read_user_presentation, reorder_columns,
+    save_cell, save_dropdown_options,
 };
 pub use files::{
     FileEntry, FileError, FilePage, RemoveColumnFile, UploadColumnFile, read_file, read_files,
@@ -575,6 +575,16 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
     }
     // Version 53 provisioned account settings on existing installations.
     // The host now runs that migration after creating the account tables.
+    if tx
+        .query_opt(
+            "SELECT version FROM rustday_migrations WHERE version=54",
+            &[],
+        )?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0054_item_parents.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (54)", &[])?;
+    }
     tx.commit()
 }
 

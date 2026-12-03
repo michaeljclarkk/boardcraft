@@ -373,6 +373,14 @@ impl Default for ButtonColumnSettings {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutoNumberSettings {
+    pub across_board: bool,
+    pub descending: bool,
+    pub prefix: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ButtonOutcome {
@@ -398,6 +406,8 @@ pub struct BoardColumn {
     pub connected_boards: Vec<crate::ConnectionBoardChoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub button: Option<ButtonColumnSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_number: Option<AutoNumberSettings>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -1011,6 +1021,12 @@ impl ColumnTable {
                         .all(u8::is_ascii_hexdigit)
             })
         };
+        let valid_auto_number = |column: &BoardColumn| {
+            column.auto_number.as_ref().is_none_or(|settings| {
+                column.kind == ColumnKind::AutoNumber
+                    && settings.prefix.encode_utf16().count() <= 160
+            })
+        };
         if self.actor_id.is_nil()
             || !(0..=i64::from(i32::MAX)).contains(&self.user_presentation.revision)
             || self.board_revision < 1
@@ -1018,6 +1034,7 @@ impl ColumnTable {
                 column.id.is_nil()
                     || !valid_connections(column)
                     || !valid_button(column)
+                    || !valid_auto_number(column)
                     || column.revision < 1
                     || !(48..=800).contains(&column.width)
                     || columns.insert(column.id, column.kind).is_some()
@@ -1026,6 +1043,7 @@ impl ColumnTable {
                 column.id.is_nil()
                     || !valid_connections(column)
                     || !valid_button(column)
+                    || !valid_auto_number(column)
                     || column.revision < 1
                     || !(48..=800).contains(&column.width)
                     || columns.insert(column.id, column.kind).is_some()
@@ -1059,6 +1077,8 @@ pub struct CreateColumn {
     pub preserve_text_on_connect: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub button: Option<ButtonColumnSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_number: Option<AutoNumberSettings>,
 }
 
 impl CreateColumn {
@@ -1306,6 +1326,7 @@ mod tests {
             connection_config: None,
             preserve_text_on_connect: false,
             button: None,
+            auto_number: None,
         }
         .with_button(settings.clone());
         assert_eq!(request.button, Some(settings));
@@ -1539,6 +1560,7 @@ mod tests {
                 connection_config: None,
                 connected_boards: Vec::new(),
                 button: None,
+                auto_number: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -1614,6 +1636,7 @@ mod tests {
                 connection_config: None,
                 connected_boards: Vec::new(),
                 button: None,
+                auto_number: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2589,6 +2612,7 @@ mod tests {
                 connection_config: None,
                 connected_boards: Vec::new(),
                 button: None,
+                auto_number: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2663,6 +2687,7 @@ mod tests {
                 connection_config: None,
                 connected_boards: Vec::new(),
                 button: None,
+                auto_number: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2835,6 +2860,7 @@ mod tests {
                 connection_config: None,
                 connected_boards: Vec::new(),
                 button: None,
+                auto_number: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2914,6 +2940,7 @@ mod tests {
                 connection_config: None,
                 connected_boards: Vec::new(),
                 button: None,
+                auto_number: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
