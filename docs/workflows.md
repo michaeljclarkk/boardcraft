@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Inline item creation on a large board
+
+On Demo Tasks, Tuesday desktop hid Add for an empty field, ignored empty Enter, restored unsent text after reload, and cleared it on Escape. Tuesday mobile revealed Add after typing and hid its board dock while the field had focus.
+
+Boardcraft's Windows client ignored empty Enter, restored the unsent draft after a restart and cleared it with Escape. Standalone Chrome on Demo Tasks showed Add for `draft`, restored the exact text after reload and removed it with Escape. The dedicated Boardcraft Pixel hid the dock while the inline field had focus, showed Add for the test text, and restored the dock when the field was empty and lost focus.
+
+On Software Development (Live Tuesday), Windows submitted `Foundation inline creation check` with Enter. The existing rows stayed visible while the editor showed Saving…. The new fifth row appeared in Foundation group recovery check. The old row stayed selected and the scroll position and separate draft persisted. Standalone Chrome and Android reopened the same unfiltered board and showed the new item after the other four rows. PostgreSQL stored one active row `9603420b-8b6a-403c-a511-bdc516d8e42a` at group tail position 4, item revision 1, and retained board revision 54 and view revision 4. Excluding the new row gave the exact pre-save digest for existing item records.
+
+Two focused GPUI checks passed, including same-ID Retry after an unconfirmed result and a one-row append with the prior row entity, bounds, selection and draft still present. Four protected PostgreSQL checks covered authorized append and replay across the native and web paths, access and title validation. Windows, browser and Android builds passed. Live submission from Chrome and Android, Android cold draft restoration, and live Retry during a disconnect remain open. Foundation stays at 98%.
+
+UI agent `01a23de8-3df8-7431-a432-0d903f416dc2`. Cross-platform agent `01a23de8-5c2f-71a3-8a46-ff9ab7393113`.
+
 ## 2026-12-04 — Android board selection with hardware Space
 
 On Demo Tasks, Tuesday mobile toggled the focused Draft project brief checkbox with Space and Shift+Space. Kickoff meeting with stakeholders and Build landing page wireframe remained selected. Boardcraft's previous Android build could focus a row checkbox with hardware Tab. Space and Shift+Space left it unchanged. On a fresh launch with no text editor active, Enter toggled the same focused checkbox.

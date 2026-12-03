@@ -28,6 +28,39 @@ pub(super) async fn refresh_structure(
     Ok((read, columns))
 }
 
+pub(super) async fn read_item_append(
+    binding: &session::Session,
+    board: Uuid,
+    item: Uuid,
+    search: &str,
+    before: &HashMap<String, usize>,
+) -> Result<(MainTableRead, Option<(String, TableWindow)>), EditError> {
+    let (next, _) = refresh_structure(binding, board, search).await?;
+    let mut end = 0;
+    let mut tail = None;
+    for group in next.groups() {
+        end += group.item_count();
+        let Some(&count) = before.get(group.id()) else {
+            return Err(EditError::Conflict);
+        };
+        if group.item_count() != count {
+            if tail.is_some() || group.item_count() != count + 1 {
+                return Err(EditError::Conflict);
+            }
+            tail = Some((group.id(), end - 1));
+        }
+    }
+    let Some((group, ordinal)) = tail else {
+        return Ok((next, None));
+    };
+    let window = session::table_window(binding, board, ordinal, 1, search).await?;
+    if window.offset != ordinal || !matches!(window.items.as_slice(), [row] if row.id == item) {
+        return Err(EditError::Conflict);
+    }
+    let group = group.to_owned();
+    Ok((next, Some((group, window))))
+}
+
 pub(super) async fn search_snapshot(
     binding: &session::Session,
     board: Uuid,
@@ -113,7 +146,9 @@ impl RowWindows {
     }
 
     fn needs(&self, offset: usize) -> bool {
-        self.slots.get(offset).is_some_and(Option::is_none)
+        self.slots
+            .get(offset..(offset + WINDOW_ROWS).min(self.slots.len()))
+            .is_some_and(|slots| slots.iter().any(Option::is_none))
             && !self.requests.contains_key(&offset)
             && !self.failed.contains(&offset)
     }
@@ -251,11 +286,21 @@ impl Table {
             self.board,
             self.window_search().to_owned(),
         );
-        let limit = WINDOW_ROWS.min(self.row_windows.slots.len() - offset);
+        let page = &self.row_windows.slots
+            [offset..(offset + WINDOW_ROWS).min(self.row_windows.slots.len())];
+        let first_missing = page
+            .iter()
+            .position(Option::is_none)
+            .expect("missing board row");
+        let start = offset + first_missing;
+        let limit = page[first_missing..]
+            .iter()
+            .take_while(|slot| slot.is_none())
+            .count();
         let task = cx.spawn_in(w, async move |table, cx| {
             let result = match initial {
                 Some(initial) => initial.await,
-                None => session::table_window(&binding, board, offset, limit, &search).await,
+                None => session::table_window(&binding, board, start, limit, &search).await,
             };
             let _ = table.update_in(cx, |table, w, cx| {
                 if table.row_windows.generation != generation || !table.read.is_structure() {
@@ -263,7 +308,9 @@ impl Table {
                 }
                 table.row_windows.requests.remove(&offset);
                 match result {
-                    Ok(window) if table.window_matches(&window, limit) => {
+                    Ok(window)
+                        if window.offset == start && table.window_matches(&window, limit) =>
+                    {
                         table.accept_row_window(window, w, cx);
                     }
                     Ok(_) if search.is_empty() => table.reload(w, cx),
@@ -285,6 +332,52 @@ impl Table {
             });
         });
         self.row_windows.requests.insert(offset, task);
+    }
+
+    pub(super) fn apply_item_append(
+        &mut self,
+        next: MainTableRead,
+        appended: Option<(String, TableWindow)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((group, window)) = appended else {
+            return self.read.accept_item_append(&next, None);
+        };
+        let [item] = window.items.as_slice() else {
+            return false;
+        };
+        if window.board_revision != next.revision()
+            || window.view_revision != next.view_revision()
+            || window.search_revision != next.search_revision()
+            || self.columns.accepted.as_ref().is_some_and(|columns| {
+                window.columns.actor_id != columns.actor_id
+                    || window.columns.board_revision != columns.board_revision
+            })
+            || (self.read.is_structure() && window.offset > self.row_windows.slots.len())
+            || !self.read.accept_item_append(&next, Some((&group, item)))
+        {
+            return false;
+        }
+        if let Some(members) = self.selection_groups.get_mut(&group) {
+            members.insert(item.id);
+        }
+        if self.read.is_structure() {
+            self.row_windows.slots.insert(window.offset, None);
+            self.accept_row_window(window, w, cx);
+        } else {
+            self.retain_name_row(item, w, cx);
+            if let Some(drag) = self.row_drags.get(&group) {
+                let rows = self.read.groups().iter().find(|rows| rows.id() == group);
+                drag.borrow_mut().set_order(
+                    rows.into_iter()
+                        .flat_map(|group| group.items())
+                        .map(|item| item.id.to_string().into()),
+                );
+            }
+            self.accept_window_cells(window.columns, window.status, w, cx);
+        }
+        true
     }
 
     pub(super) fn window_matches(&self, window: &TableWindow, limit: usize) -> bool {
@@ -312,7 +405,7 @@ impl Table {
 
     pub(super) fn accept_row_window(
         &mut self,
-        mut window: TableWindow,
+        window: TableWindow,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -352,11 +445,21 @@ impl Table {
             }
             self.read.replace_loaded_items(&group, rows);
         }
+        self.accept_window_cells(window.columns, window.status, w, cx);
+    }
+
+    fn accept_window_cells(
+        &mut self,
+        mut columns: ColumnTable,
+        status: Option<StatusTable>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(accepted) = self.columns.accepted.take() {
-            window.columns.cells.extend(accepted.cells);
+            columns.cells.extend(accepted.cells);
         }
-        self.accept_columns(window.columns, w, cx);
-        if let Some(status) = window.status {
+        self.accept_columns(columns, w, cx);
+        if let Some(status) = status {
             self.status.extend(status, cx);
         }
     }

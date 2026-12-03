@@ -262,6 +262,7 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.load_entry_drafts(read.actor_id, w, cx);
         if let Some(previous) = &self.columns.accepted
             && previous.actor_id == read.actor_id
         {

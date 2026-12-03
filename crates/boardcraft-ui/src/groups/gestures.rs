@@ -548,8 +548,8 @@ impl Table {
                         board.focused.push(board.bands.len());
                     }
                     board.push(Band::Add(group), row_height);
-                    if !entry.notice.is_empty() {
-                        board.push(Band::Notice(group), rem * 1.5);
+                    if !entry.notice.is_empty() && entry.notice != "Saving item…" {
+                        board.push(Band::Notice(group), row_height);
                     }
                 }
                 if summary {
@@ -682,9 +682,42 @@ impl Table {
             }
             Band::Add(group) => self.render_add_row(group, height, width, offset, tracks, cx),
             Band::Notice(group) => {
-                let id = self.read.groups()[group].id();
-                self.group_grid(group, offset, height, status(self.entries[id].notice), cx)
-                    .into_any_element()
+                let id = self.read.groups()[group].id().to_owned();
+                let entry = &self.entries[&id];
+                self.group_grid(
+                    group,
+                    offset,
+                    height,
+                    div()
+                        .id(key(format!("add-notice-{id}")))
+                        .relative()
+                        .left(gpui_kit::rems(offset))
+                        .w(width)
+                        .h_full()
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_sm()
+                        .child(div().min_w_0().child(status(entry.notice)))
+                        .when(entry.retry, |row| {
+                            row.child(
+                                Button::new(key(format!("retry-create-{id}")))
+                                    .small()
+                                    .ghost()
+                                    .label("Retry")
+                                    .flex_shrink_0()
+                                    .disabled(
+                                        self.pending || self.host_busy || !self.read.is_editable(),
+                                    )
+                                    .on_click(
+                                        cx.listener(move |t, _, w, cx| t.retry_create(&id, w, cx)),
+                                    ),
+                            )
+                        }),
+                    cx,
+                )
+                .into_any_element()
             }
             Band::Summary { group, .. } => {
                 let id = self.read.groups()[group].id();
@@ -893,7 +926,6 @@ impl Table {
                                             restore: false,
                                         },
                                         None,
-                                        None,
                                         w,
                                         cx,
                                     )
@@ -1045,15 +1077,9 @@ impl Table {
                 .border_color(cx.theme().border)
                 .capture_key_down(
                     cx.listener(move |t, event: &gpui_kit::KeyDownEvent, w, cx| {
-                        if event.keystroke.key == "escape"
-                            && !t.busy()
-                            && let Some(entry) = t.entries.get_mut(&cancel_id)
-                        {
-                            entry.input.update(cx, |i, cx| i.set_value("", w, cx));
-                            entry.notice = "";
-                            entry.proposed = Uuid::new_v4();
+                        if event.keystroke.key == "escape" && !t.busy() {
+                            t.discard_create(&cancel_id, w, cx);
                             cx.stop_propagation();
-                            cx.notify();
                         }
                     }),
                 )
@@ -1076,17 +1102,31 @@ impl Table {
                                     .aria_label(format!("Add item to {name}"))
                                     .disabled(self.busy() || !self.read.is_editable()),
                             )
-                            .child(
-                                Button::new(key(format!("create-{id}")))
-                                    .small()
-                                    .ghost()
-                                    .label("Add item")
-                                    .accessibility_id(id.clone())
-                                    .disabled(self.busy() || !self.read.is_editable())
-                                    .on_click(
-                                        cx.listener(move |t, _, w, cx| t.create(&group, w, cx)),
-                                    ),
-                            ),
+                            .when(entry.notice == "Saving item…", |cell| {
+                                cell.child(
+                                    div()
+                                        .id("add-saving")
+                                        .test_support()
+                                        .role(Role::Status)
+                                        .aria_label("Saving…")
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .child("Saving…"),
+                                )
+                            })
+                            .when(!entry.input.read(cx).value().is_empty(), |cell| {
+                                cell.child(
+                                    Button::new(key(format!("create-{id}")))
+                                        .small()
+                                        .ghost()
+                                        .label("Add")
+                                        .accessibility_id(id.clone())
+                                        .disabled(self.busy() || !self.read.is_editable())
+                                        .on_click(
+                                            cx.listener(move |t, _, w, cx| t.create(&group, w, cx)),
+                                        ),
+                                )
+                            }),
                     )
                     .presentation(self.presentation)
                     .viewport_width(width)
@@ -1461,7 +1501,7 @@ impl Table {
                             }
                         }
                         if let Some(command) = command {
-                            t.submit(command, None, None, w, cx);
+                            t.submit(command, None, w, cx);
                         }
                         cx.notify();
                     });

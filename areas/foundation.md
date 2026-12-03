@@ -61,10 +61,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Move selected top-level items in order to an existing group on an unfiltered board with more than 500 active rows and recover a stale draft
 - [x] Find an item beyond the loaded Main-table rows and clear the search without reloading the board
 - [x] Select and deselect a large group's top-level items in display order while retaining other selections
+- [x] Append an item on an unfiltered large board while keeping its scroll, row selection and unrelated drafts
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 — Windows appended one item in place, and Chrome and Android reread it in the same group at the tail. PostgreSQL stored one new row and kept the existing item records. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--inline-item-creation-on-a-large-board)
 
 2026-12-04 — Windows, Chrome and Android selected 102 top-level items in Approved New Feature Development and kept a separately selected item. Deselecting the group left the other item selected. PostgreSQL kept all 6,581 active rows. [Workflow register](../docs/workflows.md#2026-12-04--whole-group-selection-on-large-boards)
 

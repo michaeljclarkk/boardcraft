@@ -145,7 +145,7 @@ impl Editor {
         let weak = cx.weak_entity();
         let _ = self
             .owner
-            .update(cx, |t, cx| t.submit(command, Some(weak), None, w, cx));
+            .update(cx, |t, cx| t.submit(command, Some(weak), w, cx));
     }
     fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.phase, Phase::Saving | Phase::Reading) {

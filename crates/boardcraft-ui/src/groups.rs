@@ -31,7 +31,7 @@ use gpui_kit::{
 };
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
     time::Duration,
 };
@@ -99,8 +99,87 @@ struct Entry {
     proposed: Uuid,
     notice: &'static str,
     uncertain: bool,
+    retry: bool,
     _events: Subscription,
 }
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ItemEntryDraft {
+    id: Uuid,
+    title: String,
+}
+
+struct ItemEntryDrafts {
+    key: String,
+    raw: Option<String>,
+    stored: BTreeMap<String, ItemEntryDraft>,
+    changed: BTreeMap<String, Option<ItemEntryDraft>>,
+    queued_create: Option<String>,
+    pending: bool,
+    unavailable: bool,
+}
+
+type StoredItemEntries = BTreeMap<String, ItemEntryDraft>;
+
+async fn read_item_entry_drafts(
+    binding: &session::Session,
+    key: String,
+) -> Result<(Option<String>, StoredItemEntries), ()> {
+    let raw = binding.read_label_draft(key).await?;
+    let drafts: StoredItemEntries = raw
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| ())?
+        .unwrap_or_default();
+    if drafts
+        .values()
+        .any(|draft| draft.id.is_nil() || draft.title.is_empty())
+    {
+        return Err(());
+    }
+    Ok((raw, drafts))
+}
+
+async fn write_item_entry_drafts(
+    binding: &session::Session,
+    key: &str,
+    mut raw: Option<String>,
+    before: StoredItemEntries,
+    changed: &BTreeMap<String, Option<ItemEntryDraft>>,
+) -> Result<(Option<String>, StoredItemEntries), ()> {
+    let mut stored = before.clone();
+    for _ in 0..3 {
+        let mut wanted = stored.clone();
+        for (group, replacement) in changed {
+            let current = stored.get(group);
+            if current != before.get(group) && current != replacement.as_ref() {
+                return Err(());
+            }
+            if let Some(draft) = replacement {
+                wanted.insert(group.clone(), draft.clone());
+            } else {
+                wanted.remove(group);
+            }
+        }
+        if wanted == stored {
+            return Ok((raw, stored));
+        }
+        let encoded = (!wanted.is_empty())
+            .then(|| serde_json::to_string(&wanted))
+            .transpose()
+            .map_err(|_| ())?;
+        if binding
+            .update_label_draft(key.into(), raw, encoded.clone())
+            .await?
+        {
+            return Ok((encoded, wanted));
+        }
+        (raw, stored) = read_item_entry_drafts(binding, key.into()).await?;
+    }
+    Err(())
+}
+
 pub struct Table {
     binding: session::Session,
     presentation: crate::UiPresentation,
@@ -126,6 +205,7 @@ pub struct Table {
     views_focus: FocusHandle,
     rows: HashMap<Uuid, Entity<NameRow>>,
     entries: HashMap<String, Entry>,
+    entry_drafts: Option<ItemEntryDrafts>,
     selection: Vec<Uuid>,
     selection_records: HashMap<Uuid, SavedItem>,
     selection_groups: HashMap<String, HashSet<Uuid>>,
@@ -208,6 +288,7 @@ impl Table {
             views_focus: cx.focus_handle().tab_stop(true),
             rows: HashMap::new(),
             entries: HashMap::new(),
+            entry_drafts: None,
             selection: Vec::new(),
             selection_records: HashMap::new(),
             selection_groups: HashMap::new(),
@@ -292,6 +373,7 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.load_entry_drafts(columns.actor_id, w, cx);
         self.binding
             .accept_user_presentation(columns.actor_id, columns.user_presentation);
         self.columns.accepted = Some(columns);
@@ -378,7 +460,9 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.board_id != self.board {
+        if event.board_id != self.board
+            || event.kind == boardcraft_mobile_edit_client::ChangeKind::ItemCreated
+        {
             return;
         }
         let (binding, board) = (self.binding.clone(), self.board);
@@ -919,12 +1003,30 @@ impl Table {
                 ))),
             );
             if !self.read.is_name_only() && !self.entries.contains_key(group.id()) {
-                let input = cx.new(|cx| InputState::new(w, cx).placeholder("+ Add item"));
+                let draft = self
+                    .entry_drafts
+                    .as_ref()
+                    .and_then(|drafts| drafts.stored.get(group.id()));
+                let input = cx.new(|cx| {
+                    let input = InputState::new(w, cx).placeholder("+ Add item");
+                    match draft {
+                        Some(draft) => input.default_value(draft.title.clone()),
+                        None => input,
+                    }
+                });
+                let proposed = draft.map_or_else(Uuid::new_v4, |draft| draft.id);
                 let id = group.id().to_owned();
                 let events = cx.subscribe_in(&input, w, move |t, _, event, w, cx| {
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         t.create(&id, w, cx);
                     } else if matches!(event, InputEvent::Change) {
+                        if let Some(entry) = t.entries.get_mut(&id) {
+                            entry.notice = "";
+                            entry.retry = false;
+                        }
+                        t.record_entry_draft(&id, w, cx);
+                        cx.notify();
+                    } else if matches!(event, InputEvent::Focus | InputEvent::Blur) {
                         cx.notify();
                     }
                 });
@@ -932,9 +1034,10 @@ impl Table {
                     group.id().into(),
                     Entry {
                         input,
-                        proposed: Uuid::new_v4(),
+                        proposed,
                         notice: "",
                         uncertain: false,
+                        retry: false,
                         _events: events,
                     },
                 );
@@ -953,6 +1056,161 @@ impl Table {
             self.load_columns(w, cx);
         }
         cx.notify();
+    }
+
+    fn load_entry_drafts(&mut self, actor: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+        if actor.is_nil() || !self.read.is_editable() {
+            return;
+        }
+        let key = format!("item-entry:{actor}:{}", self.board);
+        if self
+            .entry_drafts
+            .as_ref()
+            .is_some_and(|drafts| drafts.key == key)
+        {
+            return;
+        }
+        if self.entry_drafts.is_some() {
+            for entry in self.entries.values_mut() {
+                entry
+                    .input
+                    .update(cx, |input, cx| input.set_value("", w, cx));
+                entry.proposed = Uuid::new_v4();
+                entry.notice = "";
+                entry.uncertain = false;
+                entry.retry = false;
+            }
+        }
+        self.entry_drafts = Some(ItemEntryDrafts {
+            key: key.clone(),
+            raw: None,
+            stored: BTreeMap::new(),
+            changed: self
+                .entries
+                .iter()
+                .filter_map(|(group, entry)| {
+                    let title = entry.input.read(cx).value();
+                    (!title.is_empty()).then(|| {
+                        (
+                            group.clone(),
+                            Some(ItemEntryDraft {
+                                id: entry.proposed,
+                                title: title.to_string(),
+                            }),
+                        )
+                    })
+                })
+                .collect(),
+            queued_create: None,
+            pending: true,
+            unavailable: false,
+        });
+        let binding = self.binding.clone();
+        cx.spawn_in(w, async move |table, cx| {
+            let loaded = read_item_entry_drafts(&binding, key.clone()).await;
+            let _ = table.update_in(cx, |table, w, cx| {
+                let Some(drafts) = table
+                    .entry_drafts
+                    .as_mut()
+                    .filter(|drafts| drafts.key == key)
+                else {
+                    return;
+                };
+                drafts.pending = false;
+                match loaded {
+                    Ok((raw, stored)) => {
+                        for (group, draft) in &stored {
+                            if !drafts.changed.contains_key(group)
+                                && let Some(entry) = table.entries.get_mut(group)
+                                && entry.input.read(cx).value().is_empty()
+                                && !entry.uncertain
+                            {
+                                entry.input.update(cx, |input, cx| {
+                                    input.set_value(draft.title.clone(), w, cx)
+                                });
+                                entry.proposed = draft.id;
+                            }
+                        }
+                        drafts.raw = raw;
+                        drafts.stored = stored;
+                    }
+                    Err(()) => drafts.unavailable = true,
+                }
+                table.persist_entry_drafts(w, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn record_entry_draft(&mut self, group: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(drafts) = &mut self.entry_drafts
+            && let Some(entry) = self.entries.get(group)
+        {
+            let title = entry.input.read(cx).value();
+            drafts.changed.insert(
+                group.to_owned(),
+                (!title.is_empty()).then(|| ItemEntryDraft {
+                    id: entry.proposed,
+                    title: title.to_string(),
+                }),
+            );
+        }
+        self.persist_entry_drafts(w, cx);
+    }
+
+    fn persist_entry_drafts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(drafts) = self.entry_drafts.as_mut().filter(|drafts| !drafts.pending) else {
+            return;
+        };
+        if drafts.unavailable {
+            for group in drafts.changed.keys() {
+                if let Some(entry) = self.entries.get_mut(group)
+                    && (entry.notice.is_empty() || entry.notice == "Saving item…")
+                    && !entry.input.read(cx).value().is_empty()
+                {
+                    entry.notice = "The item draft could not be retained. Keep this editor open until it is saved.";
+                }
+            }
+            drafts.queued_create = None;
+            return;
+        }
+        if drafts.changed.is_empty() {
+            if let Some(group) = drafts.queued_create.take() {
+                self.retry_create(&group, w, cx);
+            }
+            return;
+        }
+        let (key, expected) = (drafts.key.clone(), drafts.raw.clone());
+        let stored = drafts.stored.clone();
+        let changed = drafts.changed.clone();
+        let binding = self.binding.clone();
+        drafts.pending = true;
+        cx.spawn_in(w, async move |table, cx| {
+            let written = write_item_entry_drafts(&binding, &key, expected, stored, &changed).await;
+            let _ = table.update_in(cx, |table, w, cx| {
+                let Some(drafts) = table
+                    .entry_drafts
+                    .as_mut()
+                    .filter(|drafts| drafts.key == key)
+                else {
+                    return;
+                };
+                drafts.pending = false;
+                if let Ok((raw, wanted)) = written {
+                    drafts.raw = raw;
+                    drafts.stored = wanted;
+                    drafts
+                        .changed
+                        .retain(|group, draft| changed.get(group) != Some(draft));
+                } else {
+                    drafts.unavailable = true;
+                }
+                table.persist_entry_drafts(w, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
     fn mount_snapshot(
         &mut self,
@@ -1013,6 +1271,10 @@ impl Table {
     fn busy(&self) -> bool {
         self.host_busy
             || self.pending
+            || self
+                .entry_drafts
+                .as_ref()
+                .is_some_and(|drafts| drafts.queued_create.is_some())
             || self.reconcile
             || self.editor.is_some()
             || self.filter_dialog.is_some()
@@ -1078,8 +1340,12 @@ impl Table {
         let open_filters = std::mem::take(&mut self.open_filters_after_reload);
         let windowed = self.read.is_structure()
             && self.view_filters == ViewFilters::default()
-            && !open_filters
-            && !self.entries.values().any(|entry| entry.uncertain);
+            && !open_filters;
+        let uncertain: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|(group, entry)| entry.uncertain.then(|| (group.clone(), entry.proposed)))
+            .collect();
         let search = self.window_search().to_owned();
         let stage_values = self.read.is_structure() || self.row_windows.used();
         self.request = Some(cx.spawn_in(w, async move |t, cx| {
@@ -1095,6 +1361,12 @@ impl Table {
             } else {
                 session::table(&binding, board, &executor).await.map(|read| (read, None, None))
             };
+            let mut outcomes = Vec::new();
+            if result.is_ok() {
+                for (group, id) in uncertain {
+                    outcomes.push((group, session::table_item(&binding, board, id).await));
+                }
+            }
             let _ = t.update_in(cx, |t, w, cx| {
                 t.pending = false;
                 match result {
@@ -1106,18 +1378,27 @@ impl Table {
                             read.accept_item_name(accepted);
                         }
                         t.undo_group = None;
-                        for entry in t.entries.values_mut().filter(|e| e.uncertain) {
-                            entry.uncertain = false;
-                            if read.groups().iter().flat_map(|g| g.items()).any(|r| r.id == entry.proposed) {
-                                entry.notice = "The proposed item is on the board. Start a new draft to add another.";
-                                entry.input.update(cx, |i,cx| i.set_value("",w,cx));
-                                entry.proposed = Uuid::new_v4();
-                            } else {
-                                entry.notice = "The proposed item is not on the active board. Check the draft before retrying.";
+                        for (group, outcome) in outcomes {
+                            if let Some(entry) = t.entries.get_mut(&group) {
+                                match outcome {
+                                    Ok(_) => {
+                                        entry.uncertain = false;
+                                        t.discard_create(&group, w, cx);
+                                    }
+                                    Err(EditError::Missing) => {
+                                        entry.uncertain = false;
+                                        entry.retry = true;
+                                        entry.notice = "No saved item was found. Check the draft before retrying.";
+                                    }
+                                    Err(error @ (EditError::SessionRejected | EditError::PermissionDenied)) => {
+                                        cx.emit(AccessLost(error));
+                                    }
+                                    Err(_) => (),
+                                }
                             }
                         }
                         t.read = read;
-                        t.reconcile = false;
+                        t.reconcile = t.entries.values().any(|entry| entry.uncertain);
                         t.message = "";
                         t.mount_snapshot(staged_values, first, w, cx);
                         if open_filters {
@@ -1133,7 +1414,7 @@ impl Table {
         cx.notify();
     }
     fn create(&mut self, group: &str, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy() || !self.read.is_editable() {
+        if self.busy() || self.text_pending(cx) || !self.read.is_editable() {
             return;
         }
         let Some(entry) = self.entries.get_mut(group) else {
@@ -1143,19 +1424,145 @@ impl Table {
         if title.trim().is_empty() {
             return;
         }
+        if title.trim().encode_utf16().nth(255).is_some() {
+            entry.notice = "An item needs a name of 1–255 characters.";
+            entry.retry = true;
+            cx.notify();
+            return;
+        }
         entry.notice = "Saving item…";
+        entry.retry = false;
+        if let Some(drafts) = &mut self.entry_drafts
+            && drafts.pending
+            && !drafts.unavailable
+        {
+            drafts.queued_create = Some(group.into());
+            cx.notify();
+            return;
+        }
+        let id = entry.proposed;
+        self.row_windows.invalidate();
+        self.pending = true;
+        self.message = "";
+        self.submit_item_append(id, group.into(), title, w, cx);
+        cx.notify();
+    }
+
+    fn discard_create(&mut self, group: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.entries.get_mut(group) {
+            entry
+                .input
+                .update(cx, |input, cx| input.set_value("", w, cx));
+            entry.proposed = Uuid::new_v4();
+            entry.notice = "";
+            entry.retry = false;
+            self.record_entry_draft(group, w, cx);
+        }
+        cx.notify();
+    }
+
+    fn retry_create(&mut self, group: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let was_uncertain =
+            self.reconcile && self.entries.get(group).is_some_and(|entry| entry.uncertain);
+        if was_uncertain {
+            self.reconcile = false;
+        }
+        self.create(group, w, cx);
+        self.reconcile |= was_uncertain && !self.pending;
+        cx.notify();
+    }
+
+    fn submit_item_append(
+        &mut self,
+        id: Uuid,
+        group: String,
+        title: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let command = TableCommand::Create {
-            id: entry.proposed,
-            group: group.into(),
+            id,
+            group: group.clone(),
             title,
         };
-        self.submit(command, None, Some(group.into()), w, cx);
+        let (binding, board, executor) = (
+            self.binding.clone(),
+            self.board,
+            cx.background_executor().clone(),
+        );
+        let search = self.window_search().to_owned();
+        let counts: HashMap<_, _> = self
+            .read
+            .groups()
+            .iter()
+            .map(|group| (group.id().to_owned(), group.item_count()))
+            .collect();
+        self.request = Some(cx.spawn_in(w, async move |table, cx| {
+            let saved = session::command(&binding, board, &command, &executor).await;
+            let append = if saved.is_ok() {
+                Some(row_windows::read_item_append(&binding, board, id, &search, &counts).await)
+            } else {
+                None
+            };
+            let _ = table.update_in(cx, |table, w, cx| {
+                table.pending = false;
+                match saved {
+                    Ok(()) => {
+                        table.undo_group = None;
+                        if let Some(entry) = table.entries.get_mut(&group) {
+                            entry.uncertain = false;
+                        }
+                        table.discard_create(&group, w, cx);
+                        match append {
+                            Some(Ok((next, row))) if table.window_search() == search => {
+                                table.reconcile = !table.apply_item_append(next, row, w, cx);
+                            }
+                            Some(Err(
+                                error @ (EditError::SessionRejected | EditError::PermissionDenied),
+                            )) => {
+                                table.reconcile = true;
+                                cx.emit(AccessLost(error));
+                            }
+                            _ => table.reconcile = true,
+                        }
+                        if table.reconcile {
+                            table.message =
+                                "Item saved. Reload the board to see the latest changes.";
+                        }
+                    }
+                    Err(error) => {
+                        let uncertain = error == EditError::Transport;
+                        table.reconcile = uncertain
+                            || matches!(error, EditError::Missing | EditError::PermissionDenied);
+                        table.report(&error, cx);
+                        if let Some(entry) = table.entries.get_mut(&group) {
+                            entry.notice = match error {
+                                EditError::InvalidDraft => {
+                                    "An item needs a name of 1–255 characters."
+                                }
+                                EditError::Transport => {
+                                    "Item save unconfirmed. Retry or reload the board."
+                                }
+                                _ => table.message,
+                            };
+                            entry.uncertain = uncertain;
+                            entry.retry = !matches!(
+                                error,
+                                EditError::Missing
+                                    | EditError::PermissionDenied
+                                    | EditError::SessionRejected
+                            );
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
     }
     fn submit(
         &mut self,
         command: TableCommand,
         editor: Option<WeakEntity<Editor>>,
-        entry: Option<String>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1208,13 +1615,6 @@ impl Table {
                 match saved {
                     Ok(()) => {
                         t.undo_group = None;
-                        if let Some(group) = entry.as_ref()
-                            && let Some(e) = t.entries.get_mut(group)
-                        {
-                            e.input.update(cx, |i, cx| i.set_value("", w, cx));
-                            e.proposed = Uuid::new_v4();
-                            e.notice = "";
-                        }
                         if matches!(command, TableCommand::Selection { .. }) {
                             t.clear_selection();
                         }
@@ -1298,10 +1698,6 @@ impl Table {
                         t.reconcile = uncertain
                             || matches!(error, EditError::PermissionDenied | EditError::Missing);
                         t.report(&error, cx);
-                        if let Some(e) = entry.as_ref().and_then(|id| t.entries.get_mut(id)) {
-                            e.notice = t.message;
-                            e.uncertain = uncertain;
-                        }
                         if let Some(e) = editor {
                             let _ = e.update(cx, |e, cx| {
                                 e.message = t.message.into();
@@ -1321,7 +1717,7 @@ impl Table {
                             });
                         }
                         // A failed non-editor command has no replay action. A fresh read precedes any new intent.
-                        if entry.is_none() && t.editor.is_none() && error == EditError::Conflict {
+                        if t.editor.is_none() && error == EditError::Conflict {
                             t.reconcile = true;
                         }
                     }
@@ -1347,7 +1743,6 @@ impl Table {
                 ids,
                 collapsed,
             },
-            None,
             None,
             w,
             cx,
@@ -1709,7 +2104,6 @@ impl Table {
                     ids,
                 },
                 None,
-                None,
                 w,
                 cx,
             );
@@ -1850,7 +2244,12 @@ impl Render for Table {
                 .values()
                 .any(|cell| cell.read(cx).is_editing())
             && self.automation_panel.is_none()
-            && !self.rows.values().any(|row| row.read(cx).is_editing());
+            && !self.rows.values().any(|row| row.read(cx).is_editing())
+            && !(self.presentation.is_touch()
+                && self
+                    .entries
+                    .values()
+                    .any(|entry| entry.input.read(cx).focus_handle(cx).is_focused(w)));
         let mut body = div()
             .id("main-table")
             .track_focus(&self.focus)
@@ -1926,7 +2325,6 @@ impl Render for Table {
                                         restore: true,
                                     },
                                     None,
-                                    None,
                                     w,
                                     cx,
                                 );
@@ -1994,11 +2392,19 @@ impl Render for Table {
         } else {
             body = body.child(self.render_groups(w, cx));
         }
-        body = body.child(status(if self.pending && !self.status.is_saving() {
-            "Working…"
-        } else {
-            self.message
-        }));
+        body = body.child(status(
+            if self.pending
+                && !self.status.is_saving()
+                && !self
+                    .entries
+                    .values()
+                    .any(|entry| entry.notice == "Saving item…")
+            {
+                "Working…"
+            } else {
+                self.message
+            },
+        ));
         div()
             .id("main-table-viewport")
             .relative()
