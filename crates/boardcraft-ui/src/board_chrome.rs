@@ -400,6 +400,7 @@ impl BoardTabs {
         Self {
             tabs: TabBar::new("board-views")
                 .underline()
+                .menu(true)
                 .selected_index(0)
                 .child(Tab::new().label("Main table")),
         }

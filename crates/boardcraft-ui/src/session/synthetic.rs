@@ -21,6 +21,8 @@ struct Unavailable {
     #[cfg(test)]
     expected_search: Option<String>,
     #[cfg(test)]
+    saved_view_projection: Option<(MainTableRead, Vec<TableWindow>)>,
+    #[cfg(test)]
     same_board_move: Option<(Uuid, String, bool)>,
     #[cfg(test)]
     root_audit: Option<RootAuditState>,
@@ -135,6 +137,15 @@ impl ButtonTestState {
 }
 fn unavailable<T: 'static>() -> BoardFuture<T> {
     Box::pin(async { Err(EditError::Transport) })
+}
+#[cfg(test)]
+impl Unavailable {
+    fn matches_saved_view(&self, search: &str, filters: &ViewFilters) -> bool {
+        self.views
+            .iter()
+            .flatten()
+            .any(|view| view.filter.trim() == search && &view.filters == filters)
+    }
 }
 impl AutomationTransport for Unavailable {
     fn catalog(&self, _: Uuid) -> AutomationFuture<AutomationCatalog> {
@@ -483,6 +494,7 @@ impl BoardTransport for Unavailable {
                 && !self.group_order
                 && self.windowed_command.is_none()
                 && self.windowed_status.is_none()
+                && self.saved_view_projection.is_none()
                 && (self.root_audit.is_none() || self.item_window.is_none())
         });
         Box::pin(async move { table.ok_or(EditError::Transport) })
@@ -493,6 +505,7 @@ impl BoardTransport for Unavailable {
             return unavailable();
         }
         if self.expected_search.is_some()
+            || self.saved_view_projection.is_some()
             || self.group_lifecycle.is_some()
             || self.fold.is_some()
             || self.group_order
@@ -504,6 +517,26 @@ impl BoardTransport for Unavailable {
             return Box::pin(async move { table.ok_or(EditError::Transport) });
         }
         self.table(board)
+    }
+    #[cfg(test)]
+    fn table_structure_with_filters(
+        &self,
+        board: Uuid,
+        search: &str,
+        filters: &ViewFilters,
+    ) -> BoardFuture<MainTableRead> {
+        if self.matches_saved_view(search, filters) {
+            if let Some((layout, _)) = &self.saved_view_projection {
+                let layout = layout.clone();
+                return Box::pin(async move { Ok(layout) });
+            }
+            return self.table(board);
+        }
+        if *filters == ViewFilters::default() {
+            self.table_structure(board, search)
+        } else {
+            unavailable()
+        }
     }
     #[cfg(test)]
     fn column_structure(&self, _: Uuid) -> BoardFuture<Option<ColumnTable>> {
@@ -531,6 +564,30 @@ impl BoardTransport for Unavailable {
                 .filter(|window| window.offset == offset && window.items.len() == limit)
                 .ok_or(EditError::Transport)
         })
+    }
+    #[cfg(test)]
+    fn table_window_with_filters(
+        &self,
+        board: Uuid,
+        offset: usize,
+        limit: usize,
+        search: &str,
+        filters: &ViewFilters,
+    ) -> BoardFuture<TableWindow> {
+        if let Some((_, windows)) = &self.saved_view_projection
+            && self.matches_saved_view(search, filters)
+        {
+            let window = windows
+                .iter()
+                .find(|window| window.offset == offset && window.items.len() == limit)
+                .cloned();
+            return Box::pin(async move { window.ok_or(EditError::Transport) });
+        }
+        if *filters == ViewFilters::default() {
+            self.table_window(board, offset, limit, search)
+        } else {
+            unavailable()
+        }
     }
     #[cfg(test)]
     fn table_item(&self, _: Uuid, item: Uuid) -> BoardFuture<SavedItem> {
@@ -806,6 +863,24 @@ impl Session {
         Self::new(Rc::new(Unavailable {
             table: Some(table),
             views: Some(views),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_saved_view_windows_for_tests(
+        table: MainTableRead,
+        first: TableWindow,
+        saved: SavedView,
+        projected: MainTableRead,
+        windows: Vec<TableWindow>,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: Some(first.columns.clone()),
+            item_window: Some(first),
+            views: Some(vec![saved]),
+            saved_view_projection: Some((projected, windows)),
             ..Default::default()
         }))
     }

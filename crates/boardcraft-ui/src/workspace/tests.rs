@@ -2133,9 +2133,23 @@ fn mirror_cross_board_link_emits_one_item_destination_and_back_returns_to_the_so
 
 #[gpui_kit::test]
 fn picking_a_saved_view_raises_it_through_the_shared_destination(cx: &mut TestAppContext) {
-    let (window, visit) = visit(cx);
-    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
     let view = Uuid::from_u128(301);
+    let (window, visit) = visit_with(
+        cx,
+        Session::with_snapshot_and_views_for_tests(
+            read(),
+            vec![SavedView {
+                id: view,
+                name: "Reviews".into(),
+                filter: "Review".into(),
+                shared: false,
+                owner: Uuid::from_u128(1),
+                filters: ViewFilters::default(),
+            }],
+        ),
+        None,
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
     cx.update_window(window, |_, _, cx| {
         let table = workspace.read(cx).table.clone().unwrap();
         table.update(cx, |_, cx| cx.emit(OpenView(view)));
@@ -2146,6 +2160,17 @@ fn picking_a_saved_view_raises_it_through_the_shared_destination(cx: &mut TestAp
         assert_eq!(
             workspace.read(cx).destination,
             Some(BoardDestination::view(Uuid::from_u128(201), Some(view)))
+        );
+        assert!(matches!(workspace.read(cx).page, Page::Board));
+        assert_eq!(
+            workspace
+                .read(cx)
+                .table
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .view_label(),
+            "Reviews"
         );
     });
 }
@@ -2183,6 +2208,190 @@ fn deep_linked_view_applies_its_saved_filters(cx: &mut TestAppContext) {
         assert!(
             table.read(cx).filters().include_empty_status,
             "the deep-linked view's saved filters must reach the shared table"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn missing_saved_view_does_not_open_main_table(cx: &mut TestAppContext) {
+    let (window, visit) = visit_with(
+        cx,
+        Session::with_snapshot_and_views_for_tests(read_open(), Vec::new()),
+        Some(BoardDestination::view(
+            Uuid::from_u128(201),
+            Some(Uuid::from_u128(302)),
+        )),
+    );
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let workspace = visit.read(cx).workspace.read(cx);
+        assert!(matches!(workspace.page, Page::Failed));
+        assert_eq!(workspace.message, "Destination unavailable");
+        assert!(w.try_find("content-scroll").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn large_saved_view_pages_its_combined_filters_and_returns_to_main_table(cx: &mut TestAppContext) {
+    use boardcraft_mobile_edit_client::{
+        ColumnTable, SavedItem, StatusCell, StatusChoice, StatusTable, TableWindow,
+    };
+    use gpui_kit::{ScrollDelta, point};
+
+    let board = Uuid::from_u128(201);
+    let view = Uuid::from_u128(303);
+    let stamp = Uuid::from_u128(304);
+    let column = Uuid::from_u128(401);
+    let filters = ViewFilters {
+        status_values: vec!["blocked".into()],
+        ..Default::default()
+    };
+    let saved = SavedView {
+        id: view,
+        name: "Blocked releases".into(),
+        filter: "  Release  ".into(),
+        shared: false,
+        owner: Uuid::from_u128(1),
+        filters: filters.clone(),
+    };
+    let layout = |count, stamp| {
+        let groups = serde_json::from_value(serde_json::json!([{
+            "id":"work", "name":"Work", "colour":"#579bfc", "revision":1,
+            "collapsed":false, "items":[], "item_count":1
+        }, {
+            "id":"later", "name":"Later", "colour":"#579bfc", "revision":1,
+            "collapsed":false, "items":[], "item_count":count - 1
+        }]))
+        .unwrap();
+        MainTableRead::from_structure_response(groups, 1, 1, true, true)
+            .unwrap()
+            .with_search_revision(stamp)
+    };
+    let columns = ColumnTable {
+        actor_id: saved.owner,
+        user_presentation: Default::default(),
+        board_revision: 1,
+        can_manage: true,
+        columns: vec![
+            serde_json::from_value(serde_json::json!({
+                "id": column, "title":"Status", "kind":"status",
+                "position":1, "width":160, "revision":1
+            }))
+            .unwrap(),
+        ],
+        hidden_columns: Vec::new(),
+        cells: Vec::new(),
+    };
+    let page = |offset: usize, count: usize, named: bool| {
+        let start = if named { 3000_u128 } else { 2000_u128 };
+        let items = (offset..(offset + 48).min(count))
+            .map(|ordinal| SavedItem {
+                id: Uuid::from_u128(start + ordinal as u128),
+                title: if named {
+                    format!("Release {ordinal}")
+                } else {
+                    format!("Board item {ordinal}")
+                },
+                revision: 1,
+            })
+            .collect::<Vec<_>>();
+        let status = StatusTable {
+            column_id: column,
+            title: "Status".into(),
+            choices: vec![StatusChoice {
+                key: "blocked".into(),
+                label: "Blocked".into(),
+                color: "#df2f4a".into(),
+            }],
+            cells: items
+                .iter()
+                .map(|item| StatusCell {
+                    item_id: item.id,
+                    revision: item.revision,
+                    value: named.then(|| "blocked".into()),
+                })
+                .collect(),
+        };
+        TableWindow {
+            offset,
+            board_revision: 1,
+            view_revision: 1,
+            search_revision: named.then_some(stamp),
+            items,
+            columns: columns.clone(),
+            status: Some(status),
+        }
+    };
+    let destination = BoardDestination::view(board, Some(view));
+    let (window, visit) = visit_with(
+        cx,
+        Session::with_saved_view_windows_for_tests(
+            layout(6582, None),
+            page(0, 6582, false),
+            saved,
+            layout(503, Some(stamp)),
+            (0..503)
+                .step_by(48)
+                .map(|offset| page(offset, 503, true))
+                .collect(),
+        ),
+        Some(BoardDestination::parse_web_path(&destination.web_path()).unwrap()),
+    );
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let last = Uuid::from_u128(3502);
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let workspace = workspace.read(cx);
+        assert_eq!(workspace.destination, Some(destination));
+        assert!(matches!(workspace.page, Page::Board));
+        let table = workspace.table.as_ref().unwrap().read(cx);
+        assert_eq!(table.view_label(), "Blocked releases");
+        assert_eq!(table.filters(), &filters);
+        assert_eq!(w.find("board-search-input").value(), Some("  Release  "));
+        assert_eq!(table.row_window_position(0).0, Some(Uuid::from_u128(3000)));
+        assert_eq!(table.row_window_position(502).0, None);
+        w.click("add-input-work", cx);
+        w.input("Unsent release draft", cx);
+        w.scroll(
+            "content-scroll",
+            ScrollDelta::Pixels(point(px(0.), px(-1_000_000.))),
+            cx,
+        );
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let table = workspace.read(cx).table.as_ref().unwrap().read(cx);
+        assert_eq!(table.row_window_position(502).0, Some(last));
+        assert!(w.find(format!("row-{last}")).visible());
+        w.scroll(
+            "content-scroll",
+            ScrollDelta::Pixels(point(px(0.), px(1_000_000.))),
+            cx,
+        );
+        w.click("board-views", cx);
+        w.render_frame(cx);
+        w.click("saved-main-table", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let workspace = workspace.read(cx);
+        assert_eq!(workspace.destination, Some(BoardDestination::board(board)));
+        let table = workspace.table.as_ref().unwrap().read(cx);
+        assert_eq!(table.view_label(), "Main table");
+        assert_eq!(table.filters(), &ViewFilters::default());
+        assert_eq!(w.find("board-search-input").value(), Some(""));
+        assert_eq!(table.row_window_position(0).0, Some(Uuid::from_u128(2000)));
+        assert_eq!(
+            w.find("add-input-work").value(),
+            Some("Unsent release draft")
         );
     })
     .unwrap();

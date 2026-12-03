@@ -84,7 +84,9 @@ pub(super) async fn refresh_filtered_structure(
     if read.is_structure() && columns.is_none() {
         return Err(EditError::PermissionDenied);
     }
-    if (search.is_empty() && *filters == ViewFilters::default()) != read.search_revision().is_none()
+    if read.is_structure()
+        && (search.is_empty() && *filters == ViewFilters::default())
+            != read.search_revision().is_none()
     {
         return Err(EditError::Transport);
     }
@@ -195,6 +197,18 @@ pub(super) async fn filtered_snapshot(
 ) -> Result<(MainTableRead, ColumnTable, Option<TableWindow>), EditError> {
     let (read, columns) = refresh_filtered_structure(binding, board, search, filters).await?;
     let columns = columns.ok_or(EditError::Transport)?;
+    let first = first_projection_window(binding, board, search, filters, &read, &columns).await?;
+    Ok((read, columns, first))
+}
+
+pub(super) async fn first_projection_window(
+    binding: &session::Session,
+    board: Uuid,
+    search: &str,
+    filters: &ViewFilters,
+    read: &MainTableRead,
+    columns: &ColumnTable,
+) -> Result<Option<TableWindow>, EditError> {
     let count = read
         .groups()
         .iter()
@@ -202,7 +216,7 @@ pub(super) async fn filtered_snapshot(
         .sum::<usize>();
     let limit = WINDOW_ROWS.min(count);
     if limit == 0 {
-        return Ok((read, columns, None));
+        return Ok(None);
     }
     let first =
         session::table_window_with_filters(binding, board, 0, limit, search, filters).await?;
@@ -216,7 +230,7 @@ pub(super) async fn filtered_snapshot(
     {
         return Err(EditError::Conflict);
     }
-    Ok((read, columns, Some(first)))
+    Ok(Some(first))
 }
 
 pub(super) async fn refresh_snapshot(
