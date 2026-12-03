@@ -1,6 +1,4 @@
-use super::{
-    BoardId, ItemId, ReorderError, reorder::lock_board, selection_move::check_grid_budget,
-};
+use super::{BoardId, ItemId, ReorderError, reorder::lock_board};
 use postgres::{Transaction, types::ToSql};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -378,7 +376,6 @@ fn apply_transition(
         "UPDATE board_items SET state=$3,revision=revision+1 WHERE board_id=$1 AND id=ANY($2)",
         &[&board.0, &ids, &to],
     )?;
-    check_grid_budget(tx, board)?;
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
         &[&board.0],

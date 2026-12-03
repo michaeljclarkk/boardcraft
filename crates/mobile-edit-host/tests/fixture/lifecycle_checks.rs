@@ -281,19 +281,6 @@ pub fn replay() {
         check();
     }
     let restore = draft(2, 2);
-    // Restoring one more active root must not overflow the grid projection.
-    db.execute("INSERT INTO board_groups(board_id,id,name,position,active) SELECT $1,'empty-'||n,'Empty',4,true FROM generate_series(1,495) n", &[&SELECTED]).unwrap();
-    let full = Snapshot::read(&c.f);
-    rejected(post(67, "restore", &restore), 413);
-    assert_eq!(Snapshot::read(&c.f), full);
-    c.catalog.check_grants(&c.f, true);
-    assert!(c.session.present(&c.f));
-    db.execute(
-        "DELETE FROM board_groups WHERE board_id=$1 AND id LIKE 'empty-%'",
-        &[&SELECTED],
-    )
-    .unwrap();
-    check();
     // Deleted ancestors outrank archived children. Also check a truly bounded first page.
     db.execute(
         "UPDATE board_groups SET deleted=true WHERE board_id=$1 AND id='g-30'",
@@ -338,6 +325,119 @@ pub fn replay() {
             .unwrap();
     assert_eq!(groups[2]["id"], "g-20");
     assert_eq!(groups[2]["items"], json!([]));
+}
+
+pub fn large_board_recovery() {
+    use boardcraft_mobile_edit_client::{
+        Credentials, EditClient, RecoveryRequest, RootAction, TableCommand,
+    };
+
+    let c = owner();
+    let item = Uuid::from_u128(67);
+    let mut db = c.f.connect();
+    let fillers: Vec<_> = (1000..1600).map(Uuid::from_u128).collect();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position)
+         SELECT id,$1,'g-90','Other item',n+99 FROM unnest($2::uuid[]) WITH ORDINALITY AS rows(id,n)",
+        &[&SELECTED, &fillers],
+    )
+    .unwrap();
+    db.execute("UPDATE board_items SET position=700 WHERE id=$1", &[&item])
+        .unwrap();
+
+    let native = EditClient::sign_in(
+        c.host.port,
+        Credentials {
+            identifier: "reader".into(),
+            password: c.password.clone(),
+        },
+    )
+    .unwrap();
+    let group_count = |revision| {
+        let structure = native.read_main_table_structure(SELECTED).unwrap();
+        assert_eq!(structure.revision(), revision);
+        assert!(structure.is_structure());
+        structure.groups()[0].item_count()
+    };
+    let tail = |revision| {
+        let window = native.read_main_table_window(SELECTED, 602, 3).unwrap();
+        assert_eq!(window.board_revision, revision);
+        window.items
+    };
+    assert_eq!(group_count(1), 604);
+    let before = tail(1);
+    assert_eq!(before[1].id, item);
+    let baseline = Snapshot::read(&c.f);
+
+    native
+        .submit_table(
+            SELECTED,
+            TableCommand::Root {
+                action: RootAction::Archive,
+                id: item,
+                operation: Uuid::new_v4(),
+                board_revision: 1,
+                revision: 1,
+            },
+        )
+        .unwrap();
+    let archived = baseline.lifecycle_records(&c.f, c.member, "archive");
+    assert_eq!(group_count(2), 603);
+    assert_eq!(tail(2), [before[0].clone(), before[2].clone()]);
+    let search = RecoveryRequest {
+        search: "Ink".into(),
+        ..Default::default()
+    };
+    let page = native.read_recovery(SELECTED, search.clone()).unwrap();
+    assert_eq!(page.revision(), 2);
+    assert_eq!(page.total(), 1);
+    assert_eq!(page.items()[0].id(), item);
+    assert!(page.items()[0].is_restorable());
+    let restore = TableCommand::Root {
+        action: RootAction::Restore,
+        id: item,
+        operation: Uuid::new_v4(),
+        board_revision: page.revision(),
+        revision: page.items()[0].revision(),
+    };
+    let reply = c.request(
+        Some(&c.pair),
+        restore.method(),
+        &format!("{}{}", board(), restore.path()),
+        &restore.body(),
+    );
+    assert_eq!(reply.status, 200);
+    restore
+        .acknowledge(SELECTED, &serde_json::from_str(&reply.body).unwrap())
+        .unwrap();
+    let restored = archived.lifecycle_records(&c.f, c.member, "restore");
+    native.submit_table(SELECTED, restore).unwrap();
+    assert_eq!(Snapshot::read(&c.f), restored);
+    assert_eq!(group_count(3), 604);
+    let mut before = before;
+    before[1].revision = 3;
+    assert_eq!(tail(3), before);
+    let page = native.read_recovery(SELECTED, search).unwrap();
+    assert_eq!(page.revision(), 3);
+    assert!(page.items().is_empty());
+
+    let changes: Vec<(i64, Uuid, String, String)> = db
+        .query(
+            "SELECT revision,actor_id,before_value,after_value FROM item_activity
+             WHERE board_id=$1 AND item_id=$2 AND field='State' ORDER BY revision",
+            &[&SELECTED, &item],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            (2_i64, c.member, "Active".to_owned(), "Archived".to_owned()),
+            (3_i64, c.member, "Archived".to_owned(), "Active".to_owned()),
+        ],
+    );
 }
 
 pub fn migration() {

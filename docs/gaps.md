@@ -14,7 +14,7 @@ Updated 2026-12-04. This is the short list of what is not done or not verified. 
 
 **Mirror column, 2026-12-04.** Native links, field selection, number rollups, linked edits and the shared item destination were exercised across Windows, the integrated browser and the dedicated Pixel. Imported relationship provenance, editing structurally hidden linked fields, and refreshing from edits made by another open client remain open. The Tuesday phone window was minimized during the Mirror comparison. Live checks of Text and Status editing, exact item drawer details, and a standalone Chrome run remain open. [Mirror checks](workflows.md#2026-12-04--mirror-column)
 
-**Board recovery, 2026-12-04.** The shared dialog keeps the board open, focuses title search and restores items and groups. Imported source IDs and recovery sharing are absent. The running clients showed the Trash tab, while deleted item and column restores still need live checks. The legacy active-grid capacity limit can block recovery on large boards. Android's dock overlaps the selection bar in both apps. [Recovery dialog checks](workflows.md#2026-12-04--archived-and-deleted-content)
+**Board recovery, 2026-12-04.** Windows, standalone Chrome and the dedicated Pixel recovered the same item on a 6,576-row unfiltered board with its original position and database history. Group recovery still has the 500-row guard. Large-board filtered reads, deleted item and column restores, the board-level Activity log, imported source IDs and recovery sharing remain open. Android's dock overlaps the selection bar in both apps. [Large-board recovery checks](workflows.md#2026-12-04--archived-item-recovery-on-large-boards)
 
 ## Data display audit, 2026-12-03
 

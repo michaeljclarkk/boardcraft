@@ -402,14 +402,33 @@ impl BoardTransport for Unavailable {
     }
     fn table(&self, _: Uuid) -> BoardFuture<MainTableRead> {
         let table = self.table.clone();
+        #[cfg(test)]
+        let table = table.filter(|_| self.root_audit.is_none() || self.item_window.is_none());
         Box::pin(async move { table.ok_or(EditError::Transport) })
+    }
+    #[cfg(test)]
+    fn table_structure(&self, board: Uuid) -> BoardFuture<MainTableRead> {
+        if self.root_audit.is_some() && self.item_window.is_some() {
+            let table = self.table.clone();
+            return Box::pin(async move { table.ok_or(EditError::Transport) });
+        }
+        self.table(board)
+    }
+    #[cfg(test)]
+    fn column_structure(&self, _: Uuid) -> BoardFuture<Option<ColumnTable>> {
+        let columns = self
+            .table
+            .as_ref()
+            .filter(|table| table.is_structure())
+            .and(self.columns.clone());
+        Box::pin(async move { Ok(columns) })
     }
     #[cfg(test)]
     fn table_window(&self, _: Uuid, offset: usize, limit: usize) -> BoardFuture<TableWindow> {
         let window = self.item_window.clone();
         Box::pin(async move {
             window
-                .filter(|window| window.offset == offset && limit == 1 && window.items.len() == 1)
+                .filter(|window| window.offset == offset && window.items.len() == limit)
                 .ok_or(EditError::Transport)
         })
     }
@@ -672,10 +691,12 @@ impl Session {
         item: Uuid,
         inventory: ArchiveRead,
         restored_inventory: ArchiveRead,
+        window: Option<TableWindow>,
     ) -> Self {
         Self::new(Rc::new(Unavailable {
             table: Some(table),
             columns: Some(columns),
+            item_window: window,
             root_audit: Some(RootAuditState {
                 item,
                 archiving: false,

@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Archived item recovery on large boards
+
+Tuesday’s local Software Development fixture had three active items before the check. Archiving and restoring a test item kept Archived & deleted content open and returned the item to Proposed Fixes & Features. The local Tuesday instance could not open the matching large board, so the reference check used the smaller fixture.
+
+The persistent Software Development (Live Tuesday) board in Boardcraft started with 6,576 active items and 227 archived items. Before the repair, Chrome refused to archive the test item. With the store repair alone, the archive committed while the older screen continued showing the original row. The corrected Windows, dedicated Pixel and standalone Chrome clients each restored the same item, kept the filtered Archive open at zero matching rows, and immediately brought the item back at the end of its original group. Windows and Android also archived it again without reloading the app. A fresh Windows process read the final Chrome restoration.
+
+PostgreSQL retained the same item ID, position 6586 and creation timestamp. It recorded three archive and three restore entries at item revisions 2–7, ending with 6,577 active and 227 archived items. The protected host checks covered Owner access, both native and browser transport, receipt replay and the original row beyond offset 600. The focused Kit checks covered the first row beyond the old limit, retained archive search, small-board draft retention and the mobile entry point.
+
+Foundation stays at 98%. This check covered the unfiltered Main table. Large-board group recovery, filtered reads, the board-level Activity log and a same-sized Tuesday fixture comparison remain open. The disposable item remains active in the local fixtures.
+
+UI agent `01a23d24-f8c7-7420-b16d-ab50698ade44`. Cross-platform agent `01a23d25-0b92-7e43-b2f8-966f93d7f02e`.
+
 ## 2026-12-04 — Existing-board CSV import
 
 Tuesday opened Import file from New item options in Chrome and from Board actions on the phone. The two-row Demo Tasks CSV mapped Notes automatically and required Item to be selected explicitly. Choosing Skip and matching by Item returned 0 items added, 0 updated, 2 skipped. Tuesday's phone reopened that receipt from Recent imports.

@@ -7,6 +7,23 @@ const PREFETCH_ROWS: usize = 24;
 
 pub(crate) type InitialRows = Task<Result<TableWindow, EditError>>;
 
+pub(super) async fn refresh_structure(
+    binding: &session::Session,
+    board: Uuid,
+) -> Result<(MainTableRead, Option<ColumnTable>), EditError> {
+    let (read, columns) = session::table_structure(binding, board).await?;
+    if read.is_structure() && columns.is_none() {
+        return Err(EditError::PermissionDenied);
+    }
+    if columns
+        .as_ref()
+        .is_some_and(|columns| read.revision() != columns.board_revision)
+    {
+        return Err(EditError::Conflict);
+    }
+    Ok((read, columns))
+}
+
 pub(super) async fn refresh_snapshot(
     binding: &session::Session,
     board: Uuid,
@@ -103,6 +120,8 @@ impl Table {
             .iter()
             .map(|group| group.item_count())
             .sum();
+        // An archive or restore shifts the positions even for unchanged items.
+        self.row_windows.slots.clear();
         self.row_windows.slots.resize(count, None);
         let mut offset = 0;
         for group in self.read.groups() {
