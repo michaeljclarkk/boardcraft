@@ -14,12 +14,12 @@ pub(crate) use columns::set_date_automatic;
 pub use columns::{
     AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellValue, ColumnError, ColumnKind,
     ColumnState, ColumnTable, CountryValue, CreateColumn, DateValue, DocValue, DropdownOption,
-    DropdownValue, EmailValue, ItemAuditStamp, LinkValue, LocationValue, PeopleValue, PhoneValue,
-    ProgressTrackingSettings, ProgressWeight, StatusCompletionLabel, TagsValue, TimelineValue,
-    TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue, change_column_state,
-    create_column, current_cell, list_tags, read_column_structure, read_column_window,
-    read_columns, read_search_columns, read_user_presentation, reorder_columns, save_cell,
-    save_dropdown_options,
+    DropdownValue, EmailValue, FormulaScope, FormulaSettings, FormulaValue, ItemAuditStamp,
+    LinkValue, LocationValue, PeopleValue, PhoneValue, ProgressTrackingSettings, ProgressWeight,
+    StatusCompletionLabel, TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
+    UserTimeFormat, VoteValue, change_column_state, create_column, current_cell, list_tags,
+    read_column_structure, read_column_window, read_columns, read_search_columns,
+    read_user_presentation, reorder_columns, save_cell, save_dropdown_options,
 };
 pub use files::{
     FileEntry, FileError, FilePage, RemoveColumnFile, UploadColumnFile, read_file, read_files,
@@ -595,6 +595,13 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
     {
         tx.batch_execute(include_str!("../migrations/0055_progress_tracking.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (55)", &[])?;
+    }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=56", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0056_formula_columns.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (56)", &[])?;
     }
     tx.commit()
 }

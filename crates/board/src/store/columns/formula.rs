@@ -1,0 +1,533 @@
+use super::{BoardId, CellValue, ColumnError, ColumnKind, ColumnState, TypedCell};
+use postgres::{GenericClient, types::ToSql};
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+mod decimal;
+mod parser;
+
+use decimal::Decimal;
+use parser::{EMPTY_DATE, Expression, MAX_DEPENDENCIES};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FormulaScope {
+    #[default]
+    AllItems,
+    ParentItems,
+    Subitems,
+}
+
+impl FormulaScope {
+    pub(super) const fn key(self) -> i16 {
+        match self {
+            Self::AllItems => 0,
+            Self::ParentItems => 1,
+            Self::Subitems => 2,
+        }
+    }
+
+    pub(super) fn read(key: i16) -> Self {
+        match key {
+            1 => Self::ParentItems,
+            2 => Self::Subitems,
+            _ => Self::AllItems,
+        }
+    }
+
+    fn applies(self, subitem: bool) -> bool {
+        match self {
+            Self::AllItems => true,
+            Self::ParentItems => !subitem,
+            Self::Subitems => subitem,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FormulaSettings {
+    pub expression: String,
+    pub scope: FormulaScope,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormulaValue {
+    pub number_text: Option<String>,
+    pub error: Option<String>,
+    pub applicable: bool,
+}
+
+struct Definition {
+    id: Uuid,
+    title: String,
+    kind: ColumnKind,
+    state: ColumnState,
+    settings: FormulaSettings,
+    expression: Result<Expression, String>,
+}
+
+impl Definition {
+    fn new(
+        id: Uuid,
+        title: String,
+        kind: ColumnKind,
+        state: ColumnState,
+        settings: FormulaSettings,
+    ) -> Self {
+        let expression = if kind == ColumnKind::Formula && state != ColumnState::Deleted {
+            Expression::parse(&settings.expression)
+        } else {
+            Err("A referenced column is unavailable.".into())
+        };
+        Self {
+            id,
+            title,
+            kind,
+            state,
+            settings,
+            expression,
+        }
+    }
+}
+
+fn definitions(
+    db: &mut impl GenericClient,
+    board: BoardId,
+) -> Result<HashMap<String, Definition>, ColumnError> {
+    db.query(
+        "SELECT id,title,kind,state,formula_expression,formula_scope FROM board_columns WHERE board_id=$1",
+        &[&board.as_uuid()],
+    )?
+    .into_iter()
+    .map(|row| {
+        let id: Uuid = row.get(0);
+        let kind = ColumnKind::read(row.get(2))?;
+        let state = match row.get::<_, i16>(3) {
+            0 => ColumnState::Active,
+            1 => ColumnState::Hidden,
+            2 => ColumnState::Deleted,
+            _ => return Err(ColumnError::Invalid),
+        };
+        let settings = FormulaSettings {
+            expression: row.get::<_, Option<String>>(4).unwrap_or_default(),
+            scope: FormulaScope::read(row.get(5)),
+        };
+        Ok((id.to_string(), Definition::new(id, row.get(1), kind, state, settings)))
+    })
+    .collect()
+}
+
+pub(super) fn validate_settings(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    id: Uuid,
+    title: &str,
+    settings: &FormulaSettings,
+) -> Result<(), ColumnError> {
+    if settings.expression.contains('\0') {
+        return Err(ColumnError::Formula(
+            "The formula contains an unsupported character.".into(),
+        ));
+    }
+    let mut columns = definitions(db, board)?;
+    let key = id.to_string();
+    columns.insert(
+        key.clone(),
+        Definition::new(
+            id,
+            title.to_owned(),
+            ColumnKind::Formula,
+            ColumnState::Active,
+            settings.clone(),
+        ),
+    );
+    validate(&key, &columns).map_err(ColumnError::Formula)
+}
+
+fn validate(id: &str, columns: &HashMap<String, Definition>) -> Result<(), String> {
+    fn visit<'a>(
+        id: &'a str,
+        columns: &'a HashMap<String, Definition>,
+        depth: usize,
+        visiting: &mut HashSet<&'a str>,
+        completed: &mut HashSet<&'a str>,
+    ) -> Result<(), String> {
+        if depth > MAX_DEPENDENCIES {
+            return Err("Formula dependencies support up to 32 levels.".into());
+        }
+        if !visiting.insert(id) {
+            return Err("This formula creates a circular column reference.".into());
+        }
+        let expression = columns[id].expression.as_ref().map_err(Clone::clone)?;
+        for reference in &expression.references {
+            let target = columns.get(reference);
+            let Some(target) = target.filter(|target| target.state != ColumnState::Deleted) else {
+                let name = target.map_or(reference.as_str(), |target| target.title.as_str());
+                return Err(format!(
+                    "Referenced column {name} is unavailable. Restore it or update the formula."
+                ));
+            };
+            if expression.date_references.contains(reference) {
+                if target.kind != ColumnKind::Date {
+                    return Err(format!(
+                        "DAYS references must use Date columns: {}.",
+                        target.title
+                    ));
+                }
+            } else {
+                if !matches!(target.kind, ColumnKind::Number | ColumnKind::Formula) {
+                    return Err(format!(
+                        "Formula references must use Number or Formula columns: {}.",
+                        target.title
+                    ));
+                }
+                if target.kind == ColumnKind::Formula && !completed.contains(reference.as_str()) {
+                    visit(reference, columns, depth + 1, visiting, completed)?;
+                }
+            }
+        }
+        visiting.remove(id);
+        completed.insert(id);
+        Ok(())
+    }
+    visit(id, columns, 0, &mut HashSet::new(), &mut HashSet::new())
+}
+
+pub(super) fn append_results(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    row_scope: &str,
+    row_params: &[&(dyn ToSql + Sync)],
+    cells: &mut Vec<TypedCell>,
+) -> Result<(), ColumnError> {
+    let columns = definitions(db, board)?;
+    let by_id: HashMap<_, _> = columns
+        .iter()
+        .map(|(key, column)| (column.id, key.as_str()))
+        .collect();
+    let mut formulas: Vec<_> = columns
+        .iter()
+        .filter(|(_, col)| col.state == ColumnState::Active && col.kind == ColumnKind::Formula)
+        .collect();
+    formulas.sort_unstable_by_key(|(_, column)| column.id);
+    let invalid: HashMap<_, _> = formulas
+        .iter()
+        .filter_map(|(id, _)| {
+            validate(id, &columns)
+                .err()
+                .map(|error| (id.as_str(), error))
+        })
+        .collect();
+    let items = db.query(
+        &format!(
+            "SELECT i.id,i.revision,i.parent_item_id IS NOT NULL,
+                 ((CURRENT_TIMESTAMP AT TIME ZONE 'Australia/Brisbane')::date - DATE '0001-01-01')
+             FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
+             WHERE i.board_id=$1 AND {row_scope} ORDER BY g.position,g.id,i.position,i.id"
+        ),
+        row_params,
+    )?;
+    let mut inputs: HashMap<Uuid, ItemInputs<'_>> = HashMap::new();
+    for cell in cells.iter() {
+        let Some(&key) = by_id.get(&cell.column_id) else {
+            continue;
+        };
+        match &cell.value {
+            CellValue::Number(Some(value)) => {
+                inputs.entry(cell.item_id).or_default().number(key, value);
+            }
+            CellValue::Date(Some(value)) => {
+                inputs
+                    .entry(cell.item_id)
+                    .or_default()
+                    .date(key, &value.date);
+            }
+            _ => {}
+        }
+    }
+    if columns.values().any(|column| {
+        column.state == ColumnState::Hidden
+            && matches!(column.kind, ColumnKind::Number | ColumnKind::Date)
+    }) {
+        // Hide is a display setting. Its retained cell values still feed formulas.
+        for row in db.query(
+            &format!(
+                "SELECT v.column_id,i.id,v.number_value::text,to_char(v.date_value,'YYYY-MM-DD')
+             FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
+             JOIN item_cells v ON v.item_id=i.id JOIN board_columns c ON c.id=v.column_id
+             WHERE i.board_id=$1 AND c.board_id=i.board_id AND c.state=1
+             AND c.kind IN ('number','date') AND {row_scope}"
+            ),
+            row_params,
+        )? {
+            let column: Uuid = row.get(0);
+            let Some(&key) = by_id.get(&column) else {
+                continue;
+            };
+            let input = inputs.entry(row.get(1)).or_default();
+            if let Some(number) = row.get::<_, Option<&str>>(2) {
+                input.number(key, number);
+            }
+            if let Some(date) = row.get::<_, Option<&str>>(3) {
+                input.date(key, date);
+            }
+        }
+    }
+    let mut results = Vec::new();
+    for item in items {
+        let id: Uuid = item.get(0);
+        let revision = item.get(1);
+        let subitem = item.get(2);
+        let today = i64::from(item.get::<_, i32>(3));
+        let item_inputs = inputs.remove(&id).unwrap_or_default();
+        let mut evaluator = ItemEvaluation {
+            columns: &columns,
+            invalid: &invalid,
+            inputs: item_inputs,
+            subitem,
+            today,
+            values: HashMap::new(),
+        };
+        for (key, column) in &formulas {
+            let applicable = column.settings.scope.applies(subitem);
+            let (number_text, error) = if applicable {
+                match evaluator.value(key) {
+                    Ok(number) => (Some(number.to_string()), None),
+                    Err(error) => (None, Some(error)),
+                }
+            } else {
+                (None, None)
+            };
+            results.push(TypedCell {
+                column_id: column.id,
+                item_id: id,
+                revision,
+                value: CellValue::Formula(FormulaValue {
+                    number_text,
+                    error,
+                    applicable,
+                }),
+                stored_revision: None,
+                created: false,
+            });
+        }
+    }
+    cells.extend(results);
+    Ok(())
+}
+
+#[derive(Default)]
+struct ItemInputs<'a> {
+    numbers: HashMap<&'a str, Decimal>,
+    dates: HashMap<&'a str, i64>,
+}
+
+impl<'a> ItemInputs<'a> {
+    fn number(&mut self, key: &'a str, value: &str) {
+        if let Some(value) = Decimal::parse(value) {
+            self.numbers.insert(key, value);
+        }
+    }
+
+    fn date(&mut self, key: &'a str, value: &str) {
+        if let Some(day) = calendar_day(value) {
+            self.dates.insert(key, day);
+        }
+    }
+}
+
+struct ItemEvaluation<'a> {
+    columns: &'a HashMap<String, Definition>,
+    invalid: &'a HashMap<&'a str, String>,
+    inputs: ItemInputs<'a>,
+    subitem: bool,
+    today: i64,
+    values: HashMap<&'a str, Result<Decimal, String>>,
+}
+
+impl<'a> ItemEvaluation<'a> {
+    fn value(&mut self, id: &'a str) -> Result<Decimal, String> {
+        if let Some(value) = self.values.get(id) {
+            return value.clone();
+        }
+        let value = self.evaluate(id);
+        self.values.insert(id, value.clone());
+        value
+    }
+
+    fn evaluate(&mut self, id: &'a str) -> Result<Decimal, String> {
+        if let Some(error) = self.invalid.get(id) {
+            return Err(error.clone());
+        }
+        let column = &self.columns[id];
+        if column.kind == ColumnKind::Number {
+            return Ok(self
+                .inputs
+                .numbers
+                .get(id)
+                .copied()
+                .unwrap_or(Decimal::ZERO));
+        }
+        if !column.settings.scope.applies(self.subitem) {
+            return Err("A referenced formula does not apply to this item.".into());
+        }
+        let expression = column.expression.as_ref().map_err(Clone::clone)?;
+        for reference in &expression.references {
+            if expression.date_references.contains(reference) {
+                if !self.inputs.dates.contains_key(reference.as_str()) {
+                    return Err(EMPTY_DATE.into());
+                }
+            } else {
+                self.value(reference)?;
+            }
+        }
+        expression
+            .evaluate(&self.values, &self.inputs.dates, self.today)
+            .map_err(str::to_owned)
+    }
+}
+
+fn calendar_day(date: &str) -> Option<i64> {
+    let mut pieces = date.split('-');
+    let year: i64 = pieces.next()?.parse().ok()?;
+    let month: usize = pieces.next()?.parse().ok()?;
+    let day: i64 = pieces.next()?.parse().ok()?;
+    let previous_year = year - 1;
+    let mut day_of_year =
+        [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334].get(month.checked_sub(1)?)? + day
+            - 1;
+    if month > 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
+        day_of_year += 1;
+    }
+    Some(
+        previous_year * 365 + previous_year / 4 - previous_year / 100
+            + previous_year / 400
+            + day_of_year,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formula_matches_decimal_arithmetic_and_brisbane_calendar_days() {
+        let dates = HashMap::from([("date", calendar_day("2026-11-25").unwrap())]);
+        let today = calendar_day("2026-12-04").unwrap();
+        let values = HashMap::from([("amount", Ok(Decimal::parse("12.5").unwrap()))]);
+        for (expression, expected) in [
+            ("1 + 2 * 3", "7"),
+            ("(1 + 2) * 3", "9"),
+            ("20 / 5 / 2", "2"),
+            ("SUM(1, 2, -3)", "0"),
+            ("MIN(4, 2, 3) + MAX(4, 2, 3)", "6"),
+            ("ROUND(1.005, 2)", "1.01"),
+            ("ROUND(-1.005, 2)", "-1.01"),
+            ("SUM({amount}, {amount}) / 2", "12.5"),
+            ("1 / 3", "0.3333333333333333333333333333"),
+            ("1.00 / 2", "0.50"),
+            ("1.00 / 2.0", "0.5"),
+            ("0.0000000000000000000000000001 / 3", "0"),
+            (
+                "0.0000000000000000000000000001 * 0.1",
+                "0.0000000000000000000000000000",
+            ),
+            (
+                "0.0000000000000000000000000001 * 0.00000000000000000001",
+                "0",
+            ),
+            ("MAX(1.0, 1.00)", "1.0"),
+            ("MIN(1.0, 1.00)", "1.00"),
+            ("ROUND(DAYS(TODAY(), {date}), 0)", "9"),
+            ("DAYS({date}, TODAY())", "-9"),
+            (
+                "79228162514264337593543950335 + 0.4",
+                "79228162514264337593543950335",
+            ),
+            (
+                "79228162514264337593543950335 * 0.5",
+                "39614081257132168796771975168",
+            ),
+        ] {
+            let result = Expression::parse(expression)
+                .unwrap()
+                .evaluate(&values, &dates, today)
+                .unwrap();
+            assert_eq!(result.to_string(), expected, "{expression}");
+        }
+        assert_eq!(
+            Expression::parse("1 / 0")
+                .unwrap()
+                .evaluate(&values, &dates, today)
+                .unwrap_err(),
+            "Division by zero."
+        );
+        assert_eq!(
+            Expression::parse("79228162514264337593543950335 * 2")
+                .unwrap()
+                .evaluate(&values, &dates, today)
+                .unwrap_err(),
+            decimal::PRECISION
+        );
+    }
+
+    #[test]
+    fn formula_rejects_unsupported_syntax_cycles_and_unavailable_dependencies() {
+        for expression in [
+            "",
+            "SUM()",
+            "IF(1,2,3)",
+            "1e20",
+            "{missing",
+            "ROUND(1,{places})",
+            "ROUND(1,29)",
+            "0.12345678901234567890123456789",
+            "DAYS(1, TODAY())",
+            "{date} + DAYS(TODAY(), {date})",
+        ] {
+            assert!(Expression::parse(expression).is_err(), "{expression}");
+        }
+        assert!(Expression::parse(&format!("{}1{}", "(".repeat(25), ")".repeat(25))).is_err());
+        assert!(Expression::parse(&vec!["1"; 200].join("+")).is_err());
+        let column = |expression: &str, kind, state| {
+            Definition::new(
+                Uuid::nil(),
+                "Renamed column".into(),
+                kind,
+                state,
+                FormulaSettings {
+                    expression: expression.into(),
+                    scope: FormulaScope::AllItems,
+                },
+            )
+        };
+        let mut columns = HashMap::from([
+            (
+                "first".into(),
+                column("{second}", ColumnKind::Formula, ColumnState::Active),
+            ),
+            (
+                "second".into(),
+                column("{first}", ColumnKind::Formula, ColumnState::Active),
+            ),
+        ]);
+        assert!(
+            validate("first", &columns)
+                .unwrap_err()
+                .contains("circular")
+        );
+        columns.insert(
+            "second".into(),
+            column("", ColumnKind::Number, ColumnState::Deleted),
+        );
+        assert!(
+            validate("first", &columns)
+                .unwrap_err()
+                .contains("Renamed column is unavailable")
+        );
+        columns.insert(
+            "second".into(),
+            column("", ColumnKind::Number, ColumnState::Hidden),
+        );
+        assert!(validate("first", &columns).is_ok());
+    }
+}

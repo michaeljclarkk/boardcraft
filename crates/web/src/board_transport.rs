@@ -3,7 +3,7 @@ use crate::{binding, session};
 use boardcraft_mobile_edit_client::*;
 use boardcraft_ui::{
     automation::{AutomationFuture, AutomationTransport},
-    session::{BoardFuture, BoardTransport, StoredCellDraft},
+    session::{BoardFuture, BoardTransport, ColumnSaveFuture, StoredCellDraft},
 };
 use gpui_kit::BackgroundExecutor;
 use uuid::Uuid;
@@ -211,7 +211,7 @@ impl BoardTransport for BrowserSessionTransport {
                 .map(Some)
         })
     }
-    fn create_column(&self, board: Uuid, input: CreateColumn) -> BoardFuture<ColumnTable> {
+    fn create_column(&self, board: Uuid, input: CreateColumn) -> ColumnSaveFuture {
         let s = self.clone();
         Box::pin(
             async move { session::create_column(&s.binding, board, &input, &s.executor).await },

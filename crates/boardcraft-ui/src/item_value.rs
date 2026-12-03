@@ -95,7 +95,7 @@ pub(crate) fn display_value(
     data: &ConnectionPreview,
     column: &BoardColumn,
     personal: &UserPresentation,
-    with_audit_actor: bool,
+    compact_preview: bool,
 ) -> String {
     let cell = data
         .columns
@@ -108,7 +108,7 @@ pub(crate) fn display_value(
     let Some(cell) = cell else {
         return String::new();
     };
-    display_cell(&cell.value, column, personal, with_audit_actor, |id| {
+    display_cell(&cell.value, column, personal, compact_preview, |id| {
         data.people
             .iter()
             .find(|person| person.id.to_string() == id)
@@ -120,7 +120,7 @@ pub(crate) fn display_cell(
     value: &CellValue,
     column: &BoardColumn,
     personal: &UserPresentation,
-    with_audit_actor: bool,
+    compact_preview: bool,
     person_name: impl Fn(&str) -> String,
 ) -> String {
     let format = personal.date_format;
@@ -162,9 +162,20 @@ pub(crate) fn display_cell(
             .as_ref()
             .map_or_else(String::new, |value| value.voters().len().to_string()),
         CellValue::CreationLog(stamp) | CellValue::LastUpdated(stamp) => {
-            audit_caption(stamp, personal, with_audit_actor)
+            audit_caption(stamp, personal, compact_preview)
         }
         CellValue::ProgressTracking(points) => format!("{}%", progress_decimal(u32::from(*points))),
+        CellValue::Formula(value) if compact_preview => value
+            .error
+            .as_ref()
+            .or(value.number_text.as_ref())
+            .cloned()
+            .unwrap_or_default(),
+        CellValue::Formula(value) if !value.applicable => "Not applicable".into(),
+        CellValue::Formula(value) => value.error.as_ref().map_or_else(
+            || value.number_text.clone().unwrap_or_default(),
+            |error| format!("Error: {error}"),
+        ),
         CellValue::ItemId(value) | CellValue::AutoNumber(value) | CellValue::Button(value) => {
             value.clone()
         }

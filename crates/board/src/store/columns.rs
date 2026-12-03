@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 mod email;
+mod formula;
+pub use formula::{FormulaScope, FormulaSettings, FormulaValue};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColumnState {
@@ -35,6 +37,7 @@ pub enum ColumnKind {
     LastUpdated,
     AutoNumber,
     ProgressTracking,
+    Formula,
     Button,
     People,
     Dropdown,
@@ -70,6 +73,7 @@ impl ColumnKind {
             Self::LastUpdated => "last_updated",
             Self::AutoNumber => "auto_number",
             Self::ProgressTracking => "progress_tracking",
+            Self::Formula => "formula",
             Self::Button => "button",
             Self::People => "people",
             Self::Dropdown => "dropdown",
@@ -105,6 +109,7 @@ impl ColumnKind {
             "last_updated" => Ok(Self::LastUpdated),
             "auto_number" => Ok(Self::AutoNumber),
             "progress_tracking" => Ok(Self::ProgressTracking),
+            "formula" => Ok(Self::Formula),
             "button" => Ok(Self::Button),
             "people" => Ok(Self::People),
             "dropdown" => Ok(Self::Dropdown),
@@ -142,6 +147,7 @@ pub enum CellValue {
     LastUpdated(ItemAuditStamp),
     AutoNumber(String),
     ProgressTracking(u16),
+    Formula(FormulaValue),
     Button(String),
     People(Option<PeopleValue>),
     Dropdown(Option<DropdownValue>),
@@ -177,6 +183,7 @@ impl CellValue {
             Self::LastUpdated(_) => ColumnKind::LastUpdated,
             Self::AutoNumber(_) => ColumnKind::AutoNumber,
             Self::ProgressTracking(_) => ColumnKind::ProgressTracking,
+            Self::Formula(_) => ColumnKind::Formula,
             Self::Button(_) => ColumnKind::Button,
             Self::People(_) => ColumnKind::People,
             Self::Dropdown(_) => ColumnKind::Dropdown,
@@ -220,6 +227,7 @@ impl CellValue {
             Self::CreationLog(value) | Self::LastUpdated(value) => Some(&value.at),
             Self::AutoNumber(value) => Some(value),
             Self::ProgressTracking(_) => None,
+            Self::Formula(value) => value.number_text.as_deref(),
             Self::Button(value) => Some(value),
             Self::People(value) => value
                 .as_ref()
@@ -551,6 +559,7 @@ pub struct BoardColumn {
     pub button: Option<ButtonColumnSettings>,
     pub auto_number: Option<AutoNumberSettings>,
     pub progress_tracking: Option<ProgressTrackingSettings>,
+    pub formula: Option<FormulaSettings>,
     pub status_completion: Vec<StatusCompletionLabel>,
 }
 
@@ -663,6 +672,7 @@ pub struct CreateColumn {
     pub button: Option<ButtonColumnSettings>,
     pub auto_number: Option<AutoNumberSettings>,
     pub progress_tracking: Option<ProgressTrackingSettings>,
+    pub formula: Option<FormulaSettings>,
     pub done_status_labels: Option<Vec<String>>,
 }
 
@@ -678,6 +688,7 @@ pub enum ColumnError {
     Missing,
     Invalid,
     ConnectionTextConfirmation,
+    Formula(String),
     NumberFormat,
     NumberInexact,
     RatingRange,
@@ -809,7 +820,7 @@ fn read_column_table(
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
-        WHERE c.board_id=$1 AND c.state=0 AND c.kind NOT IN ('connect_boards','files','item_id','creation_log','last_updated','auto_number','button') AND {row_scope}
+        WHERE c.board_id=$1 AND c.state=0 AND c.kind NOT IN ('connect_boards','files','item_id','creation_log','last_updated','auto_number','button','formula') AND {row_scope}
         ORDER BY c.position,c.id,g.position,g.id,i.position,i.id"),
             row_params,
         )?
@@ -817,6 +828,12 @@ fn read_column_table(
         .map(typed_cell)
         .collect::<Result<Vec<_>, _>>()?;
     let mut cells = cells;
+    if columns
+        .iter()
+        .any(|column| column.kind == ColumnKind::Formula)
+    {
+        formula::append_results(db, board, row_scope, row_params, &mut cells)?;
+    }
     if columns
         .iter()
         .any(|column| column.kind == ColumnKind::ConnectBoards)
@@ -1150,6 +1167,7 @@ pub fn create_column(
                 | ColumnKind::LastUpdated
                 | ColumnKind::AutoNumber
                 | ColumnKind::ProgressTracking
+                | ColumnKind::Formula
                 | ColumnKind::Button
                 | ColumnKind::People
                 | ColumnKind::Dropdown
@@ -1169,6 +1187,7 @@ pub fn create_column(
                 || settings.prefix.encode_utf16().count() > 160
         })
         || (input.progress_tracking.is_some() && input.kind != ColumnKind::ProgressTracking)
+        || (input.formula.is_some() && input.kind != ColumnKind::Formula)
         || input
             .done_status_labels
             .as_ref()
@@ -1216,6 +1235,9 @@ pub fn create_column(
             .as_ref()
             .map(|settings| progress_settings(db, board, Some(settings)))
             .transpose()?;
+        if let Some(settings) = &input.formula {
+            formula::validate_settings(db, board, input.id, title, settings)?;
+        }
         if let Some(done) = &input.done_status_labels {
             let valid: i64 = db
                 .query_one(
@@ -1238,7 +1260,9 @@ pub fn create_column(
             auto_number_across_board=COALESCE($7,auto_number_across_board),
             auto_number_descending=COALESCE($8,auto_number_descending),
             progress_sources=COALESCE($9,progress_sources),
-            progress_weights=COALESCE($10,progress_weights) WHERE board_id=$1 AND id=$2",
+            progress_weights=COALESCE($10,progress_weights),
+            formula_expression=COALESCE($11,formula_expression),
+            formula_scope=COALESCE($12,formula_scope) WHERE board_id=$1 AND id=$2",
             &[
                 &board.as_uuid(),
                 &input.id,
@@ -1250,6 +1274,11 @@ pub fn create_column(
                 &auto_number_descending,
                 &progress.as_ref().map(|(sources, _)| sources),
                 &progress.as_ref().map(|(_, weights)| weights),
+                &input
+                    .formula
+                    .as_ref()
+                    .map(|settings| settings.expression.as_str()),
+                &input.formula.as_ref().map(|settings| settings.scope.key()),
             ],
         )?;
         if let Some(button) = &input.button {
@@ -1284,12 +1313,20 @@ pub fn create_column(
     } else {
         (Vec::new(), Vec::new())
     };
+    if input.kind == ColumnKind::Formula {
+        let settings = input.formula.as_ref().ok_or_else(|| {
+            ColumnError::Formula("Enter a numeric formula of 1–2,000 characters.".into())
+        })?;
+        formula::validate_settings(db, board, input.id, title, settings)?;
+    }
     db.execute("INSERT INTO board_columns(board_id,id,title,kind,position,width,button_text,button_color,
-        auto_number_prefix,auto_number_across_board,auto_number_descending,progress_sources,progress_weights)
-        VALUES($1,$2,$3,$4,$5,$6,COALESCE($7,'Click me'),COALESCE($8,'#0073ea'),COALESCE($9,''),COALESCE($10,false),COALESCE($11,false),$12,$13)",
+        auto_number_prefix,auto_number_across_board,auto_number_descending,progress_sources,progress_weights,formula_expression,formula_scope)
+        VALUES($1,$2,$3,$4,$5,$6,COALESCE($7,'Click me'),COALESCE($8,'#0073ea'),COALESCE($9,''),COALESCE($10,false),COALESCE($11,false),$12,$13,$14,COALESCE($15,0::smallint))",
         &[&board.as_uuid(),&input.id,&title,&input.kind.as_str(),&input.position,&input.width,
           &button_text,&button_color,&auto_number_prefix,&auto_number_across_board,&auto_number_descending,
-          &progress_sources,&progress_weights])?;
+          &progress_sources,&progress_weights,
+          &input.formula.as_ref().map(|settings| settings.expression.as_str()),
+          &input.formula.as_ref().map(|settings| settings.scope.key())])?;
     db.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
         &[&board.as_uuid()],
@@ -1489,7 +1526,8 @@ fn read_column_definitions(
     let definitions = db
         .query(
             "SELECT id,title,kind,position,width,revision,connected_board_ids,allow_multiple_connections,button_text,button_color,
-                    auto_number_prefix,auto_number_across_board,auto_number_descending,progress_sources,progress_weights FROM board_columns
+                    auto_number_prefix,auto_number_across_board,auto_number_descending,progress_sources,progress_weights,
+                    formula_expression,formula_scope FROM board_columns
         WHERE board_id=$1 AND state=$2 ORDER BY position,id",
             &[&board.as_uuid(), &state],
         )?
@@ -1511,6 +1549,10 @@ fn read_column_definitions(
                     prefix: row.get(10),
                     across_board: row.get(11),
                     descending: row.get(12),
+                }),
+                formula: (kind == ColumnKind::Formula).then(|| FormulaSettings {
+                    expression: row.get(15),
+                    scope: FormulaScope::read(row.get(16)),
                 }),
                 progress_tracking: (kind == ColumnKind::ProgressTracking).then(|| ProgressTrackingSettings {
                     sources: row.get::<_, Vec<Uuid>>(13).into_iter()
@@ -1682,6 +1724,7 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
         ColumnKind::CreationLog
         | ColumnKind::LastUpdated
         | ColumnKind::AutoNumber
+        | ColumnKind::Formula
         | ColumnKind::Button => {
             unreachable!()
         }
@@ -1708,15 +1751,38 @@ pub fn current_cell(
     column: Uuid,
     item: ItemId,
 ) -> Result<TypedCell, ColumnError> {
-    if db.query_opt("SELECT id FROM board_columns WHERE board_id=$1 AND id=$2 AND kind='connect_boards' AND state=0", &[&board.as_uuid(),&column])?.is_some() {
-        let value = super::connections::read_connection_cell(db, board, column, item).map_err(|error| match error {
-            super::connections::ConnectionError::Missing => ColumnError::Missing,
-            super::connections::ConnectionError::Invalid => ColumnError::Invalid,
-            super::connections::ConnectionError::Conflict => ColumnError::Conflict,
-            super::connections::ConnectionError::Database(error) => ColumnError::Database(error),
-        })?;
-        return Ok(TypedCell { column_id: column, item_id: item.as_uuid(), revision: value.item_revision,
-            value: CellValue::ConnectBoards(value), stored_revision: None, created: false });
+    let derived_kind = db.query_opt(
+        "SELECT kind FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('connect_boards','formula') AND state=0",
+        &[&board.as_uuid(), &column],
+    )?;
+    let derived_kind = derived_kind.as_ref().map(|row| row.get::<_, &str>(0));
+    if derived_kind == Some("formula") {
+        return read_column_window(db, board, &[item.as_uuid()])?
+            .cells
+            .into_iter()
+            .find(|cell| cell.column_id == column)
+            .ok_or(ColumnError::Missing);
+    }
+    if derived_kind == Some("connect_boards") {
+        let value =
+            super::connections::read_connection_cell(db, board, column, item).map_err(|error| {
+                match error {
+                    super::connections::ConnectionError::Missing => ColumnError::Missing,
+                    super::connections::ConnectionError::Invalid => ColumnError::Invalid,
+                    super::connections::ConnectionError::Conflict => ColumnError::Conflict,
+                    super::connections::ConnectionError::Database(error) => {
+                        ColumnError::Database(error)
+                    }
+                }
+            })?;
+        return Ok(TypedCell {
+            column_id: column,
+            item_id: item.as_uuid(),
+            revision: value.item_revision,
+            value: CellValue::ConnectBoards(value),
+            stored_revision: None,
+            created: false,
+        });
     }
     if let Some(row) = db.query_opt("SELECT i.revision,count(f.id) FROM board_columns c
         JOIN board_items i ON i.board_id=c.board_id
@@ -2058,6 +2124,7 @@ pub fn save_cell(
         | CellValue::LastUpdated(_)
         | CellValue::AutoNumber(_)
         | CellValue::ProgressTracking(_)
+        | CellValue::Formula(_)
         | CellValue::Button(_) => {
             return Err(ColumnError::Invalid);
         }
@@ -2284,6 +2351,7 @@ fn scalar_value(
         | ColumnKind::LastUpdated
         | ColumnKind::AutoNumber
         | ColumnKind::ProgressTracking
+        | ColumnKind::Formula
         | ColumnKind::Button => {
             unreachable!()
         }

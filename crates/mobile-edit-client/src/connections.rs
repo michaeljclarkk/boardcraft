@@ -462,6 +462,7 @@ mod tests {
                     auto_number: None,
                     progress_tracking: None,
                     status_completion: Vec::new(),
+                    formula: None,
                 }],
                 hidden_columns: vec![],
                 cells: vec![TypedCell {

@@ -1,5 +1,6 @@
 //! Transport boundary used by the single shared board UI.
 use crate::automation::{AutomationFuture, AutomationTransport};
+pub use boardcraft_mobile_edit_client::ColumnSaveError;
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
     CellValue, ColumnTable, CreateColumn, DirectoryUser, EditError, FileEntry, FilePage,
@@ -33,6 +34,7 @@ mod native;
 pub use native::{NativeSessionTransport, native_file_picker};
 
 pub type BoardFuture<T> = AutomationFuture<T>;
+pub type ColumnSaveFuture = LocalBoxFuture<'static, Result<ColumnTable, ColumnSaveError>>;
 
 /// The picker starts in the pointer/keyboard gesture; reading bytes stays lazy.
 pub type FilePickFuture = LocalBoxFuture<'static, Result<Option<Vec<SelectedFile>>, String>>;
@@ -134,8 +136,8 @@ pub trait BoardTransport: AutomationTransport {
     fn read_columns(&self, _: Uuid) -> BoardFuture<ColumnTable> {
         Box::pin(async { Err(EditError::Transport) })
     }
-    fn create_column(&self, _: Uuid, _: CreateColumn) -> BoardFuture<ColumnTable> {
-        Box::pin(async { Err(EditError::Transport) })
+    fn create_column(&self, _: Uuid, _: CreateColumn) -> ColumnSaveFuture {
+        Box::pin(async { Err(EditError::Transport.into()) })
     }
     fn reorder_columns(&self, _: Uuid, _: ReorderColumns) -> BoardFuture<ColumnTable> {
         Box::pin(async { Err(EditError::Transport) })
@@ -823,7 +825,7 @@ pub(crate) async fn create_column(
     board: Uuid,
     input: &CreateColumn,
     _: &BackgroundExecutor,
-) -> Result<ColumnTable, EditError> {
+) -> Result<ColumnTable, ColumnSaveError> {
     binding.transport.create_column(board, input.clone()).await
 }
 pub(crate) async fn reorder_columns(

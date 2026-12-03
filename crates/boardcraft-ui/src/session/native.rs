@@ -1,5 +1,7 @@
 //! Native transport and draft storage for the single shared application UI.
-use super::{BoardFuture, BoardTransport, FilePickFuture, SelectedFile, StoredCellDraft};
+use super::{
+    BoardFuture, BoardTransport, ColumnSaveFuture, FilePickFuture, SelectedFile, StoredCellDraft,
+};
 use crate::{
     NotificationAction,
     automation::{AutomationTransport, NativeAutomationTransport},
@@ -20,6 +22,7 @@ use boardcraft_mobile_edit_client::{
     ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview, GlobalSearchInput,
     GlobalSearchPage, SaveBoardConnections, SavedGlobalSearch, SearchHome, SearchScopeChoicePage,
 };
+use futures::future::LocalBoxFuture;
 use gpui_kit::BackgroundExecutor;
 use std::{
     fs,
@@ -121,10 +124,10 @@ impl NativeSessionTransport {
         self
     }
 
-    fn request<T: Send + 'static>(
+    fn request<T: Send + 'static, E: Send + 'static>(
         &self,
-        call: impl FnOnce(EditClient) -> Result<T, EditError> + Send + 'static,
-    ) -> BoardFuture<T> {
+        call: impl FnOnce(EditClient) -> Result<T, E> + Send + 'static,
+    ) -> LocalBoxFuture<'static, Result<T, E>> {
         let client = self.client.clone();
         let work = self.executor.spawn(async move { call(client) });
         Box::pin(async move { work.await })
@@ -315,8 +318,8 @@ impl BoardTransport for NativeSessionTransport {
             result => result.map(Some),
         })
     }
-    fn create_column(&self, board: Uuid, input: CreateColumn) -> BoardFuture<ColumnTable> {
-        self.request(move |client| client.create_column(board, &input))
+    fn create_column(&self, board: Uuid, input: CreateColumn) -> ColumnSaveFuture {
+        self.request(move |client| client.save_column(board, &input))
     }
     fn reorder_columns(&self, board: Uuid, input: ReorderColumns) -> BoardFuture<ColumnTable> {
         self.request(move |client| client.reorder_columns(board, &input))

@@ -45,10 +45,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Capture manual same-board group moves with the accepted item revision and refresh Last updated
 - [x] Capture root item archive and restore with the accepted revision and refresh Last updated
 - [x] Search archived item titles and restore an item or group while keeping the board open
+- [x] Persist Formula settings and derive read-only numeric results, scope and calculation errors
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 Formula settings, values and input changes were verified on the persistent Demo Tasks board in Windows, the integrated browser and the dedicated Pixel. PostgreSQL stored the accepted expression and scope without storing derived cells. [Workflow register](../docs/workflows.md#2026-12-04--formula-column)
 
 2026-12-04: The shared recovery dialog keeps the board open while searching titles and restoring entries. Windows restored the Done group and both retained items. Android and the browser retained a search while restoring matching items to To do. Protected database checks covered paging, deleted group recovery and inherited item visibility. [Workflow register](../docs/workflows.md#2026-12-04--archived-and-deleted-content)
 

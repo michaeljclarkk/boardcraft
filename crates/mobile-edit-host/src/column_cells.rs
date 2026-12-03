@@ -4,10 +4,10 @@ use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use boardcraft_mobile_edit_client::{
     AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellEdit, CellValue, ColumnKind,
     ColumnState, ColumnTable, CountryValue, CreateColumn, DateValue, DocValue, DropdownOption,
-    DropdownValue, EmailValue, ItemAuditStamp, LinkValue, LocationValue, PeopleValue, PhoneValue,
-    ProgressTrackingSettings, ProgressWeight, ReorderColumns, SaveDropdownOptions, SetColumnState,
-    StatusCompletionLabel, TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
-    UserTimeFormat, VoteValue,
+    DropdownValue, EmailValue, FormulaScope, FormulaSettings, FormulaValue, ItemAuditStamp,
+    LinkValue, LocationValue, PeopleValue, PhoneValue, ProgressTrackingSettings, ProgressWeight,
+    ReorderColumns, SaveDropdownOptions, SetColumnState, StatusCompletionLabel, TagsValue,
+    TimelineValue, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, VoteValue,
 };
 use postgres::Client;
 use std::collections::{HashMap, HashSet};
@@ -176,6 +176,7 @@ pub(super) fn route(
                     .map(to_progress_tracking)
                     .transpose()?,
                 done_status_labels: input.done_status_labels,
+                formula: input.formula.map(to_formula_settings),
             };
             if let Some(config) = config {
                 store::configure_connections(
@@ -474,6 +475,7 @@ pub(super) fn project_table(
                 auto_number: column.auto_number.map(auto_number_settings),
                 progress_tracking: column.progress_tracking.map(from_progress_tracking),
                 status_completion: from_status_completion(column.status_completion),
+                formula: column.formula.map(from_formula_settings),
                 labels: column
                     .labels
                     .into_iter()
@@ -526,6 +528,7 @@ pub(super) fn project_table(
                 auto_number: column.auto_number.map(auto_number_settings),
                 progress_tracking: column.progress_tracking.map(from_progress_tracking),
                 status_completion: from_status_completion(column.status_completion),
+                formula: column.formula.map(from_formula_settings),
                 labels: column
                     .labels
                     .into_iter()
@@ -543,6 +546,28 @@ pub(super) fn project_table(
             .collect(),
     })
 }
+fn to_formula_settings(settings: FormulaSettings) -> store::FormulaSettings {
+    store::FormulaSettings {
+        expression: settings.expression,
+        scope: match settings.scope {
+            FormulaScope::AllItems => store::FormulaScope::AllItems,
+            FormulaScope::ParentItems => store::FormulaScope::ParentItems,
+            FormulaScope::Subitems => store::FormulaScope::Subitems,
+        },
+    }
+}
+
+fn from_formula_settings(settings: store::FormulaSettings) -> FormulaSettings {
+    FormulaSettings {
+        expression: settings.expression,
+        scope: match settings.scope {
+            store::FormulaScope::AllItems => FormulaScope::AllItems,
+            store::FormulaScope::ParentItems => FormulaScope::ParentItems,
+            store::FormulaScope::Subitems => FormulaScope::Subitems,
+        },
+    }
+}
+
 fn from_status_completion(labels: Vec<store::StatusCompletionLabel>) -> Vec<StatusCompletionLabel> {
     labels
         .into_iter()
@@ -758,7 +783,8 @@ fn values(value: &store::CellValue) -> Vec<String> {
         store::CellValue::ItemId(value) => vec![value.clone()],
         store::CellValue::CreationLog(_)
         | store::CellValue::LastUpdated(_)
-        | store::CellValue::ProgressTracking(_) => Vec::new(),
+        | store::CellValue::ProgressTracking(_)
+        | store::CellValue::Formula(_) => Vec::new(),
         store::CellValue::AutoNumber(value) => vec![value.clone()],
         store::CellValue::Button(value) => vec![value.clone()],
         store::CellValue::People(value) => value
@@ -803,6 +829,7 @@ fn to_kind(kind: ColumnKind) -> store::ColumnKind {
         ColumnKind::LastUpdated => store::ColumnKind::LastUpdated,
         ColumnKind::AutoNumber => store::ColumnKind::AutoNumber,
         ColumnKind::ProgressTracking => store::ColumnKind::ProgressTracking,
+        ColumnKind::Formula => store::ColumnKind::Formula,
         ColumnKind::Button => store::ColumnKind::Button,
         ColumnKind::People => store::ColumnKind::People,
         ColumnKind::Dropdown => store::ColumnKind::Dropdown,
@@ -837,6 +864,7 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::LastUpdated => ColumnKind::LastUpdated,
         store::ColumnKind::AutoNumber => ColumnKind::AutoNumber,
         store::ColumnKind::ProgressTracking => ColumnKind::ProgressTracking,
+        store::ColumnKind::Formula => ColumnKind::Formula,
         store::ColumnKind::Button => ColumnKind::Button,
         store::ColumnKind::People => ColumnKind::People,
         store::ColumnKind::Dropdown => ColumnKind::Dropdown,
@@ -914,7 +942,10 @@ fn to_value(value: CellValue) -> Result<store::CellValue, ApiError> {
             value.map(|value| store::VoteValue::new(value.voters().to_vec())),
         ),
         CellValue::ItemId(value) => store::CellValue::ItemId(value),
-        CellValue::CreationLog(_) | CellValue::LastUpdated(_) | CellValue::ProgressTracking(_) => {
+        CellValue::CreationLog(_)
+        | CellValue::LastUpdated(_)
+        | CellValue::ProgressTracking(_)
+        | CellValue::Formula(_) => {
             return Err(422.into());
         }
         CellValue::AutoNumber(value) => store::CellValue::AutoNumber(value),
@@ -1009,6 +1040,11 @@ fn from_value(value: store::CellValue, actor: Uuid, audit: &AuditPresentation) -
         store::CellValue::LastUpdated(value) => CellValue::LastUpdated(audit.stamp(value)),
         store::CellValue::AutoNumber(value) => CellValue::AutoNumber(value),
         store::CellValue::ProgressTracking(value) => CellValue::ProgressTracking(value),
+        store::CellValue::Formula(value) => CellValue::Formula(FormulaValue {
+            number_text: value.number_text,
+            error: value.error,
+            applicable: value.applicable,
+        }),
         store::CellValue::Button(value) => CellValue::Button(value),
         store::CellValue::People(value) => {
             CellValue::People(value.map(|value| PeopleValue::new(value.people().to_vec())))
@@ -1025,6 +1061,7 @@ pub(super) fn error(error: store::ColumnError) -> ApiError {
     match error {
         store::ColumnError::Missing => ApiError::Status(404),
         store::ColumnError::Invalid => ApiError::Status(422),
+        store::ColumnError::Formula(message) => ApiError::FormulaInvalid(message),
         store::ColumnError::ConnectionTextConfirmation => ApiError::ConnectionTextConfirmation,
         store::ColumnError::NumberFormat => ApiError::NumberFormat,
         store::ColumnError::NumberInexact => ApiError::NumberInexact,

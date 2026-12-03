@@ -59,6 +59,8 @@ pub(crate) enum GqlColumnKind {
     AutoNumber,
     #[graphql(name = "progress_tracking")]
     ProgressTracking,
+    #[graphql(name = "formula")]
+    Formula,
     #[graphql(name = "button")]
     Button,
     #[graphql(name = "people")]
@@ -539,6 +541,25 @@ pub(crate) struct GqlStatusCompletionLabel {
     pub is_done: bool,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "FormulaScope")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlFormulaScope {
+    #[graphql(name = "all_items")]
+    AllItems,
+    #[graphql(name = "parent_items")]
+    ParentItems,
+    #[graphql(name = "subitems")]
+    Subitems,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "FormulaSettings")]
+pub(crate) struct GqlFormulaSettings {
+    pub expression: String,
+    pub scope: GqlFormulaScope,
+}
+
 /// One typed payload from the shared `CellValue` union.
 #[derive(Clone, Debug, GraphQLObject)]
 #[graphql(name = "TextCellValue")]
@@ -580,6 +601,14 @@ pub(crate) struct GqlFilesCellValue {
 #[graphql(name = "ProgressTrackingCellValue")]
 pub(crate) struct GqlProgressTrackingCellValue {
     pub basis_points: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "FormulaCellValue")]
+pub(crate) struct GqlFormulaCellValue {
+    pub number_text: Option<String>,
+    pub error: Option<String>,
+    pub applicable: bool,
 }
 
 #[derive(Clone, Debug, GraphQLObject)]
@@ -676,6 +705,7 @@ pub(crate) enum GqlCellPayload {
     Text(GqlTextCellValue),
     Files(GqlFilesCellValue),
     ProgressTracking(GqlProgressTrackingCellValue),
+    Formula(GqlFormulaCellValue),
     Checkbox(GqlCheckboxCellValue),
     Date(GqlDateCellValue),
     Link(GqlLinkCellValue),
@@ -767,6 +797,7 @@ fn payload(kind: GqlColumnKind, value: Value) -> Result<GqlCellPayload, String> 
                     .ok_or_else(|| "progress tracking cell value".to_owned())?,
             })
         }
+        GqlColumnKind::Formula => GqlCellPayload::Formula(read(value, "formula")?),
         GqlColumnKind::Checkbox => GqlCellPayload::Checkbox(GqlCheckboxCellValue {
             checked: value
                 .as_bool()
@@ -811,6 +842,8 @@ pub(crate) struct GqlBoardColumn {
     pub progress_tracking: Option<GqlProgressTrackingSettings>,
     #[serde(default)]
     pub status_completion: Vec<GqlStatusCompletionLabel>,
+    #[serde(default)]
+    pub formula: Option<GqlFormulaSettings>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
