@@ -6227,6 +6227,7 @@ pub(super) mod tests {
                     item,
                     inventory_after(8, false),
                     inventory_after(9, true),
+                    None,
                 );
                 table.open_archived_content(w, cx);
             });

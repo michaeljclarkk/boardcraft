@@ -5230,6 +5230,11 @@ fn web_root_lifecycle_preserves_visibility_and_replay() {
     lifecycle_checks::replay();
     lifecycle_checks::migration();
 }
+
+#[test]
+fn root_lifecycle_restores_an_item_beyond_the_legacy_full_table_limit() {
+    lifecycle_checks::large_board_recovery();
+}
 #[path = "fixture/selection_move_checks.rs"]
 mod selection_move_checks;
 

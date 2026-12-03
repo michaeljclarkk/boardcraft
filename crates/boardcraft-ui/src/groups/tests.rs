@@ -295,6 +295,133 @@ fn a_window_fills_item_slots_and_a_click_tracks_the_reordered_row(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn restoring_on_a_large_board_reloads_the_ordered_windows(cx: &mut TestAppContext) {
+    use boardcraft_mobile_edit_client::{
+        ArchiveRead, CellValue, SavedItem, TableWindow, TypedCell,
+    };
+
+    let restored = Uuid::from_u128(61);
+    let neighbour = Uuid::from_u128(101);
+    let note = Uuid::from_u128(501);
+    let structure = |revision, count| {
+        let groups = serde_json::from_value(json!([{
+            "id":"work", "name":"Work", "colour":"#443322", "revision":1,
+            "collapsed":false, "item_count":count, "items":[]
+        }]))
+        .unwrap();
+        MainTableRead::from_structure_response(groups, revision, 1, true, true).unwrap()
+    };
+    let inventory = |revision, items: Vec<serde_json::Value>| {
+        serde_json::from_value::<ArchiveRead>(json!({
+            "board_revision":revision, "can_manage":true, "total":items.len(), "has_more":false,
+            "items":items, "groups":[], "next_group_offset":null
+        }))
+        .unwrap()
+        .checked(false, None)
+        .unwrap()
+    };
+    let archived = inventory(
+        7,
+        vec![json!({
+            "id":restored, "title":"Archived sketch", "group_name":"Work", "revision":2,
+            "state":1, "effective_state":1, "restorable":true, "group_active":true
+        })],
+    );
+    let mut columns = super::columns::tests::snapshot(240);
+    columns.columns.retain(|column| column.id == note);
+    columns.cells.clear();
+    let first_window = TableWindow {
+        offset: 0,
+        board_revision: 7,
+        view_revision: 1,
+        items: (100..148)
+            .map(|id| SavedItem {
+                id: Uuid::from_u128(id),
+                revision: 1,
+                title: format!("Item {id}"),
+            })
+            .collect(),
+        columns: columns.clone(),
+        status: None,
+    };
+    let mut refreshed = first_window.clone();
+    refreshed.board_revision = 8;
+    refreshed.columns.board_revision = 8;
+    refreshed.items.pop();
+    refreshed.items.insert(
+        1,
+        SavedItem {
+            id: restored,
+            revision: 3,
+            title: "Archived sketch".into(),
+        },
+    );
+    refreshed.columns.cells.push(TypedCell {
+        item_id: restored,
+        column_id: note,
+        revision: 3,
+        value: CellValue::Text(Some("Retained value".into())),
+    });
+    let (handle, table) = visit_read(cx, structure(7, 500));
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |table, cx| {
+            table.set_column_structure(columns.clone(), None, w, cx);
+            table.complete_window_in_test(first_window, w, cx);
+            columns.board_revision = 8;
+            table.binding = session::Session::with_recovery_restore_for_tests(
+                structure(8, 501),
+                columns,
+                restored,
+                archived,
+                inventory(8, Vec::new()),
+                Some(refreshed),
+            );
+            table.open_archived_content(w, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(table.read(cx).loaded_item(1), Some(neighbour));
+        assert_eq!(w.find("recovery-search").focused(), Some(true));
+        w.input("sketch", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click(format!("restore-{restored}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("recovery-search").value(), Some("sketch"));
+        assert_eq!(
+            w.find("recovery-empty").label(),
+            Some("No archived items match this search.")
+        );
+        let board = table.read(cx);
+        assert!(!board.pending && !board.reconcile);
+        assert!(board.read.is_structure());
+        assert_eq!(board.read.groups()[0].item_count(), 501);
+        assert_eq!(board.loaded_item(1), Some(restored));
+        assert_eq!(board.loaded_item(2), Some(neighbour));
+        w.press("escape", cx);
+        assert_eq!(
+            w.find(format!("text-cell-{note}-{restored}")).label(),
+            Some("Notes for Archived sketch: Retained value")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn scrolling_an_editing_row_out_and_back_keeps_its_unsaved_name(cx: &mut TestAppContext) {
     let first = Uuid::from_u128(1);
     let items: Vec<_> = (1..=45)

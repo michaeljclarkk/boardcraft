@@ -9,8 +9,8 @@ use crate::{
     session,
 };
 use boardcraft_mobile_edit_client::{
-    ArchiveRead, EditError, ItemReorder, MainTableRead, RootAction, SelectionAction, TableCommand,
-    UserDateFormat, ViewFilters,
+    ArchiveRead, ColumnTable, EditError, ItemReorder, MainTableRead, RootAction, SelectionAction,
+    StatusTable, TableCommand, UserDateFormat, ViewFilters,
 };
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -800,8 +800,11 @@ impl Table {
         if self.anchor.is_some_and(|id| !available.contains(&id)) {
             self.anchor = None;
         }
-        self.rows
-            .retain(|id, row| available.contains(id) || row.read(cx).has_request());
+        let windowed = self.read.is_structure();
+        self.rows.retain(|id, row| {
+            let row = row.read(cx);
+            available.contains(id) || row.has_request() || (windowed && row.is_editing())
+        });
         self.entries
             .retain(|id, _| self.read.groups().iter().any(|g| g.id() == id));
         self.subscriptions.clear();
@@ -851,6 +854,21 @@ impl Table {
             self.load_columns(w, cx);
         }
         cx.notify();
+    }
+    fn mount_snapshot(
+        &mut self,
+        values: Option<(ColumnTable, Option<StatusTable>)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((columns, status)) = values {
+            self.mount_rows(w, cx);
+            self.accept_columns(columns, w, cx);
+            self.status.replace_snapshot(status, cx);
+            self.begin_row_windows(None, w, cx);
+        } else {
+            self.mount(w, cx);
+        }
     }
     fn retain_name_row(
         &mut self,
@@ -957,9 +975,17 @@ impl Table {
             self.board,
             cx.background_executor().clone(),
         );
+        let open_filters = std::mem::take(&mut self.open_filters_after_reload);
+        let windowed = self.read.is_structure()
+            && !self.is_filtering()
+            && !open_filters
+            && !self.entries.values().any(|entry| entry.uncertain);
         let stage_values = self.read.is_structure() || self.row_windows.used();
         self.request = Some(cx.spawn_in(w, async move |t, cx| {
-            let result = if stage_values {
+            let result = if windowed {
+                row_windows::refresh_structure(&binding, board).await
+                    .map(|(read, columns)| (read, columns.map(|columns| (columns, None))))
+            } else if stage_values {
                 row_windows::refresh_snapshot(&binding, board, &executor).await
                     .map(|(read, columns, status)| (read, Some((columns, status))))
             } else {
@@ -986,14 +1012,8 @@ impl Table {
                         t.read = read;
                         t.reconcile = false;
                         t.message = "";
-                        if let Some((columns, status)) = staged_values {
-                            t.mount_rows(w, cx);
-                            t.accept_columns(columns, w, cx);
-                            t.status.replace_snapshot(status, cx);
-                        } else {
-                            t.mount(w, cx);
-                        }
-                        if std::mem::take(&mut t.open_filters_after_reload) {
+                        t.mount_snapshot(staged_values, w, cx);
+                        if open_filters {
                             t.open_filters(w, cx);
                         }
                     }
@@ -1038,6 +1058,18 @@ impl Table {
         self.row_windows.invalidate();
         self.pending = true;
         self.message = "";
+        let windowed = self.read.is_structure()
+            && !self.is_filtering()
+            && matches!(
+                command,
+                TableCommand::Root {
+                    action: RootAction::Archive,
+                    ..
+                } | TableCommand::Selection {
+                    action: SelectionAction::Archive,
+                    ..
+                }
+            );
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
@@ -1046,7 +1078,15 @@ impl Table {
         self.request = Some(cx.spawn_in(w, async move |t, cx| {
             let saved = session::command(&binding, board, &command, &executor).await;
             let read = if saved.is_ok() || saved == Err(EditError::PermissionDenied) {
-                Some(session::table(&binding, board, &executor).await)
+                Some(if windowed {
+                    row_windows::refresh_structure(&binding, board)
+                        .await
+                        .map(|(read, columns)| (read, columns.map(|columns| (columns, None))))
+                } else {
+                    session::table(&binding, board, &executor)
+                        .await
+                        .map(|read| (read, None))
+                })
             } else {
                 None
             };
@@ -1065,7 +1105,7 @@ impl Table {
                         if matches!(command, TableCommand::Selection { .. }) {
                             t.selection.clear();
                         }
-                        if let Some(Ok(read)) = read {
+                        if let Some(Ok((read, staged_values))) = read {
                             if let TableCommand::Group {
                                 id,
                                 restore: false,
@@ -1078,7 +1118,7 @@ impl Table {
                                     Some((id.clone(), group.name().to_owned(), read.revision()));
                             }
                             t.read = read;
-                            t.mount(w, cx);
+                            t.mount_snapshot(staged_values, w, cx);
                             t.reconcile = false;
                         } else {
                             t.reconcile = true;
@@ -1100,9 +1140,9 @@ impl Table {
                                 t.close_editor(w, cx);
                             }
                             t.undo_group = None;
-                            if let Some(Ok(read)) = read {
+                            if let Some(Ok((read, staged_values))) = read {
                                 t.read = read;
-                                t.mount(w, cx);
+                                t.mount_snapshot(staged_values, w, cx);
                                 t.reconcile = false;
                                 t.message = "Change denied. Current permissions are shown.";
                             } else {
