@@ -1,6 +1,19 @@
 # Current gaps
 
-Updated 2026-12-02. This is the short list of what is not done or not verified. A gap leaves this file when the running app shows it fixed, not when a test passes.
+Updated 2026-12-03. This is the short list of what is not done or not verified. A gap leaves this file when the running app shows it fixed, not when a test passes.
+
+## Data display audit, 2026-12-03
+
+| Display | Visible-range work remaining |
+| --- | --- |
+| Connected boards and linked-item previews | Opening the linked board uses the shared Main table. Named saved views and direct item routes still load the complete board snapshot. The Connect boards picker virtualizes its grouped links and candidates. The linked-item preview still builds every field. Live recheck of the final picker focus fix remains open. [Shared board entry](../crates/boardcraft-ui/src/workspace.rs) · [Picker](../crates/boardcraft-ui/src/groups/connections/picker_rows.rs) · [Preview](../crates/boardcraft-ui/src/groups/connections/preview.rs) |
+| Search Everything and Quick Search | Both build every loaded result. Cross Boards also builds all row and column intersections. Keep the existing result order, exact item IDs, paging, filters and navigation while culling both axes of the grid. [Search Everything and Cross Boards](../crates/boardcraft-ui/src/global_search/results.rs) · [Mobile Quick Search](../crates/boardcraft-ui/src/quick_search.rs) |
+| My Work | Both presentations build every item in the open buckets. Preserve the retained bucket and item interactions while virtualizing bucket headings, fields and rows. [My Work view](../crates/boardcraft-ui/src/my_work/view.rs) |
+| Notifications | Both inbox presentations build all accepted rows. The phone also groups by date and keeps swipe actions. Give headings and rows one scroll owner and keep read and swipe state by notification ID. [Inbox](../crates/boardcraft-ui/src/inbox.rs) |
+| Workspace lists | The switcher, sidebar, workspace catalogue, asset and collaborator lists and the phone browse lists build every matching entry. Cull the loaded results while preserving selection, filtering and Back. [Desktop navigation](../crates/boardcraft-ui/src/navigation.rs) · [Desktop management](../crates/boardcraft-ui/src/workspace/desktop.rs) · [Phone browse](../crates/boardcraft-ui/src/workspace/mobile_browse.rs) |
+| Other board lists | Archive and Trash build all rows from the current pages. Automation management and history, item fields and the file manager also build their accepted rows eagerly. [Archive and Trash](../crates/boardcraft-ui/src/groups.rs) · [Automation](../crates/boardcraft-ui/src/automation.rs) · [Item](../crates/boardcraft-ui/src/item.rs) · [File manager](../crates/boardcraft-ui/src/groups/files.rs) |
+
+The Main table still requests all value windows for a group when its summary enters the viewport. Tuesday reads filtered summary aggregates separately, which matters for groups larger than the viewport. [Window requests](../crates/boardcraft-ui/src/groups/row_windows.rs)
 
 **Search Everything, 2026-12-02.** Michael exercised search on Windows and Android and accepted the current slice. Codex's integrated browser verified both entry points, duplicate results, the corrected Board filter, retained Back, empty results, paging and People preview. Live retry recovery, restricted results in the running clients and the in-board comparison are still open. The Tuesday phone is connected to a separate dataset. The imported boards have no Tuesday update threads or source attachments. Archived board, archived item and document destinations are unavailable from search. Standalone dashboard and agent results, rich update previews, file preview and download checks, sharing search links and Cross Boards Excel export remain open. The imported CRM assignee contributes one additional item in the `r` comparison. Search is 45%.
 

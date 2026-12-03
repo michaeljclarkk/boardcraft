@@ -4,8 +4,8 @@ use crate::UiPresentation;
 use crate::home::Palette;
 use gpui_kit::{
     AnyElement, App, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
-    TestSupportExt, Window,
+    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement,
+    Styled, TestSupportExt, Window,
     component::{
         ActiveTheme, IconName, Sizable,
         button::{Button, ButtonVariants},
@@ -13,7 +13,9 @@ use gpui_kit::{
         spinner::Spinner,
         tab::{Tab, TabBar},
     },
-    div, px, rems,
+    div,
+    prelude::FluentBuilder,
+    px, rems,
 };
 use std::rc::Rc;
 
@@ -675,14 +677,29 @@ impl RenderOnce for BoardToolbar {
 pub struct BoardRow {
     leading: Option<AnyElement>,
     name: AnyElement,
-    cells: Vec<(AnyElement, Option<f32>, Option<f32>)>,
+    cells: Vec<BoardCell>,
     trailing: Option<AnyElement>,
     header: bool,
+    summary: bool,
     touch: bool,
     presentation: UiPresentation,
     horizontal_offset: f32,
     viewport_width: Option<gpui_kit::Pixels>,
     column_extent: Option<f32>,
+}
+
+enum BoardCell {
+    Wrapped(AnyElement, Option<f32>, Option<f32>),
+    Positioned(AnyElement),
+}
+
+impl BoardCell {
+    fn width(&self, fallback: f32) -> f32 {
+        match self {
+            Self::Wrapped(_, width, _) => width.unwrap_or(fallback),
+            Self::Positioned(_) => 0.,
+        }
+    }
 }
 
 impl BoardRow {
@@ -693,6 +710,7 @@ impl BoardRow {
             cells: Vec::new(),
             trailing: None,
             header: false,
+            summary: false,
             touch: false,
             presentation: UiPresentation::default(),
             horizontal_offset: 0.,
@@ -705,12 +723,13 @@ impl BoardRow {
         self
     }
     pub fn cell(mut self, cell: impl IntoElement) -> Self {
-        self.cells.push((cell.into_any_element(), None, None));
+        self.cells
+            .push(BoardCell::Wrapped(cell.into_any_element(), None, None));
         self
     }
     /// Saved column geometry is data; all presentations consume the same width.
     pub fn cell_with_width(mut self, cell: impl IntoElement, width: i64) -> Self {
-        self.cells.push((
+        self.cells.push(BoardCell::Wrapped(
             cell.into_any_element(),
             Some(width.clamp(48, 800) as f32 / 16.),
             None,
@@ -723,6 +742,10 @@ impl BoardRow {
     }
     pub fn header(mut self) -> Self {
         self.header = true;
+        self
+    }
+    pub(crate) fn summary(mut self) -> Self {
+        self.summary = true;
         self
     }
     pub fn touch(mut self) -> Self {
@@ -748,9 +771,29 @@ impl BoardRow {
         self
     }
     pub(crate) fn positioned_cell(mut self, cell: impl IntoElement, left: f32, width: f32) -> Self {
-        self.cells
-            .push((cell.into_any_element(), Some(width), Some(left)));
+        self.cells.push(BoardCell::Wrapped(
+            cell.into_any_element(),
+            Some(width),
+            Some(left),
+        ));
         self
+    }
+
+    /// Idle controls can take the slot geometry on their own root.
+    pub(crate) fn direct_cell(mut self, cell: AnyElement) -> Self {
+        self.cells.push(BoardCell::Positioned(cell));
+        self
+    }
+
+    pub(crate) fn cell_style(left: f32, width: f32, border: gpui_kit::Hsla) -> StyleRefinement {
+        StyleRefinement::default()
+            .absolute()
+            .top_0()
+            .left(rems(left))
+            .h_full()
+            .w(rems(width))
+            .border_l_1()
+            .border_color(border)
     }
 }
 
@@ -816,10 +859,7 @@ impl RenderOnce for BoardRow {
             let name_track = compact_name_track(viewport);
             let rail = 2.375;
             let extent = self.column_extent.unwrap_or_else(|| {
-                self.cells
-                    .iter()
-                    .map(|(_, width, _)| width.unwrap_or(8.75))
-                    .sum::<f32>()
+                self.cells.iter().map(|cell| cell.width(8.75)).sum::<f32>()
                     + if self.trailing.is_some() { 4.25 } else { 0. }
             });
             let width = rail + name_track + extent;
@@ -834,10 +874,18 @@ impl RenderOnce for BoardRow {
                 .w_full()
                 .min_w(rems(width))
                 .min_h(rems(if self.touch { 2.75 } else { 2.25 }))
-                .border_b_1()
-                .border_color(cx.theme().border);
+                .when(!self.summary, |row| {
+                    row.border_b_1().border_color(cx.theme().border)
+                });
             let mut cell_left = rail + name_track;
-            for (cell, width, left) in self.cells {
+            for cell in self.cells {
+                let (cell, width, left) = match cell {
+                    BoardCell::Positioned(cell) => {
+                        row = row.child(cell);
+                        continue;
+                    }
+                    BoardCell::Wrapped(cell, width, left) => (cell, width, left),
+                };
                 let cell_width = width.unwrap_or(8.75);
                 let left = left.map_or(cell_left, |left| rail + name_track + left);
                 if self.column_extent.is_some()
@@ -878,8 +926,9 @@ impl RenderOnce for BoardRow {
                 .w(rems(rail + frozen))
                 .bg(cx.theme().background)
                 .block_mouse_except_scroll()
-                .border_r_1()
-                .border_color(cx.theme().border)
+                .when(!self.summary, |name| {
+                    name.border_r_1().border_color(cx.theme().border)
+                })
                 .child(
                     div()
                         .w(rems(rail))
@@ -902,15 +951,13 @@ impl RenderOnce for BoardRow {
             .items_center()
             .w(rems(22.5))
             .flex_shrink_0()
-            .border_l_1()
-            .border_color(cx.theme().border)
+            .when(!self.summary, |name| {
+                name.border_l_1().border_color(cx.theme().border)
+            })
             .child(self.name);
         let fixed_width = 26.;
         let extent = self.column_extent.unwrap_or_else(|| {
-            self.cells
-                .iter()
-                .map(|(_, width, _)| width.unwrap_or(10.))
-                .sum::<f32>()
+            self.cells.iter().map(|cell| cell.width(10.)).sum::<f32>()
                 + if self.trailing.is_some() { 4.25 } else { 0. }
         });
         let width = rems(fixed_width + extent);
@@ -921,11 +968,20 @@ impl RenderOnce for BoardRow {
             .min_w(width)
             .items_stretch()
             .min_h(if self.touch { rems(2.75) } else { rems(2.25) })
-            .bg(cx.theme().group_box)
-            .border_b_1()
-            .border_color(cx.theme().border);
+            .when(!self.summary, |row| {
+                row.bg(cx.theme().group_box)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+            });
         let mut cell_left = fixed_width;
-        for (cell, width, left) in self.cells {
+        for cell in self.cells {
+            let (cell, width, left) = match cell {
+                BoardCell::Positioned(cell) => {
+                    row = row.child(cell);
+                    continue;
+                }
+                BoardCell::Wrapped(cell, width, left) => (cell, width, left),
+            };
             let cell_width = width.unwrap_or(10.);
             let left = left.map_or(cell_left, |left| fixed_width + left);
             cell_left += cell_width;
@@ -972,7 +1028,11 @@ impl RenderOnce for BoardRow {
                 .w(rems(fixed_width))
                 .flex_shrink_0()
                 .flex()
-                .bg(cx.theme().group_box)
+                .bg(if self.summary {
+                    cx.theme().background
+                } else {
+                    cx.theme().group_box
+                })
                 .block_mouse_except_scroll()
                 .child(
                     div()

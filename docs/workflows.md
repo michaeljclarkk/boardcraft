@@ -1,5 +1,124 @@
 # Workflow and gap register
 
+## 2026-12-03 — GPUI Pre baseline for the paged Main table
+
+Michael chose GPUI Pre for the next port work following the S23 comparison. The locked Windows, browser and Android trees resolve GPUI Pre 0.3.14. Android uses the restored pinned Pre host and WGPU renderer. The development optimizations, Release ThinLTO profiles and opt-in Rust frame replay remain available.
+
+The Windows desktop and host and the browser built in Release. The signed Android debug APK installed in place and launched on `Tuesday_Test_Pixel_16G` (`emulator-5556`). Windows displayed sign-in and the in-app browser opened the live board and scrolled populated rows under the pinned Software Errors header. The rebuilt host on port 5098 returned 17 groups and 6,576 row positions, including all 48 rows in the last page at offset 6,528. Android visual interaction and Windows sign-in on these builds remain open.
+
+On Pre, 21 Main table checks, 13 Connect boards checks, 29 Workspace checks, the separate live Rust frame replay and six GraphQL tests passed. The final picker focus fix still has a live recheck open. The build reported the existing unused `current_workspace` method and Java 8 target warnings on Android packaging.
+
+## 2026-12-03 — GPUI Fast for the live Main table
+
+The comparison used Kit 0.11.0 with Fast core 0.1.19 on Windows, browser and Android. The test build selected `gpui-fast-windows`, `gpui-fast-web` and `gpui-fast-wgpu`, including Fast WGPU in the pinned Android mobile host. The shared Workspace and Main table supplied the same rendering and interaction paths across the three clients. The comparison browser build applied the protected keyboard and IME compatibility patch to Fast web.
+
+The persistent host on port 5098 returned 17 groups and 6,576 row positions for Software Development (Live Tuesday). Signed-in GraphQL reads returned 48 rows at offsets 0, 528 and 6,528. Both Windows Release builds opened responding windows configured for that board. The two executables are `boardcraft-large-main-table-pre-20261203.exe` and `boardcraft-large-main-table-fast-20261203.exe` in `E:/RustdayDev/install`. The Fast browser Release first used port 5099 against the same database. Its board route and WASM asset returned HTTP 200, and a signed-in GraphQL read returned the final 48 rows. Computer Use stayed off for the owner's manual check.
+
+Both GPUI Pre and GPUI Fast passed 21 shared Main table GPUI Kit checks plus three Workspace checks. They covered unloaded row reservation, page insertion, scroll and draft retention, sticky group handoff, focus, menus, desktop rename and the mobile navigation path. The browser adapter passed its fresh-preparation and tamper refusal checks. The pinned Android Fast host passed a locked target check and a fresh patch replay. The shared UI tests exposed no stale-state regression.
+
+The signed Fast APK at `E:/RustdayDev/install/boardcraft-gpui-fast-pixel-20261203.apk` passed signature and alignment checks. It installed and cold-started on the dedicated `Tuesday_Test_Pixel_16G` (`emulator-5556`) with the live board and port 5098 in the intent. Its process remained running and WGPU selected the emulator's OpenGL adapter. Visual board load and touch checks are pending.
+
+Windows reported 1920 × 1080 at 120 Hz on the Samsung S23A950D, an 8.33 ms refresh budget. Michael reported one window locking up and a direct jump to the bottom struggling before recovering. PresentMon initially failed to start with access denied. Michael added the account to Performance Log Users and signed out of Windows and back in. PresentMon then started and stopped successfully. The Windows builds were relaunched and the Fast browser bundle moved to port 5098 on the same database.
+
+Michael performed the Windows scrolls with both windows measuring 974 × 1039 pixels on the S23. He reported that the left window felt quicker on warm scroll. The left window was Pre. The table shows p95 intervals between displayed frames from the largest continuous burst by frame count in each trace. Bursts split at present gaps over one second and omit their boundary samples.
+
+| Main table action | GPUI Pre | GPUI Fast |
+| --- | ---: | ---: |
+| Scroll within loaded rows | 33.41 ms | 100.01 ms |
+| Jump into unloaded rows | 266.67 ms | 41.67 ms |
+
+The warm-scroll bursts lasted 5.06 seconds for Pre and 6.02 seconds for Fast. Median displayed-frame intervals were about 16.7 ms for both. The bottom-jump bursts include loading activity and spanned 20.24 seconds for Pre and 9.90 seconds for Fast. Those spans describe captured rendering activity. Captures are `boardcraft-s23-warm-pre-20261203.csv`, `boardcraft-s23-warm-20261203.csv` (Fast), `boardcraft-s23-unloaded-20261203.csv` and `boardcraft-s23-cold-board-20261203.csv` in `E:/RustdayDev`.
+
+Computer Use confirmed both executable identities, then repeated the board open and scroll in each maximized 1920 × 1032 window on the S23. Leaving for My Work cleared the client table before reopening. The first populated row was first observed after 588 ms on Pre and 584 ms on Fast, including the input and observation overhead. The last empty observations were at 350 and 357 ms respectively. Four matched short wheel gestures per build moved the same loaded rows and showed the sticky group and column headers. The short trace collected too few presentations for a stable tail comparison. The bottom drag interrupted Computer Use, and Michael stopped the session with Escape.
+
+Windows Performance Recorder could not enable system CPU profiling (`0xc5585011`). The earlier 9.37 ms p95 layout and prepaint sample came from the smaller board. Visual checks for focus, drafts and menus remain open on the live fixture.
+
+The opt-in `live_main_table_frame_times` GPUI Kit test replays the live board in the shared Workspace at 1920 × 1032 and logs its CPU work. It signs into loopback port 5098 using `BOARDCRAFT_ADMIN_USERNAME` and `BOARDCRAFT_ADMIN_PASSWORD`. It times a fresh board open, alternating loaded-row scrolls and the first draw in unloaded rows. It separately reads the final page and submits it through the same row-window acceptance path. The test measures CPU work in GPUI's test renderer. PresentMon measures the S23 display intervals above.
+
+| GPUI Kit test measurement | GPUI Pre | GPUI Fast |
+| --- | ---: | ---: |
+| Loaded scroll input and draw, p95 | 7.20 ms | 3.12 ms |
+| Loaded scroll with Workspace observer disconnected, p95 | 7.44 ms | 3.88 ms |
+| Time building board bands during loaded scroll, p95 | 0.21 ms | 0.15 ms |
+| First unloaded scroll input and draw, one sample | 12.99 ms | 9.69 ms |
+| Final page read, one sample | 338 ms | 351 ms |
+
+Each warm measurement uses the last 28 of 32 scroll samples. The Fast path built one board plan per sample with the observer attached and two when it was removed in this test. The observer comparison includes an explicit draw after each input. The experiment exercises both the test renderer's invalidation during input and reuse on the explicit draw. Live CPU attribution for the warm-scroll stalls remains open. Both Rust runs passed and their logs are `boardcraft-s23-rust-pre-20261203.log` and `boardcraft-s23-rust-fast-20261203.log` in `E:/RustdayDev`.
+
+Run Pre with `cargo test --locked -p boardcraft-ui --lib live_main_table_frame_times -- --ignored --nocapture`. Add `--features gpui-kit/gpui-fast` before the test name for Fast.
+
+Parallel sessions were `/root/ui` (`01a23b50-b7ba-7591-bee5-043801d44b7d`) and `/root/cross_platform` (`01a23b50-c9d1-7251-9ff2-e6cda60af39b`).
+
+## 2026-12-03 — Live Software Development performance fixture
+
+Tuesday's native GraphQL board and group queries returned 3,527 active items, 3,049 active subitems, 227 archived items and 270 deleted items for Software Development. The export used the Main table view, paged every group, fetched overflow subitems and completed three connection cells whose summaries were truncated. A second read returned the same source board revision. The local snapshot at `E:/RustdayDev/software-development-snapshot-20261203.json` includes the item and parent IDs, typed cells, external link IDs, 17 groups, 41 active columns, one deleted column and the eight view definitions captured for the import.
+
+The transaction passed with rollback before it was applied to the persistent Boardcraft database. PostgreSQL readback verified the new private board, all 7,073 item IDs, 121,667 cells, 40 active data columns, one deleted data column and seven saved views alongside the built-in Main table. Boardcraft supplies the system Item column. The other live board was outside the import, so Boardcraft stores the connection captions and the snapshot retains the target IDs. The copy retains view names and supported filters. Person assignments retain their source identifiers. Tuesday updates, attachments, automations and view rules outside Boardcraft's saved-view model are outside the local fixture. The local browser route returned the Boardcraft shell. Michael has manual control for the loaded-board performance check.
+
+The initial load failed because the structure read, client validation and window offsets all used the 500-row budget from the full snapshot path. The structure read now bounds group metadata independently of the row count. The shared client can reserve up to 100,000 row slots and the host serves requests up to 128 rows at a time. The older full-snapshot paths still have their original budget. The fixture also had 10,115 People cells with source identifiers that the client rejected. They are now stable board-specific UUIDs in the database, with the original identifiers in the source snapshot.
+
+All six GraphQL contract tests passed, including a structure and window read past row 500. The signed-in Release host returned 17 groups and 6,576 active rows, with 48 rows and 1,920 typed cells at each of offsets 0, 528 and 6,528. Replacing the existing listener was blocked by automatic execution policy, so the fixed local server and browser bundle are on port 5098 against the same database. The rebuilt Windows Release app opened a responding window pointed at the imported board on that port. Computer Use remained off. Live scrolling, frame timing and the large board's saved-view paths remain open.
+
+## 2026-12-03 — Main table compiler profiles and 120 Hz display
+
+The root and Android workspaces optimize the GPUI layout and rendering packages in development builds, including Taffy and the browser and Android text shaping dependencies. The root keeps its existing small optimization override for `boardcraft-ui` to reduce browser stack usage. Both Release profiles use ThinLTO and one code generation unit. The locked Windows, browser and Android dependency trees all resolve GPUI Pre 0.3.14. GPUI Fast is an optional Kit backend and is absent from all three active trees. [Root Cargo profiles](../Cargo.toml) · [Android Cargo profiles](../android/Cargo.toml)
+
+Windows DirectX Diagnostics reported the Samsung S23A950D at 1920 × 1080 and 120 Hz over HDMI and the Odyssey G5 at 2560 × 1440 and 59 Hz. The existing desktop and browser FPS counter counts application paints. PresentMon and Windows Performance Recorder both failed to start tracing due to permissions, so the change has no measured before-and-after presentation rate or CPU profile. The previous build's warm Main table measurement remains the reference point, with 9.37 ms p95 for layout and prepaint and 15.74 ms p95 for draw and submit.
+
+Computer Use displayed Tuesday Development in the existing Chrome and dedicated Pixel builds. In Chrome, the Boardcraft and Tuesday tabs used the same 1254 × 911 window and both showed the first two groups. The baseline Windows app opened to sign-in. Computer Use stopped when it could no longer verify Chrome's address. The optimized clients still need a live comparison on the loaded board.
+
+The Windows ThinLTO build finished in 13m 08s. The new executable opened a responding Boardcraft window against the existing Tuesday Development destination on port 5085. All 21 focused GPUI Kit checks passed, including scroll and draft retention, sticky header handoff, and the mobile view row. Michael requested manual control for the live check.
+
+The browser Release bundle built in 16m 23s and the Android native Release library in 25m 55s. The Android development build and signed APK also built with the final profiles. The browser bundle and APK are available under `E:/RustdayDev/install/boardcraft-thin-lto-web-20261203` and `E:/RustdayDev/install/boardcraft-compiler-profiles-20261203.apk`. The running browser and Pixel sessions kept their existing builds during manual testing.
+
+Michael reported that Windows sign-in recovered and the Release build felt quicker. The local sign-in endpoint rejected a probe normally. The existing isolated sign-in test passed for an incorrect password followed by a successful sign-in and board read.
+
+## 2026-12-03 — Warm Main table scrolling
+
+The fixture was Tuesday Development (`64e1ee17-6fed-47bb-976d-ef078a47f33b`, 260 items and 17 saved tracks) on the existing 20-board import at `127.0.0.1:5085`. The checkout arrived at `b4d52ee`, one commit past `2455e58`, with the grouped viewport and additional staged and unstaged work. The comparison starts from that working tree.
+
+### GPUI source research
+
+- The locked dependency trees resolve Kit, Base and Component 0.11.0 and GPUI Pre 0.3.14 on all three targets. Windows uses `gpui-pre-windows` 0.3.14. WASM uses the prepared `gpui-pre-web` 0.3.14 path patch and `gpui-pre-wgpu` 0.3.14. Android uses the prepared mobile host at `7548ebc4b24f00494af9976af8852c7163ded9ce` with the pinned Android compatibility patch and the same registry WGPU renderer. Each shell mounts the shared Workspace, which mounts the shared Table. [Android host pin](../android/patches/README.md) · [Kit 0.11.0 source](https://github.com/longbridge/gpui-kit/tree/v0.11.0)
+- Windows converts `WM_MOUSEWHEEL` to a GPUI scroll event. The scroll div changes the offset and notifies its current view, Table. Workspace observes Table and also notifies. The usual warm scroll frame showed two invalidations. The Windows frame callback consumes the accumulated dirties. GPUI requests layout, resolves layout and prepaints hitboxes and content, paints the scene, then submits it through the Windows DirectX renderer. WASM's wheel adapter goes through the same dispatch and wakes via `requestAnimationFrame`. Android turns touch movement into scroll events and schedules follow-up momentum ticks while the gesture has momentum. Submission and presentation are separate stages on each backend. [GPUI 0.3.14 window](https://docs.rs/crate/gpui-pre/0.3.14/source/src/window.rs) · [Windows events](https://docs.rs/crate/gpui-pre-windows/0.3.14/source/src/events.rs) · [Android frame source](https://github.com/longbridge/gpui-mobile/blob/7548ebc4b24f00494af9976af8852c7163ded9ce/src/android/frame_source.rs)
+- Kit's DataTable uses a uniform vertical list, fixed lanes and a horizontal virtual list following the header's scroll handle. Kit's variable list resolves visible slots from known sizes. Boardcraft already used the follower mode, which skips the extra cross-axis measurement, and already had one drag-event Canvas for the grid. VirtualList still laid out each visible band as a root. The entry Table also rebuilt slot metadata and checked edit state across all rows, while limiting ordinary controls to visible and overscan bands. The profiler reported roughly 7–11 ms in Table prepaint on the warm entry board, and roughly 0.55–0.70 ms in Navigation's render and layout request. The entire request-layout stage, including the band plan, had a 1.29 ms p95 in the longer entry sample. GPUI retains keyed control state, text and renderer caches. A cached entity can replay a clean subtree at identical bounds, clip, inherited style and opacity. Absolute row bounds change during a pan, so a cached view at the row's former bounds would miss. [Kit virtual-list source](https://github.com/longbridge/gpui-kit/blob/v0.11.0/crates/base/src/virtual_list.rs) · [DataTable source](https://github.com/longbridge/gpui-kit/blob/v0.11.0/crates/component/src/table/state.rs) · [Cross-axis measurement discussion](https://github.com/longbridge/gpui-kit/pull/3868) · [Idle invalidation discussion](https://github.com/longbridge/gpui-kit/pull/3978) · [View cache guide](https://gpui-kit.com/docs/view-cache)
+
+The shared viewport now resolves the same variable-height range and lays out its body bands together. The existing scroll owner supplies both offsets. Pinned controls and clipped, focused editors keep their element identities and their masks. Idle scalar cells put their captions directly on the existing GPUI Kit button while preserving the clipping, hover, focus and activation behavior. [Shared viewport](../crates/boardcraft-ui/src/groups/gestures.rs) · [Idle cell presentation](../crates/boardcraft-ui/src/groups/text_cell.rs)
+
+### Windows application timing
+
+One Release window at 1538 × 1127 with the workspace sidebar open, the same leading tracks and the same loaded start rows. Both passes warmed the wheel destinations first. The GPUI profiler pairs an invalidating scroll with the next drawn and submitted frame. Timing starts at GPUI input dispatch. The longer run used alternating 360 px motions inside Verification & Source Research between the TD-026 and TD-033 positions. The before run captured 14 scroll-response frames in that range, including a coalesced input burst. The final run captured 20.
+
+| Warm gesture | Draw + submit before | Draw + submit final | Input to submit before | Input to submit final |
+| --- | ---: | ---: | ---: | ---: |
+| 600 px from the top | 11.82 ms | 12.60 ms | 13.89 ms | 15.57 ms |
+| 2,400 px from the 600 px destination | 18.48 ms | 17.64 ms | 25.23 ms | 19.89 ms |
+| ±360 px, median | 15.29 ms | 14.58 ms | 19.17 ms | 18.78 ms |
+| ±360 px, p95 | 17.73 ms | 15.74 ms | 25.37 ms | 23.32 ms |
+| ±360 px, within 8.33 ms | 0/14 | 0/20 | — | — |
+
+For the long run, GPUI layout and prepaint median/p95 moved from 9.41/11.54 ms to 9.10/9.85 ms with batching and to 8.77/9.37 ms with direct scalar captions. Windows submission p95 was 0.13 ms in the final run. The final p95 was 7.41 ms over the 120 FPS budget. In the final Windows build two isolated pointer invalidations reached submission in 14.29 and 16.16 ms. The intermediate batching build kept the unsaved TD-027 name and its focus through an out-and-back scroll. Escape restored the accepted name. Two key-input frames during that editing check reached submission in 19.52 and 32.17 ms. The final build kept the name track aligned during horizontal panning and opened the correct Area palette on the same row. A separate entry run spaced its 20 motions about 400 ms apart and logged 41 total draws, including follow-up draws, with 17.11 ms median and 22.29 ms p95.
+
+The active 2560 × 1440 display reported about 60 Hz, and no attached display advertised a 120 Hz mode. PresentMon was denied permission to start a trace. Sustained presentation on a physical 120 Hz display remains open. Raw captures and extracted scroll timings are under `E:/RustdayDev/boardcraft-perf-warm-grid-{entry,before-profile,batch-profile,cells-profile}*`. The temporary subscriber to the GPUI profiling journal was removed and the ordinary Windows Release rebuilt.
+
+### Browser and Tuesday comparison
+
+The entry bundle showed the loaded board and scrolled into Verification & Source Research at 1536 × 1096 in the integrated browser. The same board opened in Boardcraft and Tuesday in two tabs of the same 1254 × 911 regular Chrome window. At the top, both showed the Board Guide & Coverage and Proposed Fixes & Features groups. Tuesday's Item lane was wider and its Main table showed Status before Category, with seven hidden columns. Chrome's built-in Performance panel recorded baseline wheel strokes. Computer Use stopped when it could no longer verify Chrome's address during trace export. The optimized bundled WASM builds and is served by the same persistent listener. Its live browser interactions, trace export and browser presentation timing remain open. [Chrome frame trace reference](https://developer.chrome.com/docs/devtools/performance/reference/#analyze-frames-per-second-fps)
+
+### Dedicated Pixel 10
+
+On `Tuesday_Test_Pixel_16G` (`emulator-5556`), settled Home queued zero app buffers in 5.63 seconds and settled Tuesday Development queued zero in 5.95 seconds. The older idle capture recorded 41 real app buffers in 5.91 seconds, and its later explicitly warmed captures recorded zero. The historical invalidation source cannot be identified from those captures. The current swipe continued emitting scroll frames for about 2.7 seconds after its start and then settled, consistent with the bounded GPUI touch momentum path.
+
+The historical optimized wheel trace shows 23.62 ms from dispatched touch-down to app queue and 35.66 ms to the SurfaceFlinger set-buffer stage. Its next set-buffer gaps were 49–149 ms. The entry APK on the Pixel had the loaded top rows and no focused field. A swipe from (318, 810) to (318, 412) reached Done – Feature History. It measured 132.94 ms dispatch-to-app-queue, 140.40 ms dispatch-to-set-buffer and 155.09 ms to the first emulator compositor present. The following 24 actual present intervals had a 98.99 ms median and 169.62 ms p95. The destination's row windows may have loaded during that swipe, and the installed entry APK's optimization profile was unverified. Raw files are `E:/RustdayDev/boardcraft-perf-warm-grid-pixel-{home-before,board-before,swipe-before}*`. [AOSP SurfaceFlinger present timestamps](https://android.googlesource.com/platform/frameworks/native/+/master/services/surfaceflinger/FrameTracker.cpp)
+
+The signed x86_64 build used Rust optimization level 3 and the existing signer. In-place install succeeded and the activity resumed with the Tuesday Development destination in the launch intent. A trace of the resumed activity recorded zero app buffers in 5.87 seconds. The final visible board and its active-input timing remain unverified after Computer Use stopped. The capture is `E:/RustdayDev/boardcraft-perf-warm-grid-pixel-activity-after.perfetto`. The package is `E:/RustdayDev/boardcraft-warm-grid-20261203.apk` with SHA-256 `CAAD736039B7B90FB53D4D960AAD0A3A4EFAB17C6C1ACB585FE8D0971D5913D2`.
+
+### Focused GPUI Kit checks
+
+All 28 checks passed on the final shared source. They cover row-window geometry, sticky header handoff, horizontal width changes at the scroll limit, selection, keyboard focus, draft retention, Status and Tags overlays, and saved Text widths. The desktop search test covers Retry, a Board filter, Ctrl+K and retained criteria on return. The Android search test opens the exact result and returns through the retained Search Everything and Quick Search screens. Live search and screen-switching rechecks remain open.
+
+UI session `/root/grid_ui` and cross-platform session `/root/grid_platform` worked concurrently on the shared viewport and platform trace evidence.
+
 ## 2026-12-03 — Connect boards item picker
 
 The shared Rust picker uses one GPUI Kit variable-height list and scroll position for linked items, color-coded group headings, candidates, loading and retry rows. Opening requests the first candidate page. The visible range triggers the next 50-item page near its boundary. Group headings continue across page breaks. Superseded requests are dropped after a query, target or filter change, and Retry search resumes at the failed offset. The accepted selection lives by item ID across paging and search. Known links stay visible while unresolved positions use placeholders. A successful empty search shows “No matching items.”
@@ -18,6 +137,26 @@ Windows Release ran at 2560 × 1392 with the workspace sidebar open. The existin
 UI session `/root/picker_ui` and cross-platform session `/root/picker_cross_platform` worked concurrently. All 13 focused GPUI Kit connection checks passed. A new check reproduced Escape failing after a Tab-focused checkbox scrolled out of the viewport, and the corrected shared picker restores a surviving focus target so Escape returns to the cell. Windows Release, Trunk Release and the signed x86_64 Android package built with the focus correction. The persistent host serves the final web bundle.
 
 Computer Use stopped when it could no longer verify Chrome’s address. The live observations above were made on the preceding build. Live recheck of the corrected focus path and installation of the final APK remain open. The temporary additional target is still configured in both test boards. Tuesday scrolls the entire anchored panel and presents a left-aligned target selector with a chevron. Boardcraft pins the controls above the list and centers the selector. Live comparison with Tuesday’s Android app remains open.
+
+**2026-12-03 — Tuesday Development Main table sticky headers and loaded cells.** The board's single scroll surface feeds the GPUI Kit variable list and one visible column range. The active group heading and column headers keep their original controls and IDs while pinned. The next section pushes them out. The Item lane and group rail stay aligned during horizontal pans. Covered body rows are clipped before construction. Idle cells take the shared column geometry directly. The primary Status control keeps Kit's popover lifecycle and uses an indexed lookup for its accepted value.
+
+The summary strip starts after the fixed Item lane. Each visible Status column uses its own ordered palette and shows accepted counts, proportions and the empty segment. Number, Date, Week and Vote summaries share the same tracks. An unresolved group has reserved space and no partial distribution presented as a complete count.
+
+UI `/root/ui` and cross-platform `/root/cross_platform` worked concurrently. The final 32 focused GPUI checks passed, covering pinning, group handoff, selection through the pinned checkbox, Status focus and reopening, secondary Status writes, and Number total alignment on desktop and phone. Windows Release, Chrome Release and the signed Android build use the same shared screen. [Follow-on data display audit](gaps.md#data-display-audit-2026-12-03)
+
+Windows Release ran maximized at 2560 × 1392 with the workspace sidebar open. Each case used 20 alternating wheel pans about 450 ms apart after warming both endpoints. The Windows accessibility observation after each input confirmed the loaded group, and the existing GPUI frame log recorded draw and submit durations. The horizontal run panned between the leading tracks and Source Docs in Verification & Source Research. The preceding checkpoint used the same fixture and size and had fewer draw samples per gesture.
+
+| Loaded gesture | Prior p95 | Current median / p95 | Within 16.7 ms | Within 8.3 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Inside TD-116, Done - Feature History | 41.0 ms | 26.9 / 30.7 ms | 0/34 (0%) | 0/34 (0%) |
+| Cross the Verification & Source Research heading near TD-013 | 33.3 ms | 27.1 / 29.5 ms | 0/37 (0%) | 0/37 (0%) |
+| Horizontal pan in Verification & Source Research | 20.2 ms | 24.9 / 28.3 ms | 0/37 (0%) | 0/37 (0%) |
+
+Both vertical p95 readings fell. Horizontal p95 rose in this run, and all three gestures missed both frame budgets. Displayed cadence remains unmeasured because Windows denied both PresentMon and Windows Performance Recorder access.
+
+Computer Use on Tuesday's 2560 × 1392 Chrome reference showed Verification & Source Research and its column labels pinned over the item rows, plus Status distributions starting after the fixed Item lane. Boardcraft Windows and signed-in Chrome pinned the same heading and its column labels, kept the Item lane and group rail fixed during horizontal pans, and showed summary strips for the colored columns. Chrome revealed Source Docs and Commits during the pan and kept the desktop layout at 673 × 888. Boardcraft's Item lane is narrower and its visible column order and set differ from Tuesday's saved Main table.
+
+On `Tuesday_Test_Pixel_16G` (`emulator-5556`), the updated signed Boardcraft app opened the same board from port 5085. A horizontal touch pan showed Category and Status beside the fixed Item edge and color rail, with the corresponding summary colors below. A vertical swipe pinned Proposed Fixes & Features over its rows and reached the empty Software Errors group. The Category palette opened on Internal Feature and dismissed with that value still visible. Tuesday's mobile comparison remains unobserved.
 
 **2026-12-03 — Tuesday Development Main table grouped viewport.** One shared GPUI Kit variable-height list admits the visible headings, column headers, item slots, add rows, summaries and gaps. The board owns both scroll axes. Column tracks are clipped before cell construction, including the fixed name track. The first 48-row window starts when the board opens. The list requests adjacent pages within 12 rows of the viewport and resolves slots in place. Refresh retains accepted rows while staging replacements. Window revisions and the current visit guard against applying stale data. Scalar editors and Status choices use the item and column IDs from the visible cell.
 

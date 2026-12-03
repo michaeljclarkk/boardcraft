@@ -868,17 +868,15 @@ pub fn load_main_table_structure(
     let first = rows.first().ok_or(GroupReadError::Missing)?;
     let revision = first.get(5);
     let view_revision = first.get(6);
-    let mut used_rows = 0;
+    if rows.len() > GROUPED_ROW_LIMIT as usize {
+        return Err(GroupReadError::TooLarge);
+    }
     let mut groups = Vec::with_capacity(rows.len());
     for row in rows {
         let Some(id) = row.get::<_, Option<String>>(0) else {
             continue;
         };
         let item_count: i64 = row.get(7);
-        used_rows += item_count.max(1);
-        if used_rows > GROUPED_ROW_LIMIT {
-            return Err(GroupReadError::TooLarge);
-        }
         groups.push(ItemGroup {
             id,
             name: row.get(1),
