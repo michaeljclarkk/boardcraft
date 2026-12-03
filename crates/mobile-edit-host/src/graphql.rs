@@ -750,25 +750,24 @@ impl Query {
             access::Operation::SelectedRead,
         )
         .map_err(|status| status_error(ApiError::from(status)))?;
-        let (board_revision, view_revision, items) = store::load_main_table_range_selection(
-            &mut tx, board, anchor, target, search,
-        )
-        .map_err(|error| match error {
-            store::SelectionRangeError::Missing => status_error(ApiError::Status(404)),
-            store::SelectionRangeError::DifferentParents => FieldError::new(
-                "Shift-select between parent items, or between subitems of the same parent.",
-                graphql_value!({ "http": 422, "code": "selection_parent" }),
-            ),
-            store::SelectionRangeError::TooLarge => FieldError::new(
-                "Select up to 10,000 items at a time.",
-                graphql_value!({ "http": 422 }),
-            ),
-            store::SelectionRangeError::Database(_) => internal(),
-        })?;
+        let range = store::load_main_table_range_selection(&mut tx, board, anchor, target, search)
+            .map_err(|error| match error {
+                store::SelectionRangeError::Missing => status_error(ApiError::Status(404)),
+                store::SelectionRangeError::DifferentParents => FieldError::new(
+                    "Shift-select between parent items, or between subitems of the same parent.",
+                    graphql_value!({ "http": 422, "code": "selection_parent" }),
+                ),
+                store::SelectionRangeError::TooLarge => FieldError::new(
+                    "Select up to 10,000 items at a time.",
+                    graphql_value!({ "http": 422 }),
+                ),
+                store::SelectionRangeError::Database(_) => internal(),
+            })?;
         let search_revision =
             store::main_table_search_revision(&mut tx, board, search).map_err(|_| internal())?;
         tx.commit().map_err(|_| internal())?;
-        let items = items
+        let items = range
+            .items
             .into_iter()
             .map(|item| {
                 Ok(GqlSavedItem {
@@ -782,10 +781,15 @@ impl Query {
         Ok(GqlRangeSelection {
             anchor_id,
             target_id,
-            board_revision: i32_revision(board_revision)?,
-            view_revision: i32_revision(view_revision)?,
+            board_revision: i32_revision(range.board_revision)?,
+            view_revision: i32_revision(range.view_revision)?,
             search_revision,
             items,
+            groups: range
+                .groups
+                .into_iter()
+                .map(|(group_id, item_ids)| GqlRangeSelectionGroup { group_id, item_ids })
+                .collect(),
         })
     }
 

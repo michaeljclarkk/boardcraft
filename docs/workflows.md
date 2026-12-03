@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Group checkbox and keyboard range selection on large boards
+
+Tuesday desktop on Demo Tasks checked all three To do rows and the group checkbox with Shift+Space. Repeating it kept the unrelated In progress row and left its group checkbox mixed. On the Tuesday Pixel, hardware Tab reached Draft project brief. Shift+Space changed only that focused row on each press, leaving Kickoff and the unrelated row selected.
+
+On Boardcraft's 6,581-item board, native Windows went from two selected rows to 60 with Shift+Space at the Kiwi Fresh Meats row. Repeating it left one item. Plain Space added only the focused row. Standalone Chrome went from two to 61 by extending to the next row, then went back to one with the same shortcut. In Chromium, a longer Shift-click produced 180 selected items and fully covered the 102 eligible roots of Approved New Feature Development. The previous build showed a dash for this group. The current build showed a checkmark and clearing the group left 78 selected items.
+
+The dedicated Boardcraft Pixel kept prior selections while scrolling to the Kiwi Fresh Meats row. Tapping it moved the count from three to four and made its group checkbox mixed. Tapping the group checkbox made it checked at 105 selected. Clearing the group left the three outside items. The live Android keyboard check could not focus a row checkbox with hardware Tab. The shared GPUI test exercised the Android presentation's focused-row behavior. The native Windows and standalone Chrome pointer checks used ordinary click, with the modified click verified in the integrated browser. All test selections were cleared.
+
+The protected PostgreSQL test returned the exact root membership of the touched groups, including members outside the range. It covered filtered and reversed ranges, two rows under the same parent and both request paths. Five client tests and four focused GPUI tests passed. The latter checked desktop range activation and clearing, mobile focused-row activation, stale metadata refusal and group checkbox states. Windows, browser and Android builds passed. PostgreSQL kept board revision 54, view revision 4 and the same 6,581 active item rows. Foundation stays at 98%.
+
+UI agent `01a23dc7-f7b0-7fb3-98ac-f8d501b6932f`. Cross-platform agent `01a23dc8-0d7a-7e21-84f1-a2625345e276`.
+
 ## 2026-12-04 — Range selection across unloaded rows
 
 Tuesday desktop selected the three To do rows between the Shift-click endpoints on Demo Tasks. Shift-clicking the selected endpoint cleared that range and kept the separately selected In progress item.

@@ -7,8 +7,8 @@ use gpui_kit::base::ElementExt;
 use gpui_kit::component::{Sizable, button::ButtonVariants, label::Label};
 use gpui_kit::{
     AnyElement, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element, ElementId,
-    GlobalElementId, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Style, canvas, point, px, relative, size,
+    GlobalElementId, InspectorElementId, KeyDownEvent, LayoutId, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Style, canvas, point, px, relative, size,
 };
 use std::ops::Range;
 
@@ -1234,6 +1234,16 @@ impl Table {
                     .disabled(self.busy())
                     .on_change(cx.listener(move |t, checked, w, cx| {
                         t.select_row(item_id, *checked, w.modifiers().shift, w, cx)
+                    }))
+                    // The Kit activates an ordinary checkbox without modifiers.
+                    .on_key_down(cx.listener(move |t, event: &KeyDownEvent, w, cx| {
+                        let key = &event.keystroke;
+                        if key.key == "space" && key.modifiers == Modifiers::shift() {
+                            w.prevent_default();
+                            if !event.is_held {
+                                t.select_row(item_id, !checked, !t.presentation.is_touch(), w, cx);
+                            }
+                        }
                     })),
             );
         let weak = cx.weak_entity();

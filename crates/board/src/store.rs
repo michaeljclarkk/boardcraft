@@ -1094,6 +1094,14 @@ pub enum SelectionRangeError {
     Database(Error),
 }
 
+#[non_exhaustive]
+pub struct MainTableRangeSelection {
+    pub board_revision: i64,
+    pub view_revision: i64,
+    pub items: Vec<StoredItem>,
+    pub groups: Vec<(String, Vec<uuid::Uuid>)>,
+}
+
 /// Resolve both endpoints and the intervening active rows in display order.
 pub fn load_main_table_range_selection(
     client: &mut impl postgres::GenericClient,
@@ -1101,7 +1109,7 @@ pub fn load_main_table_range_selection(
     anchor: ItemId,
     target: ItemId,
     search: &str,
-) -> Result<(i64, i64, Vec<StoredItem>), SelectionRangeError> {
+) -> Result<MainTableRangeSelection, SelectionRangeError> {
     use SelectionRangeError::*;
     const LIMIT: i64 = 10_000;
     let version = client
@@ -1135,7 +1143,8 @@ pub fn load_main_table_range_selection(
         .query(
             format!(
                 "WITH ordered AS (
-                     SELECT i.id,i.title,i.revision,count(*) OVER (PARTITION BY g.id) AS group_count,
+                     SELECT i.id,i.title,i.revision,g.id AS group_id,
+                            count(*) OVER (PARTITION BY g.id) AS group_count,
                             row_number() OVER (ORDER BY
                                 CASE WHEN $5::uuid IS NULL THEN g.position END,
                                 CASE WHEN $5::uuid IS NULL THEN g.id END,
@@ -1152,11 +1161,19 @@ pub fn load_main_table_range_selection(
                      SELECT min(ordinal) AS first,max(ordinal) AS last,count(*) AS found
                      FROM ordered WHERE id IN ($3,$4)
                  )
-                 SELECT id,title,revision,group_count FROM ordered,bounds
+                 SELECT id,title,revision,group_count,group_id FROM ordered,bounds
                  WHERE found=$6 AND ordinal BETWEEN first AND last ORDER BY ordinal LIMIT $7"
             )
             .as_str(),
-            &[&board.0, &search, &anchor.0, &target.0, &parent, &(expected as i64), &(LIMIT + 1)],
+            &[
+                &board.0,
+                &search,
+                &anchor.0,
+                &target.0,
+                &parent,
+                &(expected as i64),
+                &(LIMIT + 1),
+            ],
         )
         .map_err(Database)?;
     if rows.is_empty() {
@@ -1175,7 +1192,40 @@ pub fn load_main_table_range_selection(
             revision: row.get(2),
         })
         .collect();
-    Ok((version.get(0), version.get(1), items))
+    let groups = if parent.is_none() {
+        let touched: Vec<String> = rows
+            .iter()
+            .map(|row| row.get(4))
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        // Only the two endpoint groups can contribute roots outside the range.
+        client
+            .query(
+                format!(
+                    "SELECT g.id,array_agg(i.id ORDER BY i.position,i.created_at NULLS FIRST,i.id)
+                     FROM board_groups g
+                     JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
+                     WHERE g.board_id=$1 AND g.id=ANY($3) AND g.active AND i.state=0
+                       AND i.parent_item_id IS NULL AND {MAIN_TABLE_SEARCH_MATCH}
+                     GROUP BY g.id,g.position ORDER BY g.position,g.id"
+                )
+                .as_str(),
+                &[&board.0, &search, &touched],
+            )
+            .map_err(Database)?
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(MainTableRangeSelection {
+        board_revision: version.get(0),
+        view_revision: version.get(1),
+        items,
+        groups,
+    })
 }
 
 #[derive(Debug)]

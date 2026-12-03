@@ -1067,6 +1067,14 @@ pub(crate) struct GqlRangeSelection {
     pub view_revision: i32,
     pub search_revision: Option<Uuid>,
     pub items: Vec<GqlSavedItem>,
+    pub groups: Vec<GqlRangeSelectionGroup>,
+}
+
+#[derive(GraphQLObject)]
+#[graphql(name = "RangeSelectionGroup")]
+pub(crate) struct GqlRangeSelectionGroup {
+    pub group_id: String,
+    pub item_ids: Vec<Uuid>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

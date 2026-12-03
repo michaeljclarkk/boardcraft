@@ -6,7 +6,7 @@ Updated 2026-12-04. This file holds the one task to work on next. The delivery o
 
 ## Next task
 
-**Next — Foundation range selection on large boards.** Repeat the 59-row Shift-click range on native Windows and standalone Chrome. Compare checkbox keyboard activation, group header state across unloaded rows and hardware Shift in the shared Android presentation. Chromium already verified the range, ordered preview and preservation of the unrelated row. [Latest workflow checks](workflows.md#2026-12-04--range-selection-across-unloaded-rows)
+**Next — Foundation board selection with an Android hardware keyboard.** Compare the hardware Tab path to the row checkbox on the two Pixels. Exercise ordinary Space and Shift+Space and confirm that touch selection still changes one row at a time. The shared GPUI test verifies the focused-row behavior and the live check still needs to reach that focus state. [Latest workflow checks](workflows.md#2026-12-04--group-checkbox-and-keyboard-range-selection-on-large-boards)
 
 **Current owner direction, 2026-12-02 — Mobile is Tuesday mobile's screens, not the desktop layout.** Verified against `../Tuesday/Mobile/Tuesday.Mobile`: native Home (Rise and shine), Chats (Sidekick), My Work, Notifications, the item screen and More, plus the board with a native top bar and dock; More is deprecated into App Settings. `Shell/ShellNavigation.cs` chooses `boardFind` or `writeUpdate`, and `Views/ShellTabBar.xaml` is the five-tab bar shown only on native pages. Each screen is built once in `crates/boardcraft-ui` and presented only on mobile; Windows and browser keep Tuesday's desktop layout from the same shared components, with the board's own mobile conditions inside that shared implementation.
 

@@ -5650,7 +5650,7 @@ fn web_and_native_select_a_group_beyond_the_loaded_main_table() {
 
 #[test]
 fn web_and_native_select_a_range_beyond_the_loaded_main_table() {
-    use boardcraft_mobile_edit_client::{RangeSelection, encode_query};
+    use boardcraft_mobile_edit_client::{RangeSelection, RangeSelectionGroup, encode_query};
     use selection::{HIDDEN, SELECTED};
     use serde_json::json;
     use uuid::Uuid;
@@ -5663,6 +5663,7 @@ fn web_and_native_select_a_range_beyond_the_loaded_main_table() {
     let middle = Uuid::from_u128(61);
     let target = Uuid::from_u128(59);
     let intervening = Uuid::from_u128(2100);
+    let outside_range = Uuid::from_u128(2101);
     let filler: Vec<_> = (1000..1501).map(Uuid::from_u128).collect();
     let mut db = case.f.connect();
     db.execute(
@@ -5673,8 +5674,8 @@ fn web_and_native_select_a_range_beyond_the_loaded_main_table() {
     .unwrap();
     db.execute(
         "INSERT INTO board_items(id,board_id,group_id,title,position)
-         VALUES($1,$2,'g-10','Reserve item',1000)",
-        &[&intervening, &SELECTED],
+         VALUES($1,$3,'g-10','Reserve item',1000),($2,$3,'g-20','Ink outside range',1000)",
+        &[&intervening, &outside_range, &SELECTED],
     )
     .unwrap();
     let first_child = Uuid::from_u128(2200);
@@ -5696,7 +5697,7 @@ fn web_and_native_select_a_range_beyond_the_loaded_main_table() {
 
     let expected: Vec<_> = [anchor, middle]
         .into_iter()
-        .chain(filler)
+        .chain(filler.iter().copied())
         .chain([intervening, target])
         .collect();
     let forward = native
@@ -5707,6 +5708,19 @@ fn web_and_native_select_a_range_beyond_the_loaded_main_table() {
         expected
     );
     assert!(forward.search_revision.is_none());
+    let group = |group_id: &str, item_ids| RangeSelectionGroup {
+        group_id: group_id.into(),
+        item_ids,
+    };
+    let first_group = group("g-90", [anchor, middle].into_iter().chain(filler).collect());
+    assert_eq!(
+        forward.groups,
+        [
+            first_group.clone(),
+            group("g-10", vec![intervening]),
+            group("g-20", vec![target, outside_range]),
+        ]
+    );
 
     let browser_path = |board, first, last, search| {
         format!(
@@ -5729,6 +5743,7 @@ fn web_and_native_select_a_range_beyond_the_loaded_main_table() {
     };
     let reverse = browser_range(target, anchor, "");
     assert_eq!(reverse.items, forward.items);
+    assert_eq!(reverse.groups, forward.groups);
     assert_eq!(reverse.board_revision, forward.board_revision);
     assert_eq!(reverse.view_revision, forward.view_revision);
     assert_eq!(reverse.search_revision, forward.search_revision);
@@ -5736,6 +5751,7 @@ fn web_and_native_select_a_range_beyond_the_loaded_main_table() {
         .read_range_selection(SELECTED, anchor, anchor, "")
         .unwrap();
     assert_eq!(same_endpoint.items, forward.items[..1]);
+    assert_eq!(same_endpoint.groups, [first_group]);
 
     let siblings = native
         .read_range_selection(SELECTED, last_child, first_child, "")
@@ -5748,6 +5764,7 @@ fn web_and_native_select_a_range_beyond_the_loaded_main_table() {
             .collect::<Vec<_>>(),
         [first_child, last_child]
     );
+    assert!(siblings.groups.is_empty());
     for (first, last) in [(anchor, first_child), (first_child, other_child)] {
         assert!(matches!(
             native.read_range_selection(SELECTED, first, last, ""),
@@ -5768,6 +5785,13 @@ fn web_and_native_select_a_range_beyond_the_loaded_main_table() {
         [
             forward.items[1].clone(),
             forward.items.last().unwrap().clone()
+        ]
+    );
+    assert_eq!(
+        filtered.groups,
+        [
+            group("g-90", vec![middle]),
+            group("g-20", vec![target, outside_range])
         ]
     );
     let structure = native
