@@ -942,7 +942,7 @@ fn week_days(monday: &str) -> Option<i64> {
     // 1970-01-01 was a Thursday, so Monday keys are 4 days after the week start.
     (days.rem_euclid(7) == 4).then_some(days)
 }
-fn civil_key(days: i64) -> Option<String> {
+pub(super) fn civil_key(days: i64) -> Option<String> {
     let (year, month, day) = civil_date(days);
     (1..=9999)
         .contains(&year)

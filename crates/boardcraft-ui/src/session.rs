@@ -3,11 +3,12 @@ use crate::automation::{AutomationFuture, AutomationTransport};
 pub use boardcraft_mobile_edit_client::ColumnSaveError;
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
-    CellValue, ColumnTable, CreateColumn, DirectoryUser, EditError, FileEntry, FilePage,
-    MainTableRead, NameEdit, RecoveryRequest, RemoveColumnFile, ReorderColumns, SaveAutomationRule,
-    SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell, StatusChoice,
-    StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TableWindow, TypedCell,
-    UploadColumnFile, UserPresentation, UserTimeFormat, ViewFilters,
+    CellValue, ChangeTimeSession, ColumnTable, CreateColumn, DirectoryUser, EditError, FileEntry,
+    FilePage, MainTableRead, NameEdit, RecoveryRequest, RemoveColumnFile, ReorderColumns,
+    SaveAutomationRule, SaveDropdownOptions, SavedItem, SavedView, SetColumnState, StatusCell,
+    StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
+    TableWindow, TimeSessionOutcome, TrackedHistory, TypedCell, UploadColumnFile, UserPresentation,
+    UserTimeFormat, ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
     ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview, MirrorBoardChoice,
@@ -77,6 +78,24 @@ pub struct StoredCellDraft {
 
 /// Shells implement I/O; screen state, controls and result handling stay shared.
 pub trait BoardTransport: AutomationTransport {
+    fn time_tracking_history(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: u32,
+    ) -> BoardFuture<TrackedHistory> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn change_time_session(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: ChangeTimeSession,
+    ) -> BoardFuture<TimeSessionOutcome> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn mirror_choices(&self, _: Uuid, _: Uuid) -> BoardFuture<Vec<MirrorBoardChoice>> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -223,6 +242,7 @@ pub struct Session {
     user_presentation: Rc<RefCell<Option<(Uuid, UserPresentation)>>>,
     local_clock: Option<Rc<LocalClock>>,
     local_offset: Option<Rc<LocalOffset>>,
+    local_offset_at: Option<Rc<LocalOffsetAt>>,
     platform_appearance: Option<Rc<PlatformAppearance>>,
     screen_color_picker: Option<Rc<ScreenColorPicker>>,
     external_url_opener: Option<Rc<ExternalUrlOpener>>,
@@ -233,6 +253,7 @@ pub struct Session {
 type LocalClock = dyn Fn() -> Option<(u8, u8, UserTimeFormat)>;
 /// Minutes east of UTC for the device's current zone.
 type LocalOffset = dyn Fn() -> Option<i32>;
+type LocalOffsetAt = dyn Fn(i64) -> Option<i32>;
 /// The platform's current appearance: `Some(true)` is light, `Some(false)` is
 /// dark, and `None` means the shell could not read it.
 type PlatformAppearance = dyn Fn() -> Option<bool>;
@@ -324,6 +345,28 @@ async fn admit_item_write(state: EditState, board: Uuid) -> Result<ItemWritePerm
 }
 
 impl Session {
+    pub fn time_tracking_history(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        offset: u32,
+    ) -> BoardFuture<TrackedHistory> {
+        self.transport
+            .time_tracking_history(board, item, column, offset)
+    }
+
+    pub fn change_time_session(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        input: ChangeTimeSession,
+    ) -> BoardFuture<TimeSessionOutcome> {
+        self.transport
+            .change_time_session(board, item, column, input)
+    }
+
     pub fn mirror_choices(
         &self,
         board: Uuid,
@@ -388,6 +431,7 @@ impl Session {
             user_presentation: Rc::new(RefCell::new(None)),
             local_clock: None,
             local_offset: None,
+            local_offset_at: None,
             platform_appearance: None,
             screen_color_picker: None,
             external_url_opener: None,
@@ -414,8 +458,22 @@ impl Session {
         self
     }
 
+    /// Supplies the device offset for an instant expressed in Unix milliseconds.
+    pub fn with_local_offset_at(mut self, read: impl Fn(i64) -> Option<i32> + 'static) -> Self {
+        self.local_offset_at = Some(Rc::new(read));
+        self
+    }
+
     pub(crate) fn utc_offset_minutes(&self) -> Option<i32> {
         (self.local_offset.as_ref()?)().filter(|minutes| (-14 * 60..=14 * 60).contains(minutes))
+    }
+
+    pub(crate) fn utc_offset_minutes_at(&self, instant_ms: i64) -> Option<i32> {
+        self.local_offset_at
+            .as_ref()
+            .and_then(|read| read(instant_ms))
+            .filter(|minutes| (-14 * 60..=14 * 60).contains(minutes))
+            .or_else(|| self.utc_offset_minutes())
     }
 
     /// Supplies the platform's light/dark setting so the account's `system`

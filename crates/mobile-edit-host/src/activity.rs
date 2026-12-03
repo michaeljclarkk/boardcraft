@@ -2,7 +2,9 @@ use crate::{ApiResult, access, realtime};
 use boardcraft_board::{BoardId, ItemId, history};
 use boardcraft_mobile_edit_client::ActivityEntry;
 use postgres::Client;
+use std::collections::HashSet;
 use tiny_http::Method;
+use uuid::Uuid;
 
 pub(super) fn read_as(
     db: &mut Client,
@@ -26,11 +28,27 @@ pub(super) fn read_as(
     realtime::current_row(&mut tx, board, item)
         .map_err(|_| 503u16)?
         .ok_or(404u16)?;
-    let entries = history::entries(&mut tx, board, item)
-        .map_err(|_| 503u16)?
+    let entries = history::entries(&mut tx, board, item).map_err(|_| 503u16)?;
+    let columns: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| entry.column_id)
+        .collect::<HashSet<_>>()
         .into_iter()
-        .filter(|entry| {
-            entry.column_id.is_some() || !matches!(entry.field.as_str(), "GroupId" | "State")
+        .collect();
+    let timers: HashSet<Uuid> = if columns.is_empty() {
+        HashSet::new()
+    } else {
+        tx.query("SELECT id FROM board_columns WHERE board_id=$1 AND id=ANY($2) AND kind='time_tracking'", &[&board.as_uuid(), &columns])
+            .map_err(|_| 503u16)?
+            .into_iter()
+            .map(|row| row.get(0))
+            .collect()
+    };
+    let entries = entries
+        .into_iter()
+        .filter(|entry| match entry.column_id {
+            Some(column) => !timers.contains(&column),
+            None => !matches!(entry.field.as_str(), "GroupId" | "State"),
         })
         .map(|e| ActivityEntry {
             id: e.id,

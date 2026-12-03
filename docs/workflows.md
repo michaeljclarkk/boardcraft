@@ -1,5 +1,19 @@
 # Workflow and gap register
 
+## 2026-12-04 — Time tracking column
+
+On Tuesday's Demo Tasks board, Time tracking could be added with a name and width. Collect vendor quotes counted up on the board and showed Alex · Owner and Running in history. Pausing produced a 14-second entry with Edit and Remove. Adding 3 December 2026, 10:25–10:30 in Brisbane time marked the new entry Edited and made the total 00:05:14.
+
+Boardcraft's dedicated Pixel created Time tracking, started the timer and opened the same item's native Columns. It showed the running duration and the hint to use the board timer to manage sessions. Android Back returned to the running board. Pausing at 00:00:34 kept the elapsed time and history. Windows read the same timer, rejected an empty manual draft without discarding it, saved 10:25–10:30 and edited the end to 10:31. The integrated browser read both sessions and restored 10:30. Both records remained visible and the total returned to 00:05:34.
+
+The final Windows build closed history on Escape while keeping the same board open, including after cancelling a manual draft. After the server restarted, the final browser recovered both sessions and the 00:05:34 total. Escape dismissed the nested calendar with the draft still visible. Cancel restored focus to Add session, and Escape closed history. The final signed Android build showed both dates in full and 10:30 · Edited, and Back returned to the same board position.
+
+PostgreSQL migration 58 kept the two UTC session records at revisions 2 and 3 and their ordered board audit entries at item revisions 22–26. The total was 334 completed seconds with zero running sessions and zero scalar Time tracking cells. Focused PostgreSQL and protected GraphQL checks covered manual time validation, exact elapsed sums, replay, stale changes, paging, permissions and board-only activity. Four GPUI checks passed for ticking, pause, retained failure, historical time-zone conversion, Escape routing and timestamp wrapping at 280 pixels.
+
+Foundation stays at 98%. Live Remove, the comparison on Tuesday's phone, standalone Chrome and updates across already open clients remain open. Time tracking sessions also depend on the outstanding cross-board transfer and import work.
+
+UI agent `01a23bf0-7861-7e53-9dad-c62dd3ee3659`. Cross-platform agent `01a23bf0-8a82-7ec2-90d8-9fbe47095657`.
+
 ## 2026-12-04 — Mirror column
 
 On Tuesday's Demo Tasks board, Collect vendor quotes linked to Draft project brief and Kickoff meeting with stakeholders. A blank Mirror could be added. Choosing a connection with no target kept the settings open and displayed the accessible-field error. Selecting Estimate (hrs) produced Sum 6. Editing the linked estimate from 4 to 5 updated the open list, and restoring 4 returned the total to 6. Status with Show what's done displayed the Remaining bar. The linked name opened the Draft project brief Updates panel and its item address.

@@ -1,6 +1,6 @@
 //! Typed column snapshots and scalar cell writes shared by native and browser clients.
 use crate::EditError;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -34,6 +34,7 @@ pub enum ColumnKind {
     ProgressTracking,
     Formula,
     Mirror,
+    TimeTracking,
     Button,
     People,
     Dropdown,
@@ -429,6 +430,116 @@ pub struct FormulaValue {
     pub applicable: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimeTrackingValue {
+    #[serde(deserialize_with = "deserialize_tracked_seconds")]
+    pub completed_seconds: i64,
+    pub running_since: Option<String>,
+    pub running_id: Option<Uuid>,
+}
+
+fn deserialize_tracked_seconds<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Seconds {
+        Integer(i64),
+        DecimalText(String),
+    }
+    match Seconds::deserialize(d)? {
+        Seconds::Integer(value) => Ok(value),
+        Seconds::DecimalText(value) => value.parse().map_err(de::Error::custom),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeSessionAction {
+    Start,
+    Stop,
+    Add,
+    Edit,
+    Remove,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeTimeSession {
+    pub session_id: Uuid,
+    pub action: TimeSessionAction,
+    #[serde(default)]
+    pub expected_revision: i64,
+    pub start: Option<String>,
+    pub end: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrackedSession {
+    pub id: Uuid,
+    pub actor_id: Uuid,
+    pub actor_name: String,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub revision: i64,
+    pub edited: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrackedHistory {
+    pub sessions: Vec<TrackedSession>,
+    pub has_more: bool,
+}
+
+impl TrackedHistory {
+    pub fn checked(self) -> Result<Self, EditError> {
+        let mut ids = HashSet::new();
+        if self.sessions.len() > 50
+            || (self.has_more && self.sessions.len() != 50)
+            || self.sessions.iter().any(|session| {
+                session.id.is_nil()
+                    || !ids.insert(session.id)
+                    || session.actor_id.is_nil()
+                    || session.revision < 0
+                    || session.started_at.is_empty()
+                    || session.ended_at.as_deref() == Some("")
+            })
+        {
+            return Err(EditError::Transport);
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TimeSessionOutcome {
+    Accepted(TypedCell),
+    Rejected(String),
+}
+
+impl<'de> Deserialize<'de> for TimeSessionOutcome {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        TypedCell::deserialize(d)?
+            .checked()
+            .map(Self::Accepted)
+            .map_err(|_| de::Error::custom("invalid accepted Time tracking cell"))
+    }
+}
+
+impl TimeSessionOutcome {
+    pub fn checked(self, item: Uuid, column: Uuid) -> Result<Self, EditError> {
+        if let Self::Accepted(cell) = &self
+            && (cell.item_id != item
+                || cell.column_id != column
+                || cell.value.kind() != ColumnKind::TimeTracking)
+        {
+            return Err(EditError::Transport);
+        }
+        Ok(self)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MirrorNumbers {
@@ -588,6 +699,7 @@ pub enum CellValue {
     ProgressTracking(u16),
     Formula(FormulaValue),
     Mirror(MirrorValue),
+    TimeTracking(TimeTrackingValue),
     Button(String),
     People(Option<PeopleValue>),
     Dropdown(Option<DropdownValue>),
@@ -625,6 +737,7 @@ impl<'de> Deserialize<'de> for CellValue {
             Audit(ItemAuditStamp),
             Formula(FormulaValue),
             Mirror(MirrorValue),
+            TimeTracking(TimeTrackingValue),
             People(PeopleValue),
             Dropdown(DropdownValue),
             Tags(TagsValue),
@@ -648,6 +761,9 @@ impl<'de> Deserialize<'de> for CellValue {
             }
             (ColumnKind::Formula, Payload::Formula(value)) => Ok(Self::Formula(value)),
             (ColumnKind::Mirror, Payload::Mirror(value)) => Ok(Self::Mirror(value)),
+            (ColumnKind::TimeTracking, Payload::TimeTracking(value)) => {
+                Ok(Self::TimeTracking(value))
+            }
             (ColumnKind::Text, Payload::Text(value)) => Ok(Self::Text(Some(value))),
             (ColumnKind::LongText, Payload::Text(value)) => Ok(Self::LongText(Some(value))),
             (ColumnKind::Status, Payload::Text(value)) => Ok(Self::Status(Some(value))),
@@ -745,6 +861,7 @@ impl CellValue {
             Self::ProgressTracking(_) => ColumnKind::ProgressTracking,
             Self::Formula(_) => ColumnKind::Formula,
             Self::Mirror(_) => ColumnKind::Mirror,
+            Self::TimeTracking(_) => ColumnKind::TimeTracking,
             Self::Button(_) => ColumnKind::Button,
             Self::People(_) => ColumnKind::People,
             Self::Dropdown(_) => ColumnKind::Dropdown,
@@ -785,6 +902,7 @@ impl CellValue {
                 .number_result
                 .as_deref()
                 .or_else(|| value.values.first().and_then(|value| value.text.as_deref())),
+            Self::TimeTracking(_) => None,
             Self::Button(value) => Some(value.as_str()),
             Self::People(value) => value
                 .as_ref()
@@ -956,6 +1074,14 @@ impl TypedCell {
                         && (value.number_text.is_none() || value.error.is_none())
                 }
                 CellValue::Mirror(value) => value.kind.is_none_or(mirror_source_kind),
+                CellValue::TimeTracking(value) => {
+                    value.completed_seconds >= 0
+                        && match (&value.running_since, value.running_id) {
+                            (None, None) => true,
+                            (Some(since), Some(id)) => !since.is_empty() && !id.is_nil(),
+                            _ => false,
+                        }
+                }
                 CellValue::Button(_) => true,
                 CellValue::People(Some(value)) => valid_people(value),
                 CellValue::Dropdown(Some(value)) => valid_dropdown(value),
@@ -1377,6 +1503,37 @@ pub struct CellEdit {
 
 #[cfg(not(target_family = "wasm"))]
 impl crate::EditClient {
+    pub fn time_tracking_history(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        offset: u32,
+    ) -> Result<TrackedHistory, EditError> {
+        let (history, _): (TrackedHistory, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/columns/{board}/{column}/{item}/time-sessions?offset={offset}"),
+            None,
+        )?;
+        history.checked()
+    }
+
+    pub fn change_time_session(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        input: &ChangeTimeSession,
+    ) -> Result<TimeSessionOutcome, EditError> {
+        let (outcome, _) = self.gql_with_decoder(
+            "POST",
+            &format!("/navigation/columns/{board}/{column}/{item}/time-sessions"),
+            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
+            crate::gql::decode_time_session,
+        )?;
+        outcome.checked(item, column)
+    }
+
     pub fn mirror_choices(
         &self,
         board: Uuid,

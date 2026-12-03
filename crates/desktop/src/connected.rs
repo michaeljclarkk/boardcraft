@@ -90,30 +90,34 @@ fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
 }
 
 #[cfg(windows)]
+#[repr(C)]
+#[derive(Default)]
+struct SystemTime {
+    _year: u16,
+    _month: u16,
+    _day_of_week: u16,
+    _day: u16,
+    _hour: u16,
+    _minute: u16,
+    _second: u16,
+    _millisecond: u16,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Default)]
+struct TimeZoneInformation {
+    bias: i32,
+    _standard_name: [u16; 32],
+    _standard_date: SystemTime,
+    _standard_bias: i32,
+    _daylight_name: [u16; 32],
+    _daylight_date: SystemTime,
+    daylight_bias: i32,
+}
+
+#[cfg(windows)]
 fn local_offset() -> Option<i32> {
-    #[repr(C)]
-    #[derive(Default)]
-    struct SystemTime {
-        _year: u16,
-        _month: u16,
-        _day_of_week: u16,
-        _day: u16,
-        _hour: u16,
-        _minute: u16,
-        _second: u16,
-        _millisecond: u16,
-    }
-    #[repr(C)]
-    #[derive(Default)]
-    struct TimeZoneInformation {
-        bias: i32,
-        _standard_name: [u16; 32],
-        _standard_date: SystemTime,
-        _standard_bias: i32,
-        _daylight_name: [u16; 32],
-        _daylight_date: SystemTime,
-        daylight_bias: i32,
-    }
     #[link(name = "kernel32")]
     unsafe extern "system" {
         #[link_name = "GetTimeZoneInformation"]
@@ -127,6 +131,72 @@ fn local_offset() -> Option<i32> {
 
 #[cfg(not(windows))]
 fn local_offset() -> Option<i32> {
+    None
+}
+
+#[cfg(windows)]
+fn local_offset_at(instant_ms: i64) -> Option<i32> {
+    #[repr(C)]
+    struct DynamicTimeZoneInformation {
+        _information: TimeZoneInformation,
+        _key: [u16; 128],
+        _daylight_disabled: u8,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        #[link_name = "GetDynamicTimeZoneInformation"]
+        fn get_dynamic_time_zone_information(value: *mut DynamicTimeZoneInformation) -> u32;
+        #[link_name = "FileTimeToSystemTime"]
+        fn file_time_to_system_time(file: *const FileTime, time: *mut SystemTime) -> i32;
+        #[link_name = "SystemTimeToTzSpecificLocalTimeEx"]
+        fn utc_to_local(
+            zone: *const DynamicTimeZoneInformation,
+            utc: *const SystemTime,
+            local: *mut SystemTime,
+        ) -> i32;
+        #[link_name = "SystemTimeToFileTime"]
+        fn system_time_to_file_time(time: *const SystemTime, file: *mut FileTime) -> i32;
+    }
+
+    // FILETIME counts 100 ns intervals from 1601-01-01 UTC.
+    let ticks = instant_ms
+        .checked_add(11_644_473_600_000)?
+        .checked_mul(10_000)?;
+    let file = FileTime {
+        low: ticks as u32,
+        high: (ticks >> 32) as u32,
+    };
+    let mut zone = DynamicTimeZoneInformation {
+        _information: TimeZoneInformation::default(),
+        _key: [0; 128],
+        _daylight_disabled: 0,
+    };
+    let mut utc = SystemTime::default();
+    let mut local = SystemTime::default();
+    let mut local_file = FileTime::default();
+    // Each Win32 call writes only its output value, which stays live through the conversion.
+    if unsafe {
+        get_dynamic_time_zone_information(&mut zone) == u32::MAX
+            || file_time_to_system_time(&file, &mut utc) == 0
+            || utc_to_local(&zone, &utc, &mut local) == 0
+            || system_time_to_file_time(&local, &mut local_file) == 0
+    } {
+        return None;
+    }
+    let local_ticks = (i64::from(local_file.high) << 32) | i64::from(local_file.low);
+    i32::try_from(local_ticks.checked_sub(ticks)? / 600_000_000).ok()
+}
+
+#[cfg(not(windows))]
+fn local_offset_at(_: i64) -> Option<i32> {
     None
 }
 
@@ -361,6 +431,7 @@ impl Connected {
             .with_file_picker(boardcraft_ui::session::native_file_picker)
             .with_local_clock(local_clock)
             .with_local_offset(local_offset)
+            .with_local_offset_at(local_offset_at)
             .with_platform_appearance({
                 let appearance = appearance.clone();
                 move || Some(appearance.get())

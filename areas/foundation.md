@@ -47,10 +47,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Search archived item titles and restore an item or group while keeping the board open
 - [x] Persist Formula settings and derive read-only numeric results, scope and calculation errors
 - [x] Persist Mirror settings, read authorized linked fields and save edits to the linked item
+- [x] Start, pause, add and edit durable Time tracking sessions through the shared board
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 Time tracking sessions were started and paused on the dedicated Pixel, read and edited on Windows and edited in the integrated browser. PostgreSQL kept the accepted sessions and activity without storing a second scalar cell. Imported time history and a live comparison on the Tuesday phone remain open. [Workflow register](../docs/workflows.md#2026-12-04--time-tracking-column)
 
 2026-12-04 Mirror settings, linked values and item navigation were exercised on the persistent Demo Tasks board in Windows, the integrated browser and the dedicated Pixel. PostgreSQL stored the accepted connection, field and Sum setting without storing derived cells. Imported links, structurally hidden field editing and a live comparison on the Tuesday phone remain open. [Workflow register](../docs/workflows.md#2026-12-04--mirror-column)
 

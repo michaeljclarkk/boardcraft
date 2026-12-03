@@ -28,28 +28,56 @@ pub(crate) fn audit_caption(
             String::new()
         };
     }
-    let timestamp = if let Date::Single(Some(date)) = Date::Single(stamp.local_date.parse().ok()) {
-        let month = date.strftime("%B");
-        let day = date.day();
-        let year = date.year();
-        let clock = crate::groups::hour_caption(&stamp.local_time, personal);
-        let clock = if !with_actor && personal.time_format == UserTimeFormat::TwelveHour {
-            clock.strip_prefix('0').unwrap_or(&clock)
-        } else {
-            &clock
-        };
-        match personal.date_format {
-            UserDateFormat::DayFirst => format!("{day} {month}, {year} at {clock}"),
-            UserDateFormat::MonthFirst => format!("{month} {day}, {year} at {clock}"),
-        }
-    } else {
-        stamp.at.clone()
-    };
+    let timestamp =
+        local_timestamp_caption(&stamp.local_date, &stamp.local_time, personal, !with_actor)
+            .unwrap_or_else(|| stamp.at.clone());
     if with_actor && !stamp.actor_name.is_empty() {
         format!("{} · {timestamp}", stamp.actor_name)
     } else {
         timestamp
     }
+}
+
+pub(crate) fn local_timestamp_caption(
+    date: &str,
+    time: &str,
+    personal: &UserPresentation,
+    unpadded_hour: bool,
+) -> Option<String> {
+    let Date::Single(Some(date)) = Date::Single(date.parse().ok()) else {
+        return None;
+    };
+    let month = date.strftime("%B");
+    let day = date.day();
+    let year = date.year();
+    let clock = crate::groups::hour_caption(time, personal);
+    let clock = if unpadded_hour && personal.time_format == UserTimeFormat::TwelveHour {
+        clock.strip_prefix('0').unwrap_or(&clock)
+    } else {
+        &clock
+    };
+    Some(match personal.date_format {
+        UserDateFormat::DayFirst => format!("{day} {month}, {year} at {clock}"),
+        UserDateFormat::MonthFirst => format!("{month} {day}, {year} at {clock}"),
+    })
+}
+
+pub(crate) fn tracked_duration(
+    value: &boardcraft_mobile_edit_client::TimeTrackingValue,
+    now: i64,
+) -> String {
+    let running = value
+        .running_since
+        .as_deref()
+        .and_then(crate::inbox::instant_millis)
+        .map_or(0, |start| now.saturating_sub(start).max(0) / 1_000);
+    let seconds = value.completed_seconds.saturating_add(running).max(0);
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
 }
 
 pub(crate) fn audit_age(at: &str, now_millis: i64) -> Option<String> {
@@ -190,6 +218,13 @@ pub(crate) fn display_cell(
                     .collect::<Vec<_>>()
                     .join(", ")
             }),
+        CellValue::TimeTracking(value) => {
+            let mut duration = tracked_duration(value, crate::inbox::now_millis());
+            if value.running_since.is_some() && !compact_preview {
+                duration.push_str(" (running)");
+            }
+            duration
+        }
         CellValue::ItemId(value) | CellValue::AutoNumber(value) | CellValue::Button(value) => {
             value.clone()
         }

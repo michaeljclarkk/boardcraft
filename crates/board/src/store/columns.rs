@@ -11,6 +11,11 @@ pub use mirror::{
     MirrorColumnChoice, MirrorNumbers, MirrorSettings, MirrorTarget, MirrorValue, MirroredValue,
     hydrate_mirror_cells, read_mirror_column_choices, read_mirror_connection_boards,
 };
+mod time_tracking;
+pub use time_tracking::{
+    ChangeTimeSession, TimeSessionAction, TimeTrackingError, TimeTrackingValue, TrackedHistory,
+    TrackedSession, change_time_session, read_time_tracking_history,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColumnState {
@@ -44,6 +49,7 @@ pub enum ColumnKind {
     ProgressTracking,
     Formula,
     Mirror,
+    TimeTracking,
     Button,
     People,
     Dropdown,
@@ -81,6 +87,7 @@ impl ColumnKind {
             Self::ProgressTracking => "progress_tracking",
             Self::Formula => "formula",
             Self::Mirror => "mirror",
+            Self::TimeTracking => "time_tracking",
             Self::Button => "button",
             Self::People => "people",
             Self::Dropdown => "dropdown",
@@ -118,6 +125,7 @@ impl ColumnKind {
             "progress_tracking" => Ok(Self::ProgressTracking),
             "formula" => Ok(Self::Formula),
             "mirror" => Ok(Self::Mirror),
+            "time_tracking" => Ok(Self::TimeTracking),
             "button" => Ok(Self::Button),
             "people" => Ok(Self::People),
             "dropdown" => Ok(Self::Dropdown),
@@ -157,6 +165,7 @@ pub enum CellValue {
     ProgressTracking(u16),
     Formula(FormulaValue),
     Mirror(MirrorValue),
+    TimeTracking(TimeTrackingValue),
     Button(String),
     People(Option<PeopleValue>),
     Dropdown(Option<DropdownValue>),
@@ -194,6 +203,7 @@ impl CellValue {
             Self::ProgressTracking(_) => ColumnKind::ProgressTracking,
             Self::Formula(_) => ColumnKind::Formula,
             Self::Mirror(_) => ColumnKind::Mirror,
+            Self::TimeTracking(_) => ColumnKind::TimeTracking,
             Self::Button(_) => ColumnKind::Button,
             Self::People(_) => ColumnKind::People,
             Self::Dropdown(_) => ColumnKind::Dropdown,
@@ -238,7 +248,7 @@ impl CellValue {
             Self::AutoNumber(value) => Some(value),
             Self::ProgressTracking(_) => None,
             Self::Formula(value) => value.number_text.as_deref(),
-            Self::Mirror(_) => None,
+            Self::Mirror(_) | Self::TimeTracking(_) => None,
             Self::Button(value) => Some(value),
             Self::People(value) => value
                 .as_ref()
@@ -834,7 +844,7 @@ fn read_column_table(
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
-        WHERE c.board_id=$1 AND c.state=0 AND c.kind NOT IN ('connect_boards','files','item_id','creation_log','last_updated','auto_number','button','formula') AND {row_scope}
+        WHERE c.board_id=$1 AND c.state=0 AND c.kind NOT IN ('connect_boards','files','item_id','creation_log','last_updated','auto_number','button','formula','time_tracking') AND {row_scope}
         ORDER BY c.position,c.id,g.position,g.id,i.position,i.id"),
             row_params,
         )?
@@ -847,6 +857,12 @@ fn read_column_table(
         .any(|column| column.kind == ColumnKind::Formula)
     {
         formula::append_results(db, board, row_scope, row_params, &mut cells)?;
+    }
+    if columns
+        .iter()
+        .any(|column| column.kind == ColumnKind::TimeTracking)
+    {
+        time_tracking::append_values(db, row_scope, row_params, &mut cells)?;
     }
     if columns
         .iter()
@@ -1183,6 +1199,7 @@ pub fn create_column(
                 | ColumnKind::ProgressTracking
                 | ColumnKind::Formula
                 | ColumnKind::Mirror
+                | ColumnKind::TimeTracking
                 | ColumnKind::Button
                 | ColumnKind::People
                 | ColumnKind::Dropdown
@@ -1754,6 +1771,7 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
         | ColumnKind::LastUpdated
         | ColumnKind::AutoNumber
         | ColumnKind::Formula
+        | ColumnKind::TimeTracking
         | ColumnKind::Button => {
             unreachable!()
         }
@@ -1781,11 +1799,11 @@ pub fn current_cell(
     item: ItemId,
 ) -> Result<TypedCell, ColumnError> {
     let derived_kind = db.query_opt(
-        "SELECT kind FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('connect_boards','formula') AND state=0",
+        "SELECT kind FROM board_columns WHERE board_id=$1 AND id=$2 AND kind IN ('connect_boards','formula','time_tracking') AND state=0",
         &[&board.as_uuid(), &column],
     )?;
     let derived_kind = derived_kind.as_ref().map(|row| row.get::<_, &str>(0));
-    if derived_kind == Some("formula") {
+    if matches!(derived_kind, Some("formula" | "time_tracking")) {
         return read_column_window(db, board, &[item.as_uuid()])?
             .cells
             .into_iter()
@@ -2155,6 +2173,7 @@ pub fn save_cell(
         | CellValue::ProgressTracking(_)
         | CellValue::Formula(_)
         | CellValue::Mirror(_)
+        | CellValue::TimeTracking(_)
         | CellValue::Button(_) => {
             return Err(ColumnError::Invalid);
         }
@@ -2383,6 +2402,7 @@ fn scalar_value(
         | ColumnKind::ProgressTracking
         | ColumnKind::Formula
         | ColumnKind::Mirror
+        | ColumnKind::TimeTracking
         | ColumnKind::Button => {
             unreachable!()
         }

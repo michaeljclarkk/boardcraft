@@ -148,6 +148,7 @@ impl BoardView {
                     .with_file_picker(boardcraft_ui::session::native_file_picker)
                     .with_local_clock(local_clock)
                     .with_local_offset(local_offset)
+                    .with_local_offset_at(local_offset_at)
                     .with_platform_appearance(platform_appearance)
                     .with_external_url_launcher(|url| {
                         Box::pin(async move { try_open_external_url(&url) })
@@ -501,6 +502,13 @@ fn platform_appearance() -> Option<bool> {
 }
 
 fn local_offset() -> Option<i32> {
+    let instant = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    local_offset_at(i64::try_from(instant.as_millis()).ok()?)
+}
+
+fn local_offset_at(instant_ms: i64) -> Option<i32> {
     use ::jni::{JValue, jni_sig, jni_str};
     jni::with_env(|env| {
         let result: ::jni::errors::Result<_> = env.with_local_frame(8, |env| {
@@ -512,21 +520,13 @@ fn local_offset() -> Option<i32> {
                     &[],
                 )?
                 .l()?;
-            let now = env
-                .call_static_method(
-                    jni_str!("java/lang/System"),
-                    jni_str!("currentTimeMillis"),
-                    jni_sig!("()J"),
-                    &[],
-                )?
-                .j()?;
             // TimeZone.getOffset reports milliseconds; the shared UI wants minutes east.
             let offset = env
                 .call_method(
                     &zone,
                     jni_str!("getOffset"),
                     jni_sig!("(J)I"),
-                    &[JValue::Long(now)],
+                    &[JValue::Long(instant_ms)],
                 )?
                 .i()?;
             Ok(offset / 60_000)

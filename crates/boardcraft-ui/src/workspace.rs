@@ -3143,6 +3143,15 @@ impl Render for Workspace {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .capture_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, w, cx| {
+                if event.keystroke.key == "escape"
+                    && matches!(view.page, Page::Board)
+                    && let Some(table) = &view.table
+                    && table.update(cx, |table, cx| table.dismiss_time_history(w, cx))
+                {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(
                 cx.listener(move |v, event: &gpui_kit::KeyDownEvent, w, cx| {
                     if chrome
