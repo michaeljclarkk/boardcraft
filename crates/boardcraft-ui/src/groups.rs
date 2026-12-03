@@ -1065,7 +1065,7 @@ impl Table {
                     action: SelectionAction::Archive,
                     ..
                 } | TableCommand::Group { .. }
-                    | TableCommand::GroupFields { revision: None, .. }
+                    | TableCommand::GroupFields { .. }
                     | TableCommand::Fold { .. }
                     | TableCommand::GroupOrder { .. }
             );
@@ -1116,10 +1116,15 @@ impl Table {
                                 t.undo_group =
                                     Some((id.clone(), group.name().to_owned(), read.revision()));
                             }
-                            // Adjacent fold or group reorder revisions preserve item membership.
+                            // These writes preserve item membership when no other revision intervenes.
                             let retained_selection = (matches!(
                                 command,
-                                TableCommand::Fold { .. } | TableCommand::GroupOrder { .. }
+                                TableCommand::Fold { .. }
+                                    | TableCommand::GroupOrder { .. }
+                                    | TableCommand::GroupFields {
+                                        revision: Some(_),
+                                        ..
+                                    }
                             ) && read.is_structure()
                                 && read.is_editable()
                                 && t.read.revision().checked_add(1) == Some(read.revision()))

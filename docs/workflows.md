@@ -1,14 +1,28 @@
 # Workflow and gap register
 
+## 2026-12-04 — Group editing on large boards
+
+Tuesday's phone opened Edit group through Rename group and Change group colour on Demo Tasks. Saving To do check in purple kept all three rows. Reopening showed the accepted name and colour, then the test restored the original blue To do group. Tuesday desktop showed the same fields and twelve swatches on its smaller Software Development board. The reference phone form appeared lower and farther right than Boardcraft's, leaving space for the floating keyboard toolbar.
+
+On Boardcraft's unfiltered 6,581-item board, Windows saved Test recovery in orange while Chrome held a draft for the same group. Chrome rejected the stale save and preserved the draft name and purple swatch. Review latest board showed the accepted Windows fields. Adopting the revision kept the draft and required another Save group. Android reopened the purple Group check and saved Group check 2 in green. Windows reopened Android's edit and restored the original name and blue. Each save updated the open board and kept the four rows in their group.
+
+PostgreSQL ended at board revision 50 and group revision 16 with the original name, colour and position 1. The four item IDs, positions and revisions and the full 6,581-item membership matched the baseline. Four protected checks covered the 504-item native and browser round trip, an unchanged Text cell, stale rejection and Owner access. Five focused GPUI checks covered the bounded review that previously crashed, the 160 UTF-16 unit input limit, draft retention, touch dismissal and adjacent group actions.
+
+Foundation stays at 98%. The Tuesday fixtures were smaller than the persistent Boardcraft fixture. Exact dialog spacing, the custom colour picker comparison and large-board filtered reads remain open.
+
+UI agent `01a23d6d-f451-7133-bf93-e9300361fdf1`. Cross-platform agent `01a23d6e-086e-7c63-ad5f-67a820d084dd`.
+
 ## 2026-12-04 — Group reorder on large boards
 
 Tuesday's smaller Software Development board disabled Move group up for the first group. Move group down placed Proposed Fixes & Features after Software Errors and kept its four rows. The new order survived a Chrome reload. Move group up restored the initial order.
+
+The Tuesday phone later moved To do below In progress on Demo Tasks and moved it back up. To do kept its three rows through both moves.
 
 The previous Boardcraft build rejected Move group up on the unfiltered 6,581-item fixture. With the fix, Windows moved Proposed Fixes & Features below Foundation group recovery check and showed the same seven and four rows. Android reopened the Windows order and restored it using Move group up. Chrome reopened the Android order and repeated both moves on the same board. The table showed the changes without a reload after each save.
 
 PostgreSQL ended at board revision 46 with the original visible group order, one sequential position for each of the 21 groups, and four accepted revision increments on each group. All 6,581 active items had the same IDs, groups, positions and revisions as before the check. Four protected checks covered the 504-item browser and native round trip, a stored Text value, stale and invalid permutations, owner access, rollback and the physical group limit. Three focused GPUI checks covered the reorder with bounded rows, selected-row retention and the shared menu.
 
-Foundation stays at 98%. This check covered Move group up and Move group down on the unfiltered Main table. Live heading drag, large-board filtered reads, the rest of Tuesday's group menu, and the running Tuesday phone comparison remain open.
+Foundation stays at 98%. This check covered Move group up and Move group down on the unfiltered Main table. Live heading drag, large-board filtered reads and the rest of Tuesday's group menu remain open.
 
 UI agent `01a23d66-a9c3-7bc2-be21-e8498acddbc6`. Cross-platform agent `01a23d66-bdba-7562-b905-a8389390d76f`.
 
@@ -16,23 +30,25 @@ UI agent `01a23d66-a9c3-7bc2-be21-e8498acddbc6`. Cross-platform agent `01a23d66-
 
 On Tuesday's smaller Software Development board, the first group menu actions were Collapse group and Collapse all groups. Collapse all kept the group names and item counts visible after a page reload. Opening the first group restored its four rows while the others stayed collapsed. Expand all groups restored the reference fixture's starting presentation.
 
+The Tuesday phone later collapsed all three groups on Demo Tasks, expanded To do with its three original rows and expanded all groups again.
+
 The previous Boardcraft build rejected Collapse all on the unfiltered 6,581-item fixture. With the fix, Windows collapsed all 21 groups in the open table. Android reloaded and showed the three purple groups at the end in the saved order. Android expanded 2026-12 Newsletter while the other groups stayed collapsed. Its 18 rows loaded at the original location near the end of the board. Chrome reopened the same saved state, showed that group expanded, and restored the original all-expanded presentation. Windows and Android reopened the expanded layout.
 
 PostgreSQL showed 20 saved folds at board revision 41 and fold revision 3 after Android expanded the newsletter. Chrome cleared those folds at board revision 42 and fold revision 4. All 21 groups and 6,581 items remained. Three protected host checks covered 504 items, stale revisions, permissions and rollback. Four focused GPUI checks covered control order, collapse and expand, retained selection and reconciliation, touch menus and existing recovery behavior.
 
-Foundation stays at 98%. This comparison used the unfiltered Main table. Saved-view fold behavior, large-board filtered reads, a running Tuesday phone comparison and exact mobile layout remain open.
+Foundation stays at 98%. This comparison used the unfiltered Main table. Saved-view fold behavior, large-board filtered reads and exact mobile layout remain open.
 
 UI agent `01a23d5c-910b-7f62-b9b6-e9ea2259a935`. Cross-platform agent `01a23d5c-a3f6-74c0-b487-ccec9ef9e640`.
 
 ## 2026-12-04 — Group creation on large boards
 
-On Tuesday's smaller Software Development board, New item options → New group of items opened Add group with the default name, the colour control and twelve swatches. Saving the named purple group appended it. The running desktop comparison used the same Chrome window for both apps. Boardcraft's GPUI form was shorter than Tuesday's and used its own custom colour picker. The Tuesday phone window remained minimized during this comparison.
+On Tuesday's smaller Software Development board, New item options → New group of items opened Add group with the default name, the colour control and twelve swatches. Saving the named purple group appended it. The running desktop comparison used the same Chrome window for both apps. Boardcraft's GPUI form was shorter than Tuesday's and used its own custom colour picker. The Tuesday phone later showed Add group first in Board actions on Demo Tasks, opened the same form with the default blue, and dismissed it using the close button.
 
 Windows, standalone Chrome and the dedicated Pixel each created one empty purple group on the persistent board with 6,581 visible items. Android opened the same editor from Board actions. All three returned to the same board after Save group. Windows saw its group and read back Android's group after a fresh sign-in. Chrome showed all three at the end of the board immediately after its save. PostgreSQL and the cross-client readback confirmed the phone save. The appended groups remained below the Android viewport.
 
 PostgreSQL ended at board revision 39 with 21 active groups and the same 6,581 visible items. Foundation large group Windows, Android group and Chrome group had colour `#a25ddc`, positions 18–20, group revision 1 and no items. Three protected host tests covered a 503-item board, browser and native replays, Owner access and refusal of a 501st active group. Five focused GPUI checks covered the shared phone entry and cancellation, palette order and selection, and existing large-board recovery. The Windows, WASM and Android builds ran on the persistent host.
 
-Foundation stays at 98%. Filtered reads and the live mobile comparison remain open. The three test groups remain in the local fixture. The later [fold check](#2026-12-04--group-collapse-and-expand-on-large-boards) read all three names and colours in order on Android.
+Foundation stays at 98%. Filtered reads and exact form layout remain open. The three test groups remain in the local fixture. The later [fold check](#2026-12-04--group-collapse-and-expand-on-large-boards) read all three names and colours in order on Android.
 
 UI agent `01a23d4e-2f1b-7b90-9900-620e4d593020`. Cross-platform agent `01a23d4e-4c73-78d1-8a67-2147134d77b7`.
 

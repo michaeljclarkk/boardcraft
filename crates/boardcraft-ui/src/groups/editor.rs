@@ -254,7 +254,9 @@ impl Table {
             |g| g.id().into(),
         );
         let name = cx.new(|cx| {
-            InputState::new(w, cx).default_value(group.map_or("New group", |g| g.name()))
+            InputState::new(w, cx)
+                .default_value(group.map_or("New group", |g| g.name()))
+                .validate(|value, _| value.encode_utf16().count() <= 160)
         });
         let colour = group.map_or(GROUP_COLOURS[0], |g| g.colour()).to_owned();
         let shown_colour =
@@ -372,9 +374,8 @@ impl Table {
             }
             dialog
                 .title(title)
-                .when(group, |dialog| dialog.w(gpui_kit::px(560.)))
-                .when(group && !text_close, |dialog| dialog.centered())
-                .close_button(!pending && !text_close)
+                .when(group, |dialog| dialog.w(gpui_kit::px(560.)).centered())
+                .close_button(!pending && (group || !text_close))
                 .overlay_closable(false)
                 .keyboard(false)
                 .child(editor.clone())
@@ -394,6 +395,7 @@ impl Table {
     fn review_editor(
         &mut self,
         editor: WeakEntity<Editor>,
+        group: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -401,11 +403,7 @@ impl Table {
             return;
         }
         self.pending = true;
-        let windowed = self.read.is_structure()
-            && !self.is_filtering()
-            && editor
-                .upgrade()
-                .is_some_and(|editor| matches!(editor.read(cx).kind, Kind::Group(None)));
+        let windowed = group && self.read.is_structure() && !self.is_filtering();
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
@@ -605,8 +603,11 @@ impl Render for Editor {
             body = body.child(Button::new("review").label("Review latest board").on_click(
                 cx.listener(|e, _, w, cx| {
                     e.phase = Phase::Reading;
+                    let group = matches!(e.kind, Kind::Group(_));
                     let weak = cx.weak_entity();
-                    let _ = e.owner.update(cx, |t, cx| t.review_editor(weak, w, cx));
+                    let _ = e
+                        .owner
+                        .update(cx, |t, cx| t.review_editor(weak, group, w, cx));
                 }),
             ));
         }

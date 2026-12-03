@@ -5196,6 +5196,10 @@ fn web_group_edit_requires_current_owner() {
 fn web_group_edit_checks_both_revisions_and_preserves_children() {
     group_edit_checks::edits();
 }
+#[test]
+fn web_group_edit_reviews_stale_fields_on_a_large_board() {
+    group_edit_checks::large_board();
+}
 
 #[test]
 fn web_group_create_requires_current_owner() {

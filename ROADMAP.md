@@ -24,6 +24,8 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+**2026-12-04 — Foundation group editing on large boards.** Windows, standalone Chrome and Android edited the same group. Chrome reopened the latest board and saved its retained draft after the stale response. Windows restored the original name and colour. Foundation is 98%. UI agent `01a23d6d-f451-7133-bf93-e9300361fdf1`. Cross-platform agent `01a23d6e-086e-7c63-ad5f-67a820d084dd`. [Workflow verification](docs/workflows.md#2026-12-04--group-editing-on-large-boards)
+
 **2026-12-04 — Foundation group reorder on large boards.** Windows, Android and standalone Chrome moved groups and reopened the accepted order. PostgreSQL retained every item's group, position and revision. Foundation is 98%. UI agent `01a23d66-a9c3-7bc2-be21-e8498acddbc6`. Cross-platform agent `01a23d66-bdba-7562-b905-a8389390d76f`. [Workflow verification](docs/workflows.md#2026-12-04--group-reorder-on-large-boards)
 
 **2026-12-04 — Foundation group collapse and expand on large boards.** Windows collapsed all 21 groups, Android reopened the order and expanded the newsletter, and standalone Chrome restored the original layout. PostgreSQL retained all 6,581 items. Foundation is 98%. UI agent `01a23d5c-910b-7f62-b9b6-e9ea2259a935`. Cross-platform agent `01a23d5c-a3f6-74c0-b487-ccec9ef9e640`. [Workflow verification](docs/workflows.md#2026-12-04--group-collapse-and-expand-on-large-boards)

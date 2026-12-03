@@ -57,16 +57,19 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Create an empty group with a chosen name and colour on an unfiltered board with more than 500 active rows
 - [x] Collapse and expand groups on an unfiltered board with more than 500 active rows and reopen the saved state
 - [x] Reorder groups on an unfiltered board with more than 500 active rows while retaining each group's items
+- [x] Rename and recolour an existing group on an unfiltered board with more than 500 active rows and recover a stale draft
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
 
+2026-12-04: Windows, Chrome and Android renamed and recoloured the same four-item group on the 6,581-item board. Chrome reviewed the Windows change and explicitly saved its retained draft. Windows restored the original fields after reading Android's save. PostgreSQL kept the group position and item records. [Workflow register](../docs/workflows.md#2026-12-04--group-editing-on-large-boards)
+
 2026-12-04: Windows moved Proposed Fixes & Features down, Android reopened the new order and moved it back up, and Chrome repeated the round trip. PostgreSQL kept the same group membership, order within groups and item revisions for all 6,581 items. [Workflow register](../docs/workflows.md#2026-12-04--group-reorder-on-large-boards)
 
 2026-12-04: Windows collapsed all 21 groups. Android reopened the saved state, saw the three new groups in order, and expanded the 18-item newsletter group. Chrome read Android's expansion and restored the board's original expanded state. PostgreSQL retained all 6,581 items. [Workflow register](../docs/workflows.md#2026-12-04--group-collapse-and-expand-on-large-boards)
 
-2026-12-04: Windows, Chrome and Android each created one empty purple group on the same board with 6,581 visible items. Chrome and Android read the three groups at the end of the board and PostgreSQL confirmed the exact names, colour and positions. The live Tuesday phone comparison remains open. [Workflow register](../docs/workflows.md#2026-12-04--group-creation-on-large-boards)
+2026-12-04: Windows, Chrome and Android each created one empty purple group on the same board with 6,581 visible items. Chrome and Android read the three groups at the end of the board and PostgreSQL confirmed the exact names, colour and positions. Tuesday's phone confirmed the Add group entry and default blue. [Workflow register](../docs/workflows.md#2026-12-04--group-creation-on-large-boards)
 
 2026-12-04: Windows, Chrome and Android each added one checked CSV row to an existing group on a board that started with 6,578 visible items. Chrome reopened Android's receipt. PostgreSQL held three new rows and three completed receipts. [Workflow register](../docs/workflows.md#2026-12-04--csv-import-into-a-large-existing-board)
 

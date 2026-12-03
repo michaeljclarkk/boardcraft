@@ -6,7 +6,7 @@ Updated 2026-12-04. This file holds the one task to work on next. The delivery o
 
 ## Next task
 
-**Next — Foundation group editing on large boards.** Rename and recolour an existing group on the unfiltered 6,581-item board. Reopen the accepted fields on Windows, Chrome and Android, and verify that group order and item records are preserved. [Latest verified workflow](workflows.md#2026-12-04--group-reorder-on-large-boards)
+**Next — Foundation selection moves on large boards.** Move selected items to an existing group on the unfiltered 6,581-item board. Verify the order, destination and accepted revisions across Windows, Chrome and Android. [Latest verified workflow](workflows.md#2026-12-04--group-editing-on-large-boards)
 
 **Current owner direction, 2026-12-02 — Mobile is Tuesday mobile's screens, not the desktop layout.** Verified against `../Tuesday/Mobile/Tuesday.Mobile`: native Home (Rise and shine), Chats (Sidekick), My Work, Notifications, the item screen and More, plus the board with a native top bar and dock; More is deprecated into App Settings. `Shell/ShellNavigation.cs` chooses `boardFind` or `writeUpdate`, and `Views/ShellTabBar.xaml` is the five-tab bar shown only on native pages. Each screen is built once in `crates/boardcraft-ui` and presented only on mobile; Windows and browser keep Tuesday's desktop layout from the same shared components, with the board's own mobile conditions inside that shared implementation.
 

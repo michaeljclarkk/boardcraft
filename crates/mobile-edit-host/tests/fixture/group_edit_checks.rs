@@ -212,3 +212,137 @@ pub fn edits() {
     );
     s.edited_group(&c.f, "main", "Main", STORED);
 }
+
+pub fn large_board() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, Credentials, EditClient, GroupFields, MainTableGroup, TableCommand,
+        TableWindow, gql,
+    };
+    use uuid::Uuid;
+
+    let c = owner();
+    let mut db = c.f.connect();
+    let filler: Vec<_> = (1000..1501).map(Uuid::from_u128).collect();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position)
+         SELECT id,$1,'g-old','Other item',n FROM unnest($2::uuid[]) WITH ORDINALITY AS rows(id,n)",
+        &[&SELECTED, &filler],
+    )
+    .unwrap();
+    let notes = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO board_columns(id,board_id,title,kind,position)
+         VALUES($1,$2,'Notes','text',2)",
+        &[&notes, &SELECTED],
+    )
+    .unwrap();
+    let native = EditClient::sign_in(
+        c.host.port,
+        Credentials {
+            identifier: "reader".into(),
+            password: c.password.clone(),
+        },
+    )
+    .unwrap();
+    let cell = native
+        .save_cell(
+            SELECTED,
+            notes,
+            Uuid::from_u128(61),
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Text(Some("Keep this note".into())),
+            },
+        )
+        .unwrap();
+    let start = native.read_main_table_structure(SELECTED).unwrap();
+    let before = native.read_main_table_window(SELECTED, 499, 5).unwrap();
+    assert_eq!(start.groups()[0].item_count(), 502);
+    assert_eq!(start.groups()[1].id(), "g-z");
+    assert_eq!(before.items.len(), 5);
+    assert!(before.columns.cells.contains(&cell));
+    let snapshot = Snapshot::read(&c.f);
+    let browser_draft = |board_revision, group_revision| TableCommand::GroupFields {
+        id: "g-z".into(),
+        revision: Some(group_revision),
+        board_revision,
+        name: "Reviewed work".into(),
+        colour: "#00c875".into(),
+    };
+    let browser_edit = |command: &TableCommand| {
+        let route = format!("/web/api/navigation/boards/{SELECTED}{}", command.path());
+        c.request(Some(&c.pair), command.method(), &route, &command.body())
+    };
+    native
+        .edit_main_table_group(
+            SELECTED,
+            "g-z",
+            start.groups()[1].revision(),
+            &GroupFields::new(start.revision(), "Native work", "#a25ddc"),
+        )
+        .unwrap();
+    let saved = snapshot.edited_group(&c.f, "g-z", "Native work", "#a25ddc");
+    rejected(
+        browser_edit(&browser_draft(
+            start.revision(),
+            start.groups()[1].revision(),
+        )),
+        409,
+    );
+    assert_eq!(Snapshot::read(&c.f), saved);
+
+    let browser_read = |suffix: &str| {
+        let route = format!("/web/api/navigation/boards/{SELECTED}/main-table/{suffix}");
+        let reply = c.request(Some(&c.pair), "GET", &route, &Value::Null);
+        assert_eq!(reply.status, 200);
+        reply.body
+    };
+    let structure = gql::translate(
+        "GET",
+        &format!("/navigation/boards/{SELECTED}/main-table/structure"),
+        None,
+    )
+    .unwrap();
+    let reply = c.request(
+        Some(&c.pair),
+        "POST",
+        "/web/api/graphql",
+        &json!({"query": structure.document, "variables": structure.variables}),
+    );
+    assert_eq!(reply.status, 200);
+    let (groups, meta): (Vec<MainTableGroup>, _) =
+        gql::decode(&structure, &serde_json::from_str(&reply.body).unwrap()).unwrap();
+    assert_eq!(
+        groups
+            .iter()
+            .map(|group| (group.id(), group.item_count()))
+            .collect::<Vec<_>>(),
+        [("g-old", 502), ("g-z", 2), ("g-end", 0)]
+    );
+    assert_eq!(groups[1].name(), "Native work");
+    assert_eq!(groups[1].colour(), "#a25ddc");
+    assert_eq!(groups[1].revision(), start.groups()[1].revision() + 1);
+    let reviewed: TableWindow = serde_json::from_str(&browser_read("window/499/5")).unwrap();
+    let reviewed = reviewed.checked(499, 5).unwrap();
+    assert_eq!(reviewed.board_revision, start.revision() + 1);
+    assert_eq!(meta.board_revision, Some(reviewed.board_revision));
+    assert_eq!(reviewed.items, before.items);
+    assert!(reviewed.columns.cells.contains(&cell));
+    let retry = browser_draft(reviewed.board_revision, groups[1].revision());
+    let reply = browser_edit(&retry);
+    assert_eq!(reply.status, 200);
+    retry
+        .acknowledge(SELECTED, &serde_json::from_str(&reply.body).unwrap())
+        .unwrap();
+    saved.edited_group(&c.f, "g-z", "Reviewed work", "#00c875");
+
+    let read = native.read_main_table_structure(SELECTED).unwrap();
+    assert_eq!(read.revision(), start.revision() + 2);
+    assert_eq!(read.view_revision(), start.view_revision());
+    assert_eq!(read.groups()[1].revision(), groups[1].revision() + 1);
+    assert_eq!(read.groups()[1].name(), "Reviewed work");
+    assert_eq!(read.groups()[1].colour(), "#00c875");
+    let tail = native.read_main_table_window(SELECTED, 499, 5).unwrap();
+    assert_eq!(tail.items, before.items);
+    assert!(tail.columns.cells.contains(&cell));
+}
