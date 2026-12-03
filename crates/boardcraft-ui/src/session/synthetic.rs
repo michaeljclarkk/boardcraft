@@ -13,6 +13,8 @@ struct Unavailable {
     #[cfg(test)]
     item_window: Option<TableWindow>,
     #[cfg(test)]
+    expected_search: Option<String>,
+    #[cfg(test)]
     same_board_move: Option<(Uuid, String, bool)>,
     #[cfg(test)]
     root_audit: Option<RootAuditState>,
@@ -423,8 +425,12 @@ impl BoardTransport for Unavailable {
         Box::pin(async move { table.ok_or(EditError::Transport) })
     }
     #[cfg(test)]
-    fn table_structure(&self, board: Uuid) -> BoardFuture<MainTableRead> {
-        if self.group_lifecycle.is_some()
+    fn table_structure(&self, board: Uuid, search: &str) -> BoardFuture<MainTableRead> {
+        if self.expected_search.as_deref().unwrap_or_default() != search {
+            return unavailable();
+        }
+        if self.expected_search.is_some()
+            || self.group_lifecycle.is_some()
             || self.fold.is_some()
             || self.group_order
             || self.windowed_command.is_some()
@@ -445,7 +451,16 @@ impl BoardTransport for Unavailable {
         Box::pin(async move { Ok(columns) })
     }
     #[cfg(test)]
-    fn table_window(&self, _: Uuid, offset: usize, limit: usize) -> BoardFuture<TableWindow> {
+    fn table_window(
+        &self,
+        _: Uuid,
+        offset: usize,
+        limit: usize,
+        search: &str,
+    ) -> BoardFuture<TableWindow> {
+        if self.expected_search.as_deref().unwrap_or_default() != search {
+            return unavailable();
+        }
         let window = self.item_window.clone();
         Box::pin(async move {
             window
@@ -735,6 +750,22 @@ impl Session {
     pub(crate) fn with_item_audit_window_for_tests(window: TableWindow) -> Self {
         Self::new(Rc::new(Unavailable {
             item_window: Some(window),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_search_window_for_tests(
+        expected_search: &str,
+        table: MainTableRead,
+        columns: ColumnTable,
+        window: TableWindow,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: Some(columns),
+            item_window: Some(window),
+            expected_search: Some(expected_search.into()),
             ..Default::default()
         }))
     }

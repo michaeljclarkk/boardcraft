@@ -407,14 +407,24 @@ impl BoardTransport for BrowserSessionTransport {
         let s = self.clone();
         Box::pin(async move { session::table(&s.binding, board, &s.executor).await })
     }
-    fn table_structure(&self, board: Uuid) -> BoardFuture<MainTableRead> {
+    fn table_structure(&self, board: Uuid, search: &str) -> BoardFuture<MainTableRead> {
         let s = self.clone();
-        Box::pin(async move { session::table_structure(&s.binding, board, &s.executor).await })
+        let search = search.to_owned();
+        Box::pin(
+            async move { session::table_structure(&s.binding, board, &search, &s.executor).await },
+        )
     }
-    fn table_window(&self, board: Uuid, offset: usize, limit: usize) -> BoardFuture<TableWindow> {
+    fn table_window(
+        &self,
+        board: Uuid,
+        offset: usize,
+        limit: usize,
+        search: &str,
+    ) -> BoardFuture<TableWindow> {
         let s = self.clone();
+        let search = search.to_owned();
         Box::pin(async move {
-            session::table_window(&s.binding, board, offset, limit, &s.executor).await
+            session::table_window(&s.binding, board, offset, limit, &search, &s.executor).await
         })
     }
     fn command(&self, board: Uuid, command: TableCommand) -> BoardFuture<()> {

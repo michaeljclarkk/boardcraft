@@ -484,19 +484,29 @@ impl BoardTransport for NativeSessionTransport {
             result => result,
         })
     }
-    fn table_structure(&self, board: Uuid) -> BoardFuture<MainTableRead> {
-        self.request(
-            move |client| match client.read_main_table_structure(board) {
-                Err(EditError::Missing) => {
+    fn table_structure(&self, board: Uuid, search: &str) -> BoardFuture<MainTableRead> {
+        let search = search.to_owned();
+        self.request(move |client| {
+            match client.read_main_table_structure_with_search(board, &search) {
+                Err(EditError::Missing) if search.is_empty() => {
                     let read = client.read_with_access(board)?;
                     MainTableRead::from_flat_response(read.rows, read.can_edit)
                 }
                 result => result,
-            },
-        )
+            }
+        })
     }
-    fn table_window(&self, board: Uuid, offset: usize, limit: usize) -> BoardFuture<TableWindow> {
-        self.request(move |client| client.read_main_table_window(board, offset, limit))
+    fn table_window(
+        &self,
+        board: Uuid,
+        offset: usize,
+        limit: usize,
+        search: &str,
+    ) -> BoardFuture<TableWindow> {
+        let search = search.to_owned();
+        self.request(move |client| {
+            client.read_main_table_window_with_search(board, offset, limit, &search)
+        })
     }
     fn table_item(&self, board: Uuid, item: Uuid) -> BoardFuture<SavedItem> {
         self.request(move |client| client.read_main_table_item(board, item))

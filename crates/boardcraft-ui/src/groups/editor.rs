@@ -439,7 +439,7 @@ impl Table {
                         None,
                     ));
                 }
-                let (read, columns) = row_windows::refresh_structure(&binding, board).await?;
+                let (read, columns) = row_windows::refresh_structure(&binding, board, "").await?;
                 let Some(ids) = move_items else {
                     return Ok((
                         Review {
@@ -462,7 +462,7 @@ impl Table {
                     .try_filter_map(|row| async { Ok(row) })
                     .try_collect()
                     .await?;
-                let (latest, columns) = row_windows::refresh_structure(binding, board).await?;
+                let (latest, columns) = row_windows::refresh_structure(binding, board, "").await?;
                 if (latest.revision(), latest.view_revision())
                     != (read.revision(), read.view_revision())
                 {
@@ -529,7 +529,7 @@ impl Table {
                             e.phase = Phase::Reviewed;
                             cx.notify();
                         });
-                        t.mount_snapshot(columns.map(|columns| (columns, None)), w, cx);
+                        t.mount_snapshot(columns.map(|columns| (columns, None)), None, w, cx);
                         if let Some((selection, anchor)) = retained_selection {
                             t.selection = selection;
                             t.anchor = anchor;

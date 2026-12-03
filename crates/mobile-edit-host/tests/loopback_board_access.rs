@@ -5273,6 +5273,200 @@ fn web_selection_move_appends_to_a_large_group() {
 }
 
 #[test]
+fn web_and_native_find_items_beyond_the_loaded_main_table() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, Credentials, EditClient, EditError, NameEdit, TableWindow, TagsValue,
+        encode_query,
+    };
+    use selection::{HIDDEN, SELECTED};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let case = create::Case::new();
+    let mut db = case.f.connect();
+    let filler: Vec<_> = (1000..1501).map(Uuid::from_u128).collect();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position)
+         SELECT id,$1,'g-90','Earlier item',10+n FROM unnest($2::uuid[]) WITH ORDINALITY AS rows(id,n)",
+        &[&SELECTED, &filler],
+    )
+    .unwrap();
+    let literal = "Needle & +%_#?";
+    let late = Uuid::from_u128(2001);
+    for (id, title, position, state, parent) in [
+        (late, literal, 1000_i64, 0, None),
+        (Uuid::from_u128(2002), "Needle & +xx_#?", 1001, 0, None),
+        (Uuid::from_u128(2003), literal, 1002, 1, None),
+        (Uuid::from_u128(2004), literal, 1003, 0, Some(late)),
+    ] {
+        db.execute(
+            "INSERT INTO board_items(id,board_id,group_id,title,position,state,parent_item_id)
+             VALUES($1,$2,'g-90',$3,$4,$5,$6)",
+            &[&id, &SELECTED, &title, &position, &state, &parent],
+        )
+        .unwrap();
+    }
+
+    let column = Uuid::new_v4();
+    let tagged = Uuid::from_u128(59);
+    db.execute(
+        "INSERT INTO board_columns(id,board_id,title,kind,position) VALUES($1,$2,'Tags','tags',2)",
+        &[&column, &SELECTED],
+    )
+    .unwrap();
+    let native = EditClient::sign_in(
+        case.host.port,
+        Credentials {
+            identifier: "reader".into(),
+            password: case.password.clone(),
+        },
+    )
+    .unwrap();
+    let tag = native
+        .save_cell(
+            SELECTED,
+            column,
+            tagged,
+            &CellEdit {
+                revision: 1,
+                value: CellValue::Tags(Some(TagsValue::new(vec!["Turquoise".into()]))),
+            },
+        )
+        .unwrap();
+    let unfiltered = native.read_main_table_structure(SELECTED).unwrap();
+    let first_page = native.read_main_table_window(SELECTED, 0, 48).unwrap();
+    assert!(unfiltered.groups()[0].item_count() > 500);
+    assert!(first_page.items.iter().all(|item| item.id != late));
+    assert_eq!(unfiltered.search_revision(), None);
+    assert_eq!(first_page.search_revision, None);
+
+    let browser_path = |board, term| {
+        format!(
+            "/web/api/navigation/boards/{board}/main-table/window/0/48?search={}",
+            encode_query(term),
+        )
+    };
+    let literal_search = "  nEEDlE & +%_#?  ";
+    create::rejected(
+        case.request(
+            None,
+            "GET",
+            &browser_path(SELECTED, literal_search),
+            &json!(null),
+        ),
+        401,
+    );
+    create::rejected(
+        case.request(
+            Some(&case.pair),
+            "GET",
+            &browser_path(HIDDEN, literal_search),
+            &json!(null),
+        ),
+        403,
+    );
+    assert!(matches!(
+        native.read_main_table_structure_with_search(HIDDEN, literal_search),
+        Err(EditError::PermissionDenied),
+    ));
+    for (query, counts, expected) in [
+        (literal_search, [1, 0, 0], Some(late)),
+        ("#tUrQuOiSe", [0, 0, 1], Some(tagged)),
+        ("no title or tag matches", [0, 0, 0], None),
+    ] {
+        let structure = native
+            .read_main_table_structure_with_search(SELECTED, query)
+            .unwrap();
+        assert!(structure.is_structure());
+        assert_eq!(structure.revision(), unfiltered.revision());
+        assert_eq!(
+            structure
+                .groups()
+                .iter()
+                .map(|group| (group.id(), group.item_count()))
+                .collect::<Vec<_>>(),
+            [
+                ("g-90", counts[0]),
+                ("g-10", counts[1]),
+                ("g-20", counts[2])
+            ],
+        );
+        let window = native
+            .read_main_table_window_with_search(SELECTED, 0, 48, query)
+            .unwrap();
+        assert_eq!(window.board_revision, structure.revision());
+        assert_eq!(window.view_revision, structure.view_revision());
+        assert!(structure.search_revision().is_some());
+        assert_eq!(window.search_revision, structure.search_revision());
+        assert_eq!(
+            window.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>()
+        );
+        let reply = case.request(
+            Some(&case.pair),
+            "GET",
+            &browser_path(SELECTED, query),
+            &json!(null),
+        );
+        assert_eq!(reply.status, 200);
+        let browser = serde_json::from_str::<TableWindow>(&reply.body)
+            .unwrap()
+            .checked(0, 48)
+            .unwrap();
+        assert_eq!(browser.items, window.items);
+        assert_eq!(browser.search_revision, window.search_revision);
+        if expected == Some(tagged) {
+            assert!(window.columns.cells.contains(&tag));
+        }
+    }
+    let clear = native
+        .read_main_table_structure_with_search(SELECTED, " ")
+        .unwrap();
+    assert_eq!(
+        clear.groups()[0].item_count(),
+        unfiltered.groups()[0].item_count()
+    );
+    assert_eq!(clear.revision(), unfiltered.revision());
+    assert_eq!(clear.search_revision(), None);
+    let cleared_page = native
+        .read_main_table_window_with_search(SELECTED, 0, 48, "")
+        .unwrap();
+    assert_eq!(cleared_page.items, first_page.items);
+
+    let before = native
+        .read_main_table_structure_with_search(SELECTED, literal_search)
+        .unwrap();
+    native
+        .rename(
+            SELECTED,
+            late,
+            &NameEdit {
+                title: "Former match".into(),
+                revision: 1,
+            },
+        )
+        .unwrap();
+    native
+        .rename(
+            SELECTED,
+            tagged,
+            &NameEdit {
+                title: literal.into(),
+                revision: tag.revision,
+            },
+        )
+        .unwrap();
+    let changed = native
+        .read_main_table_window_with_search(SELECTED, 0, 48, literal_search)
+        .unwrap();
+    assert_eq!(changed.board_revision, before.revision());
+    assert_eq!(changed.view_revision, before.view_revision());
+    assert_ne!(changed.search_revision, before.search_revision());
+    assert_eq!(changed.items.len(), 1);
+    assert_eq!(changed.items[0].id, tagged);
+}
+
+#[test]
 fn web_reorder_requires_current_access_and_anchor() {
     reorder_checks::access();
 }

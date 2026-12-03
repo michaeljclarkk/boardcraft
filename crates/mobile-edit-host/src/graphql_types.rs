@@ -145,6 +145,7 @@ pub(crate) struct GqlBoardSnapshot {
     pub board: GqlBoardRecord,
     pub groups: Vec<GqlBoardGroup>,
     pub items: Vec<GqlWorkItem>,
+    pub search_revision: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, GraphQLObject)]
@@ -1041,6 +1042,7 @@ pub(crate) struct GqlMainTableWindow {
     pub offset: i32,
     pub board_revision: i32,
     pub view_revision: i32,
+    pub search_revision: Option<Uuid>,
     pub items: Vec<GqlSavedItem>,
     pub columns: GqlColumnTable,
     pub status: Option<GqlStatusTable>,

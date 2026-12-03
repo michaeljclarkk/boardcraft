@@ -671,11 +671,13 @@ impl Table {
             columns.board_revision,
             self.read.view_revision(),
         );
+        let search = self.window_search().to_owned();
         self.saves.retain(|task| !task.is_ready());
         self.saves.push(cx.spawn_in(w, async move |table, cx| {
-            let result = session::table_window(&binding, board, ordinal, 1).await;
+            let result = session::table_window(&binding, board, ordinal, 1, &search).await;
             let _ = table.update(cx, |table, cx| {
                 if table.board != board
+                    || table.window_search() != search
                     || table.read.revision() != board_revision
                     || table.read.view_revision() != view_revision
                     || !table.columns.accepted.as_ref().is_some_and(|current| {
@@ -731,6 +733,7 @@ impl Table {
             || self.loaded_item_ordinal(item) != Some(ordinal)
             || window.board_revision != self.read.revision()
             || window.view_revision != self.read.view_revision()
+            || window.search_revision != self.read.search_revision()
             || read_item.id != item
             || read_item.revision < current_revision.max(saved_revision)
         {
@@ -6037,6 +6040,7 @@ pub(super) mod tests {
             offset: 0,
             board_revision: 7,
             view_revision: 1,
+            search_revision: None,
             items: vec![
                 SavedItem {
                     id: Uuid::from_u128(59),
@@ -6056,6 +6060,7 @@ pub(super) mod tests {
             offset: 1,
             board_revision: 7,
             view_revision: 1,
+            search_revision: None,
             items: vec![SavedItem {
                 id: item,
                 revision: 2,
@@ -6698,6 +6703,7 @@ pub(super) mod tests {
             offset: 0,
             board_revision: 7,
             view_revision: 1,
+            search_revision: None,
             items: vec![SavedItem {
                 id: item,
                 revision: 2,

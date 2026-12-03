@@ -10,10 +10,14 @@ pub(crate) type InitialRows = Task<Result<TableWindow, EditError>>;
 pub(super) async fn refresh_structure(
     binding: &session::Session,
     board: Uuid,
+    search: &str,
 ) -> Result<(MainTableRead, Option<ColumnTable>), EditError> {
-    let (read, columns) = session::table_structure(binding, board).await?;
+    let (read, columns) = session::table_structure(binding, board, search).await?;
     if read.is_structure() && columns.is_none() {
         return Err(EditError::PermissionDenied);
+    }
+    if search.is_empty() != read.search_revision().is_none() {
+        return Err(EditError::Transport);
     }
     if columns
         .as_ref()
@@ -22,6 +26,36 @@ pub(super) async fn refresh_structure(
         return Err(EditError::Conflict);
     }
     Ok((read, columns))
+}
+
+pub(super) async fn search_snapshot(
+    binding: &session::Session,
+    board: Uuid,
+    search: &str,
+) -> Result<(MainTableRead, ColumnTable, Option<TableWindow>), EditError> {
+    let (read, columns) = refresh_structure(binding, board, search).await?;
+    let columns = columns.ok_or(EditError::Transport)?;
+    let count = read
+        .groups()
+        .iter()
+        .map(|group| group.item_count())
+        .sum::<usize>();
+    let limit = WINDOW_ROWS.min(count);
+    if limit == 0 {
+        return Ok((read, columns, None));
+    }
+    let first = session::table_window(binding, board, 0, limit, search).await?;
+    if first.offset != 0
+        || first.board_revision != read.revision()
+        || first.view_revision != read.view_revision()
+        || first.search_revision != read.search_revision()
+        || first.columns.actor_id != columns.actor_id
+        || first.columns.board_revision != read.revision()
+        || first.items.len() != limit
+    {
+        return Err(EditError::Conflict);
+    }
+    Ok((read, columns, Some(first)))
 }
 
 pub(super) async fn refresh_snapshot(
@@ -98,7 +132,7 @@ impl Table {
         board: Uuid,
         cx: &mut App,
     ) -> InitialRows {
-        cx.spawn(async move |_| session::table_window(&binding, board, 0, WINDOW_ROWS).await)
+        cx.spawn(async move |_| session::table_window(&binding, board, 0, WINDOW_ROWS, "").await)
     }
 
     pub(super) fn loaded_item(&self, ordinal: usize) -> Option<Uuid> {
@@ -108,6 +142,7 @@ impl Table {
     pub(super) fn begin_row_windows(
         &mut self,
         mut initial: Option<InitialRows>,
+        first: Option<TableWindow>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -121,8 +156,12 @@ impl Table {
             .map(|group| group.item_count())
             .sum();
         // An archive or restore shifts the positions even for unchanged items.
+        self.row_windows.invalidate();
         self.row_windows.slots.clear();
         self.row_windows.slots.resize(count, None);
+        if let Some(first) = first {
+            self.accept_row_window(first, w, cx);
+        }
         let mut offset = 0;
         for group in self.read.groups() {
             if group.item_count() > 0 && !self.folded(group.id(), group.is_collapsed()) {
@@ -141,7 +180,8 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.read.is_structure() || self.pending || self.is_filtering() {
+        if !self.read.is_structure() || self.pending || self.view_filters != ViewFilters::default()
+        {
             return;
         }
         let mut visible = None;
@@ -206,12 +246,16 @@ impl Table {
             return;
         }
         let generation = self.row_windows.generation;
-        let (binding, board) = (self.binding.clone(), self.board);
+        let (binding, board, search) = (
+            self.binding.clone(),
+            self.board,
+            self.window_search().to_owned(),
+        );
         let limit = WINDOW_ROWS.min(self.row_windows.slots.len() - offset);
         let task = cx.spawn_in(w, async move |table, cx| {
             let result = match initial {
                 Some(initial) => initial.await,
-                None => session::table_window(&binding, board, offset, limit).await,
+                None => session::table_window(&binding, board, offset, limit, &search).await,
             };
             let _ = table.update_in(cx, |table, w, cx| {
                 if table.row_windows.generation != generation || !table.read.is_structure() {
@@ -222,7 +266,10 @@ impl Table {
                     Ok(window) if table.window_matches(&window, limit) => {
                         table.accept_row_window(window, w, cx);
                     }
-                    Ok(_) => table.reload(w, cx),
+                    Ok(_) if search.is_empty() => table.reload(w, cx),
+                    Ok(_) => {
+                        table.row_windows.failed.insert(offset);
+                    }
                     Err(
                         error @ (EditError::PermissionDenied
                         | EditError::SessionRejected
@@ -246,6 +293,7 @@ impl Table {
         };
         window.board_revision == self.read.revision()
             && window.view_revision == self.read.view_revision()
+            && window.search_revision == self.read.search_revision()
             && window.items.len() == limit
             && self
                 .row_windows

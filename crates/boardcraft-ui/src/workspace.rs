@@ -1016,7 +1016,7 @@ impl Workspace {
                 let read_table = async {
                     let board = board?;
                     if paged {
-                        Some(session::table_structure(&session, board).await)
+                        Some(session::table_structure(&session, board, "").await)
                     } else {
                         Some(
                             session::table(&session, board, &executor)

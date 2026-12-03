@@ -355,6 +355,7 @@ struct Metadata {
     manageable: bool,
     revision: Option<i64>,
     view_revision: Option<i64>,
+    search_revision: Option<Uuid>,
 }
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -549,6 +550,7 @@ async fn request_with_decoder<T: DeserializeOwned, E: From<EditError>>(
                 manageable: meta.manageable,
                 revision: meta.board_revision,
                 view_revision: meta.view_revision,
+                search_revision: meta.search_revision,
             },
         ))
     }
@@ -1239,23 +1241,28 @@ pub(super) async fn table(
 pub(super) async fn table_structure(
     binding: &str,
     board: Uuid,
+    search: &str,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<MainTableRead, EditError> {
     let (groups, meta) = request::<Vec<MainTableGroup>>(
         binding,
         "GET",
-        &format!("/navigation/boards/{board}/main-table/structure"),
+        &format!(
+            "/navigation/boards/{board}/main-table/structure?search={}",
+            boardcraft_mobile_edit_client::encode_query(search),
+        ),
         None,
         executor,
     )
     .await?;
-    MainTableRead::from_structure_response(
+    Ok(MainTableRead::from_structure_response(
         groups,
         meta.revision.ok_or(EditError::Transport)?,
         meta.view_revision.ok_or(EditError::Transport)?,
         meta.editable,
         meta.manageable,
-    )
+    )?
+    .with_search_revision(meta.search_revision))
 }
 
 pub(super) async fn table_window(
@@ -1263,12 +1270,16 @@ pub(super) async fn table_window(
     board: Uuid,
     offset: usize,
     limit: usize,
+    search: &str,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<TableWindow, EditError> {
     let (window, _) = request::<TableWindow>(
         binding,
         "GET",
-        &format!("/navigation/boards/{board}/main-table/window/{offset}/{limit}"),
+        &format!(
+            "/navigation/boards/{board}/main-table/window/{offset}/{limit}?search={}",
+            boardcraft_mobile_edit_client::encode_query(search),
+        ),
         None,
         executor,
     )

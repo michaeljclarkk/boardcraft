@@ -125,7 +125,12 @@ impl GraphqlContext {
             .map_err(|_| internal())
     }
 
-    fn read_board(&self, requested: Uuid, include_items: bool) -> FieldResult<GqlBoardSnapshot> {
+    fn read_board(
+        &self,
+        requested: Uuid,
+        include_items: bool,
+        search: &str,
+    ) -> FieldResult<GqlBoardSnapshot> {
         let board = BoardId::new(requested).ok_or_else(|| status_error(ApiError::Status(404)))?;
         if self.mode == Mode::Scoped && (board != self.board || !include_items) {
             return Err(status_error(ApiError::Status(404)));
@@ -136,7 +141,16 @@ impl GraphqlContext {
             access::Operation::SelectedRead
         };
         let mut db = self.db.lock().map_err(|_| internal())?;
-        let mut tx = db.transaction().map_err(|_| internal())?;
+        let isolation = if search.is_empty() {
+            postgres::IsolationLevel::ReadCommitted
+        } else {
+            postgres::IsolationLevel::RepeatableRead
+        };
+        let mut tx = db
+            .build_transaction()
+            .isolation_level(isolation)
+            .start()
+            .map_err(|_| internal())?;
         let can_edit = match access::authorize(&mut tx, &self.account, board, operation) {
             Ok(can_edit) => can_edit,
             Err(status) if status == 403 && self.mode != Mode::Scoped && board == self.board => {
@@ -150,13 +164,15 @@ impl GraphqlContext {
         let snapshot = if include_items {
             store::load_main_table(&mut tx, board)
         } else {
-            store::load_main_table_structure(&mut tx, board)
+            store::load_main_table_structure(&mut tx, board, search)
         };
         let (board_revision, view_revision, groups) = snapshot.map_err(|error| match error {
             store::GroupReadError::Missing => status_error(ApiError::Status(404)),
             store::GroupReadError::TooLarge => internal(),
             store::GroupReadError::Database(_) => internal(),
         })?;
+        let search_revision =
+            store::main_table_search_revision(&mut tx, board, search).map_err(|_| internal())?;
         let rows = if include_items {
             store::load_items(&mut tx, board)
                 .map_err(|_| internal())?
@@ -237,6 +253,7 @@ impl GraphqlContext {
             board: board_record,
             groups,
             items,
+            search_revision,
         })
     }
 
@@ -551,8 +568,13 @@ impl Query {
         context: &GraphqlContext,
         board_id: Uuid,
         #[graphql(default = true)] include_items: bool,
+        search: Option<String>,
     ) -> FieldResult<GqlBoardSnapshot> {
-        context.read_board(board_id, include_items)
+        let search = main_table_search(search.as_deref())?;
+        if include_items && !search.is_empty() {
+            return Err(bad_input());
+        }
+        context.read_board(board_id, include_items, search)
     }
 
     fn main_table_window(
@@ -560,6 +582,7 @@ impl Query {
         board_id: Uuid,
         offset: i32,
         limit: i32,
+        search: Option<String>,
     ) -> FieldResult<GqlMainTableWindow> {
         if context.mode == Mode::Scoped {
             return Err(status_error(ApiError::Status(404)));
@@ -583,12 +606,20 @@ impl Query {
             access::Operation::SelectedRead,
         )
         .map_err(|status| status_error(ApiError::from(status)))?;
-        let (board_revision, view_revision, items) =
-            store::load_main_table_window(&mut tx, board, i64::from(offset), i64::from(limit))
-                .map_err(|error| match error {
-                    store::GroupReadError::Missing => status_error(ApiError::Status(404)),
-                    _ => internal(),
-                })?;
+        let search = main_table_search(search.as_deref())?;
+        let (board_revision, view_revision, items) = store::load_main_table_window(
+            &mut tx,
+            board,
+            i64::from(offset),
+            i64::from(limit),
+            search,
+        )
+        .map_err(|error| match error {
+            store::GroupReadError::Missing => status_error(ApiError::Status(404)),
+            _ => internal(),
+        })?;
+        let search_revision =
+            store::main_table_search_revision(&mut tx, board, search).map_err(|_| internal())?;
         let ids: Vec<_> = items.iter().map(|item| item.id.as_uuid()).collect();
         let projection = store::read_column_window(&mut tx, board, &ids)
             .map_err(|error| status_error(column_cells::error(error)))?;
@@ -622,6 +653,7 @@ impl Query {
             offset,
             board_revision: i32_revision(board_revision)?,
             view_revision: i32_revision(view_revision)?,
+            search_revision,
             items,
             columns: serde_json::from_value(serde_json::to_value(columns).map_err(|_| internal())?)
                 .map_err(|_| internal())?,
@@ -1664,6 +1696,14 @@ fn internal() -> FieldError<DefaultScalarValue> {
         "We couldn't complete that request. Please try again.",
         graphql_value!({ "http": 500 }),
     )
+}
+
+fn main_table_search(search: Option<&str>) -> FieldResult<&str> {
+    let search = search.unwrap_or_default();
+    if search.encode_utf16().count() > 240 {
+        return Err(bad_input());
+    }
+    Ok(search.trim())
 }
 
 fn bad_input() -> FieldError<DefaultScalarValue> {
