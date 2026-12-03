@@ -131,20 +131,7 @@ impl MainTableRead {
         appended: Option<(&str, &SavedItem)>,
     ) -> bool {
         if self.revision != next.revision
-            || self.view_revision != next.view_revision
-            || self.editable != next.editable
-            || self.manageable != next.manageable
-            || self.groups.len() != next.groups.len()
-            || self.groups.iter().zip(&next.groups).any(|(before, after)| {
-                before.id != after.id
-                    || before.name != after.name
-                    || before.colour != after.colour
-                    || before.revision != after.revision
-                    || before.collapsed != after.collapsed
-                    || before.item_count()
-                        + usize::from(appended.is_some_and(|(group, _)| group == before.id))
-                        != after.item_count()
-            })
+            || !self.same_layout(next, appended.map(|(group, _)| group))
         {
             return false;
         }
@@ -168,6 +155,34 @@ impl MainTableRead {
         }
         self.search_revision = next.search_revision;
         true
+    }
+
+    pub fn accept_item_reorder(&mut self, next: &Self) -> bool {
+        if self.revision.checked_add(1) != Some(next.revision)
+            || self.search_revision.is_some()
+            || next.search_revision.is_some()
+            || !self.same_layout(next, None)
+        {
+            return false;
+        }
+        self.revision = next.revision;
+        true
+    }
+
+    fn same_layout(&self, next: &Self, appended_group: Option<&str>) -> bool {
+        self.view_revision == next.view_revision
+            && self.editable == next.editable
+            && self.manageable == next.manageable
+            && self.groups.len() == next.groups.len()
+            && self.groups.iter().zip(&next.groups).all(|(before, after)| {
+                before.id == after.id
+                    && before.name == after.name
+                    && before.colour == after.colour
+                    && before.revision == after.revision
+                    && before.collapsed == after.collapsed
+                    && before.item_count() + usize::from(appended_group == Some(before.id.as_str()))
+                        == after.item_count()
+            })
     }
     /// Accept only a newer name for an existing row. A realtime name event must
     /// not replace group/view state or reset unrelated drafts in the client.

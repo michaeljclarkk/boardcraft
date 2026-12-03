@@ -62,10 +62,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Find an item beyond the loaded Main-table rows and clear the search without reloading the board
 - [x] Select and deselect a large group's top-level items in display order while retaining other selections
 - [x] Append an item on an unfiltered large board while keeping its scroll, row selection and unrelated drafts
+- [x] Reorder one root within a group on a large board while keeping its scroll, selection and unrelated drafts
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 — Windows, Android and Chrome each reordered the same root within its group on the 6,582-item board. PostgreSQL recorded three accepted drops and the final order matched the baseline. The protected large-group test crossed the old 500-sibling limit. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--item-reorder-on-a-large-board)
 
 2026-12-04 — Windows appended one item in place, and Chrome and Android reread it in the same group at the tail. PostgreSQL stored one new row and kept the existing item records. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--inline-item-creation-on-a-large-board)
 

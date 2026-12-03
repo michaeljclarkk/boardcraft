@@ -5825,6 +5825,11 @@ fn web_reorder_checks_revisions_and_replay() {
 }
 
 #[test]
+fn web_and_native_reorder_a_root_in_a_large_group() {
+    reorder_checks::large_group();
+}
+
+#[test]
 fn web_move_requires_current_group_access() {
     move_checks::access();
 }

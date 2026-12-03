@@ -1569,6 +1569,17 @@ impl Table {
         if self.pending || self.reconcile || self.text_pending(cx) {
             return;
         }
+        if let TableCommand::Reorder {
+            id,
+            command: placement,
+        } = &command
+        {
+            let (group, anchor, after) = placement.placement();
+            if let Some(order) = self.reordered_rows(group, *id, anchor, after) {
+                self.submit_reorder(command, order, w, cx);
+            }
+            return;
+        }
         self.row_windows.invalidate();
         self.pending = true;
         self.message = "";
@@ -1727,6 +1738,67 @@ impl Table {
         }));
         cx.notify();
     }
+    fn submit_reorder(
+        &mut self,
+        command: TableCommand,
+        order: row_windows::ReorderedRows,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.row_windows.invalidate();
+        self.pending = true;
+        self.message = "";
+        let (binding, board, executor) = (
+            self.binding.clone(),
+            self.board,
+            cx.background_executor().clone(),
+        );
+        self.request = Some(cx.spawn_in(w, async move |table, cx| {
+            let saved = session::command(&binding, board, &command, &executor).await;
+            let read = if saved.is_ok() {
+                Some(order.read(&binding, board).await)
+            } else {
+                None
+            };
+            let _ = table.update_in(cx, |table, w, cx| {
+                table.pending = false;
+                match saved {
+                    Ok(()) => {
+                        table.undo_group = None;
+                        table.reconcile = match read {
+                            Some(Ok((next, windows))) => {
+                                !table.apply_item_reorder(order, next, windows, w, cx)
+                            }
+                            Some(Err(
+                                error @ (EditError::SessionRejected | EditError::PermissionDenied),
+                            )) => {
+                                cx.emit(AccessLost(error));
+                                true
+                            }
+                            _ => true,
+                        };
+                        if table.reconcile {
+                            table.message =
+                                "Order saved. Reload the board to see the latest changes.";
+                        }
+                    }
+                    Err(error) => {
+                        table.reconcile = matches!(
+                            error,
+                            EditError::Conflict
+                                | EditError::Missing
+                                | EditError::PermissionDenied
+                                | EditError::Transport
+                        );
+                        table.report(&error, cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn fold(&mut self, ids: Vec<String>, collapsed: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy() {
             return;

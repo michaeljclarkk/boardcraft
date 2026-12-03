@@ -6,7 +6,7 @@ Updated 2026-12-04. This file holds the one task to work on next. The delivery o
 
 ## Next task
 
-**Next — Foundation item reorder on a large board.** Compare Tuesday's within-group grip and drop behavior, then move one existing row on the 6,582-item Main table. Keep visible rows, selection, scroll and drafts in place, verify the stored item order and exercise the shared operation on Windows, Chrome and Android. [Latest workflow checks](workflows.md#2026-12-04--inline-item-creation-on-a-large-board)
+**Next — Foundation Status save on a large board.** Compare Tuesday's Status edit and recovery. Save one existing test row's Status on the 6,582-item board, check that the row and its dependent values update while the table stays in place, and verify the accepted value, revision and activity in PostgreSQL and on Windows, Chrome and Android. [Latest workflow checks](workflows.md#2026-12-04--item-reorder-on-a-large-board)
 
 **Current owner direction, 2026-12-02 — Mobile is Tuesday mobile's screens, not the desktop layout.** Verified against `../Tuesday/Mobile/Tuesday.Mobile`: native Home (Rise and shine), Chats (Sidekick), My Work, Notifications, the item screen and More, plus the board with a native top bar and dock; More is deprecated into App Settings. `Shell/ShellNavigation.cs` chooses `boardFind` or `writeUpdate`, and `Views/ShellTabBar.xaml` is the five-tab bar shown only on native pages. Each screen is built once in `crates/boardcraft-ui` and presented only on mobile; Windows and browser keep Tuesday's desktop layout from the same shared components, with the board's own mobile conditions inside that shared implementation.
 

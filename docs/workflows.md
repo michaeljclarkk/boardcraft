@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Item reorder on a large board
+
+On Tuesday's desktop Demo Tasks board, dragging from the item name and releasing outside the table kept the original order. Tuesday's board uses a six-pixel threshold, marks the before or after edge at the row midpoint, and starts a touch drag only from the grip. The Tuesday Pixel was open on Demo Tasks. Its successful touch drop remains unobserved.
+
+Windows, standalone Chrome and the dedicated Boardcraft Pixel used the same unfiltered 6,582-item Software Development (Live Tuesday) board. Windows dragged Foundation inline creation check by its name from fifth to first in Foundation group recovery check. The visible table and scroll stayed in place, the previously selected sibling stayed selected, and an unsent draft in Proposed Fixes & Features was retained. Android read the Windows order, then dragged from the grip to move the item to third. Chrome read the Android order and used the grip to move it back to fifth. Both clients showed the new order in the open table after the drop.
+
+PostgreSQL recorded exactly three receipts for `9603420b-8b6a-403c-a511-bdc516d8e42a`. The item and its position stamps ended at revision 4, the board at revision 57 and the view at revision 4. The original five item positions and sibling revisions were restored. The digest of the 7,079 physical item records, with the moved row's expected stamps and the test group's positions excluded, matched the baseline. The protected 504-active-row and one-archived-sibling case verified exact physical order, replay, access and bounded reads across the native and browser routes. The broader run still fails an unchanged legacy migration assertion on the added nullable `parent_item_id` field.
+
+The GPUI checks covered grip and name activation, threshold, Escape and touch cancellation, and the accepted affected window. Builds passed on all three clients. Live edge auto-scroll, filtered views, cross-group and multi-item dragging remain open. Foundation stays at 98%.
+
+UI agent `01a23dfb-0c17-73c1-bf0b-c43a174842d1`. Cross-platform agent `01a23dfb-1df3-7903-bd54-23321f8701c1`.
+
 ## 2026-12-04 — Inline item creation on a large board
 
 On Demo Tasks, Tuesday desktop hid Add for an empty field, ignored empty Enter, restored unsent text after reload, and cleared it on Escape. Tuesday mobile revealed Add after typing and hid its board dock while the field had focus.
