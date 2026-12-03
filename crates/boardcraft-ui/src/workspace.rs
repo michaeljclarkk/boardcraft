@@ -2457,6 +2457,10 @@ impl Workspace {
     /// Tuesday mobile's board bar: back, title, overflow. Search moves to the dock.
     fn mobile_board_bar(&self, title: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.weak_entity();
+        let board_actions = self
+            .table
+            .as_ref()
+            .is_some_and(|table| !table.read(cx).is_name_only());
         div()
             .id("mobile-board-top-bar")
             .flex()
@@ -2487,9 +2491,19 @@ impl Workspace {
                     .large()
                     .accessibility_label("Board options")
                     .dropdown_menu(move |menu, _, _| {
+                        let actions = weak.clone();
                         let share = weak.clone();
                         let reload = weak.clone();
-                        menu.item(PopupMenuItem::new("Share").on_click(move |_, _, cx| {
+                        menu.when(board_actions, |menu| {
+                            menu.item(PopupMenuItem::new("Board actions").on_click(
+                                move |_, w, cx| {
+                                    let _ = actions.update(cx, |view, cx| {
+                                        view.open_mobile_board_actions(w, cx)
+                                    });
+                                },
+                            ))
+                        })
+                        .item(PopupMenuItem::new("Share").on_click(move |_, _, cx| {
                             let _ = share.update(cx, |v, cx| {
                                 v.share = true;
                                 cx.notify();
@@ -2502,6 +2516,32 @@ impl Workspace {
                         )
                     }),
             )
+    }
+
+    fn open_mobile_board_actions(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self
+            .table
+            .as_ref()
+            .filter(|table| !table.read(cx).is_name_only())
+        else {
+            return;
+        };
+        let table = table.downgrade();
+        w.open_dialog(cx, move |dialog, _, _| {
+            let table = table.clone();
+            dialog.title("Board actions").centered().child(
+                Button::new("mobile-board-actions-archived")
+                    .label("Archived & deleted content")
+                    .large()
+                    .ghost()
+                    .w_full()
+                    .justify_start()
+                    .on_click(move |_, w, cx| {
+                        w.close_dialog(cx);
+                        let _ = table.update(cx, |table, cx| table.open_archived_content(w, cx));
+                    }),
+            )
+        });
     }
 }
 

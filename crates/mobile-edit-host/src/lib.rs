@@ -1120,9 +1120,18 @@ fn handle(
         }
         Action::Lifecycle(item, action, draft) => {
             let d = draft?;
+            let actor_name = if matches!(
+                action,
+                store::Lifecycle::Archive | store::Lifecycle::Restore
+            ) {
+                history_actor_name(&mut tx, account.id)?
+            } else {
+                String::new()
+            };
             store::transition_root(
                 &mut tx,
                 account.id,
+                &actor_name,
                 board,
                 item,
                 &store::RootCommand {
@@ -1139,30 +1148,34 @@ fn handle(
             let deleting = matches!(action, store::Lifecycle::Delete);
             let d = draft?;
             let items: Vec<_> = d.items.into_iter().map(|r| (r.id, r.revision)).collect();
-            let apply = if deleting {
-                store::delete_selected_roots
-            } else {
-                store::archive_selected_roots
-            };
-            let affected = apply(
-                &mut tx,
-                account.id,
-                board,
-                d.operation_id,
-                d.board_revision,
-                &items,
-            )
-            .map_err(|e| {
-                order_error(
-                    e,
-                    requested,
-                    if deleting {
-                        "delete_selected_roots"
-                    } else {
-                        "archive_selected_roots"
-                    },
+            let (result, operation) = if deleting {
+                (
+                    store::delete_selected_roots(
+                        &mut tx,
+                        account.id,
+                        board,
+                        d.operation_id,
+                        d.board_revision,
+                        &items,
+                    ),
+                    "delete_selected_roots",
                 )
-            })?;
+            } else {
+                let actor_name = history_actor_name(&mut tx, account.id)?;
+                (
+                    store::archive_selected_roots(
+                        &mut tx,
+                        account.id,
+                        &actor_name,
+                        board,
+                        d.operation_id,
+                        d.board_revision,
+                        &items,
+                    ),
+                    "archive_selected_roots",
+                )
+            };
+            let affected = result.map_err(|e| order_error(e, requested, operation))?;
             serde_json::to_vec(&serde_json::json!({"board_id":requested,"operation_id":d.operation_id,"affected_ids":affected})).unwrap()
         }
         Action::SelectionMove(draft) => {

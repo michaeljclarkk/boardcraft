@@ -684,8 +684,8 @@ impl Table {
                             PopupMenuItem::new("Archived & deleted content")
                                 .disabled(busy)
                                 .on_click(move |_, w, cx| {
-                                    let _ = recovery
-                                        .update(cx, |t, cx| t.open_inventory(false, None, w, cx));
+                                    let _ =
+                                        recovery.update(cx, |t, cx| t.open_archived_content(w, cx));
                                 }),
                         )
                     }),
@@ -1321,6 +1321,10 @@ impl Table {
             cx.notify();
         }
     }
+    pub(crate) fn open_archived_content(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_inventory(false, None, w, cx);
+    }
+
     fn open_inventory(
         &mut self,
         trash: bool,

@@ -87,6 +87,7 @@ pub struct RootCommand {
 pub fn transition_root(
     tx: &mut Transaction<'_>,
     actor: Uuid,
+    actor_name: &str,
     board: BoardId,
     item: ItemId,
     cmd: &RootCommand,
@@ -142,6 +143,7 @@ pub fn transition_root(
     if inserted != 1 {
         return Err(Conflict);
     }
+    record_archive_state(tx, board, actor, actor_name, &[item.0], cmd.action)?;
     Ok(())
 }
 
@@ -150,6 +152,7 @@ pub fn transition_root(
 pub fn archive_selected_roots(
     tx: &mut Transaction<'_>,
     actor: Uuid,
+    actor_name: &str,
     board: BoardId,
     operation: Uuid,
     board_revision: i64,
@@ -157,7 +160,7 @@ pub fn archive_selected_roots(
 ) -> Result<Vec<Uuid>, ReorderError> {
     transition_selected_roots(
         tx,
-        actor,
+        (actor, Some(actor_name)),
         board,
         operation,
         board_revision,
@@ -177,7 +180,7 @@ pub fn delete_selected_roots(
 ) -> Result<Vec<Uuid>, ReorderError> {
     transition_selected_roots(
         tx,
-        actor,
+        (actor, None),
         board,
         operation,
         board_revision,
@@ -187,7 +190,7 @@ pub fn delete_selected_roots(
 }
 fn transition_selected_roots(
     tx: &mut Transaction<'_>,
-    actor: Uuid,
+    (actor, actor_name): (Uuid, Option<&str>),
     board: BoardId,
     operation: Uuid,
     board_revision: i64,
@@ -243,7 +246,32 @@ fn transition_selected_roots(
     if inserted != 1 {
         return Err(Conflict);
     }
+    if let Some(actor_name) = actor_name {
+        record_archive_state(tx, board, actor, actor_name, &ids, action)?;
+    }
     Ok(ids)
+}
+
+fn record_archive_state(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+    actor: Uuid,
+    actor_name: &str,
+    ids: &[Uuid],
+    action: Lifecycle,
+) -> Result<(), ReorderError> {
+    let (before, after) = match action {
+        Lifecycle::Archive => ("Active", "Archived"),
+        Lifecycle::Restore => ("Archived", "Active"),
+        Lifecycle::Delete | Lifecycle::RestoreDeleted => return Ok(()),
+    };
+    tx.execute(
+        "INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,occurred_at,field,before_value,after_value)
+         SELECT board_id,id,revision,$3,$4,statement_timestamp(),'State',$5,$6
+         FROM board_items WHERE board_id=$1 AND id=ANY($2)",
+        &[&board.0, &ids, &actor, &actor_name, &before, &after],
+    )?;
+    Ok(())
 }
 
 // Single and batch actions share eligibility, field ownership and revision rules.

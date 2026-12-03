@@ -387,7 +387,7 @@ pub fn migration() {
     db.execute("INSERT INTO group_reorder_receipts(operation_id,actor_id,board_id,group_id,board_revision,selected_ids,selected_revisions,affected_ids) VALUES ($1,$2,$3,'g',2,ARRAY[$4::uuid],ARRAY[1],ARRAY[$4::uuid])", &[&old,&actor,&SELECTED,&item]).unwrap();
     let legacy = |db: &mut postgres::Client| {
         db.query(
-            "SELECT (to_jsonb(i)-'state')::text FROM board_items i ORDER BY position,created_at,id",
+            "SELECT (to_jsonb(i)-'state'-'parent_item_id')::text FROM board_items i ORDER BY position,created_at,id",
             &[],
         )
         .unwrap()
@@ -401,6 +401,15 @@ pub fn migration() {
         boardcraft_account::migrate(&schema.config).unwrap();
         db = connect();
         assert_eq!(before, legacy(&mut db));
+        assert_eq!(
+            db.query_one(
+                "SELECT count(*) FROM board_items WHERE parent_item_id IS NOT NULL",
+                &[]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+            0
+        );
         let account = boardcraft_account::resolve(&schema.config, &token).unwrap();
         assert_eq!(account.id, actor);
         assert_eq!(account.role, boardcraft_account::Role::Member);
@@ -426,6 +435,7 @@ pub fn migration() {
             store::transition_root(
                 &mut tx,
                 actor,
+                "upgrade",
                 board,
                 boardcraft_board::ItemId::new(item).unwrap(),
                 &store::RootCommand {

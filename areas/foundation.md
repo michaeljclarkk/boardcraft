@@ -43,10 +43,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Persist exact Progress tracking weights and derive read-only row and group values from Status completion flags
 - [x] Save which Status labels count as done and recalculate Progress tracking without changing the item cells
 - [x] Capture manual same-board group moves with the accepted item revision and refresh Last updated
+- [x] Capture root item archive and restore with the accepted revision and refresh Last updated
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04: On the persistent Demo Tasks board, Windows archived a root, the browser restored it and Android repeated both actions. PostgreSQL confirmed the four State transitions and the restored item retained its original group, creation time and cells. The recovery dialog and search still need to match Tuesday. [Workflow register](../docs/workflows.md#2026-12-04--item-archive-and-restore-audit)
 
 2026-12-04: Single and selected same-board moves now capture the accepted group transition with the item revision. Last updated advanced without reopening in Windows, the integrated browser and the dedicated Android app. [Workflow register](../docs/workflows.md#2026-12-04--item-move-audit)
 

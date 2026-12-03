@@ -272,6 +272,7 @@ fn check(trash: bool) {
         store::transition_root(
             &mut tx,
             c.member,
+            "reader",
             BoardId::new(SELECTED).unwrap(),
             ItemId::new(Uuid::from_u128(67)).unwrap(),
             &store::RootCommand {
@@ -333,6 +334,7 @@ fn check(trash: bool) {
             store::archive_selected_roots(
                 &mut tx,
                 c.member,
+                "reader",
                 BoardId::new(SELECTED).unwrap(),
                 op,
                 1,
@@ -667,12 +669,21 @@ fn migration(trash: bool) {
         item_revision: 1,
     };
     let mut tx = db.transaction().unwrap();
-    store::transition_root(&mut tx, actor, board, ItemId::new(item).unwrap(), &command).unwrap();
+    // The v11 writer accepted this archive before activity storage existed.
+    tx.execute(
+        "UPDATE board_items SET state=1,revision=2 WHERE board_id=$1 AND id=$2",
+        &[&SELECTED, &item],
+    )
+    .unwrap();
+    tx.execute("INSERT INTO group_reorder_receipts(operation_id,actor_id,board_id,item_id,board_revision,item_revision,lifecycle)
+        VALUES($1,$2,$3,$4,1,1,'archive')", &[&single,&actor,&SELECTED,&item]).unwrap();
+    tx.execute("UPDATE boards SET revision=2 WHERE id=$1", &[&SELECTED])
+        .unwrap();
     tx.commit().unwrap();
     db.execute("INSERT INTO group_reorder_receipts(operation_id,actor_id,board_id,group_id,board_revision,selected_ids,selected_revisions,affected_ids) VALUES($1,$2,$3,'g',1,ARRAY[$4::uuid],ARRAY[1],ARRAY[$4::uuid])",&[&moving,&actor,&SELECTED,&other]).unwrap();
     let rows = |db: &mut postgres::Client| {
         db.query(
-            "SELECT row_to_json(i)::text FROM board_items i ORDER BY id",
+            "SELECT (to_jsonb(i)-'parent_item_id')::text FROM board_items i ORDER BY id",
             &[],
         )
         .unwrap()
@@ -689,7 +700,16 @@ fn migration(trash: bool) {
         db.batch_execute("INSERT INTO rustday_migrations VALUES(12)")
             .unwrap();
         let mut tx = db.transaction().unwrap();
-        store::archive_selected_roots(&mut tx, actor, board, archived, 2, &[(other, 1)]).unwrap();
+        tx.execute(
+            "UPDATE board_items SET state=1,revision=2 WHERE board_id=$1 AND id=$2",
+            &[&SELECTED, &other],
+        )
+        .unwrap();
+        tx.execute("INSERT INTO group_reorder_receipts(operation_id,actor_id,board_id,board_revision,selected_ids,selected_revisions,affected_ids,lifecycle)
+            VALUES($1,$2,$3,2,ARRAY[$4::uuid],ARRAY[1],ARRAY[$4::uuid],'archive-selection')",
+            &[&archived,&actor,&SELECTED,&other]).unwrap();
+        tx.execute("UPDATE boards SET revision=3 WHERE id=$1", &[&SELECTED])
+            .unwrap();
         tx.commit().unwrap();
     }
     let before = rows(&mut db);
@@ -697,9 +717,25 @@ fn migration(trash: bool) {
         store::migrate(&mut db).unwrap();
         db = schema.config.connect(postgres::NoTls).unwrap();
         assert_eq!(rows(&mut db), before);
+        assert_eq!(
+            db.query_one(
+                "SELECT count(*) FROM board_items WHERE parent_item_id IS NOT NULL",
+                &[]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+            0
+        );
         let mut tx = db.transaction().unwrap();
-        store::transition_root(&mut tx, actor, board, ItemId::new(item).unwrap(), &command)
-            .unwrap();
+        store::transition_root(
+            &mut tx,
+            actor,
+            "Migrated actor",
+            board,
+            ItemId::new(item).unwrap(),
+            &command,
+        )
+        .unwrap();
         assert_eq!(
             store::move_selected_items(
                 &mut tx,
@@ -718,13 +754,29 @@ fn migration(trash: bool) {
         );
         for op in [single, moving] {
             assert!(matches!(
-                store::archive_selected_roots(&mut tx, actor, board, op, 2, &[(other, 1)]),
+                store::archive_selected_roots(
+                    &mut tx,
+                    actor,
+                    "Migrated actor",
+                    board,
+                    op,
+                    2,
+                    &[(other, 1)]
+                ),
                 Err(store::ReorderError::Conflict)
             ));
         }
         if trash {
-            store::archive_selected_roots(&mut tx, actor, board, archived, 2, &[(other, 1)])
-                .unwrap();
+            store::archive_selected_roots(
+                &mut tx,
+                actor,
+                "Migrated actor",
+                board,
+                archived,
+                2,
+                &[(other, 1)],
+            )
+            .unwrap();
             for op in [single, moving, archived] {
                 assert!(matches!(
                     store::delete_selected_roots(&mut tx, actor, board, op, 2, &[(other, 1)]),

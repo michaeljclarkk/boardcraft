@@ -1,6 +1,8 @@
 # Current gaps
 
-Updated 2026-12-03. This is the short list of what is not done or not verified. A gap leaves this file when the running app shows it fixed, not when a test passes.
+Updated 2026-12-04. This is the short list of what is not done or not verified. A gap leaves this file when the running app shows it fixed, not when a test passes.
+
+**Board recovery, 2026-12-04.** Root item archive and restore now advance Last updated. The shared inventory still replaces the board. Tuesday keeps the board behind a dialog, focuses item search and includes group and column recovery. Android's board dock also obscures the selected-item actions. [Archive and restore checks](workflows.md#2026-12-04--item-archive-and-restore-audit)
 
 ## Data display audit, 2026-12-03
 

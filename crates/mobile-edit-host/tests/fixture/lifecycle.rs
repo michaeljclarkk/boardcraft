@@ -25,6 +25,7 @@ pub fn seed_group_recovery(f: &Fixture, actor: Uuid) -> reorder_state::Snapshot 
     store::transition_root(
         &mut tx,
         actor,
+        "reader",
         BoardId::new(SELECTED).unwrap(),
         ItemId::new(Uuid::from_u128(67)).unwrap(),
         &store::RootCommand {

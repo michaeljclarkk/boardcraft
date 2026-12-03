@@ -1547,6 +1547,78 @@ fn auxiliary_session_rejection_emits_event_without_generic_failure_page(cx: &mut
 }
 
 #[gpui_kit::test]
+fn mobile_board_actions_open_the_existing_archived_items_inventory(cx: &mut TestAppContext) {
+    use boardcraft_mobile_edit_client::{ArchiveRead, ColumnTable, UserPresentation};
+
+    let item = Uuid::from_u128(77);
+    let inventory = serde_json::from_value::<ArchiveRead>(serde_json::json!({
+        "board_revision":1,"can_manage":true,"total":1,"has_more":false,
+        "items":[{"id":item,"title":"Archived sketch","group_name":"Work","revision":2,
+            "state":1,"effective_state":1,"restorable":true,"group_active":true}],
+        "groups":[],"next_group_offset":null
+    }))
+    .unwrap()
+    .checked(false, None)
+    .unwrap();
+    let (window, _) = visit_with_presentation(
+        cx,
+        Session::with_root_audit_for_tests(
+            read(),
+            ColumnTable {
+                actor_id: Uuid::from_u128(601),
+                user_presentation: UserPresentation::default(),
+                board_revision: 1,
+                can_manage: true,
+                columns: Vec::new(),
+                hidden_columns: Vec::new(),
+                cells: Vec::new(),
+            },
+            item,
+            true,
+            inventory,
+        ),
+        None,
+        Rc::new(Services),
+        UiPresentation::Mobile,
+    );
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        tap_home_control(w, "mobile-board-more", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let actions = w.find_by_label("Board actions").bounds().center();
+        w.dispatch_event(touch(TouchPhase::Started, actions).to_platform_input(), cx);
+        w.dispatch_event(touch(TouchPhase::Ended, actions).to_platform_input(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("mobile-board-actions-archived").label(),
+            Some("Archived & deleted content")
+        );
+        tap_home_control(w, "mobile-board-actions-archived", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find(format!("restore-{item}")).label(),
+            Some("Restore item")
+        );
+        assert_eq!(w.find("close-inventory").label(), Some("Back to board"));
+        assert!(w.try_find("mobile-board-actions-archived").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn mobile_board_chrome_keeps_back_title_overflow_and_omits_desktop_tools(cx: &mut TestAppContext) {
     let (window, visit) = visit_with_presentation(
         cx,

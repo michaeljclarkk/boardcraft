@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+## 2026-12-04 — Item archive and restore audit
+
+Tuesday archived and restored Collect vendor quotes on the Demo Tasks board. The board Activity log showed `State` changing from `Active` to `Archived` and back. The original group and creation stamp remained, and Android Columns showed the new Last updated.
+
+Boardcraft Windows archived the same row. The integrated browser found and restored it from Archive and showed Just now in the open table. The dedicated Android Pixel repeated archive and restore through the new Board actions entry and showed `4 December, 2026 at 00:31` in Columns. The final Windows and browser release builds reopened the restored item. PostgreSQL confirmed those four State transitions at revisions 12–15, the original creation time and the active item in To do. Its status was To Do and its notes still read Three quotes minimum.
+
+The focused GraphQL regression and four Archive, Trash and lifecycle checks passed. GPUI exercised the mobile touch route, the updated audit stamp and an unrelated retained draft. Structural State changes stay out of the item feed and a real column named State remains visible there. The recovery inventory still replaces the board and lacks the reference dialog and search. Android's bottom dock obscures the selected-item actions, so the live check used the row menu. Group and column recovery, Trash audit and imported history remain open. Foundation stays at 98%.
+
+Parallel sessions were `/root/auto_number_ui` (`01a23bf0-7861-7e53-9dad-c62dd3ee3659`) and `/root/auto_number_clients` (`01a23bf0-8a82-7ec2-90d8-9fbe47095657`).
+
 ## 2026-12-04 — Item move audit
 
 On Tuesday's Demo Tasks board, moving Collect vendor quotes from To do to In progress and back advanced Last updated. The board Activity log showed both `GroupId` changes with the group names, and the item's Activity Log had no entries for those native moves. The reference Pixel displayed the resulting full timestamp in Columns.
