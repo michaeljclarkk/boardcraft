@@ -46,10 +46,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Capture root item archive and restore with the accepted revision and refresh Last updated
 - [x] Search archived item titles and restore an item or group while keeping the board open
 - [x] Persist Formula settings and derive read-only numeric results, scope and calculation errors
+- [x] Persist Mirror settings, read authorized linked fields and save edits to the linked item
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 Mirror settings, linked values and item navigation were exercised on the persistent Demo Tasks board in Windows, the integrated browser and the dedicated Pixel. PostgreSQL stored the accepted connection, field and Sum setting without storing derived cells. Imported links, structurally hidden field editing and a live comparison on the Tuesday phone remain open. [Workflow register](../docs/workflows.md#2026-12-04--mirror-column)
 
 2026-12-04 Formula settings, values and input changes were verified on the persistent Demo Tasks board in Windows, the integrated browser and the dedicated Pixel. PostgreSQL stored the accepted expression and scope without storing derived cells. [Workflow register](../docs/workflows.md#2026-12-04--formula-column)
 

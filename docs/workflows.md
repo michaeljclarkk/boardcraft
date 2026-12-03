@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Mirror column
+
+On Tuesday's Demo Tasks board, Collect vendor quotes linked to Draft project brief and Kickoff meeting with stakeholders. A blank Mirror could be added. Choosing a connection with no target kept the settings open and displayed the accessible-field error. Selecting Estimate (hrs) produced Sum 6. Editing the linked estimate from 4 to 5 updated the open list, and restoring 4 returned the total to 6. Status with Show what's done displayed the Remaining bar. The linked name opened the Draft project brief Updates panel and its item address.
+
+Boardcraft's dedicated Pixel created Mirror, retained the missing-field draft, and accepted Estimate (hrs) with Sum. It showed 6, both linked items and the native Columns hint. Android Back dismissed the Mirror list, and the final signed build opened the linked native item and returned to the same board position. The final Windows build put keyboard focus on the linked value. Saving 5 changed the open Mirror to 7 and the linked item's Formula to 5.50. Saving 4 restored 6 and 4.40. The linked name opened and closed Draft project brief in the Windows item drawer.
+
+The integrated browser saved Average and displayed 3, then displayed 6 after restoring Sum. It also displayed the linked dates 5 Dec, 2026 and 1 Dec, 2026 before restoring Estimate (hrs). The final browser opened the linked item drawer from the cell, kept the board open through Back and Forward, restored the drawer on reload, and returned to the board address on close. Migration 57 stored Mirror revision 5 with Sum and no derived cells. The original estimates 2, 4 and 3 were restored. The test connection and Mirror remain on both fixtures.
+
+Focused Rust, protected GraphQL, browser route and GPUI checks passed. They covered exact numeric modes and overflow, projection of Status labels and completion, rejected direct writes, permission revocation, retained drafts, keyboard entry, and same-board and cross-board panel navigation. The final Windows, integrated browser and signed Android builds passed. The live Tuesday phone comparison, standalone Chrome, imported relationships, hidden target field edits and cross-client refresh remain open. Foundation is 98%.
+
+Parallel sessions were `/root/auto_number_ui` (`01a23bf0-7861-7e53-9dad-c62dd3ee3659`) and `/root/auto_number_clients` (`01a23bf0-8a82-7ec2-90d8-9fbe47095657`).
+
 ## 2026-12-04 — Formula column
 
 Tuesday's Formula settings on Demo Tasks offered All items, Parent items and Subitems. Submitting a blank expression kept the settings open and displayed `Enter a numeric formula of 1–2,000 characters.` The accepted ROUND expression showed 2.20, 4.40, 3.30, 8.80 and 2.20 across To do and In progress. The phone's item Columns showed 3.30 with the calculated-value hint. Saving `1 / 0` displayed `#ERROR` and `Division by zero.`

@@ -157,9 +157,17 @@ fn is_app_route(path: &str) -> bool {
     if !parts.next().is_some_and(valid) {
         return false;
     }
-    match (parts.next(), parts.next(), parts.next()) {
-        (None, None, None) => true,
-        (Some("views"), Some(view), None) => valid(view),
+    match (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) {
+        (None, None, None, None, None) => true,
+        (Some("views"), Some(view), None, None, None) => valid(view),
+        (Some("pulses"), Some(item), None, None, None) => valid(item),
+        (Some("views"), Some(view), Some("pulses"), Some(item), None) => valid(view) && valid(item),
         _ => false,
     }
 }
@@ -173,8 +181,13 @@ mod tests {
     fn board_view_and_my_work_routes_are_served_the_app_shell() {
         let board = Uuid::from_u128(201);
         let view = Uuid::from_u128(301);
+        let item = Uuid::from_u128(401);
         assert!(is_app_route(&format!("/web/boards/{board}")));
         assert!(is_app_route(&format!("/web/boards/{board}/views/{view}")));
+        assert!(is_app_route(&format!("/web/boards/{board}/pulses/{item}")));
+        assert!(is_app_route(&format!(
+            "/web/boards/{board}/views/{view}/pulses/{item}"
+        )));
         assert!(is_app_route("/web/my-work"));
         assert!(!is_app_route("/web/my-work/extra"));
         assert!(!is_app_route("/web/boards/not-a-uuid"));
@@ -185,6 +198,13 @@ mod tests {
             "/web/boards/{board}/views/{view}/extra"
         )));
         assert!(!is_app_route(&format!("/web/boards/{board}/views")));
+        assert!(!is_app_route(&format!(
+            "/web/boards/{board}/pulses/{}",
+            Uuid::nil()
+        )));
+        assert!(!is_app_route(&format!(
+            "/web/boards/{board}/views/{view}/pulses/{item}/extra"
+        )));
     }
 
     #[test]

@@ -140,6 +140,8 @@ pub struct ConnectionPreview {
     pub group_id: String,
     pub group_name: String,
     pub group_color: String,
+    #[serde(default)]
+    pub can_edit: bool,
     pub columns: ColumnTable,
     pub status_labels: Vec<StatusLabels>,
     pub people: Vec<DirectoryUser>,
@@ -169,6 +171,7 @@ impl ConnectionPreview {
             group_id,
             group_name,
             group_color,
+            can_edit: false,
             columns,
             status_labels,
             people,
@@ -463,6 +466,7 @@ mod tests {
                     progress_tracking: None,
                     status_completion: Vec::new(),
                     formula: None,
+                    mirror: None,
                 }],
                 hidden_columns: vec![],
                 cells: vec![TypedCell {

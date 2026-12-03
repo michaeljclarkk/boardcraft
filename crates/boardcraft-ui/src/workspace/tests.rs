@@ -1891,6 +1891,111 @@ fn browser_route_matches_tuesday_board_paths() {
 }
 
 #[gpui_kit::test]
+fn mirror_link_opens_and_closes_the_same_board_item_panel_on_desktop_and_mobile(
+    cx: &mut TestAppContext,
+) {
+    let board = Uuid::from_u128(201);
+    let item = Uuid::from_u128(61);
+    for presentation in [UiPresentation::Desktop, UiPresentation::Mobile] {
+        let (window, visit) = visit_with_presentation(
+            cx,
+            Session::with_snapshot_for_tests(read()),
+            None,
+            Rc::new(Services),
+            presentation,
+        );
+        let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+        let original_table = cx.read(|cx| workspace.read(cx).table.clone().unwrap());
+        let touch = presentation.is_touch();
+        cx.update_window(window, |_, _, cx| {
+            original_table.update(cx, |_, cx| {
+                cx.emit(OpenLinkedItem {
+                    board,
+                    item,
+                    title: "Linked review".into(),
+                })
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let view = workspace.read(cx);
+            assert_eq!(view.table.as_ref(), Some(&original_table));
+            let screen = view.item_screen.as_ref().unwrap().read(cx);
+            assert_eq!((screen.board(), screen.item()), (board, item));
+            assert!(w.try_find("board-selection-bar").is_none());
+            if touch {
+                assert!(matches!(view.page, Page::Item));
+                assert_eq!(w.find("mobile-item-name").label(), Some("Linked review"));
+                w.click("mobile-item-back", cx);
+            } else {
+                assert!(matches!(view.page, Page::Board));
+                assert_eq!(w.find("desktop-item-title").label(), Some("Linked review"));
+                assert_eq!(
+                    w.find("desktop-my-work-item-close").label(),
+                    Some("Close item")
+                );
+                w.click("desktop-my-work-item-close", cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, _, cx| {
+            let view = workspace.read(cx);
+            assert!(matches!(view.page, Page::Board));
+            assert!(view.item_screen.is_none());
+            assert_eq!(view.table.as_ref(), Some(&original_table));
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn mirror_cross_board_link_emits_one_item_destination_and_back_returns_to_the_source(
+    cx: &mut TestAppContext,
+) {
+    let (window, visit) = visit(cx);
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let source = BoardDestination::board(Uuid::from_u128(201));
+    let target = BoardDestination::board(Uuid::from_u128(202));
+    let item = Uuid::from_u128(61);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|cx| {
+        let events = events.clone();
+        cx.subscribe(&workspace, move |_, event: &WorkspaceEvent, _| {
+            events.borrow_mut().push(event.clone())
+        })
+    });
+    cx.update_window(window, |_, _, cx| {
+        let table = workspace.read(cx).table.clone().unwrap();
+        table.update(cx, |_, cx| {
+            cx.emit(OpenLinkedItem {
+                board: target.board_id,
+                item,
+                title: "Cross-board review".into(),
+            })
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(workspace.read(cx).destination, Some(target));
+        assert_eq!(w.find("desktop-item-title").label(), Some("Cross-board review"));
+        assert!(matches!(events.borrow().as_slice(), [WorkspaceEvent::LinkedItemChanged { destination, item: Some(opened) }] if *destination == target && *opened == item));
+        workspace.update(cx, |view, cx| view.navigate_history(Some(source), w, cx));
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(workspace.read(cx).destination, Some(source));
+        assert!(w.try_find("desktop-item-title").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn picking_a_saved_view_raises_it_through_the_shared_destination(cx: &mut TestAppContext) {
     let (window, visit) = visit(cx);
     let workspace = cx.read(|cx| visit.read(cx).workspace.clone());

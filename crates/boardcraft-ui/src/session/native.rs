@@ -20,7 +20,8 @@ use boardcraft_mobile_edit_client::{
 };
 use boardcraft_mobile_edit_client::{
     ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview, GlobalSearchInput,
-    GlobalSearchPage, SaveBoardConnections, SavedGlobalSearch, SearchHome, SearchScopeChoicePage,
+    GlobalSearchPage, MirrorBoardChoice, SaveBoardConnections, SavedGlobalSearch, SearchHome,
+    SearchScopeChoicePage,
 };
 use futures::future::LocalBoxFuture;
 use gpui_kit::BackgroundExecutor;
@@ -231,6 +232,13 @@ impl AutomationTransport for NativeSessionTransport {
 }
 
 impl BoardTransport for NativeSessionTransport {
+    fn mirror_choices(
+        &self,
+        board: Uuid,
+        connection_column: Uuid,
+    ) -> BoardFuture<Vec<MirrorBoardChoice>> {
+        self.request(move |client| client.mirror_choices(board, connection_column))
+    }
     fn connection_preview(&self, board: Uuid, item: Uuid) -> BoardFuture<ConnectionPreview> {
         self.request(move |client| client.connection_preview(board, item))
     }

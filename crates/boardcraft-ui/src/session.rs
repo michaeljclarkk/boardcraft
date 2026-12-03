@@ -10,7 +10,7 @@ use boardcraft_mobile_edit_client::{
     UploadColumnFile, UserPresentation, UserTimeFormat, ViewFilters,
 };
 use boardcraft_mobile_edit_client::{
-    ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
+    ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview, MirrorBoardChoice,
     SaveBoardConnections,
 };
 use futures::{
@@ -77,6 +77,9 @@ pub struct StoredCellDraft {
 
 /// Shells implement I/O; screen state, controls and result handling stay shared.
 pub trait BoardTransport: AutomationTransport {
+    fn mirror_choices(&self, _: Uuid, _: Uuid) -> BoardFuture<Vec<MirrorBoardChoice>> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn connection_preview(&self, _: Uuid, _: Uuid) -> BoardFuture<ConnectionPreview> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -321,6 +324,13 @@ async fn admit_item_write(state: EditState, board: Uuid) -> Result<ItemWritePerm
 }
 
 impl Session {
+    pub fn mirror_choices(
+        &self,
+        board: Uuid,
+        connection_column: Uuid,
+    ) -> BoardFuture<Vec<MirrorBoardChoice>> {
+        self.transport.mirror_choices(board, connection_column)
+    }
     pub fn connection_preview(&self, board: Uuid, item: Uuid) -> BoardFuture<ConnectionPreview> {
         let session = self.clone();
         let request = self.transport.connection_preview(board, item);

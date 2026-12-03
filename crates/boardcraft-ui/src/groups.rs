@@ -74,6 +74,12 @@ pub struct OpenItem {
     pub title: String,
 }
 impl EventEmitter<OpenItem> for Table {}
+pub struct OpenLinkedItem {
+    pub board: Uuid,
+    pub item: Uuid,
+    pub title: String,
+}
+impl EventEmitter<OpenLinkedItem> for Table {}
 /// The saved view the user chose; the workspace carries it in the destination.
 pub struct OpenView(pub Uuid);
 impl EventEmitter<OpenView> for Table {}
@@ -409,6 +415,9 @@ impl Table {
         if self.recovery.take().is_some() {
             w.close_dialog(cx);
             cx.notify();
+            return true;
+        }
+        if self.dismiss_mirror(w, cx) {
             return true;
         }
         if self.dismiss_connections(w, cx) {
@@ -881,7 +890,11 @@ impl Table {
             .any(|entry| !entry.input.read(cx).value().is_empty() || entry.uncertain)
     }
     fn view_actions_blocked(&self, cx: &App) -> bool {
-        self.busy() || self.status.is_saving() || self.has_name_work(cx) || self.text_work(cx)
+        self.busy()
+            || self.status.is_saving()
+            || self.has_name_work(cx)
+            || self.text_work(cx)
+            || self.mirror_write_active(cx)
     }
     pub(crate) fn is_busy(&self, cx: &App) -> bool {
         self.view_actions_blocked(cx)

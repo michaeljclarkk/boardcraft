@@ -18,6 +18,15 @@ struct Unavailable {
     root_audit: Option<RootAuditState>,
     #[cfg(test)]
     formula_column: Option<FormulaColumnTestState>,
+    #[cfg(test)]
+    mirror: Option<MirrorTestState>,
+}
+
+#[cfg(test)]
+struct MirrorTestState {
+    choices: Vec<MirrorBoardChoice>,
+    preview: ConnectionPreview,
+    saved: TypedCell,
 }
 #[cfg(test)]
 struct FormulaColumnTestState {
@@ -77,6 +86,23 @@ impl AutomationTransport for Unavailable {
 }
 impl BoardTransport for Unavailable {
     #[cfg(test)]
+    fn mirror_choices(&self, _: Uuid, _: Uuid) -> BoardFuture<Vec<MirrorBoardChoice>> {
+        let choices = self.mirror.as_ref().map(|mirror| mirror.choices.clone());
+        Box::pin(async move { choices.ok_or(EditError::Transport) })
+    }
+
+    #[cfg(test)]
+    fn connection_preview(&self, board: Uuid, item: Uuid) -> BoardFuture<ConnectionPreview> {
+        let preview = self
+            .mirror
+            .as_ref()
+            .map(|mirror| &mirror.preview)
+            .filter(|preview| preview.board_id == board && preview.item_id == item)
+            .cloned();
+        Box::pin(async move { preview.ok_or(EditError::Transport) })
+    }
+
+    #[cfg(test)]
     fn run_button(&self, _: Uuid, _: Uuid, _: Uuid, click_id: Uuid) -> BoardFuture<ButtonOutcome> {
         let Some(buttons) = self.buttons.clone() else {
             return unavailable();
@@ -90,7 +116,24 @@ impl BoardTransport for Unavailable {
                 .unwrap_or(Err(EditError::Transport))
         })
     }
-    fn save_cell(&self, _: Uuid, _: Uuid, _: Uuid, _: CellEdit) -> BoardFuture<TypedCell> {
+    fn save_cell(
+        &self,
+        _board: Uuid,
+        _column: Uuid,
+        _item: Uuid,
+        _edit: CellEdit,
+    ) -> BoardFuture<TypedCell> {
+        #[cfg(test)]
+        if let Some(mirror) = &self.mirror
+            && mirror.preview.board_id == _board
+            && mirror.saved.column_id == _column
+            && mirror.saved.item_id == _item
+            && mirror.saved.value == _edit.value
+            && _edit.revision.checked_add(1) == Some(mirror.saved.revision)
+        {
+            let saved = mirror.saved.clone();
+            return Box::pin(async move { Ok(saved) });
+        }
         if let Some(writes) = &self.writes {
             writes.set(writes.get() + 1);
         }
@@ -399,6 +442,24 @@ impl Session {
                 accepted,
                 expected,
                 saved: Cell::new(false),
+            }),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_mirror_for_tests(
+        choices: Vec<MirrorBoardChoice>,
+        preview: ConnectionPreview,
+        saved: TypedCell,
+        window: TableWindow,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            item_window: Some(window),
+            mirror: Some(MirrorTestState {
+                choices,
+                preview,
+                saved,
             }),
             ..Default::default()
         }))

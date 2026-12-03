@@ -61,6 +61,8 @@ pub(crate) enum GqlColumnKind {
     ProgressTracking,
     #[graphql(name = "formula")]
     Formula,
+    #[graphql(name = "mirror")]
+    Mirror,
     #[graphql(name = "button")]
     Button,
     #[graphql(name = "people")]
@@ -560,6 +562,52 @@ pub(crate) struct GqlFormulaSettings {
     pub scope: GqlFormulaScope,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "MirrorNumbers")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlMirrorNumbers {
+    #[graphql(name = "sum")]
+    Sum,
+    #[graphql(name = "average")]
+    Average,
+    #[graphql(name = "minimum")]
+    Minimum,
+    #[graphql(name = "maximum")]
+    Maximum,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "MirrorTarget")]
+pub(crate) struct GqlMirrorTarget {
+    pub board_id: Uuid,
+    pub column_id: Uuid,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "MirrorSettings")]
+pub(crate) struct GqlMirrorSettings {
+    pub connection_column_id: Uuid,
+    pub targets: Vec<GqlMirrorTarget>,
+    pub numbers: GqlMirrorNumbers,
+    pub done_only: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "MirrorBoardChoice")]
+pub(crate) struct GqlMirrorBoardChoice {
+    pub id: Uuid,
+    pub name: String,
+    pub columns: Vec<GqlMirrorColumnChoice>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "MirrorColumnChoice")]
+pub(crate) struct GqlMirrorColumnChoice {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: GqlColumnKind,
+}
+
 /// One typed payload from the shared `CellValue` union.
 #[derive(Clone, Debug, GraphQLObject)]
 #[graphql(name = "TextCellValue")]
@@ -609,6 +657,28 @@ pub(crate) struct GqlFormulaCellValue {
     pub number_text: Option<String>,
     pub error: Option<String>,
     pub applicable: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "MirrorCellValue")]
+pub(crate) struct GqlMirrorCellValue {
+    pub kind: Option<GqlColumnKind>,
+    pub values: Vec<GqlMirroredValue>,
+    pub number_result: Option<String>,
+    pub done_only: bool,
+    pub issue: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "MirroredValue")]
+pub(crate) struct GqlMirroredValue {
+    pub item_id: Uuid,
+    pub board_id: Uuid,
+    pub item_name: String,
+    pub column_id: Uuid,
+    pub text: Option<String>,
+    pub color: Option<String>,
+    pub done: bool,
 }
 
 #[derive(Clone, Debug, GraphQLObject)]
@@ -706,6 +776,7 @@ pub(crate) enum GqlCellPayload {
     Files(GqlFilesCellValue),
     ProgressTracking(GqlProgressTrackingCellValue),
     Formula(GqlFormulaCellValue),
+    Mirror(GqlMirrorCellValue),
     Checkbox(GqlCheckboxCellValue),
     Date(GqlDateCellValue),
     Link(GqlLinkCellValue),
@@ -798,6 +869,7 @@ fn payload(kind: GqlColumnKind, value: Value) -> Result<GqlCellPayload, String> 
             })
         }
         GqlColumnKind::Formula => GqlCellPayload::Formula(read(value, "formula")?),
+        GqlColumnKind::Mirror => GqlCellPayload::Mirror(read(value, "mirror")?),
         GqlColumnKind::Checkbox => GqlCellPayload::Checkbox(GqlCheckboxCellValue {
             checked: value
                 .as_bool()
@@ -844,6 +916,8 @@ pub(crate) struct GqlBoardColumn {
     pub status_completion: Vec<GqlStatusCompletionLabel>,
     #[serde(default)]
     pub formula: Option<GqlFormulaSettings>,
+    #[serde(default)]
+    pub mirror: Option<GqlMirrorSettings>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
@@ -984,6 +1058,8 @@ pub(crate) struct GqlConnectionPreview {
     pub group_id: String,
     pub group_name: String,
     pub group_color: String,
+    #[serde(default)]
+    pub can_edit: bool,
     pub columns: GqlColumnTable,
     pub status_labels: Vec<GqlStatusLabels>,
     pub people: Vec<GqlDirectoryUser>,

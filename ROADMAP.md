@@ -16,13 +16,15 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
-**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Formula settings and numeric values were exercised on all three clients. Mirror is the next typed-column workflow. [Next task](docs/roadmap.md#next-task)
+**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Formula and native Mirror workflows were exercised on all three clients. Time tracking is the next typed-column workflow. [Next task](docs/roadmap.md#next-task)
 
 **Runtime direction, 2026-12-02:** Michael requested the full boardcraft app on a separate Pixel from now on, not a fixture on the old regular emulator. Boardcraft now uses Pixel10 AVD `Tuesday_Test_Pixel_16G`/`emulator-5556` (historical name), alongside Tuesday on `Tuesday_Test_Pixel_10_API_36_1`/`emulator-5554`. The persistent application remains at5085. The runbook records this as the default Android target; this runtime/documentation request does not resume port implementation.
 
 **Owner acceptance and stop, 2026-12-02.** Michael personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: Tuesday mobile does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+**2026-12-04 — Foundation Mirror column.** Android created the Mirror and opened its linked item. Windows saved a keyboard edit and recalculated the open Mirror. The integrated browser saved Average, restored Sum and reopened the item through its address. PostgreSQL stored the settings at revision 5 and no derived cells. Foundation is 98%. [Workflow verification and agent sessions](docs/workflows.md#2026-12-04--mirror-column)
 
 **2026-12-04 — Foundation Formula column.** The dedicated Pixel created and saved a Formula. Windows recalculated after Estimate edits. The integrated browser showed matching results, scope and division-by-zero feedback. PostgreSQL stored the accepted expression at revision 4 and no calculated cells. Foundation is 98%. [Workflow verification and agent sessions](docs/workflows.md#2026-12-04--formula-column)
 

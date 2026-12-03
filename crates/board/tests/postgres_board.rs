@@ -66,6 +66,7 @@ fn connections_settings_selection_noops_conflicts_unavailable_and_rollback() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let allowed = [board.as_uuid(), other.as_uuid()];
@@ -831,6 +832,7 @@ fn hour_upgrade_preserves_minute_text_and_atomic_history() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -1135,6 +1137,7 @@ fn phone_upgrade_keeps_raw_number_country_and_atomic_history() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -1498,6 +1501,7 @@ fn email_upgrade_preserves_nullable_labels_nfc_and_atomic_history() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -1891,6 +1895,7 @@ fn link_upgrade_retains_exact_pairs_nullable_history_and_atomic_recovery() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -2336,6 +2341,7 @@ fn color_picker_upgrade_exact_case_and_failed_transactions_preserve_cells() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -2720,6 +2726,7 @@ fn rating_upgrade_validates_whole_stars_and_preserves_existing_cells() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -2981,6 +2988,7 @@ fn rating_scale_acknowledgements_and_failed_commits_preserve_durable_values() {
             auto_number: None,
             progress_tracking: None,
             formula: None,
+            mirror: None,
             done_status_labels: None,
         },
     )
@@ -3250,6 +3258,7 @@ fn long_text_upgrade_multiline_and_empty_values_preserve_cells_and_history() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -3460,6 +3469,7 @@ fn long_text_utf16_history_boundaries_and_commit_failures_are_atomic() {
             auto_number: None,
             progress_tracking: None,
             formula: None,
+            mirror: None,
             done_status_labels: None,
         },
     )
@@ -3968,6 +3978,7 @@ fn date_pair_calendar_history_reconnect_and_rollback_are_atomic() {
                 auto_number: None,
                 progress_tracking: None,
                 formula: None,
+                mirror: None,
                 done_status_labels: None,
             },
         )
@@ -4218,6 +4229,7 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -4719,6 +4731,7 @@ fn checkbox_upgrade_preserves_populated_scalars_and_records_nullable_values_atom
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -5006,6 +5019,7 @@ fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -5260,6 +5274,7 @@ fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     store::create_column(&mut tx, board, &update).unwrap();
@@ -5501,6 +5516,7 @@ fn country_upgrade_preserves_pairs_and_atomic_history() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -6079,6 +6095,7 @@ fn button_click_receipts_replay_without_repeating_effects_or_revisions() {
             auto_number: None,
             progress_tracking: None,
             formula: None,
+            mirror: None,
             done_status_labels: None,
         },
     )
@@ -6358,6 +6375,7 @@ fn week_requires_monday_and_preserves_date_history_atomically() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -6518,6 +6536,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -6578,6 +6597,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -6618,6 +6638,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
                 auto_number: None,
                 progress_tracking: None,
                 formula: None,
+                mirror: None,
                 done_status_labels: None,
             }
         ),
@@ -6639,6 +6660,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
                 auto_number: None,
                 progress_tracking: None,
                 formula: None,
+                mirror: None,
                 done_status_labels: None,
             }
         ),
@@ -6660,6 +6682,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
                 auto_number: None,
                 progress_tracking: None,
                 formula: None,
+                mirror: None,
                 done_status_labels: None,
             }
         ),
@@ -6689,6 +6712,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
             auto_number: None,
             progress_tracking: None,
             formula: None,
+            mirror: None,
             done_status_labels: None,
         },
     )
@@ -6745,6 +6769,7 @@ fn column_reorder_swaps_positions_and_rejects_stale_or_partial_lists() {
                 auto_number: None,
                 progress_tracking: None,
                 formula: None,
+                mirror: None,
                 done_status_labels: None,
             },
         )
@@ -6851,6 +6876,7 @@ fn column_delete_hides_the_column_and_keeps_values_and_history_for_restore() {
             auto_number: None,
             progress_tracking: None,
             formula: None,
+            mirror: None,
             done_status_labels: None,
         },
     )
@@ -7048,6 +7074,7 @@ fn location_keeps_exact_address_coordinates_and_atomic_history() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -7192,6 +7219,7 @@ fn timeline_keeps_start_end_and_atomic_history() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -7320,6 +7348,7 @@ fn world_clock_keeps_recognized_zones_and_atomic_history() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -7432,6 +7461,7 @@ fn doc_keeps_title_and_content_and_atomic_history() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -7553,6 +7583,7 @@ fn vote_keeps_voters_and_atomic_history() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -7662,6 +7693,7 @@ fn item_id_columns_read_the_item_identity_and_reject_writes() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -7765,6 +7797,7 @@ fn audit_columns_read_creation_and_last_update_and_reject_writes() {
             auto_number: None,
             progress_tracking: None,
             formula: None,
+            mirror: None,
             done_status_labels: None,
         };
         let mut tx = db.transaction().unwrap();
@@ -7883,6 +7916,7 @@ fn progress_tracking_keeps_weights_and_projects_only_active_done_labels() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -7974,6 +8008,7 @@ fn progress_tracking_keeps_weights_and_projects_only_active_done_labels() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: Some(vec!["done".into(), "done".into()]),
     };
     let mut tx = db.transaction().unwrap();
@@ -8123,6 +8158,7 @@ fn auto_number_settings_rank_active_siblings_before_paging() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -8280,6 +8316,7 @@ fn button_reads_settings_and_rejects_writes() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -8322,6 +8359,7 @@ fn button_reads_settings_and_rejects_writes() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -8353,6 +8391,7 @@ fn button_reads_settings_and_rejects_writes() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -8397,6 +8436,7 @@ fn button_reads_settings_and_rejects_writes() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -8453,6 +8493,7 @@ fn button_reads_settings_and_rejects_writes() {
             auto_number: None,
             progress_tracking: None,
             formula: None,
+            mirror: None,
             done_status_labels: None,
         };
         let mut tx = db.transaction().unwrap();
@@ -8481,6 +8522,7 @@ fn button_reads_settings_and_rejects_writes() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -8507,6 +8549,7 @@ fn button_reads_settings_and_rejects_writes() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -8607,6 +8650,7 @@ fn tags_keep_freeform_values_clear_noops_validation_and_atomic_history() {
             auto_number: None,
             progress_tracking: None,
             formula: None,
+            mirror: None,
             done_status_labels: None,
         },
     )
@@ -8833,6 +8877,7 @@ fn dropdown_keeps_selected_options_and_atomic_history() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();
@@ -8944,6 +8989,7 @@ fn dropdown_options_save_rewrites_archives_and_keeps_cells() {
             auto_number: None,
             progress_tracking: None,
             formula: None,
+            mirror: None,
             done_status_labels: None,
         },
     )
@@ -9089,6 +9135,7 @@ fn people_keeps_assigned_members_and_atomic_history() {
         auto_number: None,
         progress_tracking: None,
         formula: None,
+        mirror: None,
         done_status_labels: None,
     };
     let mut tx = db.transaction().unwrap();

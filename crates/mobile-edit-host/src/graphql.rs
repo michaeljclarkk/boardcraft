@@ -574,6 +574,7 @@ impl Query {
             .map_err(|error| status_error(column_cells::error(error)))?;
         let columns = column_cells::project_table(
             &mut tx,
+            board,
             context.account.id,
             context.account.role == boardcraft_account::Role::Owner,
             projection,
@@ -809,6 +810,18 @@ impl Query {
                 boardcraft_mobile_edit_client::encode_query(search.as_deref().unwrap_or("")),
                 offset.unwrap_or(0)
             ),
+            None,
+        )?)
+    }
+
+    fn mirror_choices(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        connection_column_id: Uuid,
+    ) -> FieldResult<Vec<GqlMirrorBoardChoice>> {
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/columns/{board_id}/{connection_column_id}/mirror-choices"),
             None,
         )?)
     }
@@ -1522,7 +1535,9 @@ fn bad_input() -> FieldError<DefaultScalarValue> {
 fn status_error(error: ApiError) -> FieldError<DefaultScalarValue> {
     let (status, code) = error.wire();
     let message = match (&error, status) {
-        (ApiError::FormulaInvalid(message), _) => message.as_str(),
+        (ApiError::FormulaInvalid(message) | ApiError::MirrorInvalid(message), _) => {
+            message.as_str()
+        }
         (_, 401) => "Sign in to continue.",
         (_, 403) => "This action is not available.",
         (_, 404) => "This record is unavailable.",

@@ -4,7 +4,9 @@ use crate::{
     NotificationAction, NotificationFilter, UiPresentation,
     board_chrome::BoardViewRow,
     global_search::{GlobalSearch, GlobalSearchEvent, MobileSearchCommand},
-    groups::{AccessLost, OpenActivity, OpenBoard, OpenItem, OpenView, Table, TableHome},
+    groups::{
+        AccessLost, OpenActivity, OpenBoard, OpenItem, OpenLinkedItem, OpenView, Table, TableHome,
+    },
     home::{self, HomeAction, HomeContent},
     item::{ItemScreen, ItemScreenEvent},
     my_work::{MyWork, MyWorkEvent},
@@ -233,6 +235,10 @@ pub trait WorkspaceTransport {
 #[derive(Clone, Debug)]
 pub enum WorkspaceEvent {
     BoardChanged(Option<BoardDestination>),
+    LinkedItemChanged {
+        destination: BoardDestination,
+        item: Option<Uuid>,
+    },
     MyWorkOpened,
     LogOut,
     SessionRejected,
@@ -256,6 +262,11 @@ enum Page {
     Failed,
 }
 
+enum PendingItem {
+    Row(Uuid),
+    Linked { item: Uuid, title: String },
+}
+
 struct ProfileTitleStorage {
     key: String,
     saved: Option<String>,
@@ -275,7 +286,8 @@ pub struct Workspace {
     message: String,
     pending: bool,
     write_pending: bool,
-    pending_item: Option<Uuid>,
+    pending_item: Option<PendingItem>,
+    linked_item_open: bool,
     generation: u64,
     focus: FocusHandle,
     share: bool,
@@ -476,6 +488,7 @@ impl Workspace {
             pending: false,
             write_pending: false,
             pending_item: None,
+            linked_item_open: false,
             generation: 0,
             focus: cx.focus_handle(),
             share: false,
@@ -674,6 +687,11 @@ impl Workspace {
             }),
         );
         self.events.push(
+            cx.subscribe_in(table, w, |view, _, event: &OpenLinkedItem, w, cx| {
+                view.open_linked_item(event.board, event.item, event.title.clone(), w, cx);
+            }),
+        );
+        self.events.push(
             cx.subscribe_in(table, w, |view, _, event: &OpenView, _, cx| {
                 let Some(destination) = view.destination.as_mut() else {
                     return;
@@ -705,6 +723,103 @@ impl Workspace {
         self.mount_item_screen(board, item, title, window, cx);
     }
 
+    fn open_linked_item(
+        &mut self,
+        board: Uuid,
+        item: Uuid,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate_linked_item(BoardDestination::board(board), item, title, window, cx);
+    }
+
+    pub fn open_linked_item_address(
+        &mut self,
+        destination: BoardDestination,
+        item: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate_linked_item(destination, item, String::new(), window, cx);
+    }
+
+    fn navigate_linked_item(
+        &mut self,
+        destination: BoardDestination,
+        item: Uuid,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.page, Page::Board) && self.destination == Some(destination) {
+            self.return_to_my_work = false;
+            self.global_search_return = false;
+            self.show_linked_item(destination, item, title, window, cx);
+        } else if matches!(self.page, Page::Loading) && self.destination == Some(destination) {
+            self.pending_item = Some(PendingItem::Linked { item, title });
+        } else {
+            if matches!(self.pending_item, Some(PendingItem::Linked { .. })) {
+                self.pending = false;
+            }
+            if self.is_busy(cx) {
+                return;
+            }
+            self.return_to_my_work = false;
+            self.global_search_return = false;
+            self.navigate_to_target(
+                Some(destination),
+                Some(PendingItem::Linked { item, title }),
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn show_linked_item(
+        &mut self,
+        destination: BoardDestination,
+        item: Uuid,
+        title: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let board = destination.board_id;
+        if self.presentation.is_touch() {
+            self.open_item(board, item, title, w, cx);
+        } else {
+            self.mount_item_screen(board, item, title, w, cx);
+            if let Some(screen) = &self.item_screen {
+                screen.update(cx, |screen, cx| {
+                    screen.set_desktop_close_label("Close item", cx)
+                });
+            }
+        }
+        self.linked_item_open = true;
+        cx.emit(WorkspaceEvent::LinkedItemChanged {
+            destination,
+            item: Some(item),
+        });
+    }
+
+    fn close_linked_item(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.linked_item_open || self.item_screen.is_none() {
+            return false;
+        }
+        self.linked_item_open = false;
+        self.item_screen = None;
+        self.item_events.clear();
+        self.page = Page::Board;
+        if let Some(destination) = self.destination {
+            cx.emit(WorkspaceEvent::LinkedItemChanged {
+                destination,
+                item: None,
+            });
+        }
+        cx.notify();
+        true
+    }
+
     fn mount_item_screen(
         &mut self,
         board: Uuid,
@@ -713,6 +828,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.linked_item_open = false;
         self.message.clear();
         let workspace = self.workspace_name(board);
         let session = self.session.clone();
@@ -733,7 +849,9 @@ impl Workspace {
             |view, _, event: &ItemScreenEvent, window, cx| match event {
                 ItemScreenEvent::Close => {
                     if matches!(view.page, Page::Item)
-                        || (view.return_to_my_work || view.global_search_return)
+                        || (view.linked_item_open
+                            || view.return_to_my_work
+                            || view.global_search_return)
                             && matches!(view.page, Page::Board)
                     {
                         view.back(window, cx);
@@ -784,6 +902,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.destination == destination {
+            if self.close_linked_item(cx) {
+                return;
+            }
+            if matches!(self.pending_item, Some(PendingItem::Linked { .. })) {
+                self.pending_item = None;
+                return;
+            }
+        } else if matches!(self.pending_item, Some(PendingItem::Linked { .. })) {
+            self.pending = false;
+        }
         let return_to_search =
             self.global_search_return && destination == self.global_search_origin;
         self.navigate(destination, window, cx);
@@ -796,6 +925,16 @@ impl Workspace {
         &mut self,
         destination: Option<BoardDestination>,
         item: Option<Uuid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate_to_target(destination, item.map(PendingItem::Row), window, cx);
+    }
+
+    fn navigate_to_target(
+        &mut self,
+        destination: Option<BoardDestination>,
+        item: Option<PendingItem>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -820,6 +959,7 @@ impl Workspace {
         }
         self.item_screen = None;
         self.item_events.clear();
+        self.linked_item_open = false;
         self.generation += 1;
         let generation = self.generation;
         let board = destination.map(|destination| destination.board_id);
@@ -843,14 +983,15 @@ impl Workspace {
         let session = self.session.clone();
         let executor = cx.background_executor().clone();
         self.requests.clear();
+        let paged = view_id.is_none() && !matches!(self.pending_item, Some(PendingItem::Row(_)));
         let first_window = board
-            .filter(|_| view_id.is_none() && item.is_none())
+            .filter(|_| paged)
             .map(|board| Table::initial_row_window(session.clone(), board, cx));
         self.requests
             .push(cx.spawn_in(window, async move |view, cx| {
                 let read_table = async {
                     let board = board?;
-                    if view_id.is_none() && item.is_none() {
+                    if paged {
                         Some(session::table_structure(&session, board).await)
                     } else {
                         Some(
@@ -939,20 +1080,33 @@ impl Workspace {
                             view.attach_table(&table, w, cx);
                             view.table = Some(table.clone());
                             view.page = Page::Board;
-                            if let Some(item) = view.pending_item.take() {
-                                if view.presentation.is_touch() {
-                                    // A notification card opens the phone's item
-                                    // screen, not the desktop inline row focus.
-                                    let title =
-                                        table.read(cx).item_title(item, cx).unwrap_or_default();
-                                    view.open_item(board, item, title, w, cx);
-                                } else if view.return_to_my_work || view.global_search_return {
-                                    let title =
-                                        table.read(cx).item_title(item, cx).unwrap_or_default();
-                                    view.mount_item_screen(board, item, title, w, cx);
-                                } else {
-                                    table.update(cx, |table, cx| table.focus_item(item, w, cx));
+                            match view.pending_item.take() {
+                                Some(PendingItem::Linked { item, title }) => {
+                                    view.show_linked_item(
+                                        destination.expect("selected board"),
+                                        item,
+                                        title,
+                                        w,
+                                        cx,
+                                    );
+                                    return;
                                 }
+                                Some(PendingItem::Row(item)) => {
+                                    if view.presentation.is_touch() {
+                                        // A notification card opens the phone's item
+                                        // screen, not the desktop inline row focus.
+                                        let title =
+                                            table.read(cx).item_title(item, cx).unwrap_or_default();
+                                        view.open_item(board, item, title, w, cx);
+                                    } else if view.return_to_my_work || view.global_search_return {
+                                        let title =
+                                            table.read(cx).item_title(item, cx).unwrap_or_default();
+                                        view.mount_item_screen(board, item, title, w, cx);
+                                    } else {
+                                        table.update(cx, |table, cx| table.focus_item(item, w, cx));
+                                    }
+                                }
+                                None => {}
                             }
                         }
                         Some(Err(error)) => view.fail(error, cx),
@@ -2151,6 +2305,9 @@ impl Workspace {
                 return true;
             }
         }
+        if matches!(self.page, Page::Item | Page::Board) && self.close_linked_item(cx) {
+            return true;
+        }
         if matches!(self.page, Page::Item) {
             if self.return_to_my_work {
                 self.open_my_work(window, cx);
@@ -2378,7 +2535,7 @@ impl Workspace {
                             if let NotificationAction::Open { board, item, .. } = action {
                                 view.return_to_inbox = Some((board, item));
                                 view.navigate(Some(BoardDestination::board(board)), w, cx);
-                                view.pending_item = Some(item);
+                                view.pending_item = Some(PendingItem::Row(item));
                             } else {
                                 view.open_inbox(w, cx);
                             }

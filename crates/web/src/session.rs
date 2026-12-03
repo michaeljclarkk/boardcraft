@@ -9,11 +9,28 @@ use boardcraft_mobile_edit_client::{
 };
 use boardcraft_mobile_edit_client::{
     ChangeDecoder, ChangeEvent, ConnectionBoardPage, ConnectionCell, ConnectionItemPage,
-    ConnectionPreview, SaveBoardConnections,
+    ConnectionPreview, MirrorBoardChoice, SaveBoardConnections, checked_mirror_choices,
 };
 use futures::{FutureExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
+
+pub(super) async fn mirror_choices(
+    binding: &str,
+    board: Uuid,
+    connection_column: Uuid,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<Vec<MirrorBoardChoice>, EditError> {
+    let (choices, _) = request(
+        binding,
+        "GET",
+        &format!("/navigation/columns/{board}/{connection_column}/mirror-choices"),
+        None,
+        executor,
+    )
+    .await?;
+    checked_mirror_choices(choices)
+}
 
 pub(super) async fn connection_preview(
     binding: &str,

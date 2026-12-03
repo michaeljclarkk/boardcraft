@@ -175,13 +175,30 @@ pub(super) fn visible_connection_boards(
     account_id: uuid::Uuid,
     board_ids: &[uuid::Uuid],
 ) -> Result<Vec<boardcraft_mobile_edit_client::ConnectionBoardChoice>, u16> {
+    connection_boards_with_grants(tx, account_id, board_ids, "")
+}
+
+pub(super) fn visible_mirror_boards(
+    tx: &mut Transaction<'_>,
+    account_id: uuid::Uuid,
+    board_ids: &[uuid::Uuid],
+) -> Result<Vec<boardcraft_mobile_edit_client::ConnectionBoardChoice>, u16> {
+    connection_boards_with_grants(tx, account_id, board_ids, "FOR SHARE")
+}
+
+fn connection_boards_with_grants(
+    tx: &mut Transaction<'_>,
+    account_id: uuid::Uuid,
+    board_ids: &[uuid::Uuid],
+    lock: &str,
+) -> Result<Vec<boardcraft_mobile_edit_client::ConnectionBoardChoice>, u16> {
     if board_ids.is_empty() {
         return Ok(Vec::new());
     }
     let sql = format!(
-        "SELECT b.board_id,b.name,w.name FROM board_policies b JOIN workspaces w ON w.id=b.workspace_id WHERE b.board_id=ANY($2) AND {} AND {} ORDER BY b.name,b.board_id",
-        board_visible(""),
-        workspace_visible("")
+        "SELECT b.board_id,b.name,w.name FROM board_policies b JOIN workspaces w ON w.id=b.workspace_id WHERE b.board_id=ANY($2) AND {} AND {} ORDER BY b.name,b.board_id {lock}",
+        board_visible(lock),
+        workspace_visible(lock)
     );
     Ok(tx
         .query(&sql, &[&account_id, &board_ids])

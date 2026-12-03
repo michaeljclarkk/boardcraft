@@ -3,7 +3,7 @@ use postgres::{GenericClient, types::ToSql};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-mod decimal;
+pub(super) mod decimal;
 mod parser;
 
 use decimal::Decimal;

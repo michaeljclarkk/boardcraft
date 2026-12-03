@@ -6,6 +6,11 @@ use uuid::Uuid;
 mod email;
 mod formula;
 pub use formula::{FormulaScope, FormulaSettings, FormulaValue};
+mod mirror;
+pub use mirror::{
+    MirrorColumnChoice, MirrorNumbers, MirrorSettings, MirrorTarget, MirrorValue, MirroredValue,
+    hydrate_mirror_cells, read_mirror_column_choices, read_mirror_connection_boards,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColumnState {
@@ -38,6 +43,7 @@ pub enum ColumnKind {
     AutoNumber,
     ProgressTracking,
     Formula,
+    Mirror,
     Button,
     People,
     Dropdown,
@@ -74,6 +80,7 @@ impl ColumnKind {
             Self::AutoNumber => "auto_number",
             Self::ProgressTracking => "progress_tracking",
             Self::Formula => "formula",
+            Self::Mirror => "mirror",
             Self::Button => "button",
             Self::People => "people",
             Self::Dropdown => "dropdown",
@@ -110,6 +117,7 @@ impl ColumnKind {
             "auto_number" => Ok(Self::AutoNumber),
             "progress_tracking" => Ok(Self::ProgressTracking),
             "formula" => Ok(Self::Formula),
+            "mirror" => Ok(Self::Mirror),
             "button" => Ok(Self::Button),
             "people" => Ok(Self::People),
             "dropdown" => Ok(Self::Dropdown),
@@ -148,6 +156,7 @@ pub enum CellValue {
     AutoNumber(String),
     ProgressTracking(u16),
     Formula(FormulaValue),
+    Mirror(MirrorValue),
     Button(String),
     People(Option<PeopleValue>),
     Dropdown(Option<DropdownValue>),
@@ -184,6 +193,7 @@ impl CellValue {
             Self::AutoNumber(_) => ColumnKind::AutoNumber,
             Self::ProgressTracking(_) => ColumnKind::ProgressTracking,
             Self::Formula(_) => ColumnKind::Formula,
+            Self::Mirror(_) => ColumnKind::Mirror,
             Self::Button(_) => ColumnKind::Button,
             Self::People(_) => ColumnKind::People,
             Self::Dropdown(_) => ColumnKind::Dropdown,
@@ -228,6 +238,7 @@ impl CellValue {
             Self::AutoNumber(value) => Some(value),
             Self::ProgressTracking(_) => None,
             Self::Formula(value) => value.number_text.as_deref(),
+            Self::Mirror(_) => None,
             Self::Button(value) => Some(value),
             Self::People(value) => value
                 .as_ref()
@@ -560,6 +571,7 @@ pub struct BoardColumn {
     pub auto_number: Option<AutoNumberSettings>,
     pub progress_tracking: Option<ProgressTrackingSettings>,
     pub formula: Option<FormulaSettings>,
+    pub mirror: Option<MirrorSettings>,
     pub status_completion: Vec<StatusCompletionLabel>,
 }
 
@@ -673,6 +685,7 @@ pub struct CreateColumn {
     pub auto_number: Option<AutoNumberSettings>,
     pub progress_tracking: Option<ProgressTrackingSettings>,
     pub formula: Option<FormulaSettings>,
+    pub mirror: Option<MirrorSettings>,
     pub done_status_labels: Option<Vec<String>>,
 }
 
@@ -689,6 +702,7 @@ pub enum ColumnError {
     Invalid,
     ConnectionTextConfirmation,
     Formula(String),
+    Mirror(String),
     NumberFormat,
     NumberInexact,
     RatingRange,
@@ -1168,6 +1182,7 @@ pub fn create_column(
                 | ColumnKind::AutoNumber
                 | ColumnKind::ProgressTracking
                 | ColumnKind::Formula
+                | ColumnKind::Mirror
                 | ColumnKind::Button
                 | ColumnKind::People
                 | ColumnKind::Dropdown
@@ -1188,6 +1203,7 @@ pub fn create_column(
         })
         || (input.progress_tracking.is_some() && input.kind != ColumnKind::ProgressTracking)
         || (input.formula.is_some() && input.kind != ColumnKind::Formula)
+        || (input.mirror.is_some() && input.kind != ColumnKind::Mirror)
         || input
             .done_status_labels
             .as_ref()
@@ -1237,6 +1253,10 @@ pub fn create_column(
             .transpose()?;
         if let Some(settings) = &input.formula {
             formula::validate_settings(db, board, input.id, title, settings)?;
+        }
+        if let Some(settings) = &input.mirror {
+            mirror::validate_settings(db, board, settings)?;
+            mirror::write_settings(db, board, input.id, settings)?;
         }
         if let Some(done) = &input.done_status_labels {
             let valid: i64 = db
@@ -1319,6 +1339,9 @@ pub fn create_column(
         })?;
         formula::validate_settings(db, board, input.id, title, settings)?;
     }
+    if let Some(settings) = &input.mirror {
+        mirror::validate_settings(db, board, settings)?;
+    }
     db.execute("INSERT INTO board_columns(board_id,id,title,kind,position,width,button_text,button_color,
         auto_number_prefix,auto_number_across_board,auto_number_descending,progress_sources,progress_weights,formula_expression,formula_scope)
         VALUES($1,$2,$3,$4,$5,$6,COALESCE($7,'Click me'),COALESCE($8,'#0073ea'),COALESCE($9,''),COALESCE($10,false),COALESCE($11,false),$12,$13,$14,COALESCE($15,0::smallint))",
@@ -1327,6 +1350,9 @@ pub fn create_column(
           &progress_sources,&progress_weights,
           &input.formula.as_ref().map(|settings| settings.expression.as_str()),
           &input.formula.as_ref().map(|settings| settings.scope.key())])?;
+    if let Some(settings) = &input.mirror {
+        mirror::write_settings(db, board, input.id, settings)?;
+    }
     db.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
         &[&board.as_uuid()],
@@ -1527,7 +1553,8 @@ fn read_column_definitions(
         .query(
             "SELECT id,title,kind,position,width,revision,connected_board_ids,allow_multiple_connections,button_text,button_color,
                     auto_number_prefix,auto_number_across_board,auto_number_descending,progress_sources,progress_weights,
-                    formula_expression,formula_scope FROM board_columns
+                    formula_expression,formula_scope,mirror_connection_column_id,mirror_board_ids,mirror_column_ids,
+                    mirror_numbers,mirror_done_only FROM board_columns
         WHERE board_id=$1 AND state=$2 ORDER BY position,id",
             &[&board.as_uuid(), &state],
         )?
@@ -1554,6 +1581,7 @@ fn read_column_definitions(
                     expression: row.get(15),
                     scope: FormulaScope::read(row.get(16)),
                 }),
+                mirror: mirror::read_settings(&row),
                 progress_tracking: (kind == ColumnKind::ProgressTracking).then(|| ProgressTrackingSettings {
                     sources: row.get::<_, Vec<Uuid>>(13).into_iter()
                         .zip(row.get::<_, Vec<i16>>(14))
@@ -1721,6 +1749,7 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
         ),
         ColumnKind::ItemId => unreachable!(),
         ColumnKind::ProgressTracking => CellValue::ProgressTracking(row.get::<_, i32>(20) as u16),
+        ColumnKind::Mirror => CellValue::Mirror(MirrorValue::default()),
         ColumnKind::CreationLog
         | ColumnKind::LastUpdated
         | ColumnKind::AutoNumber
@@ -2125,6 +2154,7 @@ pub fn save_cell(
         | CellValue::AutoNumber(_)
         | CellValue::ProgressTracking(_)
         | CellValue::Formula(_)
+        | CellValue::Mirror(_)
         | CellValue::Button(_) => {
             return Err(ColumnError::Invalid);
         }
@@ -2352,6 +2382,7 @@ fn scalar_value(
         | ColumnKind::AutoNumber
         | ColumnKind::ProgressTracking
         | ColumnKind::Formula
+        | ColumnKind::Mirror
         | ColumnKind::Button => {
             unreachable!()
         }

@@ -7,22 +7,22 @@ const BASE: u128 = 1_000_000_000_000_000_000;
 pub(super) const PRECISION: &str = "The formula result exceeds the supported decimal precision.";
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Decimal {
+pub(in crate::store::columns) struct Decimal {
     coefficient: i128,
     scale: u32,
 }
 
 impl Decimal {
-    pub(super) const ZERO: Self = Self::integer(0);
+    pub(in crate::store::columns) const ZERO: Self = Self::integer(0);
 
-    pub(super) const fn integer(coefficient: i128) -> Self {
+    pub(in crate::store::columns) const fn integer(coefficient: i128) -> Self {
         Self {
             coefficient,
             scale: 0,
         }
     }
 
-    pub(super) fn parse(source: &str) -> Option<Self> {
+    pub(in crate::store::columns) fn parse(source: &str) -> Option<Self> {
         let exact = super::super::exact_number(source)?;
         let scale = exact
             .split_once('.')
@@ -64,7 +64,7 @@ impl Decimal {
         Self { coefficient, scale }
     }
 
-    pub(super) fn add(self, other: Self) -> Result<Self, &'static str> {
+    pub(in crate::store::columns) fn add(self, other: Self) -> Result<Self, &'static str> {
         let scale = self.scale.max(other.scale);
         let left = self.aligned(scale);
         let right = other.aligned(scale);
@@ -97,7 +97,7 @@ impl Decimal {
         )
     }
 
-    pub(super) fn divide(self, other: Self) -> Result<Self, &'static str> {
+    pub(in crate::store::columns) fn divide(self, other: Self) -> Result<Self, &'static str> {
         let divisor = other.coefficient.unsigned_abs();
         if divisor == 0 {
             return Err("Division by zero.");
@@ -144,7 +144,7 @@ impl Decimal {
         ))
     }
 
-    pub(super) fn cmp(self, other: Self) -> Ordering {
+    pub(in crate::store::columns) fn cmp(self, other: Self) -> Ordering {
         let scale = self.scale.max(other.scale);
         match (self.coefficient < 0, other.coefficient < 0) {
             (true, true) => other.aligned(scale).cmp(&self.aligned(scale)),

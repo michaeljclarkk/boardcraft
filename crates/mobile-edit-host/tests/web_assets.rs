@@ -43,6 +43,8 @@ fn web_assets_preserve_isolation_and_the_login_boundary() {
     }
     let schema = fixture::Schema::new();
     let board = Uuid::new_v4();
+    let view = Uuid::new_v4();
+    let item = Uuid::new_v4();
     let host = Host::start_web(&schema.config, BoardId::new(board).unwrap(), dist.path()).unwrap();
     let authority = format!("127.0.0.1:{}", host.port);
     for (path, mime, expected) in [
@@ -53,6 +55,16 @@ fn web_assets_preserve_isolation_and_the_login_boundary() {
         ),
         (
             format!("/web/boards/{board}"),
+            "text/html; charset=utf-8",
+            page.as_slice(),
+        ),
+        (
+            format!("/web/boards/{board}/pulses/{item}"),
+            "text/html; charset=utf-8",
+            page.as_slice(),
+        ),
+        (
+            format!("/web/boards/{board}/views/{view}/pulses/{item}"),
             "text/html; charset=utf-8",
             page.as_slice(),
         ),

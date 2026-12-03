@@ -1,5 +1,6 @@
 //! Ordered board columns and the shared Add a column workflow.
 mod formula;
+mod mirror;
 
 use super::connections::{ConnectionPicker, ConnectionSettings};
 use super::files::FilesCell;
@@ -48,6 +49,7 @@ pub(super) fn kind_name(kind: ColumnKind) -> &'static str {
         ColumnKind::LastUpdated => "Last updated",
         ColumnKind::ProgressTracking => "Progress tracking",
         ColumnKind::Formula => "Formula",
+        ColumnKind::Mirror => "Mirror",
         ColumnKind::AutoNumber => "Auto number",
         ColumnKind::Button => "Button",
         ColumnKind::People => "People",
@@ -107,7 +109,7 @@ const SETTINGS_COLUMN_TYPES: [(&str, Option<ColumnKind>); 35] = [
     ("Auto number", Some(ColumnKind::AutoNumber)),
     ("Vote", Some(ColumnKind::Vote)),
     ("Progress tracking", Some(ColumnKind::ProgressTracking)),
-    ("Mirror", None),
+    ("Mirror", Some(ColumnKind::Mirror)),
     ("Tags", Some(ColumnKind::Tags)),
 ];
 
@@ -120,6 +122,9 @@ pub(super) struct Columns {
     pub(super) files_open: bool,
     pub(super) connections: HashMap<(Uuid, Uuid), Entity<ConnectionPicker>>,
     pub(super) connections_open: bool,
+    mirror: Option<Entity<mirror::Cell>>,
+    mirror_read_sequence: u64,
+    mirror_reads: HashMap<Uuid, u64>,
     pub(super) editor: Option<Entity<ColumnEditor>>,
     pub(super) picker: Option<String>,
     pub(super) menu: Option<(String, Uuid)>,
@@ -153,6 +158,9 @@ impl Columns {
             files_open: false,
             connections: HashMap::new(),
             connections_open: false,
+            mirror: None,
+            mirror_read_sequence: 0,
+            mirror_reads: HashMap::new(),
             editor: None,
             picker: None,
             menu: None,
@@ -272,6 +280,8 @@ impl Table {
             self.columns.files.clear();
             self.columns.connections.clear();
             self.columns.connections_open = false;
+            self.columns.mirror = None;
+            self.columns.mirror_reads.clear();
             self.columns.files_open = false;
             self.status.clear_secondary();
             self.columns.subscriptions.clear();
@@ -303,6 +313,7 @@ impl Table {
                     | CellValue::LastUpdated(_)
                     | CellValue::ProgressTracking(_)
                     | CellValue::Formula(_)
+                    | CellValue::Mirror(_)
                     | CellValue::AutoNumber(_)
                     | CellValue::Button(_)
                     | CellValue::People(_)
@@ -401,6 +412,7 @@ impl Table {
         self.columns.order_error = false;
         self.columns.state_error = false;
         self.columns.accepted = Some(read);
+        self.sync_open_mirror(None, true, cx);
         self.load_secondary_status_palettes(w, cx);
         self.configure_text_cells(cx);
         if self.columns.draft_actor != self.columns.accepted.as_ref().map(|read| read.actor_id) {
@@ -516,6 +528,20 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (column, item) = (saved.column_id, saved.item_id);
+        let refresh = matches!(
+            saved.value.kind(),
+            ColumnKind::Text | ColumnKind::Number | ColumnKind::Date | ColumnKind::Status
+        ) && self
+            .accepted_value(column, item)
+            .is_some_and(|existing| existing.revision < saved.revision);
+        self.accept_cell_write(saved, w, cx);
+        if refresh {
+            self.refresh_mirror_dependents(self.board, item, column, None, w, cx);
+        }
+    }
+
+    fn accept_cell_write(&mut self, saved: TypedCell, w: &mut Window, cx: &mut Context<Self>) {
         let Some(&index) = self
             .columns
             .cell_index
@@ -556,8 +582,10 @@ impl Table {
             .iter_mut()
             .filter(|cell| cell.item_id == saved.item_id && cell.revision < saved.revision)
         {
-            if other.value.kind() == ColumnKind::ConnectBoards
-                || derived_kind(other.value.kind(), true)
+            if matches!(
+                other.value.kind(),
+                ColumnKind::ConnectBoards | ColumnKind::Mirror
+            ) || derived_kind(other.value.kind(), true)
             {
                 continue;
             }
@@ -946,6 +974,7 @@ impl Table {
                 .filter(|(index, column)| {
                     !tracks.visible.contains(index)
                         && (self.status.editing_slot(column.id, item)
+                            || self.mirror_slot(cx) == Some((column.id, item))
                             || self
                                 .columns
                                 .text
@@ -982,6 +1011,7 @@ impl Table {
                 ColumnKind::Formula => {
                     formula::cell(column, item, self.accepted_value(column.id, item), cx)
                 }
+                ColumnKind::Mirror => mirror::cell(self, column, item, name, cx),
                 ColumnKind::Text
                 | ColumnKind::LongText
                 | ColumnKind::Number
@@ -1943,6 +1973,8 @@ impl Table {
         let last_updated_popup = popup.clone();
         let progress_owner = owner.clone();
         let progress_popup = popup.clone();
+        let mirror_owner = owner.clone();
+        let mirror_popup = popup.clone();
         let auto_number_owner = owner.clone();
         let auto_number_popup = popup.clone();
         let button_owner = owner.clone();
@@ -2766,6 +2798,24 @@ impl Table {
                         )
                 },
             )
+            .when(!query.is_empty() && "mirror".contains(&query), |picker| {
+                picker.child(div().text_sm().child("More columns")).child(
+                    Button::new("choose-mirror-column")
+                        .label("Mirror")
+                        .w_full()
+                        .on_click(move |_, w, cx| {
+                            let _ = mirror_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                            let _ = mirror_owner.update(cx, |table, cx| {
+                                table.open_column_form(w, cx);
+                                if let Some(editor) = &table.columns.editor {
+                                    editor.update(cx, |editor, cx| {
+                                        editor.choose_kind(ColumnKind::Mirror, w, cx)
+                                    });
+                                }
+                            });
+                        }),
+                )
+            })
             .when(!query.is_empty() && "button".contains(&query), |picker| {
                 picker
                     .child(
@@ -2913,6 +2963,7 @@ impl Table {
                     && !"date".contains(&query)
                     && !"checkbox".contains(&query)
                     && !"formula".contains(&query)
+                    && !"mirror".contains(&query)
                     && !"rating".contains(&query)
                     && !"color picker".contains(&query)
                     && !"long text".contains(&query)
@@ -3601,6 +3652,7 @@ pub(super) struct ColumnEditor {
     auto_number_order: Entity<SelectState<Vec<&'static str>>>,
     auto_number_prefix: Entity<InputState>,
     formula: formula::Draft,
+    mirror: Option<mirror::settings::Draft>,
     status_completion_edits: HashMap<String, bool>,
     pub(super) progress: Option<ProgressDraft>,
     button_text: Entity<InputState>,
@@ -3703,6 +3755,7 @@ impl ColumnEditor {
             auto_number_order,
             auto_number_prefix,
             formula,
+            mirror: None,
             status_completion_edits: HashMap::new(),
             progress: None,
             button_text,
@@ -3795,6 +3848,17 @@ impl ColumnEditor {
             self.formula
                 .prepare(accepted.formula.as_ref(), snapshot, accepted.id, w, cx);
         }
+        if accepted.kind == ColumnKind::Mirror {
+            self.mirror = Some(mirror::settings::Draft::new(
+                accepted.mirror.clone(),
+                snapshot,
+                w,
+                cx,
+            ));
+            if let Some(draft) = &mut self.mirror {
+                draft.load(self.binding.clone(), self.board, w, cx);
+            }
+        }
         if accepted.kind == ColumnKind::AutoNumber {
             let auto_number = accepted.auto_number.clone().unwrap_or_default();
             self.auto_number_scope.update(cx, |select, cx| {
@@ -3847,6 +3911,9 @@ impl ColumnEditor {
             let mut progress = ProgressDraft::default();
             progress.prepare(None, &self.snapshot, w, cx);
             self.progress = Some(progress);
+        }
+        if kind == ColumnKind::Mirror && self.mirror.is_none() {
+            self.mirror = Some(mirror::settings::Draft::new(None, &self.snapshot, w, cx));
         }
         if kind == ColumnKind::ConnectBoards && changed {
             self.connections
@@ -3970,6 +4037,21 @@ impl ColumnEditor {
         } else {
             None
         };
+        let mirror = if self.kind == ColumnKind::Mirror {
+            let Some(draft) = &self.mirror else {
+                return;
+            };
+            match draft.settings() {
+                Ok(settings) => settings,
+                Err(message) => {
+                    self.error = Some(message.into());
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         self.busy = true;
         self.error = None;
         self.connections
@@ -4006,6 +4088,7 @@ impl ColumnEditor {
             auto_number: (self.kind == ColumnKind::AutoNumber).then(|| self.auto_number_draft(cx)),
             progress_tracking,
             formula,
+            mirror,
             done_status_labels: self.done_status_labels(),
         };
         let (binding, board, executor) = (
@@ -4023,7 +4106,10 @@ impl ColumnEditor {
                 match result {
                     Ok(read) => editor.accept_review(read, w, cx),
                     Err(ColumnSaveError::Edit(error)) => editor.fail_save(error, cx),
-                    Err(ColumnSaveError::FormulaInvalid(message)) => {
+                    Err(
+                        ColumnSaveError::FormulaInvalid(message)
+                        | ColumnSaveError::MirrorInvalid(message),
+                    ) => {
                         editor.uncertain = false;
                         editor.error = Some(message);
                     }
@@ -4114,6 +4200,9 @@ impl ColumnEditor {
                         == column.progress_tracking.as_ref())
                 && (self.kind != ColumnKind::Formula
                     || self.formula.settings(cx).ok().as_ref() == column.formula.as_ref())
+                && (self.kind != ColumnKind::Mirror
+                    || self.mirror.as_ref().and_then(|draft| draft.retained())
+                        == column.mirror.as_ref())
                 && (self.kind != ColumnKind::Button
                     || column.button.as_ref()
                         == Some(&ButtonColumnSettings::new(
@@ -4712,6 +4801,15 @@ impl Render for ColumnEditor {
                             )
                     },
                 )
+                .when(!query.is_empty() && "mirror".contains(&query), |picker| {
+                    picker.child(div().text_sm().child("More columns")).child(
+                        Button::new("choose-mirror-column")
+                            .label("Mirror")
+                            .on_click(cx.listener(|editor, _, w, cx| {
+                                editor.choose_kind(ColumnKind::Mirror, w, cx)
+                            })),
+                    )
+                })
                 .when(!query.is_empty() && "button".contains(&query), |picker| {
                     picker
                         .child(
@@ -4806,6 +4904,7 @@ impl Render for ColumnEditor {
                         && !"date".contains(&query)
                         && !"checkbox".contains(&query)
                         && !"formula".contains(&query)
+                        && !"mirror".contains(&query)
                         && !"rating".contains(&query)
                         && !"color picker".contains(&query)
                         && !"long text".contains(&query)
@@ -4947,6 +5046,16 @@ impl Render for ColumnEditor {
         }
         if self.kind == ColumnKind::Formula {
             body = body.child(self.formula.render(
+                self.interaction_busy(),
+                self.presentation.is_touch(),
+                cx,
+            ));
+        }
+        if self.kind == ColumnKind::Mirror
+            && let Some(mirror) = &self.mirror
+        {
+            body = body.child(mirror.render(
+                mirror::settings::has_connections(&self.snapshot),
                 self.interaction_busy(),
                 self.presentation.is_touch(),
                 cx,
@@ -5106,7 +5215,7 @@ impl Render for ColumnEditor {
                 .when(
                     !matches!(
                         self.kind,
-                        ColumnKind::ProgressTracking | ColumnKind::Formula
+                        ColumnKind::ProgressTracking | ColumnKind::Formula | ColumnKind::Mirror
                     ) || self.uncertain,
                     |feedback| {
                         feedback.child(
@@ -5147,7 +5256,7 @@ impl Render for ColumnEditor {
                     }
                     accepted
                 }))
-                .child(Button::new("column-use-revision").label("Keep my draft and use this revision").disabled(self.interaction_busy() || incompatible).on_click(cx.listener(|editor,_,w,cx|{if editor.latest.as_ref().is_some_and(|read|read.columns.iter().any(|column|column.id==editor.id && !editor.review_kind_compatible(column.kind))){return;}if let Some(read)=editor.latest.take(){editor.column_revision=read.columns.iter().find(|column|column.id==editor.id).map_or(0,|column|column.revision);if editor.kind==ColumnKind::Formula{editor.formula.refresh_references(&read,editor.id,w,cx);}editor.snapshot=read;editor.uncertain=false;editor.error=None;cx.notify();}}))));
+                .child(Button::new("column-use-revision").label("Keep my draft and use this revision").disabled(self.interaction_busy() || incompatible).on_click(cx.listener(|editor,_,w,cx|{if editor.latest.as_ref().is_some_and(|read|read.columns.iter().any(|column|column.id==editor.id && !editor.review_kind_compatible(column.kind))){return;}if let Some(read)=editor.latest.take(){editor.column_revision=read.columns.iter().find(|column|column.id==editor.id).map_or(0,|column|column.revision);if editor.kind==ColumnKind::Formula{editor.formula.refresh_references(&read,editor.id,w,cx);}if editor.kind==ColumnKind::Mirror && let Some(draft)=&mut editor.mirror{draft.refresh_connections(&read,w,cx);draft.load(editor.binding.clone(),editor.board,w,cx);}editor.snapshot=read;editor.uncertain=false;editor.error=None;cx.notify();}}))));
         }
         div()
             .id("column-form-content")
@@ -5230,6 +5339,7 @@ pub(super) mod tests {
                     auto_number: None,
                     progress_tracking: None,
                     formula: None,
+                    mirror: None,
                     status_completion: Vec::new(),
                 },
                 BoardColumn {
@@ -5246,6 +5356,7 @@ pub(super) mod tests {
                     auto_number: None,
                     progress_tracking: None,
                     formula: None,
+                    mirror: None,
                     status_completion: Vec::new(),
                 },
             ],
@@ -8076,6 +8187,7 @@ pub(super) mod tests {
                 auto_number: None,
                 progress_tracking: None,
                 formula: None,
+                mirror: None,
                 status_completion: Vec::new(),
             });
             editor.update(cx, |editor, cx| {
