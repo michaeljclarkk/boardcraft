@@ -1279,6 +1279,7 @@ pub(super) enum TextEvent {
     Saved,
     Changed,
     AccessLost(EditError),
+    RetryWindowedText,
     RetryReadFailed(EditError),
 }
 
@@ -1358,6 +1359,7 @@ pub(super) struct TextCell {
     button_click_id: Option<Uuid>,
     button_outcome: Option<ButtonOutcome>,
     button_error: Option<String>,
+    windowed_text_recovery: bool,
     reading: bool,
     loaded: bool,
     open_after_recovery: bool,
@@ -1759,6 +1761,7 @@ impl TextCell {
             button_click_id: None,
             button_outcome: None,
             button_error: None,
+            windowed_text_recovery: false,
             reading: false,
             loaded: false,
             open_after_recovery: false,
@@ -4334,6 +4337,14 @@ impl TextCell {
         self.accepted.as_ref()
     }
 
+    pub(super) fn use_windowed_text_recovery(&mut self) {
+        self.windowed_text_recovery = true;
+    }
+
+    pub(super) fn uses_windowed_text_recovery(&self) -> bool {
+        self.windowed_text_recovery && self.kind == ColumnKind::Text
+    }
+
     pub(super) fn advance_revision(&mut self, revision: i64) {
         if let Some(cell) = &mut self.accepted {
             cell.revision = cell.revision.max(revision);
@@ -6301,6 +6312,7 @@ impl TextCell {
         let Some(edit) = self.pending.take() else {
             return;
         };
+        let scoped_recovery = self.uses_windowed_text_recovery();
         let (binding, board, column, item, executor) = (
             self.binding.clone(),
             self.board,
@@ -6310,11 +6322,12 @@ impl TextCell {
         );
         self.request = Some(cx.spawn_in(w, async move |cell, cx| {
             let result = session::save_cell(&binding, board, column, item, &edit, &executor).await;
-            let reread = if result.as_ref().is_err_and(|error| !access_error(error)) {
-                Some(session::read_columns(&binding, board, &executor).await)
-            } else {
-                None
-            };
+            let reread =
+                if !scoped_recovery && result.as_ref().is_err_and(|error| !access_error(error)) {
+                    Some(session::read_columns(&binding, board, &executor).await)
+                } else {
+                    None
+                };
             let _ = cell.update_in(cx, |cell, w, cx| cell.finish_save(result, reread, w, cx));
         }));
     }
@@ -6476,6 +6489,11 @@ impl TextCell {
             return;
         }
         self.reading = true;
+        if self.uses_windowed_text_recovery() {
+            cx.emit(TextEvent::RetryWindowedText);
+            cx.notify();
+            return;
+        }
         let failure = self.failed_value.clone().unwrap_or(RetainedValue {
             value: self.current_raw(cx),
             revision: self.baseline,
@@ -6520,106 +6538,131 @@ impl TextCell {
                     cx.notify();
                     return;
                 }
-                match result {
-                    Ok(read) => {
-                        if let Some(saved) = read.cells.into_iter().find(|saved| {
-                            saved.column_id == cell.column && saved.item_id == cell.item
-                        }) {
-                            let value = failure.value;
-                            cell.accepted = Some(saved);
-                            let matches = if matches!(
-                                cell.kind,
-                                ColumnKind::Date
-                                    | ColumnKind::LongText
-                                    | ColumnKind::ColorPicker
-                                    | ColumnKind::Link
-                                    | ColumnKind::Email
-                                    | ColumnKind::Phone
-                                    | ColumnKind::Hour
-                                    | ColumnKind::Country
-                                    | ColumnKind::Week
-                                    | ColumnKind::Tags
-                            ) {
-                                cell.accepted.as_ref().is_some_and(|accepted| {
-                                    cell.scalar_matches(&value, &accepted.value)
-                                })
-                            } else {
-                                value == cell.accepted_text()
-                            };
-                            if matches {
-                                cell.failed = false;
-                                cell.failed_value = None;
-                                cell.error = None;
-                                cell.retain(w, cx);
-                                cx.emit(TextEvent::Changed);
-                            } else {
-                                cell.error = None;
-                                if cell.kind == ColumnKind::Checkbox {
-                                    if let Ok(checked) = value.parse::<bool>() {
-                                        cell.choose_checkbox(checked, w, cx);
-                                    }
-                                } else if cell.kind == ColumnKind::Rating {
-                                    cell.choose_direct(
-                                        CellValue::Rating((!value.is_empty()).then_some(value)),
-                                        w,
-                                        cx,
-                                    );
-                                } else if matches!(
-                                    cell.kind,
-                                    ColumnKind::Date
-                                        | ColumnKind::LongText
-                                        | ColumnKind::ColorPicker
-                                        | ColumnKind::Link
-                                        | ColumnKind::Email
-                                        | ColumnKind::Phone
-                                        | ColumnKind::Hour
-                                        | ColumnKind::Country
-                                        | ColumnKind::Week
-                                        | ColumnKind::Tags
-                                ) {
-                                    if let Ok(edit) = cell.scalar_value(&value) {
-                                        cell.begin_scalar(
-                                            value,
-                                            edit,
-                                            cell.accepted_revision(),
-                                            w,
-                                            cx,
-                                        );
-                                    }
-                                } else {
-                                    cell.input.update(cx, |input, cx| {
-                                        input.set_value(value.clone(), w, cx)
-                                    });
-                                    cell.begin_save(value, cell.accepted_revision(), w, cx);
-                                }
-                            }
-                        } else {
-                            cell.error = Some(
-                                "This column or item is unavailable. Your draft is retained."
-                                    .into(),
-                            );
-                            cx.emit(TextEvent::RetryReadFailed(EditError::Missing));
-                        }
-                    }
-                    Err(error) => {
-                        cell.error = Some(
-                            "Could not read the current value. Your draft is retained.".into(),
-                        );
-                        cx.emit(TextEvent::RetryReadFailed(error));
-                        if access_error(&error) {
-                            cell.editable = false;
-                            cell.drop_color_picker();
-                            if cell.kind == ColumnKind::LongText {
-                                cell.long_text_visit += 1;
-                                cell.long_text_resize_start.set(None);
-                            }
-                            cx.emit(TextEvent::AccessLost(error));
-                        }
-                    }
-                }
-                cx.notify();
+                let result = result.and_then(|read| {
+                    read.cells
+                        .into_iter()
+                        .find(|saved| saved.column_id == cell.column && saved.item_id == cell.item)
+                        .ok_or(EditError::Missing)
+                });
+                cell.finish_retry_read(result, failure.value, w, cx);
             });
         }));
+        cx.notify();
+    }
+
+    pub(super) fn finish_windowed_text_retry(
+        &mut self,
+        result: Result<TypedCell, EditError>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.reading {
+            return;
+        }
+        self.reading = false;
+        let result = result.and_then(|saved| {
+            if saved.column_id != self.column
+                || saved.item_id != self.item
+                || saved.value.kind() != ColumnKind::Text
+                || !self.uses_windowed_text_recovery()
+            {
+                return Err(EditError::Missing);
+            }
+            if saved.revision < self.accepted_revision()
+                || self
+                    .failed_value
+                    .as_ref()
+                    .is_some_and(|failure| saved.revision < failure.revision)
+            {
+                return Err(EditError::Conflict);
+            }
+            Ok(saved)
+        });
+        let value = self
+            .failed_value
+            .as_ref()
+            .map_or_else(|| self.current_raw(cx), |failure| failure.value.clone());
+        self.finish_retry_read(result, value, w, cx);
+    }
+
+    fn finish_retry_read(
+        &mut self,
+        result: Result<TypedCell, EditError>,
+        value: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = match result {
+            Ok(saved) => saved,
+            Err(error) => {
+                self.error = Some(
+                    if error == EditError::Missing {
+                        "This column or item is unavailable. Your draft is retained."
+                    } else {
+                        "Could not read the current value. Your draft is retained."
+                    }
+                    .into(),
+                );
+                cx.emit(TextEvent::RetryReadFailed(error));
+                if access_error(&error) {
+                    self.editable = false;
+                    self.drop_color_picker();
+                    if self.kind == ColumnKind::LongText {
+                        self.long_text_visit += 1;
+                        self.long_text_resize_start.set(None);
+                    }
+                    cx.emit(TextEvent::AccessLost(error));
+                }
+                cx.notify();
+                return;
+            }
+        };
+        let scalar = matches!(
+            self.kind,
+            ColumnKind::Date
+                | ColumnKind::LongText
+                | ColumnKind::ColorPicker
+                | ColumnKind::Link
+                | ColumnKind::Email
+                | ColumnKind::Phone
+                | ColumnKind::Hour
+                | ColumnKind::Country
+                | ColumnKind::Week
+                | ColumnKind::Tags
+        );
+        self.accepted = Some(saved);
+        let matches = if scalar {
+            self.accepted
+                .as_ref()
+                .is_some_and(|accepted| self.scalar_matches(&value, &accepted.value))
+        } else {
+            value == self.accepted_text()
+        };
+        self.error = None;
+        if matches {
+            self.failed = false;
+            self.failed_value = None;
+            self.retain(w, cx);
+            cx.emit(TextEvent::Changed);
+        } else if self.kind == ColumnKind::Checkbox {
+            if let Ok(checked) = value.parse::<bool>() {
+                self.choose_checkbox(checked, w, cx);
+            }
+        } else if self.kind == ColumnKind::Rating {
+            self.choose_direct(
+                CellValue::Rating((!value.is_empty()).then_some(value)),
+                w,
+                cx,
+            );
+        } else if scalar {
+            if let Ok(edit) = self.scalar_value(&value) {
+                self.begin_scalar(value, edit, self.accepted_revision(), w, cx);
+            }
+        } else {
+            self.input
+                .update(cx, |input, cx| input.set_value(value.clone(), w, cx));
+            self.begin_save(value, self.accepted_revision(), w, cx);
+        }
         cx.notify();
     }
 
@@ -12940,7 +12983,11 @@ impl TextCell {
                     notice
                         .child(
                             Button::new(key(format!("text-retry-{}-{}", self.column, self.item)))
-                                .label("Retry change")
+                                .label(if self.uses_windowed_text_recovery() && self.reading {
+                                    "Checking value…"
+                                } else {
+                                    "Retry change"
+                                })
                                 .link()
                                 .h(rems(1.75))
                                 .px_2()
@@ -13577,6 +13624,79 @@ mod tests {
     fn input(item: Uuid) -> String {
         format!("text-input-{}-{item}", ids().0)
     }
+
+    #[gpui_kit::test]
+    fn windowed_text_retry_preserves_the_failed_draft_until_its_exact_value_is_confirmed(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let (column_id, item_id) = ids();
+        let accepted = TypedCell {
+            column_id,
+            item_id,
+            revision: 2,
+            value: CellValue::Text(Some("Current value".into())),
+        };
+        let cell = cx
+            .update_window(window, |_, w, cx| {
+                let table = table.read(cx);
+                let (binding, board) = (table.binding.clone(), table.board);
+                cx.new(|cx| {
+                    TextCell::new(
+                        binding,
+                        Uuid::from_u128(800),
+                        board,
+                        accepted.clone(),
+                        w,
+                        cx,
+                    )
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            cell.update(cx, |cell, cx| {
+                cell.use_windowed_text_recovery();
+                cell.configure(UiPresentation::default(), true, false, cx);
+                cell.input
+                    .update(cx, |input, cx| input.set_value("Sent text", w, cx));
+                cell.finish_save(Err(EditError::Transport), None, w, cx);
+                let journal = cell.wanted.clone();
+                let saved = TypedCell {
+                    revision: 3,
+                    value: CellValue::Text(Some("Sent text".into())),
+                    ..accepted.clone()
+                };
+                for unrelated_or_stale in [
+                    TypedCell {
+                        item_id: Uuid::from_u128(61),
+                        ..saved.clone()
+                    },
+                    TypedCell {
+                        revision: 1,
+                        ..saved.clone()
+                    },
+                ] {
+                    cell.retry(w, cx);
+                    assert!(cell.pending());
+                    cell.finish_windowed_text_retry(Ok(unrelated_or_stale), w, cx);
+                    assert!(!cell.pending());
+                    assert_eq!(cell.accepted_cell(), Some(&accepted));
+                    assert_eq!(cell.wanted, journal);
+                    assert!(cell.failed);
+                }
+                cell.retry(w, cx);
+                cell.finish_windowed_text_retry(Ok(saved.clone()), w, cx);
+                assert_eq!(cell.accepted_cell(), Some(&saved));
+                assert!(!cell.pending());
+                assert!(!cell.failed);
+                assert!(cell.wanted.is_none());
+                assert!(cell.request.is_none());
+            });
+        })
+        .unwrap();
+    }
+
     fn tags_snapshot(tags: &[&str]) -> boardcraft_mobile_edit_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(240);
         read.columns[1].kind = ColumnKind::Tags;
