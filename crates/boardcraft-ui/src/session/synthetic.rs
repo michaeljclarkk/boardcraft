@@ -23,6 +23,8 @@ struct Unavailable {
     #[cfg(test)]
     group_order: bool,
     #[cfg(test)]
+    group_edit: Option<(TableCommand, Result<(), EditError>)>,
+    #[cfg(test)]
     formula_column: Option<FormulaColumnTestState>,
     #[cfg(test)]
     mirror: Option<MirrorTestState>,
@@ -413,6 +415,7 @@ impl BoardTransport for Unavailable {
             self.group_lifecycle.is_none()
                 && self.fold.is_none()
                 && !self.group_order
+                && self.group_edit.is_none()
                 && (self.root_audit.is_none() || self.item_window.is_none())
         });
         Box::pin(async move { table.ok_or(EditError::Transport) })
@@ -422,6 +425,7 @@ impl BoardTransport for Unavailable {
         if self.group_lifecycle.is_some()
             || self.fold.is_some()
             || self.group_order
+            || self.group_edit.is_some()
             || (self.root_audit.is_some() && self.item_window.is_some())
         {
             let table = self.table.clone();
@@ -448,6 +452,15 @@ impl BoardTransport for Unavailable {
         })
     }
     fn command(&self, _: Uuid, _command: TableCommand) -> BoardFuture<()> {
+        #[cfg(test)]
+        if let Some((expected, result)) = &self.group_edit
+            && expected.method() == _command.method()
+            && expected.path() == _command.path()
+            && expected.body() == _command.body()
+        {
+            let result = result.clone();
+            return Box::pin(async move { result });
+        }
         #[cfg(test)]
         if self.group_order
             && let TableCommand::GroupOrder {
@@ -729,6 +742,22 @@ impl Session {
             columns: Some(window.columns.clone()),
             item_window: Some(window),
             group_order: true,
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_group_edit_for_tests(
+        table: MainTableRead,
+        window: TableWindow,
+        expected: TableCommand,
+        result: Result<(), EditError>,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: Some(window.columns.clone()),
+            item_window: Some(window),
+            group_edit: Some((expected, result)),
             ..Default::default()
         }))
     }

@@ -720,9 +720,9 @@ fn reordering_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
         let move_down = w.find_by_label("Move group down");
         let menu_y = |label| w.find_by_label(label).bounds().top();
         assert!(menu_y("Collapse all groups") < menu_y("Select all items in group"));
-        assert!(menu_y("Select all items in group") < menu_y("Rename group…"));
-        assert!(menu_y("Rename group…") < menu_y("Change group colour…"));
-        assert!(menu_y("Change group colour…") < move_up.bounds().top());
+        assert!(menu_y("Select all items in group") < menu_y("Rename group"));
+        assert!(menu_y("Rename group") < menu_y("Change group colour"));
+        assert!(menu_y("Change group colour") < move_up.bounds().top());
         assert!(move_up.bounds().top() < move_down.bounds().top());
         assert!(move_down.bounds().top() < menu_y("Archive group"));
         let point = move_down.bounds().center();
@@ -748,6 +748,144 @@ fn reordering_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
         assert_eq!(w.find(format!("check-{first}")).checked(), Some(true));
         assert_eq!(board.selection, [first]);
         assert_eq!(board.anchor, Some(first));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn editing_a_group_on_a_large_board_keeps_the_draft_after_review(cx: &mut TestAppContext) {
+    use boardcraft_mobile_edit_client::{EditError, SavedItem, TableCommand, TableWindow};
+
+    let draft = "Draft work ";
+    let colour = "#00c875";
+    let colour_button = "group-use-colour-#00c875";
+    let first = Uuid::from_u128(59);
+    let structure = |board_revision, group_revision, name, colour| {
+        let groups = serde_json::from_value(json!([
+            {"id":"work","name":name,"colour":colour,"revision":group_revision,
+                "collapsed":false,"item_count":503,"items":[]},
+            {"id":"empty","name":"Empty","colour":"#443322","revision":1,
+                "collapsed":false,"item_count":0,"items":[]}
+        ]))
+        .unwrap();
+        MainTableRead::from_structure_response(groups, board_revision, 1, true, true).unwrap()
+    };
+    let window = |board_revision| {
+        let mut columns = super::columns::tests::snapshot(240);
+        columns.board_revision = board_revision;
+        columns.cells.clear();
+        TableWindow {
+            offset: 0,
+            board_revision,
+            view_revision: 1,
+            items: (59..107)
+                .map(|item| SavedItem {
+                    id: Uuid::from_u128(item),
+                    revision: 1,
+                    title: format!("Item {item}"),
+                })
+                .collect(),
+            columns,
+            status: None,
+        }
+    };
+    let command = |board_revision, group_revision| TableCommand::GroupFields {
+        id: "work".into(),
+        revision: Some(group_revision),
+        board_revision,
+        name: draft.into(),
+        colour: colour.into(),
+    };
+
+    let (handle, table) = visit_read(cx, structure(7, 1, "Work", "#443322"));
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |board, cx| {
+            let initial = window(7);
+            board.set_column_structure(initial.columns.clone(), None, w, cx);
+            board.complete_window_in_test(initial, w, cx);
+            board.binding = session::Session::with_group_edit_for_tests(
+                structure(8, 2, "Edited elsewhere", "#a25ddc"),
+                window(8),
+                command(7, 1),
+                Err(EditError::Conflict),
+            );
+        });
+        w.render_frame(cx);
+        w.click("group-menu-work", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let rename = w.find_by_label("Rename group").bounds().center();
+        w.pointer_down(rename, MouseButton::Left, cx);
+        w.pointer_up(rename, MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("group-name").value(), Some("Work"));
+        w.press("ctrl-a", cx);
+        let within_limit = "😀".repeat(80);
+        w.input(&within_limit, cx);
+        w.input("x", cx);
+        assert_eq!(w.find("group-name").value(), Some(within_limit.as_str()));
+        w.press("ctrl-a", cx);
+        w.input(draft, cx);
+        w.click(colour_button, cx);
+        w.click("confirm", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(table.read(cx).read.revision(), 7);
+        let editor = table.read(cx).editor.as_ref().unwrap().read(cx);
+        assert!(editor.message.contains("Board changed elsewhere"));
+        assert_eq!(w.find("group-name").value(), Some(draft));
+        assert_eq!(w.find(colour_button).checked(), Some(true));
+        w.click("review", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(table.read(cx).read.revision(), 8);
+        assert_eq!(w.find("group-name").value(), Some(draft));
+        assert_eq!(w.find(colour_button).checked(), Some(true));
+        w.click("adopt", cx);
+        assert_eq!(table.read(cx).read.groups()[0].name(), "Edited elsewhere");
+        assert_eq!(w.find("group-name").value(), Some(draft));
+        assert_eq!(w.find(colour_button).checked(), Some(true));
+        table.update(cx, |board, _| {
+            board.binding = session::Session::with_group_edit_for_tests(
+                structure(9, 3, draft.trim(), colour),
+                window(9),
+                command(8, 2),
+                Ok(()),
+            );
+        });
+        w.click("confirm", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let board = table.read(cx);
+        assert!(!board.pending && !board.reconcile && board.editor.is_none());
+        assert!(board.read.is_structure());
+        assert_eq!(board.read.revision(), 9);
+        assert_eq!(board.read.view_revision(), 1);
+        let groups = board.read.groups();
+        assert_eq!((groups[0].id(), groups[1].id()), ("work", "empty"));
+        assert_eq!(groups[0].name(), draft.trim());
+        assert_eq!(groups[0].colour(), colour);
+        assert_eq!(groups[0].revision(), 3);
+        assert_eq!(groups[0].item_count(), 503);
+        assert_eq!(board.loaded_item(0), Some(first));
+        assert!(w.find(format!("item-{first}")).visible());
     })
     .unwrap();
 }
@@ -828,7 +966,7 @@ fn touch_group_and_row_menus_keep_visible_glyphs_and_existing_commands(cx: &mut 
         assert!(window.find_by_label("Activity").visible());
         window.press("escape", cx);
         window.click("group-menu-g-a", cx);
-        let rename = window.find_by_label("Rename group…");
+        let rename = window.find_by_label("Rename group");
         let menu = rename
             .path()
             .iter()
@@ -842,7 +980,8 @@ fn touch_group_and_row_menus_keep_visible_glyphs_and_existing_commands(cx: &mut 
         window.render_frame(cx);
         assert!(window.find("group-name").visible());
         assert!(window.find("cancel").bounds().size.height >= px(40.));
-        window.click("cancel", cx);
+        assert!(window.find("close").visible());
+        window.click("close", cx);
         assert!(table.read(cx).editor.is_none());
     })
     .unwrap();

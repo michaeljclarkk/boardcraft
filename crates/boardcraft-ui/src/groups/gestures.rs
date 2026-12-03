@@ -852,7 +852,7 @@ impl Table {
                                 });
                             }),
                     );
-                    for label in ["Rename group…", "Change group colour…"] {
+                    for label in ["Rename group", "Change group colour"] {
                         let weak = weak.clone();
                         let id = menu_id.clone();
                         menu = menu.item(PopupMenuItem::new(label).disabled(!manageable).on_click(
