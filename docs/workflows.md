@@ -1,5 +1,19 @@
 # Workflow and gap register
 
+## 2026-12-04 — Extract info column
+
+On Tuesday's Demo Tasks board, Extract info offered Item and Notes as sources and seven extraction modes. Notes → Numbers for Collect vendor quotes reported “No matching information found. The existing cell has not changed.” The survey's Notes returned a suggested `42`. Cancelling and reopening retained it. Editing to `42 responses` and saving rendered that value on the board.
+
+Tuesday's separate Pixel also displayed `42 responses` in the survey's native Columns tab. Tapping the field opened the multiline editor with Save, Cancel and Clear. Cancel restored the display. Running the Collect vendor quotes review on the phone board showed the no-match notice and Source: Notes.
+
+Boardcraft's dedicated Pixel created the same Extract info column at width 160, ran the no-match case and cancelled. Windows ran the survey extraction, verified the empty board cell after Cancel, reopened the retained draft and saved `42 responses`. Standalone Chrome read that value after the server restart. Running the extraction again showed `42` and Source: Notes while the saved value remained visible underneath. Escape closed the review. Android reopened the same survey and read the accepted text in its native Columns tab. Cancel discarded an edit. Save stored a punctuation change, and a second save restored `42 responses`. The final builds showed the shared icon on all three clients.
+
+Migration 60 stored Notes → Numbers at column revision 1 and board revision 48. The no-match row stayed at item revision 27 without an Extract info cell. The survey held `42 responses` at revision 4 after one Windows save and two Android saves. Its Notes stayed `42 responses collected`. PostgreSQL and the protected GraphQL check covered source validation, the read-only suggestion, stale item and column revisions, accepted saves, local text documents and files, and the unconfigured AI response. The GPUI check covered a failed read, retry, no match, reopened review and edited save.
+
+Foundation stays at 98%. The configured AI provider path, other local modes in the running apps and imported values remain open. Tuesday centers the desktop cell contents and uses separate modal header and footer regions with a taller resizable review field. On the phone Tuesday's review sits lower and nearer the right edge. Boardcraft centers the shared dialog and keeps its actions above the dock.
+
+UI agent `01a23bf0-7861-7e53-9dad-c62dd3ee3659`. Cross-platform agent `01a23bf0-8a82-7ec2-90d8-9fbe47095657`.
+
 ## 2026-12-04 — Dependency column
 
 Tuesday's Demo Tasks board accepted one Dependency column and showed the same-board predecessor hint beneath the width setting. Depends on listed the board's items in their groups and excluded the current item. Selecting Draft project brief for Collect vendor quotes appeared immediately. The selected link opened a preview with Open item. The reverse choice returned “This dependency would create a cycle. Choose another item.” and kept Retry save, Review latest connections and Discard unsaved selection available. Another Dependency column returned “This board already has an active Dependency column.”
@@ -8,7 +22,7 @@ The dedicated Pixel created the column and saved that same predecessor. The pick
 
 The first live Android attempt found that the shared form sent a connection setting that the server already owns. The corrected shared request lets migration 59 set the current board and allow multiple predecessors. The final Android build saved through the ordinary form. Three focused GPUI checks passed including the actual form submission and cycle recovery. The 14 shared connection checks and three protected GraphQL checks passed. PostgreSQL tests covered transitive and self cycles, concurrent opposite links, duplicate restoration, retention of deleted-column edges and the existing Connect boards selection behavior.
 
-The live PostgreSQL board was at revision 47 with one Dependency definition, one native edge and zero scalar values for the column. Collect vendor quotes advanced to item revision 27 and kept its 10 December due date. The rejected reverse choice left Draft project brief at revision 13 with its 5 December due date. Foundation stays at 98%. At 1280×720 Tuesday opened its picker above the selected cell. Boardcraft's shared picker kept its taller panel inside the bottom edge of the window. Shared picker placement, imported relationships, the Tuesday phone comparison and standalone Chrome remain open.
+The live PostgreSQL board was at revision 47 with one Dependency definition, one native edge and zero scalar values for the column. Collect vendor quotes advanced to item revision 27 and kept its 10 December due date. The rejected reverse choice left Draft project brief at revision 13 with its 5 December due date. At 1280×720 Tuesday opened its picker above the selected cell. Boardcraft's shared picker kept its taller panel inside the bottom edge of the window. Standalone Chrome later read the persisted predecessor and opened Depends on. Tuesday's native survey item showed Not Required for an empty Dependency field. Boardcraft renders an em dash. Shared picker placement, the empty native field, imported relationships, a standalone Chrome edit and the remaining Tuesday phone interaction checks stay open.
 
 UI agent `01a23bf0-7861-7e53-9dad-c62dd3ee3659`. Cross-platform agent `01a23bf0-8a82-7ec2-90d8-9fbe47095657`.
 
@@ -22,7 +36,7 @@ The final Windows build closed history on Escape while keeping the same board op
 
 PostgreSQL migration 58 kept the two UTC session records at revisions 2 and 3 and their ordered board audit entries at item revisions 22–26. The total was 334 completed seconds with zero running sessions and zero scalar Time tracking cells. Focused PostgreSQL and protected GraphQL checks covered manual time validation, exact elapsed sums, replay, stale changes, paging, permissions and board-only activity. Four GPUI checks passed for ticking, pause, retained failure, historical time-zone conversion, Escape routing and timestamp wrapping at 280 pixels.
 
-Foundation stays at 98%. Live Remove, the comparison on Tuesday's phone, standalone Chrome and updates across already open clients remain open. Time tracking sessions also depend on the outstanding cross-board transfer and import work.
+Standalone Chrome later read the same 00:05:34 total and both sessions, saw Edited and closed history with Escape. Live Remove, the comparison on Tuesday's phone and updates across already open clients remain open. Time tracking sessions also depend on the outstanding cross-board transfer and import work.
 
 UI agent `01a23bf0-7861-7e53-9dad-c62dd3ee3659`. Cross-platform agent `01a23bf0-8a82-7ec2-90d8-9fbe47095657`.
 

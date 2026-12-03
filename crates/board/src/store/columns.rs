@@ -4,6 +4,11 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 mod email;
+mod extraction;
+pub use extraction::{
+    EXTRACTION_NOT_CONFIGURED_MESSAGE, ExtractionError, ExtractionMode, ExtractionResult,
+    ExtractionSettings, run_extraction, save_extracted_value,
+};
 mod formula;
 pub use formula::{FormulaScope, FormulaSettings, FormulaValue};
 mod mirror;
@@ -31,6 +36,7 @@ pub enum ColumnKind {
     Files,
     Text,
     LongText,
+    ExtractInfo,
     ColorPicker,
     Link,
     Email,
@@ -70,6 +76,7 @@ impl ColumnKind {
             Self::Files => "files",
             Self::Text => "text",
             Self::LongText => "long_text",
+            Self::ExtractInfo => "extract_info",
             Self::ColorPicker => "color_picker",
             Self::Link => "link",
             Self::Email => "email",
@@ -109,6 +116,7 @@ impl ColumnKind {
             "files" => Ok(Self::Files),
             "text" => Ok(Self::Text),
             "long_text" => Ok(Self::LongText),
+            "extract_info" => Ok(Self::ExtractInfo),
             "color_picker" => Ok(Self::ColorPicker),
             "link" => Ok(Self::Link),
             "email" => Ok(Self::Email),
@@ -150,6 +158,7 @@ pub enum CellValue {
     Files(u64),
     Text(Option<String>),
     LongText(Option<String>),
+    ExtractInfo(Option<String>),
     ColorPicker(Option<String>),
     Link(Option<LinkValue>),
     Email(Option<EmailValue>),
@@ -189,6 +198,7 @@ impl CellValue {
             Self::Files(_) => ColumnKind::Files,
             Self::Text(_) => ColumnKind::Text,
             Self::LongText(_) => ColumnKind::LongText,
+            Self::ExtractInfo(_) => ColumnKind::ExtractInfo,
             Self::ColorPicker(_) => ColumnKind::ColorPicker,
             Self::Link(_) => ColumnKind::Link,
             Self::Email(_) => ColumnKind::Email,
@@ -229,6 +239,7 @@ impl CellValue {
             Self::Files(count) => (*count > 0).then_some("files"),
             Self::Text(value)
             | Self::LongText(value)
+            | Self::ExtractInfo(value)
             | Self::ColorPicker(value)
             | Self::Hour(value)
             | Self::Number(value)
@@ -589,6 +600,7 @@ pub struct BoardColumn {
     pub progress_tracking: Option<ProgressTrackingSettings>,
     pub formula: Option<FormulaSettings>,
     pub mirror: Option<MirrorSettings>,
+    pub extraction: Option<ExtractionSettings>,
     pub status_completion: Vec<StatusCompletionLabel>,
 }
 
@@ -703,6 +715,7 @@ pub struct CreateColumn {
     pub progress_tracking: Option<ProgressTrackingSettings>,
     pub formula: Option<FormulaSettings>,
     pub mirror: Option<MirrorSettings>,
+    pub extraction: Option<ExtractionSettings>,
     pub done_status_labels: Option<Vec<String>>,
 }
 
@@ -721,6 +734,7 @@ pub enum ColumnError {
     DependencyExists,
     Formula(String),
     Mirror(String),
+    Extraction(&'static str),
     NumberFormat,
     NumberInexact,
     RatingRange,
@@ -1213,6 +1227,7 @@ pub fn create_column(
                 | ColumnKind::Dependency
                 | ColumnKind::Files
                 | ColumnKind::LongText
+                | ColumnKind::ExtractInfo
                 | ColumnKind::ColorPicker
                 | ColumnKind::Link
                 | ColumnKind::Email
@@ -1254,6 +1269,7 @@ pub fn create_column(
         || (input.progress_tracking.is_some() && input.kind != ColumnKind::ProgressTracking)
         || (input.formula.is_some() && input.kind != ColumnKind::Formula)
         || (input.mirror.is_some() && input.kind != ColumnKind::Mirror)
+        || (input.extraction.is_some() && input.kind != ColumnKind::ExtractInfo)
         || input
             .done_status_labels
             .as_ref()
@@ -1307,6 +1323,10 @@ pub fn create_column(
         if let Some(settings) = &input.mirror {
             mirror::validate_settings(db, board, settings)?;
             mirror::write_settings(db, board, input.id, settings)?;
+        }
+        if let Some(settings) = &input.extraction {
+            extraction::validate_settings(db, board, input.id, settings)?;
+            extraction::write_settings(db, board, input.id, settings)?;
         }
         if let Some(done) = &input.done_status_labels {
             let valid: i64 = db
@@ -1395,6 +1415,16 @@ pub fn create_column(
     if let Some(settings) = &input.mirror {
         mirror::validate_settings(db, board, settings)?;
     }
+    if input.kind == ColumnKind::ExtractInfo {
+        extraction::validate_settings(
+            db,
+            board,
+            input.id,
+            input.extraction.as_ref().ok_or(ColumnError::Extraction(
+                "Choose an extraction source and mode.",
+            ))?,
+        )?;
+    }
     db.execute("INSERT INTO board_columns(board_id,id,title,kind,position,width,button_text,button_color,
         auto_number_prefix,auto_number_across_board,auto_number_descending,progress_sources,progress_weights,formula_expression,formula_scope,connected_board_ids)
         VALUES($1,$2,$3,$4,$5,$6,COALESCE($7,'Click me'),COALESCE($8,'#0073ea'),COALESCE($9,''),COALESCE($10,false),COALESCE($11,false),$12,$13,$14,COALESCE($15,0::smallint),
@@ -1406,6 +1436,9 @@ pub fn create_column(
           &input.formula.as_ref().map(|settings| settings.scope.key())])?;
     if let Some(settings) = &input.mirror {
         mirror::write_settings(db, board, input.id, settings)?;
+    }
+    if let Some(settings) = &input.extraction {
+        extraction::write_settings(db, board, input.id, settings)?;
     }
     db.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
@@ -1611,7 +1644,8 @@ fn read_column_definitions(
             "SELECT id,title,kind,position,width,revision,connected_board_ids,allow_multiple_connections,button_text,button_color,
                     auto_number_prefix,auto_number_across_board,auto_number_descending,progress_sources,progress_weights,
                     formula_expression,formula_scope,mirror_connection_column_id,mirror_board_ids,mirror_column_ids,
-                    mirror_numbers,mirror_done_only FROM board_columns
+                    mirror_numbers,mirror_done_only,extraction_source_column_id,extraction_mode,
+                    extraction_instructions FROM board_columns
         WHERE board_id=$1 AND state=$2 ORDER BY position,id",
             &[&board.as_uuid(), &state],
         )?
@@ -1640,6 +1674,7 @@ fn read_column_definitions(
                     scope: FormulaScope::read(row.get(16)),
                 }),
                 mirror: mirror::read_settings(&row),
+                extraction: extraction::read_settings(&row),
                 progress_tracking: (kind == ColumnKind::ProgressTracking).then(|| ProgressTrackingSettings {
                     sources: row.get::<_, Vec<Uuid>>(13).into_iter()
                         .zip(row.get::<_, Vec<i16>>(14))
@@ -1738,6 +1773,7 @@ fn typed_cell(row: postgres::Row) -> Result<TypedCell, ColumnError> {
         }
         ColumnKind::Text => CellValue::Text(row.get(4)),
         ColumnKind::LongText => CellValue::LongText(row.get(4)),
+        ColumnKind::ExtractInfo => CellValue::ExtractInfo(row.get(4)),
         ColumnKind::ColorPicker => CellValue::ColorPicker(row.get(4)),
         ColumnKind::Hour => CellValue::Hour(row.get(4)),
         ColumnKind::Link => CellValue::Link(
@@ -2114,12 +2150,16 @@ pub fn save_cell(
         _ => None,
     };
     let mut value = match value {
-        CellValue::Text(value) => {
+        CellValue::Text(value) | CellValue::ExtractInfo(value) => {
             if value
                 .as_ref()
                 .is_some_and(|value| value.encode_utf16().count() > 100_000)
             {
-                return Err(ColumnError::Invalid);
+                return Err(if kind == ColumnKind::ExtractInfo {
+                    ColumnError::TextLimit
+                } else {
+                    ColumnError::Invalid
+                });
             }
             value.filter(|value| !value.is_empty())
         }
@@ -2319,7 +2359,7 @@ pub fn save_cell(
             stored.get(1)
         } else {
             db.query_one("INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,number_value,checked_value,revision,date_value,time_value,link_url,link_text,location_address,location_latitude,location_longitude,timeline_start,timeline_end,people,label_ids)
-                VALUES($1,$2,$3,$6,CASE WHEN $6 IN ('text','long_text','color_picker','email','phone','hour','country','world_clock','doc') THEN $4::text END,CASE WHEN $6 IN ('number','rating') THEN $4::text::numeric END,$7,$5,
+                VALUES($1,$2,$3,$6,CASE WHEN $6 IN ('text','long_text','extract_info','color_picker','email','phone','hour','country','world_clock','doc') THEN $4::text END,CASE WHEN $6 IN ('number','rating') THEN $4::text::numeric END,$7,$5,
                 CASE WHEN $6 IN ('date','week') THEN $4::text::date END,$8::text::time,CASE WHEN $6='link' THEN $4::text END,$9,$10,$11,$12,
                 CASE WHEN $6='timeline' THEN $13::text::date END,CASE WHEN $6='timeline' THEN $14::text::date END,$15,$16)
                 ON CONFLICT(column_id,item_id) DO UPDATE SET text_value=excluded.text_value,number_value=excluded.number_value,
@@ -2405,6 +2445,7 @@ fn scalar_value(
         }
         ColumnKind::Text => CellValue::Text(value),
         ColumnKind::LongText => CellValue::LongText(value),
+        ColumnKind::ExtractInfo => CellValue::ExtractInfo(value),
         ColumnKind::ColorPicker => CellValue::ColorPicker(value),
         ColumnKind::Hour => CellValue::Hour(value),
         ColumnKind::Link => CellValue::Link(value.map(|url| LinkValue::new(url, label))),

@@ -76,6 +76,9 @@ enum ApiError {
     FormulaInvalid(String),
     MirrorInvalid(String),
     TimeTrackingRejected(u16, &'static str),
+    ExtractionInvalid(&'static str),
+    ExtractionRejected(u16, &'static str),
+    ExtractionUnavailable(&'static str),
 }
 
 impl From<u16> for ApiError {
@@ -118,6 +121,9 @@ impl ApiError {
             Self::FormulaInvalid(_) => (422, Some("formula_invalid")),
             Self::MirrorInvalid(_) => (422, Some("mirror_invalid")),
             Self::TimeTrackingRejected(status, _) => (*status, Some("time_tracking_rejected")),
+            Self::ExtractionInvalid(_) => (422, Some("extraction_invalid")),
+            Self::ExtractionRejected(status, _) => (*status, Some("extraction_rejected")),
+            Self::ExtractionUnavailable(_) => (422, Some("extraction_not_configured")),
         }
     }
 }

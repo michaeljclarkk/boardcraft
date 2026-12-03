@@ -17,6 +17,8 @@ use gpui_kit::{
 };
 use uuid::Uuid;
 
+mod extraction;
+
 pub(crate) const UPDATES_EMPTY_TITLE: &str = "Write the first update on this item";
 pub(crate) const UPDATES_EMPTY_BODY: &str =
     "Mention someone or upload files to share with your team";
@@ -63,6 +65,10 @@ pub(crate) enum ItemScreenEvent {
         item: Uuid,
         title: String,
     },
+    ExtractionSaved {
+        board: Uuid,
+        cell: boardcraft_mobile_edit_client::TypedCell,
+    },
     Close,
 }
 
@@ -85,6 +91,9 @@ pub struct ItemScreen {
     work_column: Option<Uuid>,
     request: Option<Task<()>>,
     time_tick: Option<Task<()>>,
+    extraction: Option<extraction::Field>,
+    extraction_save: Option<Task<()>>,
+    extraction_confirmation: bool,
     generation: u64,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -117,6 +126,9 @@ impl ItemScreen {
             work_column: None,
             request: None,
             time_tick: None,
+            extraction: None,
+            extraction_save: None,
+            extraction_confirmation: false,
             generation: 0,
             focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
@@ -401,6 +413,42 @@ impl ItemScreen {
             } else {
                 value
             };
+            let column_id = column.id;
+            let writable_extraction =
+                !self.desktop && preview.can_edit && column.kind == ColumnKind::ExtractInfo;
+            let value =
+                if let Some(field) = self
+                    .extraction
+                    .as_ref()
+                    .filter(|field| field.column == column_id)
+                {
+                    self.extraction_field(field, &shown, cx).into_any_element()
+                } else {
+                    div()
+                        .id(SharedString::from(format!("mobile-item-value-{column_id}")))
+                        .test_support()
+                        .aria_label(shown.clone())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .min_h(px(40.))
+                        .py(px(6.))
+                        .px(px(12.))
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().accent)
+                        .text_size(px(14.))
+                        .text_color(cx.theme().foreground)
+                        .text_center()
+                        .child(shown)
+                        .when(writable_extraction, |field| {
+                            field.role(Role::Button).on_click(cx.listener(
+                                move |screen, _, w, cx| screen.edit_extraction(column_id, w, cx),
+                            ))
+                        })
+                        .into_any_element()
+                };
             list = list.child(
                 div()
                     .id(SharedString::from(format!(
@@ -417,29 +465,7 @@ impl ItemScreen {
                             .text_color(cx.theme().muted_foreground)
                             .child(column.title.clone()),
                     )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "mobile-item-value-{}",
-                                column.id
-                            )))
-                            .test_support()
-                            .aria_label(shown.clone())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .min_h(px(40.))
-                            .py(px(6.))
-                            .px(px(12.))
-                            .rounded(px(12.))
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .bg(cx.theme().accent)
-                            .text_size(px(14.))
-                            .text_color(cx.theme().foreground)
-                            .text_center()
-                            .child(shown),
-                    )
+                    .child(value)
                     .when(
                         !self.desktop
                             && matches!(
@@ -1229,6 +1255,7 @@ mod tests {
             connected_boards: Vec::new(),
             button: None,
             auto_number: None,
+            extraction: None,
             progress_tracking: None,
             formula: None,
             mirror: None,
@@ -1708,6 +1735,7 @@ mod tests {
             cx.subscribe(&screen, move |_, event: &ItemScreenEvent, _| {
                 let label = match event {
                     ItemScreenEvent::OpenActivity { .. } => "activity",
+                    ItemScreenEvent::ExtractionSaved { .. } => "extraction-saved",
                     ItemScreenEvent::Close => "close",
                 };
                 observed.borrow_mut().push(label);

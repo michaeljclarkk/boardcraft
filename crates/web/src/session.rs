@@ -12,9 +12,68 @@ use boardcraft_mobile_edit_client::{
     ConnectionItemPage, ConnectionPreview, MirrorBoardChoice, SaveBoardConnections,
     TimeSessionOutcome, TrackedHistory, checked_mirror_choices,
 };
+use boardcraft_mobile_edit_client::{
+    ExtractionAvailability, ExtractionError, ExtractionRequest, ExtractionResult,
+    SaveExtractedValue,
+};
 use futures::{FutureExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
+
+pub(super) async fn extraction_availability(
+    binding: &str,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ExtractionAvailability, EditError> {
+    let (availability, _) = request(
+        binding,
+        "GET",
+        "/navigation/columns/extraction-availability",
+        None,
+        executor,
+    )
+    .await?;
+    Ok(availability)
+}
+
+pub(super) async fn run_column_extraction(
+    binding: &str,
+    board: Uuid,
+    item: Uuid,
+    column: Uuid,
+    input: &ExtractionRequest,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ExtractionResult, ExtractionError> {
+    let (result, _) = request_with_decoder(
+        binding,
+        "POST",
+        &format!("/navigation/columns/{board}/{column}/{item}/run-extraction"),
+        body(input)?,
+        executor,
+        boardcraft_mobile_edit_client::gql::decode_extraction::<ExtractionResult>,
+    )
+    .await?;
+    result.checked(input)
+}
+
+pub(super) async fn save_extracted_value(
+    binding: &str,
+    board: Uuid,
+    item: Uuid,
+    column: Uuid,
+    input: &SaveExtractedValue,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<TypedCell, ExtractionError> {
+    let (cell, _) = request_with_decoder(
+        binding,
+        "PUT",
+        &format!("/navigation/columns/{board}/{column}/{item}/extracted-value"),
+        body(input)?,
+        executor,
+        boardcraft_mobile_edit_client::gql::decode_extraction::<TypedCell>,
+    )
+    .await?;
+    input.checked_cell(item, column, cell)
+}
 
 pub(super) async fn time_tracking_history(
     binding: &str,

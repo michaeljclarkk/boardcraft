@@ -843,6 +843,14 @@ impl Query {
         )?)
     }
 
+    fn extraction_availability(context: &GraphqlContext) -> FieldResult<GqlExtractionAvailability> {
+        payload(context.call(
+            Method::Get,
+            "/navigation/columns/extraction-availability".into(),
+            None,
+        )?)
+    }
+
     fn connection_items(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -1284,6 +1292,34 @@ impl Mutation {
         )?)
     }
 
+    fn run_column_extraction(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+        column_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlExtractionResult> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/columns/{board_id}/{column_id}/{item_id}/run-extraction"),
+            &input,
+        )?)
+    }
+
+    fn save_extracted_value(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+        column_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlTypedCell> {
+        payload(context.call_text(
+            Method::Put,
+            format!("/navigation/columns/{board_id}/{column_id}/{item_id}/extracted-value"),
+            &input,
+        )?)
+    }
+
     /// The accepted Status cell value.
     fn save_status_cell(
         context: &GraphqlContext,
@@ -1569,7 +1605,13 @@ fn status_error(error: ApiError) -> FieldError<DefaultScalarValue> {
         (ApiError::FormulaInvalid(message) | ApiError::MirrorInvalid(message), _) => {
             message.as_str()
         }
-        (ApiError::TimeTrackingRejected(_, message), _) => message,
+        (
+            ApiError::TimeTrackingRejected(_, message)
+            | ApiError::ExtractionInvalid(message)
+            | ApiError::ExtractionRejected(_, message)
+            | ApiError::ExtractionUnavailable(message),
+            _,
+        ) => message,
         (ApiError::DependencyCycle, _) => {
             "This dependency would create a cycle. Choose another item."
         }

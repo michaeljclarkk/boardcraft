@@ -3,7 +3,7 @@ use crate::{binding, session};
 use boardcraft_mobile_edit_client::*;
 use boardcraft_ui::{
     automation::{AutomationFuture, AutomationTransport},
-    session::{BoardFuture, BoardTransport, ColumnSaveFuture, StoredCellDraft},
+    session::{BoardFuture, BoardTransport, ColumnSaveFuture, ExtractionFuture, StoredCellDraft},
 };
 use gpui_kit::BackgroundExecutor;
 use uuid::Uuid;
@@ -87,6 +87,38 @@ impl AutomationTransport for BrowserSessionTransport {
     }
 }
 impl BoardTransport for BrowserSessionTransport {
+    fn extraction_availability(&self) -> BoardFuture<ExtractionAvailability> {
+        let s = self.clone();
+        Box::pin(async move { session::extraction_availability(&s.binding, &s.executor).await })
+    }
+
+    fn run_column_extraction(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        input: ExtractionRequest,
+    ) -> ExtractionFuture<ExtractionResult> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::run_column_extraction(&s.binding, board, item, column, &input, &s.executor)
+                .await
+        })
+    }
+
+    fn save_extracted_value(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        input: SaveExtractedValue,
+    ) -> ExtractionFuture<TypedCell> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::save_extracted_value(&s.binding, board, item, column, &input, &s.executor)
+                .await
+        })
+    }
     fn time_tracking_history(
         &self,
         board: Uuid,

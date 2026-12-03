@@ -12,7 +12,7 @@
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::{ColumnSaveError, EditError, TimeSessionOutcome};
+use crate::{ColumnSaveError, EditError, ExtractionError, TimeSessionOutcome};
 
 #[derive(Clone, Debug)]
 pub struct Call {
@@ -377,6 +377,9 @@ fn build(
                 })),
             )
         }
+        ("GET", ["navigation", "columns", "extraction-availability"]) => {
+            call("extractionAvailability", "query", &[], &[], None)
+        }
         ("GET", ["navigation", "columns", board]) => {
             board_call(board, "columns", "query", "boardId")
         }
@@ -733,6 +736,14 @@ fn build(
             &[],
             Some(json!({"boardId": board, "itemId": item, "columnId": column, "input": input_text.clone().unwrap_or_else(|| "null".to_string())})),
         ),
+        ("POST", ["navigation", "columns", board, column, item, "run-extraction"])
+        | ("PUT", ["navigation", "columns", board, column, item, "extracted-value"]) => call(
+            if method == "POST" { "runColumnExtraction" } else { "saveExtractedValue" },
+            "mutation",
+            &[("boardId", "UUID!"), ("itemId", "UUID!"), ("columnId", "UUID!"), ("input", "String!")],
+            &[],
+            Some(json!({"boardId": board, "itemId": item, "columnId": column, "input": input_text.clone().unwrap_or_else(|| "null".to_string())})),
+        ),
         ("POST", ["navigation", "columns", board, "order"]) => call(
             "reorderBoardResources",
             "mutation",
@@ -1002,14 +1013,14 @@ fn selection_for(field: &str) -> Option<&'static str> {
     );
     const VIEW: &str =
         "{id name filter shared owner filters{statusValues includeEmptyStatus groupIds}}";
-    const COLUMNS: &str = "{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on ProgressTrackingCellValue{basisPoints} ... on FormulaCellValue{numberText error applicable} ... on MirrorCellValue{kind values{itemId boardId itemName columnId text color done} numberResult doneOnly issue} ... on TimeTrackingCellValue{completedSeconds runningSince runningId} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}}";
+    const COLUMNS: &str = "{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on ProgressTrackingCellValue{basisPoints} ... on FormulaCellValue{numberText error applicable} ... on MirrorCellValue{kind values{itemId boardId itemName columnId text color done} numberResult doneOnly issue} ... on TimeTrackingCellValue{completedSeconds runningSince runningId} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}}";
     const STATUS_CHOICE: &str = "{key label color}";
     const STATUS_CELL: &str = "{itemId revision value}";
     const STATUS_TABLE: &str =
         "{columnId title choices{key label color} cells{itemId revision value}}";
     const STATUS_LABELS: &str = "{actorId columnId choices{key label color} canEdit}";
     const CONNECTION_CELL: &str = "{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}";
-    const CONNECTION_PREVIEW: &str = "{boardId itemId boardName itemName groupId groupName groupColor canEdit columns{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on ProgressTrackingCellValue{basisPoints} ... on FormulaCellValue{numberText error applicable} ... on MirrorCellValue{kind values{itemId boardId itemName columnId text color done} numberResult doneOnly issue} ... on TimeTrackingCellValue{completedSeconds runningSince runningId} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}} statusLabels{actorId columnId choices{key label color} canEdit} people{id username email role active teams}}";
+    const CONNECTION_PREVIEW: &str = "{boardId itemId boardName itemName groupId groupName groupColor canEdit columns{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on ProgressTrackingCellValue{basisPoints} ... on FormulaCellValue{numberText error applicable} ... on MirrorCellValue{kind values{itemId boardId itemName columnId text color done} numberResult doneOnly issue} ... on TimeTrackingCellValue{completedSeconds runningSince runningId} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}} statusLabels{actorId columnId choices{key label color} canEdit} people{id username email role active teams}}";
     const FILE_PAGE: &str = "{boardId columnId itemId itemRevision columnRevision totalCount files{id name size contentType ownerId createdAt postId canRemove} hasMore offset}";
     const AUTOMATION_CATALOG: &str = "{boardName columns{id name kind choices{value name}} triggers actions maximumConditions maximumActions maximumRules people{id name canAssign canMention team} items{id name}}";
     const AUTOMATION_RULE: &str = "{id name trigger conditions actions enabled revision disposition dependencyIssue productColumnId assigneeIds sourceRecipes evidence decision canonicalRuleId definition{trigger{kind columnId value previousValue} conditions{columnId operator value} actions{kind columnId value personIds days recipient title message dateBasis} conditionsMode actionGroups{conditions{columnId operator value} actions{kind columnId value personIds days recipient title message dateBasis} mode}} position archived createdBy createdAt}";
@@ -1058,6 +1069,11 @@ fn selection_for(field: &str) -> Option<&'static str> {
         | "changeColumnState"
         | "reorderBoardResources" => Some(COLUMNS),
         "pressColumnButton" => None,
+        "extractionAvailability" => Some("{aiConfigured message}"),
+        "runColumnExtraction" => Some("{text found itemRevision columnRevision sourceName}"),
+        "saveExtractedValue" => Some(
+            "{columnId itemId revision value{kind value{__typename ... on TextCellValue{text}}}}",
+        ),
         "timeTrackingHistory" => {
             Some("{sessions{id actorId actorName startedAt endedAt revision edited} hasMore}")
         }
@@ -1339,6 +1355,9 @@ pub fn decode_column_save<T: DeserializeOwned>(
         match error["extensions"]["code"].as_str() {
             Some("formula_invalid") => return Err(ColumnSaveError::FormulaInvalid(message.into())),
             Some("mirror_invalid") => return Err(ColumnSaveError::MirrorInvalid(message.into())),
+            Some("extraction_invalid") => {
+                return Err(ColumnSaveError::ExtractionInvalid(message.into()));
+            }
             _ => (),
         }
     }
@@ -1365,6 +1384,31 @@ pub fn decode_time_session(
         ));
     }
     decode(call, response)
+}
+
+pub fn decode_extraction<T: DeserializeOwned>(
+    call: &Call,
+    response: &Value,
+) -> Result<(T, Meta), ExtractionError> {
+    if let Some(error) = response
+        .get("errors")
+        .and_then(Value::as_array)
+        .and_then(|errors| errors.first())
+        && matches!(
+            error["extensions"]["code"].as_str(),
+            Some("extraction_rejected" | "extraction_not_configured")
+        )
+        && let Some(message) = error["message"]
+            .as_str()
+            .filter(|message| !message.trim().is_empty())
+    {
+        match error["extensions"]["http"].as_i64() {
+            Some(409) => return Err(ExtractionError::Conflict(message.into())),
+            Some(404 | 422) => return Err(ExtractionError::Rejected(message.into())),
+            _ => (),
+        }
+    }
+    decode(call, response).map_err(ExtractionError::from)
 }
 
 fn graphql_keys_to_snake(value: Value) -> Value {

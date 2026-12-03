@@ -35,6 +35,8 @@ pub enum ColumnKind {
     Formula,
     Mirror,
     TimeTracking,
+    #[serde(alias = "EXTRACT_INFO")]
+    ExtractInfo,
     Button,
     People,
     Dropdown,
@@ -432,6 +434,111 @@ pub struct FormulaValue {
     pub applicable: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtractionMode {
+    #[default]
+    #[serde(alias = "NAMED_FIELD")]
+    NamedField,
+    #[serde(alias = "EMAIL")]
+    Email,
+    #[serde(alias = "PHONE")]
+    Phone,
+    #[serde(alias = "URL")]
+    Url,
+    #[serde(alias = "NUMBER")]
+    Number,
+    #[serde(alias = "DATE")]
+    Date,
+    #[serde(alias = "AI")]
+    Ai,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractionSettings {
+    /// The nil UUID identifies the board's built-in Item name field.
+    pub source_column_id: Uuid,
+    pub mode: ExtractionMode,
+    pub instructions: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractionAvailability {
+    pub ai_configured: bool,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractionRequest {
+    pub expected_revision: i64,
+    pub expected_column_revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveExtractedValue {
+    pub expected_revision: i64,
+    pub expected_column_revision: i64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractionResult {
+    pub text: String,
+    pub found: bool,
+    pub item_revision: i64,
+    pub column_revision: i64,
+    pub source_name: String,
+}
+
+impl ExtractionResult {
+    pub fn checked(self, input: &ExtractionRequest) -> Result<Self, ExtractionError> {
+        if self.item_revision != input.expected_revision
+            || self.column_revision != input.expected_column_revision
+            || self.found == self.text.is_empty()
+        {
+            return Err(EditError::Transport.into());
+        }
+        Ok(self)
+    }
+}
+
+impl SaveExtractedValue {
+    pub fn checked_cell(
+        &self,
+        item: Uuid,
+        column: Uuid,
+        cell: TypedCell,
+    ) -> Result<TypedCell, ExtractionError> {
+        let cell = cell.checked()?;
+        if cell.item_id != item
+            || cell.column_id != column
+            || cell.revision < self.expected_revision
+            || cell.value.kind() != ColumnKind::ExtractInfo
+        {
+            return Err(EditError::Transport.into());
+        }
+        Ok(cell)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExtractionError {
+    Edit(EditError),
+    Rejected(String),
+    Conflict(String),
+}
+
+impl From<EditError> for ExtractionError {
+    fn from(error: EditError) -> Self {
+        Self::Edit(error)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TimeTrackingValue {
@@ -669,6 +776,8 @@ pub struct BoardColumn {
     pub formula: Option<FormulaSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<MirrorSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extraction: Option<ExtractionSettings>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -702,6 +811,7 @@ pub enum CellValue {
     Formula(FormulaValue),
     Mirror(MirrorValue),
     TimeTracking(TimeTrackingValue),
+    ExtractInfo(Option<String>),
     Button(String),
     People(Option<PeopleValue>),
     Dropdown(Option<DropdownValue>),
@@ -768,6 +878,8 @@ impl<'de> Deserialize<'de> for CellValue {
             (ColumnKind::TimeTracking, Payload::TimeTracking(value)) => {
                 Ok(Self::TimeTracking(value))
             }
+            (ColumnKind::ExtractInfo, Payload::Text(value)) => Ok(Self::ExtractInfo(Some(value))),
+            (ColumnKind::ExtractInfo, Payload::Null(())) => Ok(Self::ExtractInfo(None)),
             (ColumnKind::Text, Payload::Text(value)) => Ok(Self::Text(Some(value))),
             (ColumnKind::LongText, Payload::Text(value)) => Ok(Self::LongText(Some(value))),
             (ColumnKind::Status, Payload::Text(value)) => Ok(Self::Status(Some(value))),
@@ -867,6 +979,7 @@ impl CellValue {
             Self::Formula(_) => ColumnKind::Formula,
             Self::Mirror(_) => ColumnKind::Mirror,
             Self::TimeTracking(_) => ColumnKind::TimeTracking,
+            Self::ExtractInfo(_) => ColumnKind::ExtractInfo,
             Self::Button(_) => ColumnKind::Button,
             Self::People(_) => ColumnKind::People,
             Self::Dropdown(_) => ColumnKind::Dropdown,
@@ -910,6 +1023,7 @@ impl CellValue {
                 .as_deref()
                 .or_else(|| value.values.first().and_then(|value| value.text.as_deref())),
             Self::TimeTracking(_) => None,
+            Self::ExtractInfo(value) => value.as_deref(),
             Self::Button(value) => Some(value.as_str()),
             Self::People(value) => value
                 .as_ref()
@@ -1048,6 +1162,7 @@ impl TypedCell {
                     value.item_revision == self.revision && value.clone().checked().is_ok()
                 }
                 CellValue::Number(Some(value)) => valid_number_text(value),
+                CellValue::ExtractInfo(Some(value)) => value.encode_utf16().count() <= 100_000,
                 CellValue::Rating(Some(value)) => valid_rating_stars(value).is_some(),
                 CellValue::ColorPicker(Some(value)) => valid_color_hex(value),
                 CellValue::Date(Some(value)) => valid_date_value(value),
@@ -1445,6 +1560,8 @@ pub struct CreateColumn {
     pub formula: Option<FormulaSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<MirrorSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extraction: Option<ExtractionSettings>,
 }
 
 impl CreateColumn {
@@ -1460,6 +1577,7 @@ pub enum ColumnSaveError {
     Edit(EditError),
     FormulaInvalid(String),
     MirrorInvalid(String),
+    ExtractionInvalid(String),
 }
 
 impl From<EditError> for ColumnSaveError {
@@ -1472,9 +1590,9 @@ impl From<ColumnSaveError> for EditError {
     fn from(error: ColumnSaveError) -> Self {
         match error {
             ColumnSaveError::Edit(error) => error,
-            ColumnSaveError::FormulaInvalid(_) | ColumnSaveError::MirrorInvalid(_) => {
-                Self::InvalidDraft
-            }
+            ColumnSaveError::FormulaInvalid(_)
+            | ColumnSaveError::MirrorInvalid(_)
+            | ColumnSaveError::ExtractionInvalid(_) => Self::InvalidDraft,
         }
     }
 }
@@ -1519,6 +1637,44 @@ pub struct CellEdit {
 
 #[cfg(not(target_family = "wasm"))]
 impl crate::EditClient {
+    pub fn extraction_availability(&self) -> Result<ExtractionAvailability, EditError> {
+        let (availability, _) =
+            self.gql_as("GET", "/navigation/columns/extraction-availability", None)?;
+        Ok(availability)
+    }
+
+    pub fn run_column_extraction(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        input: &ExtractionRequest,
+    ) -> Result<ExtractionResult, ExtractionError> {
+        let (result, _) = self.gql_with_decoder(
+            "POST",
+            &format!("/navigation/columns/{board}/{column}/{item}/run-extraction"),
+            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
+            crate::gql::decode_extraction::<ExtractionResult>,
+        )?;
+        result.checked(input)
+    }
+
+    pub fn save_extracted_value(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        column: Uuid,
+        input: &SaveExtractedValue,
+    ) -> Result<TypedCell, ExtractionError> {
+        let (cell, _) = self.gql_with_decoder(
+            "PUT",
+            &format!("/navigation/columns/{board}/{column}/{item}/extracted-value"),
+            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
+            crate::gql::decode_extraction::<TypedCell>,
+        )?;
+        input.checked_cell(item, column, cell)
+    }
+
     pub fn time_tracking_history(
         &self,
         board: Uuid,
@@ -1773,6 +1929,7 @@ mod tests {
             done_status_labels: None,
             formula: None,
             mirror: None,
+            extraction: None,
         }
         .with_button(settings.clone());
         assert_eq!(request.button, Some(settings));
@@ -2011,6 +2168,7 @@ mod tests {
                 status_completion: Vec::new(),
                 formula: None,
                 mirror: None,
+                extraction: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -2091,6 +2249,7 @@ mod tests {
                 status_completion: Vec::new(),
                 formula: None,
                 mirror: None,
+                extraction: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -3082,6 +3241,7 @@ mod tests {
                 status_completion: Vec::new(),
                 formula: None,
                 mirror: None,
+                extraction: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -3161,6 +3321,7 @@ mod tests {
                 status_completion: Vec::new(),
                 formula: None,
                 mirror: None,
+                extraction: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -3338,6 +3499,7 @@ mod tests {
                 status_completion: Vec::new(),
                 formula: None,
                 mirror: None,
+                extraction: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),
@@ -3422,6 +3584,7 @@ mod tests {
                 status_completion: Vec::new(),
                 formula: None,
                 mirror: None,
+                extraction: None,
                 labels: Vec::new(),
             }],
             hidden_columns: Vec::new(),

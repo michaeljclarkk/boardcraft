@@ -301,6 +301,7 @@ fn auto_number_settings_round_trip_through_the_shared_column_operations() {
         done_status_labels: None,
         formula: None,
         mirror: None,
+        extraction: None,
     };
     let created = client.create_column(f.board, &draft).unwrap();
     let definition = created
@@ -423,6 +424,7 @@ fn dependency_reuses_protected_connections_and_preserves_edges_on_cycle() {
         done_status_labels: None,
         formula: None,
         mirror: None,
+        extraction: None,
     };
     assert_eq!(
         editor.create_column(f.board, &draft),
@@ -672,6 +674,7 @@ fn mirror_reads_and_edits_only_authorized_linked_targets() {
         done_status_labels: None,
         formula: None,
         mirror: None,
+        extraction: None,
     };
     let blank = client.save_column(f.board, &draft).unwrap();
     let definition = blank.columns.iter().find(|column| column.id == id).unwrap();
@@ -862,6 +865,206 @@ fn mirror_reads_and_edits_only_authorized_linked_targets() {
 }
 
 #[test]
+fn extraction_suggests_without_writing_and_requires_current_revisions_to_save() {
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, ColumnSaveError, CreateColumn, EditClient, EditError,
+        ExtractionError, ExtractionMode, ExtractionRequest, ExtractionSettings, SaveExtractedValue,
+    };
+
+    let f = Fixture::with_titles(["Reach plan@example.com, backup@example.org", "No address"]);
+    let owner = f.seed_account("extraction-owner", "password", Role::Owner);
+    f.seed_account("extraction-viewer", "password", Role::Viewer);
+    let workspace = Uuid::new_v4();
+    let mut db = f.connect();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Open',0,true,true)",
+        &[&workspace, &owner],
+    ).unwrap();
+    db.execute(
+        "INSERT INTO board_policies(board_id,creator_id,workspace_id,name,position,kind) VALUES($1,$2,$3,'Planning',0,'main')",
+        &[&f.board, &owner, &workspace],
+    ).unwrap();
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let owner_token = sign_in(&f.schema.config, "extraction-owner", "password").unwrap();
+    let viewer_token = sign_in(&f.schema.config, "extraction-viewer", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, owner_token.encoded()).unwrap();
+    let viewer = EditClient::with_bearer(host.port, viewer_token.encoded()).unwrap();
+    let availability = client.extraction_availability().unwrap();
+    assert!(!availability.ai_configured);
+    assert_eq!(
+        availability.message,
+        store::EXTRACTION_NOT_CONFIGURED_MESSAGE
+    );
+    assert_eq!(
+        viewer.extraction_availability(),
+        Err(EditError::PermissionDenied)
+    );
+
+    let column = Uuid::new_v4();
+    let mut draft = CreateColumn {
+        id: column,
+        board_revision: client
+            .read_column_structure(f.board)
+            .unwrap()
+            .board_revision,
+        column_revision: 0,
+        title: "Emails".into(),
+        kind: ColumnKind::ExtractInfo,
+        position: 1,
+        width: 160,
+        connection_config: None,
+        preserve_text_on_connect: false,
+        button: None,
+        auto_number: None,
+        progress_tracking: None,
+        done_status_labels: None,
+        formula: None,
+        mirror: None,
+        extraction: Some(ExtractionSettings {
+            source_column_id: Uuid::nil(),
+            mode: ExtractionMode::NamedField,
+            instructions: String::new(),
+        }),
+    };
+    assert_eq!(
+        client.save_column(f.board, &draft),
+        Err(ColumnSaveError::ExtractionInvalid(
+            "Enter the field name or AI extraction instructions.".into()
+        ))
+    );
+    draft.extraction.as_mut().unwrap().mode = ExtractionMode::Email;
+    let before = client.save_column(f.board, &draft).unwrap();
+    let column_before = before
+        .columns
+        .iter()
+        .find(|entry| entry.id == column)
+        .unwrap();
+    assert_eq!(column_before.extraction, draft.extraction);
+    let first = before
+        .cells
+        .iter()
+        .find(|cell| cell.column_id == column && cell.item_id == FIRST)
+        .unwrap();
+    let second = before
+        .cells
+        .iter()
+        .find(|cell| cell.column_id == column && cell.item_id == SECOND)
+        .unwrap();
+    assert_eq!(first.value, CellValue::ExtractInfo(None));
+    let request = ExtractionRequest {
+        expected_revision: first.revision,
+        expected_column_revision: column_before.revision,
+    };
+    assert_eq!(
+        viewer.run_column_extraction(f.board, FIRST, column, &request),
+        Err(ExtractionError::Edit(EditError::PermissionDenied))
+    );
+    let no_match = client
+        .run_column_extraction(
+            f.board,
+            SECOND,
+            column,
+            &ExtractionRequest {
+                expected_revision: second.revision,
+                ..request.clone()
+            },
+        )
+        .unwrap();
+    assert!(!no_match.found && no_match.text.is_empty());
+    let result = client
+        .run_column_extraction(f.board, FIRST, column, &request)
+        .unwrap();
+    assert!(result.found);
+    assert_eq!(result.source_name, "Item");
+    assert_eq!(result.text, "plan@example.com, backup@example.org");
+    assert_eq!(client.read_columns(f.board).unwrap(), before);
+
+    let mut save = SaveExtractedValue {
+        expected_revision: result.item_revision,
+        expected_column_revision: result.column_revision,
+        text: "Reviewed@example.com".into(),
+    };
+    assert_eq!(
+        viewer.save_extracted_value(f.board, FIRST, column, &save),
+        Err(ExtractionError::Edit(EditError::PermissionDenied))
+    );
+    let manual = client
+        .save_cell(
+            f.board,
+            column,
+            FIRST,
+            &CellEdit {
+                revision: first.revision,
+                value: CellValue::ExtractInfo(Some("Manual value".into())),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        manual.value,
+        CellValue::ExtractInfo(Some("Manual value".into()))
+    );
+    let stale = "The item or extraction settings changed. Reload and run extraction again before saving; your suggested value is retained.";
+    assert_eq!(
+        client.save_extracted_value(f.board, FIRST, column, &save),
+        Err(ExtractionError::Conflict(stale.into()))
+    );
+    let refreshed = client
+        .run_column_extraction(
+            f.board,
+            FIRST,
+            column,
+            &ExtractionRequest {
+                expected_revision: manual.revision,
+                ..request
+            },
+        )
+        .unwrap();
+    assert_eq!(refreshed.text, result.text);
+    save.expected_revision = refreshed.item_revision;
+    let reviewed = client
+        .save_extracted_value(f.board, FIRST, column, &save)
+        .unwrap();
+    assert_eq!(reviewed.revision, manual.revision + 1);
+    assert_eq!(reviewed.value, CellValue::ExtractInfo(Some(save.text)));
+    let projected = client.read_main_table_window(f.board, 0, 1).unwrap();
+    assert!(projected.columns.cells.contains(&reviewed));
+    assert!(
+        client
+            .item_activity(f.board, FIRST)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.field == "Emails" && entry.after == "Reviewed@example.com")
+    );
+
+    draft.board_revision = before.board_revision;
+    draft.column_revision = column_before.revision;
+    let settings = draft.extraction.as_mut().unwrap();
+    settings.mode = ExtractionMode::Ai;
+    settings.instructions = "Find the addresses".into();
+    let configured = client.save_column(f.board, &draft).unwrap();
+    let column_revision = configured
+        .columns
+        .iter()
+        .find(|entry| entry.id == column)
+        .unwrap()
+        .revision;
+    assert_eq!(
+        client.run_column_extraction(
+            f.board,
+            FIRST,
+            column,
+            &ExtractionRequest {
+                expected_revision: reviewed.revision,
+                expected_column_revision: column_revision,
+            }
+        ),
+        Err(ExtractionError::Rejected(availability.message))
+    );
+    assert_eq!(client.read_columns(f.board).unwrap(), configured);
+}
+
+#[test]
 fn time_tracking_preserves_history_revisions_and_rule_messages() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ChangeTimeSession, ColumnKind, ColumnState, CreateColumn, EditClient,
@@ -910,6 +1113,7 @@ fn time_tracking_preserves_history_revisions_and_rule_messages() {
                 done_status_labels: None,
                 formula: None,
                 mirror: None,
+                extraction: None,
             },
         )
         .unwrap();
@@ -1142,6 +1346,7 @@ fn formula_save_preserves_scope_results_and_exact_graphql_rejections() {
         done_status_labels: None,
         formula: None,
         mirror: None,
+        extraction: None,
     };
     let created = client.create_column(f.board, &draft).unwrap();
     let source_cell = created
@@ -1576,6 +1781,7 @@ fn archive_restore_advances_board_audit_and_preserves_item_history() {
                     done_status_labels: None,
                     formula: None,
                     mirror: None,
+                    extraction: None,
                 },
             )
             .unwrap()
@@ -1763,6 +1969,7 @@ fn manual_group_moves_refresh_audit_without_appearing_in_item_activity() {
                     done_status_labels: None,
                     formula: None,
                     mirror: None,
+                    extraction: None,
                 },
             )
             .unwrap()
@@ -1954,6 +2161,7 @@ fn status_completion_selection_round_trips_without_changing_labels_or_cells() {
         done_status_labels: Some(done.clone()),
         formula: None,
         mirror: None,
+        extraction: None,
     };
     let selected = client.create_column(f.board, &draft).unwrap();
     let mut expected = column.clone();
@@ -2084,6 +2292,7 @@ fn progress_tracking_round_trips_weights_and_bounded_derived_values() {
         done_status_labels: None,
         formula: None,
         mirror: None,
+        extraction: None,
     };
     let weights = |a, b| {
         Some(ProgressTrackingSettings {
@@ -2290,6 +2499,7 @@ fn audit_columns_project_viewer_local_stamps_and_keep_legacy_text() {
                     done_status_labels: None,
                     formula: None,
                     mirror: None,
+                    extraction: None,
                 },
             )
             .unwrap()

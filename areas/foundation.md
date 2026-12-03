@@ -49,10 +49,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Persist Mirror settings, read authorized linked fields and save edits to the linked item
 - [x] Start, pause, add and edit durable Time tracking sessions through the shared board
 - [x] Persist same-board predecessors with one active Dependency column and reject cycles atomically
+- [x] Keep local Extract info suggestions separate from reviewed values and save with current item and column revisions
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04: Android configured Extract info to read numbers from Notes. Windows edited and saved an extracted result, Chrome read the result and reviewed a fresh suggestion, and the Android item editor saved and restored the accepted value. Tuesday's phone showed the same no-match outcome and native editor actions. PostgreSQL kept the settings, the edited value and the audit trail. Configured AI and exact review geometry remain open. [Workflow register](../docs/workflows.md#2026-12-04--extract-info-column)
 
 2026-12-04 Dependency's same-board selection, reverse-cycle refusal and linked item preview were exercised on Demo Tasks. The dedicated Pixel saved the one predecessor, Windows rejected a duplicate column, and the integrated browser reopened the linked item after reload. PostgreSQL kept both due dates, one native edge and no scalar Dependency cell. Picker placement, imported relationships and the Tuesday phone comparison remain open. [Workflow register](../docs/workflows.md#2026-12-04--dependency-column)
 

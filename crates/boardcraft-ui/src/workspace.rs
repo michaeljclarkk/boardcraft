@@ -860,6 +860,13 @@ impl Workspace {
                 ItemScreenEvent::OpenActivity { board, item, title } => {
                     view.open_activity(*board, *item, title.clone(), window, cx)
                 }
+                ItemScreenEvent::ExtractionSaved { board, cell } => {
+                    if let Some(table) = &view.table {
+                        table.update(cx, |table, cx| {
+                            table.accept_item_extraction(*board, cell.clone(), window, cx)
+                        });
+                    }
+                }
             },
         ));
         self.item_screen = Some(screen);
@@ -2284,6 +2291,12 @@ impl Workspace {
             self.close_mobile_browse(window, cx);
             return true;
         }
+        if matches!(self.page, Page::Item)
+            && let Some(screen) = &self.item_screen
+            && screen.update(cx, |screen, cx| screen.dismiss_extraction_field(window, cx))
+        {
+            return true;
+        }
         if self.global_search_return
             && matches!(
                 self.page,
@@ -3147,7 +3160,9 @@ impl Render for Workspace {
                 if event.keystroke.key == "escape"
                     && matches!(view.page, Page::Board)
                     && let Some(table) = &view.table
-                    && table.update(cx, |table, cx| table.dismiss_time_history(w, cx))
+                    && table.update(cx, |table, cx| {
+                        table.dismiss_time_history(w, cx) || table.dismiss_extraction(w, cx)
+                    })
                 {
                     cx.stop_propagation();
                 }
