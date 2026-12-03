@@ -289,4 +289,17 @@ impl Table {
             self.status.extend(status, cx);
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn complete_window_in_test(
+        &mut self,
+        window: TableWindow,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.row_windows.invalidate();
+        assert!(self.window_matches(&window, window.items.len()));
+        self.accept_row_window(window, w, cx);
+        cx.notify();
+    }
 }

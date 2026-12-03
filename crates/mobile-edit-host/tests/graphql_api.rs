@@ -233,6 +233,26 @@ fn main_table_window_returns_only_requested_active_rows_in_physical_order() {
     assert!(tail.columns.cells.is_empty());
     assert!(tail.status.unwrap().cells.is_empty());
     assert!(client.read_main_table_window(f.board, 0, 129).is_err());
+
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,position,title)
+         SELECT gen_random_uuid(),$1,'later',n+100,'Additional '||n
+         FROM generate_series(1,500) n",
+        &[&f.board],
+    )
+    .unwrap();
+    let structure = client.read_main_table_structure(f.board).unwrap();
+    assert!(structure.is_structure());
+    assert_eq!(structure.groups()[2].item_count(), 501);
+    assert!(
+        structure
+            .groups()
+            .iter()
+            .all(|group| group.items().is_empty())
+    );
+    let last = client.read_main_table_window(f.board, 501, 1).unwrap();
+    assert_eq!(last.items.len(), 1);
+    assert_eq!(last.items[0].title, "Additional 500");
 }
 
 #[test]

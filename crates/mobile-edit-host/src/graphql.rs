@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 use boardcraft_account::Account;
 use boardcraft_board::{BoardId, ItemId, automation, columns as status_store, history, store};
-use boardcraft_mobile_edit_client::TableWindow;
+use boardcraft_mobile_edit_client::{MainTableRead, TableWindow};
 use juniper::http::GraphQLRequest;
 use juniper::{
     DefaultScalarValue, EmptySubscription, FieldError, FieldResult, RootNode, graphql_object,
@@ -518,7 +518,7 @@ impl Query {
             return Err(status_error(ApiError::Status(404)));
         }
         let board = BoardId::new(board_id).ok_or_else(|| status_error(ApiError::Status(404)))?;
-        if !(0..=store::GROUPED_ROW_LIMIT).contains(&i64::from(offset))
+        if !(0..=MainTableRead::MAX_WINDOWED_ROWS as i32).contains(&offset)
             || !(1..=TableWindow::MAX_ROWS as i32).contains(&limit)
         {
             return Err(bad_input());

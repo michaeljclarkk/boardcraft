@@ -32,5 +32,42 @@ gpui-pre-mobile = { path = ".deps/gpui-mobile" }
 [profile.dev]
 debug = 0
 
+[profile.dev.package.gpui-pre]
+opt-level = 3
+
+[profile.dev.package.gpui-pre-mobile]
+opt-level = 3
+
+[profile.dev.package.gpui-pre-wgpu]
+opt-level = 3
+
+[profile.dev.package.gpui-kit]
+opt-level = 3
+
+[profile.dev.package.gpui-base]
+opt-level = 3
+
+[profile.dev.package.gpui-component]
+opt-level = 3
+
+[profile.dev.package.gpui-kit-assets]
+opt-level = 3
+
+[profile.dev.package.cosmic-text]
+opt-level = 3
+
+[profile.dev.package.harfrust]
+opt-level = 3
+
+[profile.dev.package.swash]
+opt-level = 3
+
+[profile.dev.package.taffy]
+opt-level = 3
+
 [profile.dev.package.wgpu-types]
 debug-assertions = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

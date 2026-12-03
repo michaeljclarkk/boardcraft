@@ -6,6 +6,7 @@ use boardcraft_mobile_edit_client::{
 };
 use gpui_kit::{
     AnyElement, Hsla, MouseButton, StyleRefinement,
+    base::StyledExt as _,
     component::{
         Colorize,
         button::{ButtonCustomVariant, ButtonVariants},
@@ -43,6 +44,7 @@ struct SecondaryStatus {
 }
 
 struct CellFocus {
+    index: usize,
     trigger: FocusHandle,
     selected: FocusHandle,
     baseline: Rc<Cell<Option<Target>>>,
@@ -117,13 +119,15 @@ impl StatusColumn {
         }
         self.cells
             .retain(|id, _| read.cells.iter().any(|cell| cell.item_id == *id));
-        for cell in &read.cells {
-            self.cells.entry(cell.item_id).or_insert_with(|| CellFocus {
+        for (index, cell) in read.cells.iter().enumerate() {
+            let focus = self.cells.entry(cell.item_id).or_insert_with(|| CellFocus {
+                index,
                 trigger: cx.focus_handle().tab_stop(true),
                 selected: cx.focus_handle().tab_stop(true),
                 baseline: Rc::new(Cell::new(None)),
                 open: Rc::new(Cell::new(false)),
             });
+            focus.index = index;
         }
         self.accepted = Some(read);
         self.loading = false;
@@ -169,11 +173,27 @@ impl StatusColumn {
         self.accepted.as_ref()
     }
 
+    fn cell(&self, item: Uuid) -> Option<&StatusCell> {
+        self.accepted
+            .as_ref()?
+            .cells
+            .get(self.cells.get(&item)?.index)
+    }
+
+    pub(super) fn choices(&self, column: Uuid) -> Option<&[StatusChoice]> {
+        self.accepted
+            .as_ref()
+            .filter(|table| table.column_id == column)
+            .map(|table| table.choices.as_slice())
+            .or_else(|| self.secondary_palettes.get(&column).map(Vec::as_slice))
+    }
+
     pub(super) fn advance_row_revision(&mut self, item: Uuid, revision: i64) {
-        if let Some(cell) = self
-            .accepted
-            .as_mut()
-            .and_then(|table| table.cells.iter_mut().find(|cell| cell.item_id == item))
+        if let Some(focus) = self.cells.get(&item)
+            && let Some(cell) = self
+                .accepted
+                .as_mut()
+                .and_then(|table| table.cells.get_mut(focus.index))
         {
             cell.revision = cell.revision.max(revision);
         }
@@ -188,7 +208,7 @@ fn lane() -> gpui_kit::Div {
     div().w_40().h_full().flex().items_center().justify_center()
 }
 
-fn color(choice: Option<&StatusChoice>, cx: &App) -> Hsla {
+pub(super) fn color(choice: Option<&StatusChoice>, cx: &App) -> Hsla {
     // Label colors and the source empty grey are cell data, not chrome tokens.
     choice.map_or_else(
         || gpui_kit::rgb(0xc4c4c4).into(),
@@ -230,6 +250,20 @@ fn idle_tile(
 }
 
 impl Table {
+    pub(super) fn summary_status(&self, column: Uuid, item: Uuid) -> Option<Option<&str>> {
+        if self
+            .status
+            .snapshot()
+            .is_some_and(|table| table.column_id == column)
+        {
+            return self.status.cell(item).map(|cell| cell.value.as_deref());
+        }
+        match &self.accepted_value(column, item)?.value {
+            CellValue::Status(value) => Some(value.as_deref()),
+            _ => None,
+        }
+    }
+
     pub(super) fn load_secondary_status_palettes(
         &mut self,
         w: &mut Window,
@@ -296,6 +330,7 @@ impl Table {
         column: &BoardColumn,
         item: Uuid,
         name: &str,
+        style: &StyleRefinement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self
@@ -303,14 +338,18 @@ impl Table {
             .snapshot()
             .is_some_and(|read| read.column_id == column.id)
         {
-            return self.status_cell(item, name, cx);
+            return self.status_cell(item, name, style, cx);
         }
         let id = column.id;
         let Some(cell) = self.accepted_value(id, item) else {
-            return lane().text_sm().child("Loading…").into_any_element();
+            return lane()
+                .refine_style(style)
+                .text_sm()
+                .child("Loading…")
+                .into_any_element();
         };
         let CellValue::Status(value) = &cell.value else {
-            return lane().into_any_element();
+            return lane().refine_style(style).into_any_element();
         };
         let choices = self.status.secondary_palettes.get(&id);
         let selected = choices.and_then(|choices| {
@@ -347,6 +386,7 @@ impl Table {
                 disabled,
                 cx,
             )
+            .refine_style(style)
             .on_click(cx.listener(move |table, _, w, cx| {
                 if !table.status.secondary_palettes.contains_key(&id) {
                     table.load_secondary_status_palettes(w, cx);
@@ -391,6 +431,7 @@ impl Table {
         let presentation = self.presentation;
         let title = column.title.clone();
         lane()
+            .refine_style(style)
             .child(
                 Popover::new(key(format!("status-popup-{id}-{item}")))
                     .open(true)
@@ -502,9 +543,16 @@ impl Table {
         )
     }
 
-    pub(super) fn status_cell(&self, item: Uuid, name: &str, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn status_cell(
+        &self,
+        item: Uuid,
+        name: &str,
+        style: &StyleRefinement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(table) = &self.status.accepted else {
             return lane()
+                .refine_style(style)
                 .text_sm()
                 .child(if self.status.loading {
                     "Loading…"
@@ -513,11 +561,15 @@ impl Table {
                 })
                 .into_any_element();
         };
-        let Some(cell) = table.cells.iter().find(|cell| cell.item_id == item) else {
-            return lane().text_sm().child("Reload statuses").into_any_element();
+        let Some(cell) = self.status.cell(item) else {
+            return lane()
+                .refine_style(style)
+                .text_sm()
+                .child("Reload statuses")
+                .into_any_element();
         };
         let Some(focus) = self.status.cells.get(&item) else {
-            return lane().into_any_element();
+            return lane().refine_style(style).into_any_element();
         };
         let selected = table.choices.iter().find(|choice| {
             (choice.key != "empty").then_some(choice.key.as_str()) == cell.value.as_deref()
@@ -564,20 +616,19 @@ impl Table {
         )
         .track_focus(&focus.trigger);
         if disabled {
-            return trigger.into_any_element();
+            return trigger.refine_style(style).into_any_element();
         }
         let view = cx.weak_entity();
         let initial = focus.selected.clone();
         let return_focus = focus.trigger.clone();
         let baseline = focus.baseline.clone();
         let open_baseline = baseline.clone();
-        let open = focus.open.clone();
-        let open_change = open.clone();
+        let open_change = focus.open.clone();
         let opening_view = view.clone();
         let manageable = self.read.is_manageable();
         let presentation = self.presentation;
         let picker = Popover::new(key(format!("status-popup-{item}")))
-            .open(open.get())
+            .open(focus.open.get())
             // The controlled close callback retains pending drafts and remembers
             // the dismissal request until their acknowledgements arrive.
             .overlay_closable(true)
@@ -624,11 +675,7 @@ impl Table {
                             .map(|status| {
                                 (
                                     status.choices.clone(),
-                                    status
-                                        .cells
-                                        .iter()
-                                        .find(|cell| cell.item_id == item)
-                                        .and_then(|cell| cell.value.clone()),
+                                    table.status.cell(item).and_then(|cell| cell.value.clone()),
                                 )
                             })
                             .unwrap_or_default()
@@ -655,7 +702,7 @@ impl Table {
                 }
                 palette.into_any_element()
             });
-        lane().child(picker).into_any_element()
+        lane().refine_style(style).child(picker).into_any_element()
     }
 
     pub(super) fn status_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -977,6 +1024,16 @@ mod tests {
             assert_eq!(
                 w.find(trigger.clone()).label(),
                 Some("Priority for Ink: Medium")
+            );
+            assert_eq!(
+                w.find(format!("status-summary-g-a-{column}-medium"))
+                    .label(),
+                Some("Medium · 1 (100%)")
+            );
+            assert_eq!(
+                w.find(format!("status-summary-g-a-{}-done", Uuid::from_u128(500)))
+                    .label(),
+                Some("Done · 1 (100%)")
             );
             w.click(trigger, cx);
             w.render_frame(cx);

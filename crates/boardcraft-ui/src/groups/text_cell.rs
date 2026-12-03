@@ -7,7 +7,7 @@ use boardcraft_mobile_edit_client::{
     UserTimeFormat, VoteValue,
 };
 use gpui_kit::{
-    AnyElement, Hsla,
+    AnyElement, Hsla, StyleRefinement,
     base::{CalendarItemKind, CalendarView, StyledExt as _, TestTextExt},
     component::{
         Colorize as _, ThemeStyled as _, VirtualListScrollHandle,
@@ -4134,6 +4134,7 @@ impl TextCell {
         name: &str,
         presentation: crate::UiPresentation,
         disabled: bool,
+        style: &StyleRefinement,
         activate: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
         cx: &App,
     ) -> AnyElement {
@@ -4161,72 +4162,9 @@ impl TextCell {
                 &caption
             },
         );
-        let content = if kind == ColumnKind::ColorPicker {
-            div()
-                .w_full()
-                .flex()
-                .justify_center()
-                .children(
-                    value
-                        .color_hex()
-                        .and_then(|hex| Hsla::parse_hex(hex).ok())
-                        .map(|color| {
-                            div()
-                                .w(rems(2.5))
-                                .h(rems(1.125))
-                                .rounded(rems(0.1875))
-                                .bg(color)
-                        }),
-                )
-                .into_any_element()
-        } else if let CellValue::Tags(tags) = value {
-            div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap_1()
-                .overflow_hidden()
-                .children(tags.iter().flat_map(|tags| tags.tags()).map(|tag| {
-                    div()
-                        .flex_shrink_0()
-                        .px(rems(0.375))
-                        .py(rems(0.125))
-                        .rounded(rems(0.25))
-                        .bg(cx.theme().selection)
-                        .text_color(cx.theme().foreground)
-                        .text_sm()
-                        .line_height(rems(1.0625))
-                        .child(format!("#{tag}"))
-                }))
-                .into_any_element()
-        } else {
-            div()
-                .w_full()
-                .min_w_0()
-                .truncate()
-                .when(
-                    !matches!(
-                        kind,
-                        ColumnKind::Text
-                            | ColumnKind::Number
-                            | ColumnKind::ItemId
-                            | ColumnKind::CreationLog
-                            | ColumnKind::LastUpdated
-                            | ColumnKind::AutoNumber
-                    ),
-                    |text| text.text_center(),
-                )
-                .child(if kind == ColumnKind::LongText {
-                    long_text_caption(&caption)
-                } else {
-                    caption
-                })
-                .into_any_element()
-        };
         let hover = cx.theme().list_hover;
         let ring = cx.theme().ring;
-        gpui_kit::base::Button::new(key(format!("text-cell-{}-{item}", column.id)))
+        let button = gpui_kit::base::Button::new(key(format!("text-cell-{}-{item}", column.id)))
             .text_sm()
             .px_2()
             .hover(move |style| style.bg(hover))
@@ -4245,9 +4183,69 @@ impl TextCell {
                     ),
             )
             .accessibility_label(label)
-            .child(content)
             .on_click(activate)
-            .into_any_element()
+            .refine_style(style);
+        let button = if kind == ColumnKind::ColorPicker {
+            button.child(
+                div().w_full().flex().justify_center().children(
+                    value
+                        .color_hex()
+                        .and_then(|hex| Hsla::parse_hex(hex).ok())
+                        .map(|color| {
+                            div()
+                                .w(rems(2.5))
+                                .h(rems(1.125))
+                                .rounded(rems(0.1875))
+                                .bg(color)
+                        }),
+                ),
+            )
+        } else if let CellValue::Tags(tags) = value {
+            button.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .overflow_hidden()
+                    .children(tags.iter().flat_map(|tags| tags.tags()).map(|tag| {
+                        div()
+                            .flex_shrink_0()
+                            .px(rems(0.375))
+                            .py(rems(0.125))
+                            .rounded(rems(0.25))
+                            .bg(cx.theme().selection)
+                            .text_color(cx.theme().foreground)
+                            .text_sm()
+                            .line_height(rems(1.0625))
+                            .child(format!("#{tag}"))
+                    })),
+            )
+        } else {
+            button
+                .truncate()
+                .when(
+                    matches!(
+                        kind,
+                        ColumnKind::Text
+                            | ColumnKind::Number
+                            | ColumnKind::ItemId
+                            | ColumnKind::CreationLog
+                            | ColumnKind::LastUpdated
+                            | ColumnKind::AutoNumber
+                    ),
+                    |button| button.justify_start(),
+                )
+                .children((!caption.is_empty()).then(|| {
+                    if kind == ColumnKind::LongText {
+                        long_text_caption(&caption)
+                    } else {
+                        caption
+                    }
+                }))
+        };
+        button.into_any_element()
     }
 
     pub(super) fn open_from_idle(&mut self, w: &mut Window, cx: &mut Context<Self>) {

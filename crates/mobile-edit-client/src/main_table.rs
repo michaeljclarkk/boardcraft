@@ -14,6 +14,9 @@ pub struct MainTableRead {
 }
 
 impl MainTableRead {
+    // The UI reserves a slot for every row in a structure response.
+    pub const MAX_WINDOWED_ROWS: usize = 100_000;
+
     /// Validate a transport-neutral snapshot before it reaches a view.
     pub fn from_response(
         groups: Vec<MainTableGroup>,
@@ -22,15 +25,32 @@ impl MainTableRead {
         editable: bool,
         manageable: bool,
     ) -> Result<Self, EditError> {
+        Self::validate(groups, revision, view_revision, editable, manageable, false)
+    }
+
+    fn validate(
+        groups: Vec<MainTableGroup>,
+        revision: i64,
+        view_revision: i64,
+        editable: bool,
+        manageable: bool,
+        structure: bool,
+    ) -> Result<Self, EditError> {
+        let row_limit = if structure {
+            Self::MAX_WINDOWED_ROWS
+        } else {
+            500
+        };
         let mut ids = HashSet::new();
         let mut items = HashSet::new();
         if revision < 1
             || view_revision < 1
+            || groups.len() > 500
             || groups
                 .iter()
-                .map(|g| g.item_count().clamp(1, 501))
+                .map(|g| g.item_count().clamp(1, row_limit + 1))
                 .sum::<usize>()
-                > 500
+                > row_limit
             || groups.iter().any(|g| {
                 g.id.trim().is_empty()
                     || g.revision < 1
@@ -54,7 +74,7 @@ impl MainTableRead {
             editable,
             manageable,
             name_only: false,
-            structure: false,
+            structure,
         })
     }
 
@@ -71,9 +91,7 @@ impl MainTableRead {
         {
             return Err(EditError::Transport);
         }
-        let mut read = Self::from_response(groups, revision, view_revision, editable, manageable)?;
-        read.structure = true;
-        Ok(read)
+        Self::validate(groups, revision, view_revision, editable, manageable, true)
     }
 
     /// Adapt a scoped host's authorized name rows to the shared board surface.

@@ -4,14 +4,19 @@ use super::*;
 use crate::BoardRow;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt;
-use gpui_kit::component::{
-    Sizable, VirtualListScrollHandle, button::ButtonVariants, label::Label, v_virtual_list,
-};
+use gpui_kit::component::{Sizable, button::ButtonVariants, label::Label};
 use gpui_kit::{
     AnyElement, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element, ElementId,
-    GlobalElementId, InspectorElementId, LayoutId, ListSizingBehavior, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Style, canvas, point, px, relative, size,
+    GlobalElementId, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Style, canvas, point, px, relative, size,
 };
+use std::ops::Range;
+
+#[cfg(test)]
+thread_local! {
+    static BOARD_BANDS_TIMING: std::cell::Cell<(std::time::Duration, usize)> =
+        const { std::cell::Cell::new((std::time::Duration::ZERO, 0)) };
+}
 
 #[derive(Clone, Copy)]
 enum Band {
@@ -19,7 +24,10 @@ enum Band {
         group: usize,
         count: usize,
     },
-    Columns(usize),
+    Columns {
+        group: usize,
+        count: usize,
+    },
     Item {
         group: usize,
         slot: usize,
@@ -37,40 +45,96 @@ enum Band {
     Gap,
 }
 
+struct GroupBands {
+    group: usize,
+    top: Pixels,
+    bottom: Pixels,
+    heading: Option<usize>,
+    columns: Option<usize>,
+}
+
+struct BandSlot {
+    band: Band,
+    top: Pixels,
+    height: Pixels,
+}
+
+impl BandSlot {
+    fn bottom(&self) -> Pixels {
+        self.top + self.height
+    }
+}
+
 #[derive(Default)]
 struct BoardBands {
-    bands: Vec<Band>,
-    sizes: Vec<gpui_kit::Size<Pixels>>,
-    groups: Vec<(usize, Pixels, Pixels)>,
-    focused: Vec<(usize, Pixels)>,
+    bands: Vec<BandSlot>,
+    groups: Vec<GroupBands>,
+    focused: Vec<usize>,
     height: Pixels,
 }
 
 impl BoardBands {
     fn push(&mut self, band: Band, height: Pixels) {
-        self.bands.push(band);
-        self.sizes.push(size(px(0.), height));
+        self.bands.push(BandSlot {
+            band,
+            top: self.height,
+            height,
+        });
         self.height += height;
+    }
+
+    fn visible_range(&self, top: Pixels, bottom: Pixels) -> Range<usize> {
+        let start = self.bands.partition_point(|slot| slot.bottom() <= top);
+        let end = self.bands.partition_point(|slot| slot.bottom() <= bottom);
+        // Include the band crossing the trailing edge and one beyond it.
+        start..(end + 2).min(self.bands.len())
     }
 }
 
-/// Kit determines which bands to construct. It follows the interactive
-/// board scroll handle so vertical and horizontal input share one owner.
+/// The board's scroll surface supplies the resolved clip for both axes.
 struct GroupViewport {
     table: Entity<Table>,
-    bands: Rc<Vec<Band>>,
-    sizes: Rc<Vec<gpui_kit::Size<Pixels>>>,
-    groups: Vec<(usize, Pixels, Pixels)>,
-    focused: Vec<(usize, Pixels)>,
-    height: Pixels,
+    plan: BoardBands,
     width: Pixels,
 }
 
 struct GroupFrame {
     clip: Bounds<Pixels>,
-    children: Vec<AnyElement>,
+    body_clip: Bounds<Pixels>,
+    body: Option<AnyElement>,
+    focused: Vec<AnyElement>,
+    headers: Vec<(AnyElement, Bounds<Pixels>)>,
+    preview: Option<AnyElement>,
     group_drag: Rc<RefCell<HeadingDrag>>,
     row_drags: Vec<Rc<RefCell<HeadingDrag>>>,
+}
+
+impl GroupViewport {
+    fn pinned_headers(&self, viewport_top: Pixels) -> [Option<(usize, Pixels)>; 2] {
+        let next = self
+            .plan
+            .groups
+            .partition_point(|group| group.bottom <= viewport_top);
+        let Some(group) = self
+            .plan
+            .groups
+            .get(next)
+            .filter(|group| group.top < viewport_top)
+        else {
+            return [None, None];
+        };
+        let mut natural = group.top;
+        let mut sticky = viewport_top;
+        [group.heading, group.columns].map(|index| {
+            let index = index?;
+            let height = self.plan.bands[index].height;
+            let origin = sticky.min(group.bottom - height);
+            let pinned = (origin > natural).then_some((index, origin));
+            natural += height;
+            sticky += height;
+            pinned
+        })
+    }
 }
 
 impl Element for GroupViewport {
@@ -94,8 +158,8 @@ impl Element for GroupViewport {
     ) -> (LayoutId, ()) {
         let layout = window.request_layout(
             Style {
-                size: size(relative(1.).into(), self.height.into()),
-                min_size: size(self.width.into(), self.height.into()),
+                size: size(relative(1.).into(), self.plan.height.into()),
+                min_size: size(self.width.into(), self.plan.height.into()),
                 flex_shrink: 0.,
                 ..Style::default()
             },
@@ -107,7 +171,7 @@ impl Element for GroupViewport {
 
     fn prepaint(
         &mut self,
-        global_id: Option<&GlobalElementId>,
+        _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
@@ -116,126 +180,123 @@ impl Element for GroupViewport {
     ) -> Self::PrepaintState {
         let viewport = window.content_mask().bounds;
         let clip = bounds.intersect(&viewport);
-        let (group_drag, row_drags, tracks, offset) = self.table.read_with(cx, |table, _| {
+        let (group_drag, row_drags, tracks, offset) = self.table.read_with(cx, |table, cx| {
             let offset = table.horizontal_offset(window);
-            let tracks = table.column_viewport(viewport.size.width, offset, window);
+            let tracks = table.column_viewport(viewport.size.width, offset, window, cx);
             let mut geometry = table.drag.borrow_mut();
             geometry.clear_layout();
             geometry.set_viewport(clip);
-            for &(index, top, bottom) in &self.groups {
-                let group = &table.read.groups()[index];
+            for bands in &self.plan.groups {
+                let group = &table.read.groups()[bands.group];
                 if let Some(section) = geometry.section_mut(group.id()) {
-                    let origin = point(bounds.left(), bounds.top() + top);
-                    section.set_heading(Bounds::new(
+                    let origin = point(bounds.left(), bounds.top() + bands.top);
+                    if let Some(index) = bands.heading {
+                        section.set_heading(Bounds::new(
+                            origin,
+                            size(bounds.size.width, self.plan.bands[index].height),
+                        ));
+                    }
+                    section.set_section(Bounds::new(
                         origin,
-                        size(
-                            bounds.size.width,
-                            window.rem_size()
-                                * if table.presentation.is_touch() {
-                                    2.75
-                                } else {
-                                    2.25
-                                },
-                        ),
+                        size(bounds.size.width, bands.bottom - bands.top),
                     ));
-                    section.set_section(Bounds::new(origin, size(bounds.size.width, bottom - top)));
                 }
             }
             let row_drags = table.row_drags.values().cloned().collect::<Vec<_>>();
             for drag in &row_drags {
-                let mut drag = drag.borrow_mut();
-                drag.clear_layout();
-                drag.set_viewport(clip);
+                drag.borrow_mut().clear_layout();
             }
-            (table.drag.clone(), row_drags, Rc::new(tracks), offset)
+            (table.drag.clone(), row_drags, tracks, offset)
         });
-        let mut children = Vec::new();
-        let mut visible = 0..0;
-        if clip.size.height > px(0.) && clip.size.width > px(0.) {
-            let follower = window.with_element_state(
-                global_id.expect("group viewport has an ID"),
-                |state: Option<VirtualListScrollHandle>, _| {
-                    let follower = state.unwrap_or_else(VirtualListScrollHandle::new);
-                    (follower.clone(), follower)
-                },
-            );
-            follower.set_offset(point(px(0.), bounds.top() - clip.top()));
-            let bands = self.bands.clone();
-            let sizes = self.sizes.clone();
-            let tracks = tracks.clone();
-            let visible_slot = Rc::new(RefCell::new(0..0));
-            let range_slot = visible_slot.clone();
-            let mut list = v_virtual_list(
-                self.table.clone(),
-                "visible-bands",
-                self.sizes.clone(),
-                move |table, range, window, cx| {
-                    *range_slot.borrow_mut() = range.clone();
-                    table.observe_visible_ordinals(
-                        bands[range.clone()].iter().filter_map(|band| match band {
-                            Band::Item { ordinal, .. } => Some(*ordinal),
-                            _ => None,
-                        }),
-                        bands[range.clone()].iter().filter_map(|band| match band {
-                            Band::Summary { start, end, .. } => Some(*start..*end),
-                            _ => None,
-                        }),
-                        window,
-                        cx,
-                    );
-                    range
-                        .map(|index| {
-                            table.render_band(
-                                bands[index],
-                                sizes[index].height,
-                                viewport.size.width,
-                                offset,
-                                &tracks,
-                                cx,
-                            )
-                        })
-                        .collect()
-                },
-            )
-            .with_scroll_handle(&follower)
-            .with_sizing_behavior(ListSizingBehavior::Auto)
-            .w(bounds.size.width)
-            .h(clip.size.height)
-            .into_any_element();
-            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                list.prepaint_as_root(
-                    point(bounds.left(), clip.top()),
-                    size(
-                        AvailableSpace::Definite(bounds.size.width),
-                        AvailableSpace::Definite(clip.size.height),
+        let mut body_clip = clip;
+        let mut headers = Vec::new();
+        if clip.size.width > px(0.) && clip.size.height > px(0.) {
+            for (index, y) in self
+                .pinned_headers(clip.top() - bounds.top())
+                .into_iter()
+                .flatten()
+            {
+                let top = bounds.top() + y;
+                let slot = &self.plan.bands[index];
+                let height = slot.height;
+                let mut header = self.table.update(cx, |table, cx| {
+                    table.render_band(slot.band, height, viewport.size.width, offset, &tracks, cx)
+                });
+                // Keep the same identity and tab order as the natural list slots.
+                // Clip the lower band and body so covered controls receive no hits.
+                window.with_element_namespace("visible-bands", |window| {
+                    window.with_content_mask(Some(ContentMask { bounds: body_clip }), |window| {
+                        header.prepaint_as_root(
+                            point(bounds.left(), top),
+                            size(
+                                AvailableSpace::Definite(bounds.size.width),
+                                AvailableSpace::Definite(height),
+                            ),
+                            window,
+                            cx,
+                        );
+                    });
+                });
+                headers.push((header, body_clip));
+                body_clip = Bounds::from_corners(
+                    point(
+                        clip.left(),
+                        (top + height).clamp(body_clip.top(), clip.bottom()),
                     ),
+                    clip.bottom_right(),
+                );
+            }
+        }
+        for drag in &row_drags {
+            drag.borrow_mut().set_viewport(body_clip);
+        }
+
+        let visible = if body_clip.size.height > px(0.) && body_clip.size.width > px(0.) {
+            self.plan.visible_range(
+                body_clip.top() - bounds.top(),
+                body_clip.bottom() - bounds.top(),
+            )
+        } else {
+            0..0
+        };
+        let bands = &self.plan.bands[visible.clone()];
+        let body = bands.first().zip(bands.last()).map(|(first, last)| {
+            let height = last.bottom() - first.top;
+            // Each band has a definite height, so all visible rows can share one layout.
+            let mut body = self.table.update(cx, |table, cx| {
+                table.observe_visible_ordinals(
+                    bands.iter().filter_map(|slot| match slot.band {
+                        Band::Item { ordinal, .. } => Some(ordinal),
+                        _ => None,
+                    }),
+                    bands.iter().filter_map(|slot| match slot.band {
+                        Band::Summary { start, end, .. } => Some(start..end),
+                        _ => None,
+                    }),
                     window,
                     cx,
                 );
+                div()
+                    .id("visible-bands")
+                    .flex()
+                    .flex_col()
+                    .w(bounds.size.width)
+                    .h(height)
+                    .children(bands.iter().map(|slot| {
+                        table.render_band(
+                            slot.band,
+                            slot.height,
+                            viewport.size.width,
+                            offset,
+                            &tracks,
+                            cx,
+                        )
+                    }))
+                    .into_any_element()
             });
-            visible = visible_slot.borrow().clone();
-            children.push(list);
-        }
-
-        // A clipped editor stays in the dispatch tree while it owns focus.
-        for &(index, top) in &self.focused {
-            if visible.contains(&index) {
-                continue;
-            }
-            let height = self.sizes[index].height;
-            let mut band = self.table.update(cx, |table, cx| {
-                table.render_band(
-                    self.bands[index],
-                    height,
-                    viewport.size.width,
-                    offset,
-                    &tracks,
-                    cx,
-                )
-            });
-            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                band.prepaint_as_root(
-                    point(bounds.left(), bounds.top() + top),
+            window.with_content_mask(Some(ContentMask { bounds: body_clip }), |window| {
+                body.prepaint_as_root(
+                    point(bounds.left(), bounds.top() + first.top),
                     size(
                         AvailableSpace::Definite(bounds.size.width),
                         AvailableSpace::Definite(height),
@@ -244,33 +305,67 @@ impl Element for GroupViewport {
                     cx,
                 );
             });
-            children.push(band);
+            body
+        });
+
+        // A clipped editor stays in the dispatch tree while it owns focus.
+        let mut focused = Vec::new();
+        for &index in &self.plan.focused {
+            if visible.contains(&index) {
+                continue;
+            }
+            let slot = &self.plan.bands[index];
+            let height = slot.height;
+            let mut band = self.table.update(cx, |table, cx| {
+                table.render_band(slot.band, height, viewport.size.width, offset, &tracks, cx)
+            });
+            window.with_element_namespace("visible-bands", |window| {
+                window.with_content_mask(Some(ContentMask { bounds: body_clip }), |window| {
+                    band.prepaint_as_root(
+                        point(bounds.left(), bounds.top() + slot.top),
+                        size(
+                            AvailableSpace::Definite(bounds.size.width),
+                            AvailableSpace::Definite(height),
+                        ),
+                        window,
+                        cx,
+                    );
+                });
+            });
+            focused.push(band);
         }
 
-        if let Some((pointer, title)) = self.table.read_with(cx, |table, _| {
-            let drag = table.drag.borrow();
-            let id = drag.moving_id()?;
-            let group = table.read.groups().iter().find(|group| group.id() == id)?;
-            Some((drag.pointer()?, format!("Moving {}", group.name())))
-        }) {
-            let mut preview = div()
-                .px_2()
-                .bg(cx.theme().popover)
-                .child(title)
-                .into_any_element();
-            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                preview.prepaint_as_root(
-                    pointer,
-                    size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
-                    window,
-                    cx,
-                );
+        let preview = self
+            .table
+            .read_with(cx, |table, _| {
+                let drag = table.drag.borrow();
+                let id = drag.moving_id()?;
+                let group = table.read.groups().iter().find(|group| group.id() == id)?;
+                Some((drag.pointer()?, format!("Moving {}", group.name())))
+            })
+            .map(|(pointer, title)| {
+                let mut preview = div()
+                    .px_2()
+                    .bg(cx.theme().popover)
+                    .child(title)
+                    .into_any_element();
+                window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                    preview.prepaint_as_root(
+                        pointer,
+                        size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                        window,
+                        cx,
+                    );
+                });
+                preview
             });
-            children.push(preview);
-        }
         GroupFrame {
             clip,
-            children,
+            body_clip,
+            body,
+            focused,
+            headers,
+            preview,
             group_drag,
             row_drags,
         }
@@ -286,14 +381,39 @@ impl Element for GroupViewport {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.with_content_mask(Some(ContentMask { bounds: frame.clip }), |window| {
-            for child in &mut frame.children {
-                child.paint(window, cx);
+        window.with_element_namespace("visible-bands", |window| {
+            for (header, clip) in &mut frame.headers {
+                window.with_content_mask(Some(ContentMask { bounds: *clip }), |window| {
+                    header.paint(window, cx);
+                });
             }
-            for drag in std::iter::once(&frame.group_drag).chain(&frame.row_drags) {
-                if let Some(marker) = drag.borrow().marker() {
-                    window.paint_quad(gpui_kit::fill(marker, cx.theme().info));
+        });
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: frame.body_clip,
+            }),
+            |window| {
+                if let Some(body) = &mut frame.body {
+                    body.paint(window, cx);
                 }
+                window.with_element_namespace("visible-bands", |window| {
+                    for band in &mut frame.focused {
+                        band.paint(window, cx);
+                    }
+                });
+                for drag in &frame.row_drags {
+                    if let Some(marker) = drag.borrow().marker() {
+                        window.paint_quad(gpui_kit::fill(marker, cx.theme().info));
+                    }
+                }
+            },
+        );
+        window.with_content_mask(Some(ContentMask { bounds: frame.clip }), |window| {
+            if let Some(preview) = &mut frame.preview {
+                preview.paint(window, cx);
+            }
+            if let Some(marker) = frame.group_drag.borrow().marker() {
+                window.paint_quad(gpui_kit::fill(marker, cx.theme().info));
             }
         });
     }
@@ -331,6 +451,23 @@ impl Table {
             .collect()
     }
 
+    fn select_visible_group(
+        &mut self,
+        group: &str,
+        checked: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self
+            .read
+            .groups()
+            .iter()
+            .position(|read| read.id() == group)
+        {
+            self.select_group(group, self.group_visible_ids(index, cx), checked, w, cx);
+        }
+    }
+
     fn board_bands(&self, w: &Window, cx: &App) -> BoardBands {
         let mut board = BoardBands::default();
         let name_only = self.read.is_name_only();
@@ -338,7 +475,8 @@ impl Table {
         let rem = w.rem_size();
         let row_height =
             rem * if touch { 2.75 } else { 2.25 } + if touch { px(1.) } else { px(0.) };
-        let heading_height = rem * if touch { 2.75 } else { 2.25 };
+        let heading_height = rem * if touch { 2.75 } else { 2.375 };
+        let columns_height = row_height + if touch { px(1.) } else { px(0.) };
         let is_filtering = self.is_filtering() && !self.has_unloaded_rows();
         let summary = self.has_column_summary();
         let focused: std::collections::HashSet<_> = self
@@ -366,16 +504,19 @@ impl Table {
                 continue;
             }
             if !board.bands.is_empty() {
-                board.push(Band::Gap, rem * 1.5);
+                board.push(Band::Gap, rem * if touch { 1.5 } else { 1.625 });
             }
             let top = board.height;
             let filtered = is_filtering.then(|| self.group_visible_ids(group, cx));
             let count = filtered.as_ref().map_or(g.item_count(), Vec::len);
-            if !name_only {
+            let heading = (!name_only).then(|| {
+                let index = board.bands.len();
                 board.push(Band::Heading { group, count }, heading_height);
-            }
-            if name_only || !self.folded(g.id(), g.is_collapsed()) {
-                board.push(Band::Columns(group), row_height + px(1.));
+                index
+            });
+            let columns = (name_only || !self.folded(g.id(), g.is_collapsed())).then(|| {
+                let index = board.bands.len();
+                board.push(Band::Columns { group, count }, columns_height);
                 for slot in 0..count {
                     let item = if self.read.is_structure() && !is_filtering {
                         self.loaded_item(start + slot)
@@ -386,7 +527,7 @@ impl Table {
                     };
                     let editing = item.is_some_and(|item| focused.contains(&item));
                     if editing {
-                        board.focused.push((board.bands.len(), board.height));
+                        board.focused.push(board.bands.len());
                     }
                     board.push(
                         Band::Item {
@@ -401,7 +542,7 @@ impl Table {
                 }
                 if let Some(entry) = self.entries.get(g.id()) {
                     if entry.input.read(cx).focus_handle(cx).is_focused(w) {
-                        board.focused.push((board.bands.len(), board.height));
+                        board.focused.push(board.bands.len());
                     }
                     board.push(Band::Add(group), row_height);
                     if !entry.notice.is_empty() {
@@ -418,10 +559,27 @@ impl Table {
                         row_height,
                     );
                 }
-            }
-            board.groups.push((group, top, board.height));
+                index
+            });
+            board.groups.push(GroupBands {
+                group,
+                top,
+                bottom: board.height,
+                heading,
+                columns,
+            });
         }
         board
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_board_bands_timing() -> (std::time::Duration, usize) {
+        BOARD_BANDS_TIMING.with(|timing| timing.replace((std::time::Duration::ZERO, 0)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn row_window_position(&self, ordinal: usize) -> (Option<Uuid>, Pixels) {
+        (self.loaded_item(ordinal), self.scroll.offset().y)
     }
 
     pub(super) fn render_groups(
@@ -429,19 +587,23 @@ impl Table {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         let plan = self.board_bands(window, cx);
+        #[cfg(test)]
+        BOARD_BANDS_TIMING.with(|timing| {
+            let (total, count) = timing.get();
+            timing.set((total + started.elapsed(), count + 1));
+        });
         let tracks = self.column_viewport(
             self.board_viewport.unwrap_or(window.viewport_size().width),
             0.,
             window,
+            cx,
         );
         let viewport = GroupViewport {
             table: cx.entity(),
-            bands: Rc::new(plan.bands),
-            sizes: Rc::new(plan.sizes),
-            groups: plan.groups,
-            focused: plan.focused,
-            height: plan.height,
+            plan,
             width: window.rem_size() * tracks.total_width(),
         };
         div()
@@ -456,14 +618,31 @@ impl Table {
             .child(self.drag_events(cx))
     }
 
-    fn group_grid(&self, group: usize, child: impl IntoElement, cx: &App) -> gpui_kit::Div {
+    fn group_grid(
+        &self,
+        group: usize,
+        offset: f32,
+        height: Pixels,
+        child: impl IntoElement,
+        cx: &App,
+    ) -> gpui_kit::Div {
         div()
-            .size_full()
-            .when(!self.read.is_name_only(), |grid| {
-                grid.border_l(gpui_kit::rems(0.375))
-                    .border_color(group_colour(self.read.groups()[group].colour(), cx))
-            })
+            .w_full()
+            .h(height)
+            .flex_none()
+            .relative()
             .child(child)
+            .when(!self.read.is_name_only(), |grid| {
+                grid.pl(gpui_kit::rems(0.375)).child(
+                    div()
+                        .absolute()
+                        .left(gpui_kit::rems(offset))
+                        .top_0()
+                        .bottom_0()
+                        .w(gpui_kit::rems(0.375))
+                        .bg(group_colour(self.read.groups()[group].colour(), cx)),
+                )
+            })
     }
 
     fn render_band(
@@ -476,8 +655,12 @@ impl Table {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match band {
-            Band::Heading { group, count } => self.render_group_heading(group, count, offset, cx),
-            Band::Columns(group) => self.render_group_columns(group, width, offset, tracks, cx),
+            Band::Heading { group, count } => {
+                self.render_group_heading(group, count, offset, height, cx)
+            }
+            Band::Columns { group, count } => {
+                self.render_group_columns(group, count, height, width, offset, tracks, cx)
+            }
             Band::Item {
                 group,
                 slot,
@@ -491,21 +674,29 @@ impl Table {
                 } else {
                     self.render_loading_row(id, slot, height, width, offset, tracks, cx)
                 };
-                self.group_grid(group, row, cx).into_any_element()
+                self.group_grid(group, offset, height, row, cx)
+                    .into_any_element()
             }
-            Band::Add(group) => self.render_add_row(group, width, offset, tracks, cx),
+            Band::Add(group) => self.render_add_row(group, height, width, offset, tracks, cx),
             Band::Notice(group) => {
                 let id = self.read.groups()[group].id();
-                self.group_grid(group, status(self.entries[id].notice), cx)
+                self.group_grid(group, offset, height, status(self.entries[id].notice), cx)
                     .into_any_element()
             }
             Band::Summary { group, .. } => {
                 let id = self.read.groups()[group].id();
                 let summary = self.column_summary(id, offset, width, tracks, cx);
-                self.group_grid(group, div().children(summary), cx)
+                div()
+                    .w_full()
+                    .h(height)
+                    .flex_none()
+                    .when(!self.read.is_name_only(), |row| {
+                        row.pl(gpui_kit::rems(0.375))
+                    })
+                    .children(summary)
                     .into_any_element()
             }
-            Band::Gap => div().h(height).into_any_element(),
+            Band::Gap => div().h(height).flex_none().into_any_element(),
         }
     }
 
@@ -514,6 +705,7 @@ impl Table {
         ix: usize,
         count: usize,
         horizontal_offset: f32,
+        height: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let g = &self.read.groups()[ix];
@@ -523,7 +715,7 @@ impl Table {
         let collapsed = self.folded(g.id(), g.is_collapsed());
         let touch = self.presentation.is_touch();
         let text_icons = cfg!(target_os = "android") || touch;
-        let mut header = div().flex().min_h_9().items_center().gap_1();
+        let mut header = div().flex().size_full().items_center().gap_1();
         let geometry = self.drag.clone();
         let gid = id.clone();
         header = header.on_prepaint(move |bounds, _, _| {
@@ -606,7 +798,6 @@ impl Table {
         let manageable = self.read.is_manageable();
         let busy = self.busy();
         let last = ix + 1 == self.read.groups().len();
-        let group_ids = self.group_visible_ids(ix, cx);
         header = header.child(
             Button::new(key(format!("group-menu-{id}")))
                 .small()
@@ -676,13 +867,12 @@ impl Table {
                     }
                     let select = weak.clone();
                     let selection_group = menu_id.clone();
-                    let ids = group_ids.clone();
                     menu = menu.item(
                         PopupMenuItem::new("Select all items in group")
                             .disabled(count == 0)
                             .on_click(move |_, w, cx| {
                                 let _ = select.update(cx, |t, cx| {
-                                    t.select_group(&selection_group, ids.clone(), true, w, cx)
+                                    t.select_visible_group(&selection_group, true, w, cx)
                                 });
                             }),
                     );
@@ -714,7 +904,12 @@ impl Table {
             .id(key(format!("section-{id}")))
             .role(Role::Group)
             .aria_label(name)
-            .h_full()
+            .test_support()
+            .w_full()
+            .h(height)
+            .flex_none()
+            .bg(cx.theme().background)
+            .block_mouse_except_scroll()
             .relative()
             .left(gpui_kit::rems(horizontal_offset))
             .child(header)
@@ -724,6 +919,8 @@ impl Table {
     fn render_group_columns(
         &self,
         ix: usize,
+        count: usize,
+        height: Pixels,
         width: Pixels,
         horizontal_offset: f32,
         tracks: &ColumnViewport,
@@ -733,24 +930,27 @@ impl Table {
         let id = g.id().to_owned();
         let name = g.name().to_owned();
         let name_only = self.read.is_name_only();
-        let ids = self.group_visible_ids(ix, cx);
-        let count = if self.has_unloaded_rows() {
-            g.item_count()
+        let selected = if self.selection.is_empty() {
+            0
         } else {
-            ids.len()
+            g.items()
+                .iter()
+                .filter(|item| self.selection.contains(&item.id))
+                .count()
         };
-        let selected = g
-            .items()
-            .iter()
-            .filter(|item| self.selection.contains(&item.id))
-            .count();
         let group = id.clone();
         self.group_grid(
             ix,
+            horizontal_offset,
+            height,
             div()
                 .id(key(format!("columns-{id}")))
                 .role(Role::Row)
-                .border_t_1()
+                .test_support()
+                .size_full()
+                .relative()
+                .bg(cx.theme().group_box)
+                .block_mouse_except_scroll()
                 .border_r_1()
                 .border_color(cx.theme().border)
                 .child(
@@ -783,11 +983,20 @@ impl Table {
                                         .indeterminate(selected > 0 && selected < count)
                                         .disabled(self.busy() || count == 0)
                                         .on_change(cx.listener(move |t, checked, w, cx| {
-                                            t.select_group(&group, ids.clone(), *checked, w, cx)
+                                            t.select_visible_group(&group, *checked, w, cx)
                                         })),
                                 ),
                         )
                     }),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .border_t_1()
+                        .border_color(cx.theme().border),
                 ),
             cx,
         )
@@ -797,6 +1006,7 @@ impl Table {
     fn render_add_row(
         &self,
         ix: usize,
+        height: Pixels,
         width: Pixels,
         horizontal_offset: f32,
         tracks: &ColumnViewport,
@@ -810,6 +1020,8 @@ impl Table {
         let cancel_id = id.clone();
         self.group_grid(
             ix,
+            horizontal_offset,
+            height,
             div()
                 .id(key(format!("add-row-{id}")))
                 .role(Role::Row)

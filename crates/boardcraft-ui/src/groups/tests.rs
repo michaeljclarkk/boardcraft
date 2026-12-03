@@ -104,12 +104,104 @@ fn unloaded_group_reserves_all_rows_and_confirmed_empty_group_has_none(cx: &mut 
             cx,
         );
         assert!(w.try_find("loading-row-pending-0").is_none());
-        assert!(w.try_find("heading-pending").is_none());
+        assert!(w.find("heading-pending").visible());
         let last = w.find("loading-row-pending-44").bounds();
         assert_eq!(last.size.height, first.size.height);
         assert!(w.find("name-header-empty").visible());
         assert!(w.try_find("loading-row-empty-0").is_none());
         assert_eq!(table.read(cx).scroll.max_offset().y, before);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn sticky_group_controls_keep_their_alignment_and_handoff_at_the_group_end(
+    cx: &mut TestAppContext,
+) {
+    let group = |id: &str, start: u128| {
+        let items: Vec<_> = (start..start + 42)
+            .map(|id| json!({"id":Uuid::from_u128(id),"revision":1,"title":format!("Item {id}")}))
+            .collect();
+        json!({"id":id,"name":id,"colour":"#443322","revision":1,"collapsed":false,"items":items})
+    };
+    let groups = serde_json::from_value(json!([group("first", 1), group("second", 51)])).unwrap();
+    let read = MainTableRead::from_response(groups, 7, 1, true, true).unwrap();
+    let (handle, table) = visit_read(cx, read);
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |table, cx| {
+            let mut columns = super::columns::tests::snapshot(720);
+            columns.cells.clear();
+            table.columns.accepted = Some(columns);
+            table.selection_resolved = true;
+            cx.notify();
+        });
+        w.render_frame(cx);
+        let viewport = w.find("content-scroll").bounds();
+        let name_left = w.find("name-header-first").bounds().left();
+        let title_left = w.find("section-first").bounds().left();
+        let distance = px(475.);
+        w.scroll(
+            "content-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), -distance)),
+            cx,
+        );
+        let pinned = w.find("section-first").bounds();
+        assert_eq!(pinned.top(), viewport.top());
+        assert_eq!(w.find("columns-first").bounds().top(), pinned.bottom());
+        assert!(w.try_find(format!("row-{}", Uuid::from_u128(1))).is_none());
+        assert!(w.try_find("section-second").is_none());
+
+        w.scroll(
+            "heading-first",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(-180.), px(0.))),
+            cx,
+        );
+        w.scroll(
+            "heading-first",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-130.))),
+            cx,
+        );
+        assert!(table.read(cx).scroll.offset().x < px(0.));
+        assert!(table.read(cx).scroll.offset().y < -distance);
+        assert_eq!(w.find("section-first").bounds().left(), title_left);
+        assert_eq!(w.find("name-header-first").bounds().left(), name_left);
+        assert_eq!(w.find("columns-first").bounds().top(), pinned.bottom());
+
+        w.click("check-group-first", cx);
+        assert_eq!(table.read(cx).selection.len(), 42);
+        w.click("check-group-first", cx);
+        assert!(table.read(cx).selection.is_empty());
+
+        w.scroll(
+            "content-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-700.))),
+            cx,
+        );
+        let next = w.find("section-second").bounds();
+        w.scroll(
+            "content-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                px(0.),
+                viewport.top() + px(33.) - next.top(),
+            )),
+            cx,
+        );
+        let outgoing = w.find("section-first").bounds();
+        assert!(outgoing.top() < viewport.top());
+        assert!(outgoing.bottom() < w.find("section-second").bounds().top());
+
+        let remaining = table.read(cx).scroll.max_offset().y;
+        w.scroll(
+            "content-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), -remaining)),
+            cx,
+        );
+        assert!(w.try_find("section-first").is_none());
+        assert!(w.try_find("columns-first").is_none());
+        let next = w.find("section-second").bounds();
+        assert_eq!(next.top(), viewport.top());
+        assert_eq!(w.find("columns-second").bounds().top(), next.bottom());
+        assert_eq!(w.find("name-header-second").bounds().left(), name_left);
     })
     .unwrap();
 }

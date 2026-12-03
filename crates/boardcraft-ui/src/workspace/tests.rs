@@ -507,6 +507,159 @@ fn visit(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Visit>) {
     visit_with(cx, Session::with_snapshot_for_tests(read()), None)
 }
 
+#[gpui_kit::test]
+#[ignore = "Requires the live Software Development fixture on local port 5098"]
+fn live_main_table_frame_times(cx: &mut TestAppContext) {
+    use crate::session::NativeSessionTransport;
+    use boardcraft_mobile_edit_client::{Credentials, EditClient};
+    use gpui_kit::{ScrollDelta, ScrollEvent, ScrollSource, point};
+    use std::{env, time::Instant};
+
+    let board = Uuid::parse_str("7ca3ea3a-bce2-4770-ba04-12820d6764f1").unwrap();
+    let client = EditClient::sign_in(
+        5098,
+        Credentials {
+            identifier: env::var("BOARDCRAFT_ADMIN_USERNAME").expect("local admin username"),
+            password: env::var("BOARDCRAFT_ADMIN_PASSWORD").expect("local admin password"),
+        },
+    )
+    .expect("sign into the local fixture");
+    let row_count: usize = client
+        .read_main_table_structure(board)
+        .expect("live board structure")
+        .groups()
+        .iter()
+        .map(|group| group.item_count())
+        .sum();
+    let row_id = |offset| {
+        let page = client
+            .read_main_table_window(board, offset, 1)
+            .expect("read the expected row");
+        page.items[0].id
+    };
+    let first_row = row_id(0);
+    let last_row = row_id(row_count - 1);
+    let executor = cx.update(|cx| cx.background_executor().clone());
+    let transport = Rc::new(NativeSessionTransport::new(client.clone(), executor));
+    let (window, visit) = visit_open(
+        cx,
+        Session::new(transport.clone()),
+        UiPresentation::Desktop,
+        None,
+        transport,
+    );
+    cx.simulate_window_resize(window, size(px(1920.), px(1032.)));
+    let workspace = cx.update(|cx| visit.read(cx).workspace.clone());
+    let started = Instant::now();
+    cx.update_window(window, |_, w, cx| {
+        workspace.update(cx, |view, cx| {
+            view.navigate(Some(BoardDestination::board(board)), w, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let table = cx
+        .update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let table = workspace.read(cx).table.clone().expect("live table");
+            assert_eq!(table.read(cx).row_window_position(0).0, Some(first_row));
+            table
+        })
+        .unwrap();
+    println!("board_open_us,{}", started.elapsed().as_micros());
+
+    let frame = |cx: &mut TestAppContext, phase: &str, sample: usize, delta: f32| {
+        let before = cx.update(|cx| table.read(cx).row_window_position(0).1);
+        Table::take_board_bands_timing();
+        let started = Instant::now();
+        cx.update_window(window, |_, w, cx| {
+            let position = w.find("content-scroll").bounds().center();
+            w.dispatch_event(
+                ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
+                    modifiers: Default::default(),
+                    touch_phase: TouchPhase::Moved,
+                    source: ScrollSource::Pointer,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        let draw = cx
+            .update_window(window, |_, w, cx| {
+                let started = Instant::now();
+                w.draw(cx).clear(cx);
+                started.elapsed()
+            })
+            .unwrap();
+        let input_and_draw = started.elapsed();
+        let (bands, plans) = Table::take_board_bands_timing();
+        let after = cx.update(|cx| table.read(cx).row_window_position(0).1);
+        assert_ne!(after, before, "{phase} sample {sample} must scroll");
+        println!(
+            "{phase},{sample},{},{},{},{plans}",
+            input_and_draw.as_micros(),
+            draw.as_micros(),
+            bands.as_micros()
+        );
+    };
+
+    println!("phase,sample,input_and_draw_us,explicit_draw_us,board_bands_us,board_bands_count");
+    for sample in 0..32 {
+        frame(
+            cx,
+            "loaded",
+            sample,
+            if sample % 2 == 0 { -144. } else { 144. },
+        );
+    }
+    cx.update(|cx| {
+        workspace.update(cx, |view, _| {
+            // attach_table installs the Table observer before the event subscriptions.
+            drop(view.events.remove(0));
+        });
+    });
+    for sample in 0..32 {
+        frame(
+            cx,
+            "loaded_without_workspace_notify",
+            sample,
+            if sample % 2 == 0 { -144. } else { 144. },
+        );
+    }
+    cx.update_window(window, |_, w, cx| {
+        workspace.update(cx, |view, cx| view.attach_table(&table, w, cx));
+    })
+    .unwrap();
+
+    cx.update(|cx| assert_eq!(table.read(cx).row_window_position(row_count - 1).0, None));
+    frame(cx, "unloaded", 0, -1_000_000.);
+    let offset = (row_count - 1) / 48 * 48;
+    let requested = Instant::now();
+    let bottom = client
+        .read_main_table_window(board, offset, row_count - offset)
+        .expect("read the final page");
+    println!("bottom_page_fetch_us,{}", requested.elapsed().as_micros());
+    cx.update_window(window, |_, w, cx| {
+        table.update(cx, |table, cx| table.complete_window_in_test(bottom, w, cx));
+    })
+    .unwrap();
+    cx.update_window(window, |_, w, cx| {
+        let started = Instant::now();
+        w.draw(cx).clear(cx);
+        println!("bottom_populated_draw_us,{}", started.elapsed().as_micros());
+        assert_eq!(
+            table.read(cx).row_window_position(row_count - 1).0,
+            Some(last_row)
+        );
+    })
+    .unwrap();
+    cx.update(|cx| table.update(cx, |table, _| table.cancel_row_windows()));
+    client.logout().expect("end the test session");
+}
+
 fn visit_with(
     cx: &mut TestAppContext,
     session: Session,

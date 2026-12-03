@@ -17,8 +17,52 @@ gpui-pre-web = { path = "crates/web/.deps/gpui-pre-web" }
 # Keep cold GPUI builds manageable on a developer workstation.
 debug = "line-tables-only"
 
+[profile.dev.package.gpui-pre]
+opt-level = 3
+
+[profile.dev.package.gpui-pre-platform]
+opt-level = 3
+
+[profile.dev.package.gpui-pre-windows]
+opt-level = 3
+
+[profile.dev.package.gpui-pre-web]
+opt-level = 3
+
+[profile.dev.package.gpui-pre-wgpu]
+opt-level = 3
+
+[profile.dev.package.gpui-kit]
+opt-level = 3
+
+[profile.dev.package.gpui-base]
+opt-level = 3
+
+[profile.dev.package.gpui-component]
+opt-level = 3
+
+[profile.dev.package.gpui-kit-assets]
+opt-level = 3
+
+# The browser's GPUI backend shapes and rasterizes text through these crates.
+[profile.dev.package.cosmic-text]
+opt-level = 3
+
+[profile.dev.package.harfrust]
+opt-level = 3
+
+[profile.dev.package.swash]
+opt-level = 3
+
+[profile.dev.package.taffy]
+opt-level = 3
+
 # Unoptimized GPUI builder chains retain large temporaries on the wasm stack
-# while laying out a grouped board. Keep the viewer debuggable, but eliminate
-# those temporaries without rebuilding the toolkit at a higher optimization.
+# while laying out a grouped board. Eliminate those temporaries while keeping
+# application code debuggable.
 [profile.dev.package.boardcraft-ui]
 opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

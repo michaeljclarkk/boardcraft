@@ -9,7 +9,7 @@ use boardcraft_mobile_edit_client::{
     UserDateFormat,
 };
 use gpui_kit::{
-    AnyElement, Hsla, ScrollHandle,
+    AnyElement, Hsla, ScrollHandle, StyleRefinement,
     component::{
         Colorize, Selectable,
         button::{ButtonCustomVariant, ButtonVariants},
@@ -168,6 +168,7 @@ impl Columns {
 pub(super) struct ColumnViewport {
     starts: Vec<f32>,
     visible: std::ops::Range<usize>,
+    styles: Vec<StyleRefinement>,
     fixed: f32,
     last: f32,
     trailing: bool,
@@ -185,6 +186,10 @@ impl ColumnViewport {
     fn cell(&self, row: crate::BoardRow, index: usize, cell: impl IntoElement) -> crate::BoardRow {
         let left = self.starts[index];
         row.positioned_cell(cell, left, self.starts[index + 1] - left)
+    }
+
+    fn style(&self, index: usize) -> Option<&StyleRefinement> {
+        self.styles.get(index.checked_sub(self.visible.start)?)
     }
 }
 
@@ -695,13 +700,10 @@ impl Table {
         width: gpui_kit::Pixels,
         offset: f32,
         window: &Window,
+        cx: &App,
     ) -> ColumnViewport {
-        let (fixed, viewport, fallback) = crate::board_chrome::board_column_viewport(
-            width - window.rem_size() * 0.375,
-            self.presentation,
-            offset,
-            window,
-        );
+        let (fixed, viewport, fallback) =
+            crate::board_chrome::board_column_viewport(width, self.presentation, offset, window);
         let columns = self.column_definitions();
         let mut starts = Vec::with_capacity(columns.len() + 2);
         starts.push(0.);
@@ -717,10 +719,21 @@ impl Table {
         let first = starts[1..].partition_point(|edge| *edge <= viewport.start);
         let end = starts[..starts.len() - 1].partition_point(|edge| *edge < viewport.end);
         let visible = first..end.max(first);
+        let styles = visible
+            .clone()
+            .map(|index| {
+                crate::BoardRow::cell_style(
+                    fixed + starts[index],
+                    starts[index + 1] - starts[index],
+                    cx.theme().border,
+                )
+            })
+            .collect();
         let trailing = last < viewport.end && last + 4.25 > viewport.start;
         ColumnViewport {
             starts,
             visible,
+            styles,
             fixed,
             last,
             trailing,
@@ -731,7 +744,11 @@ impl Table {
         self.column_definitions().iter().any(|column| {
             matches!(
                 column.kind,
-                ColumnKind::Number | ColumnKind::Date | ColumnKind::Week
+                ColumnKind::Status
+                    | ColumnKind::Number
+                    | ColumnKind::Date
+                    | ColumnKind::Week
+                    | ColumnKind::Vote
             )
         })
     }
@@ -754,8 +771,8 @@ impl Table {
         row = row.column_extent(tracks.extent());
         let columns = self.column_definitions();
         if columns.is_empty() {
-            return if tracks.visible.contains(&0) {
-                tracks.cell(row, 0, self.status_cell(item, name, cx))
+            return if let Some(style) = tracks.style(0) {
+                row.direct_cell(self.status_cell(item, name, style, cx))
             } else {
                 row
             };
@@ -778,6 +795,7 @@ impl Table {
         });
         for index in tracks.visible.clone().chain(active.into_iter().flatten()) {
             let column = &columns[index];
+            let style = tracks.style(index);
             let cell = match column.kind {
                 ColumnKind::ConnectBoards => self
                     .columns
@@ -791,7 +809,14 @@ impl Table {
                     || div().child("Loading…").into_any_element(),
                     |cell| cell.clone().into_any_element(),
                 ),
-                ColumnKind::Status => self.status_cell_in_column(column, item, name, cx),
+                ColumnKind::Status => {
+                    if let Some(style) = style {
+                        row = row
+                            .direct_cell(self.status_cell_in_column(column, item, name, style, cx));
+                        continue;
+                    }
+                    self.status_cell_in_column(column, item, name, &StyleRefinement::default(), cx)
+                }
                 ColumnKind::Text
                 | ColumnKind::LongText
                 | ColumnKind::Number
@@ -821,8 +846,10 @@ impl Table {
                     let id = (column.id, item);
                     if let Some(cell) = self.columns.text.get(&id) {
                         cell.clone().into_any_element()
-                    } else if let Some(value) = self.accepted_value(column.id, item) {
-                        TextCell::idle(
+                    } else if let Some((value, style)) =
+                        self.accepted_value(column.id, item).zip(style)
+                    {
+                        row = row.direct_cell(TextCell::idle(
                             &value.value,
                             &self.binding.user_presentation(),
                             column,
@@ -830,6 +857,7 @@ impl Table {
                             name,
                             self.presentation,
                             !self.read.is_editable() || self.busy(),
+                            style,
                             cx.listener(move |table, _, w, cx| {
                                 if let Some(cell) = table.materialize_text_cell(id, w, cx) {
                                     cell.update(cx, |cell, cx| cell.open_from_idle(w, cx));
@@ -837,7 +865,8 @@ impl Table {
                                 cx.notify();
                             }),
                             cx,
-                        )
+                        ));
+                        continue;
                     } else {
                         div().child("Loading…").into_any_element()
                     }
@@ -1210,47 +1239,71 @@ impl Table {
         let columns = self.column_definitions();
         let group_read = self.read.groups().iter().find(|read| read.id() == group)?;
         let values_loaded = group_read.items().len() == group_read.item_count();
+        let items = group_read
+            .items()
+            .iter()
+            .filter(|item| self.matches_search(item.id, cx));
         let mut row = crate::BoardRow::new(div())
             .presentation(self.presentation)
             .viewport_width(width)
             .horizontal_offset(horizontal_offset)
-            .column_extent(tracks.extent());
+            .column_extent(tracks.extent())
+            .summary();
         for index in tracks.visible.clone() {
             let column = &columns[index];
+            let mut label = None;
             let mut cell = div()
-                .id(key(format!("number-total-{group}-{}", column.id)))
-                .role(Role::Cell)
-                .test_support()
-                .w_full()
-                .h_full()
+                .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
+                .bg(cx.theme().group_box)
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .when(index == 0, |cell| cell.rounded_bl(rems(0.375)))
                 .text_sm();
-            if values_loaded && column.kind == ColumnKind::Number {
-                let values = group_read
-                    .items()
-                    .iter()
-                    .filter(|item| self.matches_search(item.id, cx))
-                    .filter_map(|item| self.summary_value(column.id, item.id, cx))
-                    .filter_map(|cell| cell.value.content().map(str::to_owned))
-                    .collect::<Vec<_>>();
+            if values_loaded && column.kind == ColumnKind::Status {
+                cell = cell.children(self.status_distribution(
+                    group,
+                    column,
+                    items.clone().map(|item| item.id),
+                    cx,
+                ));
+            } else if values_loaded && column.kind == ColumnKind::Number {
                 let total = boardcraft_mobile_edit_client::sum_number_texts(
-                    values.iter().map(String::as_str),
+                    items
+                        .clone()
+                        .filter_map(|item| self.summary_value(column.id, item.id, cx))
+                        .filter_map(|cell| cell.value.content()),
                 );
-                cell = cell.aria_label(total.clone()).child(total);
+                label = Some(total.clone());
+                cell = cell.child(total);
+            } else if values_loaded && column.kind == ColumnKind::Vote {
+                let mut votes = 0;
+                let mut voters = std::collections::HashSet::new();
+                for item in items.clone() {
+                    if let Some(TypedCell {
+                        value: CellValue::Vote(Some(value)),
+                        ..
+                    }) = self.summary_value(column.id, item.id, cx)
+                    {
+                        votes += value.voters().len();
+                        voters.extend(value.voters());
+                    }
+                }
+                let unique = voters.len();
+                let vote = if votes == 1 { "vote" } else { "votes" };
+                let voter = if unique == 1 { "voter" } else { "voters" };
+                cell = cell.child(format!("{votes} {vote} · {unique} {voter}"));
             } else if values_loaded && matches!(column.kind, ColumnKind::Date | ColumnKind::Week) {
                 let format = self.binding.user_presentation().date_format;
                 let summary = if column.kind == ColumnKind::Week {
-                    let mut values = group_read
-                        .items()
-                        .iter()
-                        .filter(|item| self.matches_search(item.id, cx))
+                    let first = items
+                        .clone()
                         .filter_map(|item| self.summary_value(column.id, item.id, cx))
-                        .filter_map(|cell| cell.value.content().map(str::to_owned))
-                        .collect::<Vec<_>>();
-                    values.sort();
-                    values.first().map_or_else(
+                        .filter_map(|cell| cell.value.content())
+                        .min();
+                    first.map_or_else(
                         || "–".into(),
                         |start| {
                             let summary = super::text_cell::week_summary(start, format);
@@ -1262,18 +1315,20 @@ impl Table {
                         },
                     )
                 } else {
-                    let mut values = group_read
-                        .items()
-                        .iter()
-                        .filter(|item| self.matches_search(item.id, cx))
+                    let (first, last) = items
+                        .clone()
                         .filter_map(|item| self.summary_value(column.id, item.id, cx))
                         .filter_map(|cell| match &cell.value {
-                            CellValue::Date(Some(date)) => Some(date.date.clone()),
+                            CellValue::Date(Some(date)) => Some(date.date.as_str()),
                             _ => None,
                         })
-                        .collect::<Vec<_>>();
-                    values.sort();
-                    match (values.first(), values.last()) {
+                        .fold((None::<&str>, None::<&str>), |(first, last), day| {
+                            (
+                                Some(first.map_or(day, |first| first.min(day))),
+                                Some(last.map_or(day, |last| last.max(day))),
+                            )
+                        });
+                    match (first, last) {
                         (Some(start), Some(end)) if start == end => {
                             super::text_cell::date_caption(start, true, format)
                         }
@@ -1306,7 +1361,8 @@ impl Table {
                     .and_then(|hex| u32::from_str_radix(hex, 16).ok())
                     .map(|rgb| gpui_kit::rgb(rgb).into())
                     .unwrap_or(cx.theme().foreground);
-                cell = cell.aria_label(summary.clone()).child(
+                label = Some(summary.clone());
+                cell = cell.child(
                     div()
                         .w_full()
                         .min_w_0()
@@ -1324,7 +1380,26 @@ impl Table {
                         .child(summary),
                 );
             }
+            let cell = if let Some(label) = label {
+                cell.id(key(format!("number-total-{group}-{}", column.id)))
+                    .role(Role::Cell)
+                    .test_support()
+                    .aria_label(label)
+                    .into_any_element()
+            } else {
+                cell.into_any_element()
+            };
             row = tracks.cell(row, index, cell);
+        }
+        if tracks.trailing {
+            row = row.trailing(
+                div()
+                    .size_full()
+                    .bg(cx.theme().group_box)
+                    .border_b_1()
+                    .border_l_1()
+                    .border_color(cx.theme().border),
+            );
         }
         Some(
             div()
@@ -1332,9 +1407,80 @@ impl Table {
                 .role(Role::Row)
                 .aria_label("Group summary")
                 .test_support()
+                .size_full()
                 .child(row)
                 .into_any_element(),
         )
+    }
+
+    fn status_distribution(
+        &self,
+        group: &str,
+        column: &BoardColumn,
+        items: impl Iterator<Item = Uuid>,
+        cx: &App,
+    ) -> Option<impl IntoElement> {
+        let choices = self.status.choices(column.id)?;
+        let mut counts = HashMap::new();
+        for item in items {
+            *counts
+                .entry(self.summary_status(column.id, item)?)
+                .or_insert(0usize) += 1;
+        }
+        let total: usize = counts.values().sum();
+        if total == 0 {
+            return None;
+        }
+        // A missing label uses the trailing empty segment, after the configured palette.
+        let mut segments = Vec::new();
+        for choice in choices.iter().filter(|choice| choice.key != "empty") {
+            if let Some(count) = counts.remove(&Some(choice.key.as_str())) {
+                segments.push((Some(choice), count));
+            }
+        }
+        let empty: usize = counts.values().sum();
+        if empty > 0 {
+            segments.push((choices.iter().find(|choice| choice.key == "empty"), empty));
+        }
+        let distribution = div()
+            .id(key(format!("status-summary-{group}-{}", column.id)))
+            .role(Role::Cell)
+            .aria_label(format!("{} distribution", column.title))
+            .test_support()
+            .flex()
+            .items_center()
+            .w_full()
+            .h_full()
+            .px_2()
+            .children(segments.into_iter().map(|(choice, count)| {
+                let key_name = choice.map_or("empty", |choice| choice.key.as_str());
+                let label = choice
+                    .filter(|choice| !choice.label.is_empty())
+                    .map_or("Empty", |choice| choice.label.as_str());
+                let fraction = count as f32 / total as f32;
+                let caption = SharedString::from(format!(
+                    "{label} · {count} ({}%)",
+                    (fraction * 100.).round()
+                ));
+                div()
+                    .id(key(format!(
+                        "status-summary-{group}-{}-{key_name}",
+                        column.id
+                    )))
+                    .role(Role::Image)
+                    .aria_label(caption.clone())
+                    .test_support()
+                    .tab_index(0)
+                    .w(gpui_kit::relative(fraction))
+                    .h(rems(1.5))
+                    .bg(super::status_column::color(choice, cx))
+                    .hover(|segment| segment.h(rems(1.875)))
+                    .focus_visible(|segment| segment.h(rems(1.875)))
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(caption.clone()).build(w, cx)
+                    })
+            }));
+        Some(distribution)
     }
     pub(super) fn column_notices(&self, w: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (left, right) = crate::board_chrome::board_content_insets(self.presentation);
