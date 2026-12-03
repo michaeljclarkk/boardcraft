@@ -5212,6 +5212,10 @@ fn web_group_lifecycle_requires_current_owner() {
 fn web_group_lifecycle_preserves_children_and_order() {
     group_lifecycle_checks::round_trip();
 }
+#[test]
+fn web_group_lifecycle_recovers_children_on_a_large_board() {
+    group_lifecycle_checks::large_board_recovery();
+}
 #[path = "fixture/move_checks.rs"]
 mod move_checks;
 #[path = "fixture/move_state.rs"]

@@ -52,10 +52,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Keep local Extract info suggestions separate from reviewed values and save with current item and column revisions
 - [x] Map CSV items into an existing board and recover the committed receipt without creating duplicates
 - [x] Archive and restore an item on an unfiltered board with more than 500 active rows
+- [x] Restore an archived group and its retained items on an unfiltered board with more than 500 active rows
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04: Windows, Chrome and Android restored the same archived group on a board with more than 6,500 visible items. Windows Undo restored the same group and PostgreSQL retained the item's original revision and position. Large-board filtered reads and deleted group recovery remain open. [Workflow register](../docs/workflows.md#2026-12-04--archived-group-recovery-on-large-boards)
 
 2026-12-04: Windows, Chrome and Android restored the same test item on Software Development (Live Tuesday), which started with 6,576 active items. The shared Main table refreshed without reopening, and PostgreSQL retained the position and six State transitions. Group recovery and the board-level Activity log remain open. [Workflow register](../docs/workflows.md#2026-12-04--archived-item-recovery-on-large-boards)
 

@@ -422,6 +422,115 @@ fn restoring_on_a_large_board_reloads_the_ordered_windows(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn group_archive_and_undo_keep_a_large_board_windowed(cx: &mut TestAppContext) {
+    use boardcraft_mobile_edit_client::{SavedItem, TableWindow};
+
+    let retained = Uuid::from_u128(61);
+    let structure = |revision, archived: bool| {
+        let group = |id, count, revision| {
+            json!({"id":id, "name":id, "colour":"#443322", "revision":revision,
+                "collapsed":false, "item_count":count, "items":[]})
+        };
+        let mut groups = vec![group("first", 1, 1)];
+        if !archived {
+            groups.push(group("recover", 1, if revision == 7 { 1 } else { 3 }));
+        }
+        groups.push(group("tail", 500, 1));
+        let groups = serde_json::from_value(json!(groups)).unwrap();
+        MainTableRead::from_structure_response(groups, revision, 1, true, true).unwrap()
+    };
+    let item = |id| SavedItem {
+        id: Uuid::from_u128(id),
+        revision: 1,
+        title: format!("Item {id}"),
+    };
+    let window = |revision, archived: bool| {
+        let mut columns = super::columns::tests::snapshot(240);
+        columns.board_revision = revision;
+        columns.cells.clear();
+        let mut items = vec![item(59)];
+        if !archived {
+            items.push(item(61));
+        }
+        items.extend((100..).map(item).take(48 - items.len()));
+        TableWindow {
+            offset: 0,
+            board_revision: revision,
+            view_revision: 1,
+            items,
+            columns,
+            status: None,
+        }
+    };
+
+    let (handle, table) = visit_read(cx, structure(7, false));
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |table, cx| {
+            let initial = window(7, false);
+            table.set_column_structure(initial.columns.clone(), None, w, cx);
+            table.complete_window_in_test(initial, w, cx);
+            table.binding = session::Session::with_group_lifecycle_snapshot_for_tests(
+                structure(8, true),
+                window(8, true),
+                "recover",
+                false,
+            );
+        });
+        w.render_frame(cx);
+        w.click("add-input-first", cx);
+        w.input("Unsaved item", cx);
+        w.click("group-menu-recover", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let archive = w.find_by_label("Archive group");
+        assert_ne!(archive.disabled(), Some(true));
+        let point = archive.bounds().center();
+        w.pointer_down(point, MouseButton::Left, cx);
+        w.pointer_up(point, MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let board = table.read(cx);
+        assert!(!board.pending && !board.reconcile);
+        assert_eq!(board.read.revision(), 8);
+        assert!(board.read.is_structure());
+        assert_eq!(board.read.groups()[1].id(), "tail");
+        assert_eq!(board.loaded_item(1), Some(Uuid::from_u128(100)));
+        assert_eq!(w.find("add-input-first").value(), Some("Unsaved item"));
+        assert_eq!(w.find("undo-group").label(), Some("Undo"));
+        table.update(cx, |table, _| {
+            table.binding = session::Session::with_group_lifecycle_snapshot_for_tests(
+                structure(9, false),
+                window(9, false),
+                "recover",
+                true,
+            );
+        });
+        w.click("undo-group", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let board = table.read(cx);
+        assert!(!board.pending && !board.reconcile);
+        assert_eq!(board.read.revision(), 9);
+        assert!(board.read.is_structure());
+        assert_eq!(board.read.groups()[1].id(), "recover");
+        assert_eq!(board.loaded_item(1), Some(retained));
+        assert_eq!(w.find("add-input-first").value(), Some("Unsaved item"));
+        assert!(w.try_find("undo-group").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn scrolling_an_editing_row_out_and_back_keeps_its_unsaved_name(cx: &mut TestAppContext) {
     let first = Uuid::from_u128(1);
     let items: Vec<_> = (1..=45)

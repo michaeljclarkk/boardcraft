@@ -16,13 +16,15 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
-**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Windows, Chrome and Android restored an item on the 6,576-row board. The next workflow is group recovery on large boards. [Next task](docs/roadmap.md#next-task)
+**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Windows, Chrome and Android restored both an item and a group on the board with over 6,500 visible items. The next workflow is CSV import into an existing large board. [Next task](docs/roadmap.md#next-task)
 
 **Runtime direction, 2026-12-02:** Michael requested the full boardcraft app on a separate Pixel from now on, not a fixture on the old regular emulator. Boardcraft now uses Pixel10 AVD `Tuesday_Test_Pixel_16G`/`emulator-5556` (historical name), alongside Tuesday on `Tuesday_Test_Pixel_10_API_36_1`/`emulator-5554`. The persistent application remains at5085. The runbook records this as the default Android target; this runtime/documentation request does not resume port implementation.
 
 **Owner acceptance and stop, 2026-12-02.** Michael personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: Tuesday mobile does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+**2026-12-04 — Foundation archived group recovery on large boards.** Windows, the dedicated Pixel and standalone Chrome restored the same group and retained item without reloading. Windows also verified Undo. PostgreSQL kept the original item revision and position. Foundation is 98%. UI agent `01a23d37-cdb4-7452-b487-bbf3271cf3f4`. Cross-platform agent `01a23d37-e298-79e0-a1e9-61be2a5bef9c`. [Workflow verification](docs/workflows.md#2026-12-04--archived-group-recovery-on-large-boards)
 
 **2026-12-04 — Foundation archived item recovery on large boards.** Windows, the dedicated Pixel and standalone Chrome restored one shared test item and kept the Archive search open. The board refreshed immediately, and PostgreSQL retained the item's group, position and six State transitions. Foundation is 98%. UI agent `01a23d24-f8c7-7420-b16d-ab50698ade44`. Cross-platform agent `01a23d25-0b92-7e43-b2f8-966f93d7f02e`. [Workflow verification](docs/workflows.md#2026-12-04--archived-item-recovery-on-large-boards)
 

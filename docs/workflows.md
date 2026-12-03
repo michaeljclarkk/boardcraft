@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Archived group recovery on large boards
+
+On Tuesday's local Software Development fixture, the test group and its retained item disappeared together on Archive group. Both Undo and Restore from Archived & deleted content returned them to their original order. Recovering the item independently was disabled while its group was archived. This comparison used the smaller local reference board.
+
+On the persistent Boardcraft fixture with 6,577 visible items, the prior Chrome build rejected the same archived-group restore. The corrected Windows client restored the group, archived it and used Undo. Windows then archived it for Android, which restored it from Board actions and archived it again. Standalone Chrome restored that group and its retained row in the open table. All three saw the same order and needed no reload after their writes.
+
+PostgreSQL ended at board revision 33 and group revision 8 with 6,578 visible items. The retained item's UUID, position, state, creation time and revision 1 survived. Three protected host tests passed, including the native-to-browser round trip beyond offset 600, stale restore and Owner checks, independently inactive items and the separate 500-group limit. Two focused GPUI checks passed, including Archive → Undo with the original row and an unrelated draft retained.
+
+Foundation stays at 98%. This covered an archived group on the unfiltered Main table. Deleted group recovery, large-board group creation, filtered reads, reference geometry and automation dependencies remain open. The test group and row remain active in the local fixtures.
+
+UI agent `01a23d37-cdb4-7452-b487-bbf3271cf3f4`. Cross-platform agent `01a23d37-e298-79e0-a1e9-61be2a5bef9c`.
+
 ## 2026-12-04 — Archived item recovery on large boards
 
 Tuesday’s local Software Development fixture had three active items before the check. Archiving and restoring a test item kept Archived & deleted content open and returned the item to Proposed Fixes & Features. The local Tuesday instance could not open the matching large board, so the reference check used the smaller fixture.

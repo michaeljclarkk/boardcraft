@@ -1068,7 +1068,7 @@ impl Table {
                 } | TableCommand::Selection {
                     action: SelectionAction::Archive,
                     ..
-                }
+                } | TableCommand::Group { .. }
             );
         let (binding, board, executor) = (
             self.binding.clone(),
