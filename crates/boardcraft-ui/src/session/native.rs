@@ -533,6 +533,17 @@ impl BoardTransport for NativeSessionTransport {
             client.read_main_table_window_with_filters(board, offset, limit, &search, &filters)
         })
     }
+    fn projected_table_item(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        search: &str,
+        filters: &ViewFilters,
+    ) -> BoardFuture<TableWindow> {
+        let search = search.to_owned();
+        let filters = filters.clone();
+        self.request(move |client| client.read_projected_table_item(board, item, &search, &filters))
+    }
     fn table_item(&self, board: Uuid, item: Uuid) -> BoardFuture<SavedItem> {
         self.request(move |client| client.read_main_table_item(board, item))
     }

@@ -589,6 +589,7 @@ impl Query {
         limit: i32,
         search: Option<String>,
         filters: Option<GqlViewFilters>,
+        item_id: Option<Uuid>,
     ) -> FieldResult<GqlMainTableWindow> {
         if context.mode == Mode::Scoped {
             return Err(status_error(ApiError::Status(404)));
@@ -596,6 +597,7 @@ impl Query {
         let board = BoardId::new(board_id).ok_or_else(|| status_error(ApiError::Status(404)))?;
         if !(0..=MainTableRead::MAX_WINDOWED_ROWS as i32).contains(&offset)
             || !(1..=TableWindow::MAX_ROWS as i32).contains(&limit)
+            || item_id.is_some_and(|item| item.is_nil() || offset != 0 || limit != 1)
         {
             return Err(bad_input());
         }
@@ -621,6 +623,7 @@ impl Query {
             i64::from(limit),
             search,
             &filters,
+            item_id,
         )
         .map_err(|error| match error {
             store::GroupReadError::Missing => status_error(ApiError::Status(404)),

@@ -15,6 +15,8 @@ struct Unavailable {
     #[cfg(test)]
     saved_window_cell: Option<TypedCell>,
     #[cfg(test)]
+    projected_text_removal: Option<(ViewFilters, SavedItem, TableWindow)>,
+    #[cfg(test)]
     group_selection: Option<Result<GroupSelection, EditError>>,
     #[cfg(test)]
     range_selection: Option<Result<RangeSelection, EditError>>,
@@ -386,7 +388,14 @@ impl BoardTransport for Unavailable {
         if let Some(saved) = &self.saved_window_cell
             && saved.column_id == _column
             && saved.item_id == _item
-            && _edit.revision.checked_add(1) == Some(saved.revision)
+            && _edit
+                .revision
+                .checked_add(if self.projected_text_removal.is_some() {
+                    2
+                } else {
+                    1
+                })
+                == Some(saved.revision)
             && saved.value == _edit.value
         {
             let saved = saved.clone();
@@ -495,6 +504,7 @@ impl BoardTransport for Unavailable {
                 && self.windowed_command.is_none()
                 && self.windowed_status.is_none()
                 && self.saved_view_projection.is_none()
+                && self.projected_text_removal.is_none()
                 && (self.root_audit.is_none() || self.item_window.is_none())
         });
         Box::pin(async move { table.ok_or(EditError::Transport) })
@@ -525,6 +535,13 @@ impl BoardTransport for Unavailable {
         search: &str,
         filters: &ViewFilters,
     ) -> BoardFuture<MainTableRead> {
+        if let Some((expected, _, _)) = &self.projected_text_removal {
+            return if expected == filters {
+                self.table_structure(board, search)
+            } else {
+                unavailable()
+            };
+        }
         if self.matches_saved_view(search, filters) {
             if let Some((layout, _)) = &self.saved_view_projection {
                 let layout = layout.clone();
@@ -559,9 +576,14 @@ impl BoardTransport for Unavailable {
             return unavailable();
         }
         let window = self.item_window.clone();
+        let text_removal = self.projected_text_removal.is_some();
         Box::pin(async move {
             window
-                .filter(|window| window.offset == offset && window.items.len() == limit)
+                .filter(|window| {
+                    window.offset == offset
+                        && (window.items.len() == limit
+                            || (text_removal && limit == 1 && window.items.is_empty()))
+                })
                 .ok_or(EditError::Transport)
         })
     }
@@ -574,6 +596,13 @@ impl BoardTransport for Unavailable {
         search: &str,
         filters: &ViewFilters,
     ) -> BoardFuture<TableWindow> {
+        if let Some((expected, _, _)) = &self.projected_text_removal {
+            return if expected == filters {
+                self.table_window(board, offset, limit, search)
+            } else {
+                unavailable()
+            };
+        }
         if let Some((_, windows)) = &self.saved_view_projection
             && self.matches_saved_view(search, filters)
         {
@@ -590,10 +619,28 @@ impl BoardTransport for Unavailable {
         }
     }
     #[cfg(test)]
+    fn projected_table_item(
+        &self,
+        _: Uuid,
+        item: Uuid,
+        search: &str,
+        filters: &ViewFilters,
+    ) -> BoardFuture<TableWindow> {
+        let proof = self
+            .projected_text_removal
+            .as_ref()
+            .filter(|(expected, target, _)| expected == filters && target.id == item)
+            .filter(|_| self.expected_search.as_deref() == Some(search))
+            .map(|(_, _, window)| window.clone());
+        Box::pin(async move { proof.ok_or(EditError::Transport) })
+    }
+    #[cfg(test)]
     fn table_item(&self, _: Uuid, item: Uuid) -> BoardFuture<SavedItem> {
         let row = self
-            .selected_rows
+            .projected_text_removal
             .iter()
+            .map(|(_, target, _)| target)
+            .chain(&self.selected_rows)
             .find(|row| row.id == item)
             .cloned();
         Box::pin(async move { row.ok_or(EditError::Missing) })
@@ -980,6 +1027,30 @@ impl Session {
             item_window: Some(window),
             saved_window_cell: Some(saved),
             expected_search: Some(expected_search.into()),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_projected_text_removal_for_tests(
+        search: &str,
+        filters: ViewFilters,
+        table: MainTableRead,
+        window: TableWindow,
+        proof: TableWindow,
+        target: SavedItem,
+        saved: TypedCell,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            columns: Some(ColumnTable {
+                cells: Vec::new(),
+                ..window.columns.clone()
+            }),
+            table: Some(table),
+            item_window: Some(window),
+            saved_window_cell: Some(saved),
+            projected_text_removal: Some((filters, target, proof)),
+            expected_search: Some(search.into()),
             ..Default::default()
         }))
     }
