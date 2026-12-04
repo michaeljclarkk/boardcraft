@@ -46,15 +46,31 @@ pub(super) fn route(
             .query_one("SELECT username FROM accounts WHERE id=$1", &[&account.id])
             .map_err(|_| 503u16)?
             .get(0);
-        let (mut row, previous) = columns::set_status_with_previous(
-            &mut tx,
-            board,
-            col,
-            item,
-            draft.revision,
-            draft.value,
-        )
-        .map_err(status)?;
+        let (mut row, previous, source) = if let Some(operation_id) = draft.operation_id {
+            columns::set_status_with_operation(
+                &mut tx,
+                board,
+                col,
+                item,
+                draft.revision,
+                draft.value,
+                account.id,
+                operation_id,
+            )
+            .map_err(status)?
+        } else {
+            let (row, previous) = columns::set_status_with_previous(
+                &mut tx,
+                board,
+                col,
+                item,
+                draft.revision,
+                draft.value,
+            )
+            .map_err(status)?;
+            let source = format!("status:{}", row.revision);
+            (row, previous, source)
+        };
         if previous != row.value {
             boardcraft_board::automation::apply(
                 &mut tx,
@@ -65,7 +81,7 @@ pub(super) fn route(
                     &col.to_string(),
                     previous.clone(),
                     row.value.clone(),
-                    Some(format!("status:{}", row.revision)),
+                    Some(source),
                 ),
             )
             .map_err(|error| match error {

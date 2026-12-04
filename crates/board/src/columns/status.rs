@@ -135,6 +135,60 @@ pub fn set_status_with_previous(
     save_status(tx, board, column, item, expected, value, true)
 }
 
+/// Keep the original automation identity even when the current label differs from its request.
+#[allow(clippy::too_many_arguments)]
+pub fn set_status_with_operation(
+    tx: &mut postgres::Transaction<'_>,
+    board: BoardId,
+    column: Uuid,
+    item: ItemId,
+    expected: i64,
+    value: Option<String>,
+    actor: Uuid,
+    operation_id: Uuid,
+) -> Result<(Cell, Option<String>, String), Error> {
+    if operation_id.is_nil() {
+        return Err(Error::Invalid);
+    }
+    let revision = lock_status_item(tx, board.as_uuid(), column, item.as_uuid())?;
+    if !(1..=revision).contains(&expected) {
+        return Err(Error::Conflict);
+    }
+    let source = format!("status-edit:{actor}:{column}:{operation_id}");
+    let prefix = format!("{}:{source}:", item.as_uuid().simple());
+    let requested = serde_json::json!(value.as_slice()).to_string();
+    let receipt: Option<bool> = tx
+        .query_one(
+            "SELECT bool_and(coalesce(r.trigger_snapshot::jsonb #> '{trigger,after}' = $5::text::jsonb, false))
+             FROM automations a JOIN automation_runs r ON r.automation_id=a.id
+               AND r.idempotency_key=$4 || 'custom-' || replace(a.id::text,'-','')
+             WHERE a.board_id=$1 AND r.board_id=$1 AND r.item_id=$2 AND r.actor_id=$3",
+            &[&board.as_uuid(), &item.as_uuid(), &actor, &prefix, &requested],
+        )?
+        .get(0);
+    match receipt {
+        Some(true) => {
+            let cell = read_status_cell(tx, board, column, item)?;
+            let previous = cell.value.clone();
+            Ok((cell, previous, source))
+        }
+        Some(false) => Err(Error::Conflict),
+        None => {
+            let (cell, previous) = save_locked_status(
+                tx,
+                board.as_uuid(),
+                column,
+                item.as_uuid(),
+                revision,
+                expected,
+                value,
+                true,
+            )?;
+            Ok((cell, previous, source))
+        }
+    }
+}
+
 pub(crate) fn set_status_automatic(
     tx: &mut impl GenericClient,
     board: BoardId,
@@ -157,11 +211,34 @@ fn save_status(
 ) -> Result<(Cell, Option<String>), Error> {
     let board = board.as_uuid();
     let item = item.as_uuid();
+    let revision = lock_status_item(tx, board, column, item)?;
+    save_locked_status(tx, board, column, item, revision, expected, value, advance)
+}
+
+fn lock_status_item(
+    tx: &mut impl GenericClient,
+    board: Uuid,
+    column: Uuid,
+    item: Uuid,
+) -> Result<i64, Error> {
     tx.query_opt("SELECT id FROM boards WHERE id=$1 FOR SHARE", &[&board])?
         .ok_or(Error::Missing)?;
-    let revision: i64 = tx.query_opt("SELECT i.revision FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
+    Ok(tx.query_opt("SELECT i.revision FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         JOIN board_columns s ON s.board_id=i.board_id WHERE i.board_id=$1 AND s.id=$2 AND s.kind='status' AND s.state=0 AND i.id=$3 AND g.active AND i.state=0
-        FOR UPDATE OF i FOR SHARE OF g,s", &[&board,&column,&item])?.ok_or(Error::Missing)?.get(0);
+        FOR UPDATE OF i FOR SHARE OF g,s", &[&board,&column,&item])?.ok_or(Error::Missing)?.get(0))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn save_locked_status(
+    tx: &mut impl GenericClient,
+    board: Uuid,
+    column: Uuid,
+    item: Uuid,
+    revision: i64,
+    expected: i64,
+    value: Option<String>,
+    advance: bool,
+) -> Result<(Cell, Option<String>), Error> {
     if let Some(key) = &value
         && (key == "empty"
             || tx

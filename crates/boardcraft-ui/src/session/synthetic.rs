@@ -61,6 +61,7 @@ struct Unavailable {
 #[cfg(test)]
 struct WindowedStatusTest {
     writes: Rc<Cell<usize>>,
+    last_operation: Option<Rc<Cell<Option<Uuid>>>>,
     completed: Cell<usize>,
     steps: Vec<WindowedStatusStep>,
     exact_row: Option<TableWindow>,
@@ -89,6 +90,12 @@ impl WindowedStatusTest {
             (*expected_column, *expected_item, expected_edit.revision)
         );
         assert_eq!(edit.value, expected_edit.value);
+        if let Some(operation) = expected_edit.operation_id {
+            assert_eq!(edit.operation_id, Some(operation));
+        }
+        if let Some(last_operation) = &self.last_operation {
+            last_operation.set(edit.operation_id);
+        }
         self.completed.set(self.completed.get() + 1);
         self.writes.set(self.writes.get() + 1);
         result.clone()
@@ -440,6 +447,7 @@ impl BoardTransport for Unavailable {
                 &StatusEdit {
                     revision: _edit.revision,
                     value: value.clone(),
+                    operation_id: None,
                 },
             );
             return Box::pin(async move {
@@ -907,11 +915,12 @@ impl BoardTransport for Unavailable {
         #[cfg(test)]
         if let Some(test) = &self.windowed_status {
             assert!(
-                test.steps[0]
-                    .2
-                    .status
-                    .as_ref()
-                    .is_none_or(|status| status.column_id == _column)
+                _edit.operation_id.is_some()
+                    || test.steps[0]
+                        .2
+                        .status
+                        .as_ref()
+                        .is_none_or(|status| status.column_id == _column)
             );
             let result = test.write(_column, _item, &_edit);
             return Box::pin(async move { result });
@@ -1250,6 +1259,7 @@ impl Session {
             vec![(expected, result, window)],
             exact_row,
             writes,
+            None,
         )
     }
 
@@ -1259,12 +1269,14 @@ impl Session {
         steps: Vec<WindowedStatusStep>,
         exact_row: Option<TableWindow>,
         writes: Rc<Cell<usize>>,
+        last_operation: Option<Rc<Cell<Option<Uuid>>>>,
     ) -> Self {
         Self::new(Rc::new(Unavailable {
             table: Some(table),
             columns: Some(steps[0].2.columns.clone()),
             windowed_status: Some(WindowedStatusTest {
                 writes,
+                last_operation,
                 completed: Cell::new(0),
                 steps,
                 exact_row,
@@ -1293,6 +1305,7 @@ impl Session {
             expected_search: (!search.is_empty()).then(|| search.into()),
             windowed_status: Some(WindowedStatusTest {
                 writes,
+                last_operation: None,
                 completed: Cell::new(0),
                 steps,
                 exact_row: None,
@@ -1320,6 +1333,7 @@ impl Session {
             }),
             windowed_status: Some(WindowedStatusTest {
                 writes,
+                last_operation: None,
                 completed: Cell::new(0),
                 steps: vec![next_write],
                 exact_row: Some(exact_row),

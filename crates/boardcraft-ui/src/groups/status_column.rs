@@ -954,6 +954,7 @@ impl Table {
                 &StatusEdit {
                     revision: target.revision,
                     value,
+                    operation_id: None,
                 },
                 &executor,
             )
@@ -1018,6 +1019,7 @@ impl Table {
                     &StatusEdit {
                         revision: target.revision,
                         value,
+                        operation_id: None,
                     },
                     &executor,
                 )
@@ -1502,6 +1504,7 @@ mod tests {
                             StatusEdit {
                                 revision: 1,
                                 value: Some("done".into()),
+                                operation_id: None,
                             },
                         ),
                         Ok(StatusCell {
@@ -1594,6 +1597,7 @@ mod tests {
                             StatusEdit {
                                 revision: 1,
                                 value: Some("done".into()),
+                                operation_id: None,
                             },
                         ),
                         Ok(StatusCell {
@@ -1657,6 +1661,7 @@ mod tests {
                 StatusEdit {
                     revision: 1,
                     value: Some("done".into()),
+                    operation_id: None,
                 },
             )
         };

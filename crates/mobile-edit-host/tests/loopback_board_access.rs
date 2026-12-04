@@ -1907,8 +1907,8 @@ fn status_cell_known_revision_clear_history_and_recovery() {
 fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
     use boardcraft_mobile_edit_client::{
         AutomationOutcome, CellEdit, CellValue, ColumnKind, GroupSelection, NameEdit,
-        SavedStatusLabel, StatusCell, StatusChoice, StatusLabelEdit, StatusLabelRevisions,
-        StatusLabels, TableWindow, TypedCell, ViewFilters, gql,
+        SavedStatusLabel, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit,
+        StatusLabelRevisions, StatusLabels, TableWindow, TypedCell, ViewFilters, gql,
     };
     use selection::SELECTED;
     use serde_json::json;
@@ -2164,7 +2164,8 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
         ]
     );
     db.batch_execute(
-        "ALTER TABLE item_activity ADD CHECK (field <> 'Review status' OR after_value <> 'Done')",
+        "ALTER TABLE item_activity ADD CONSTRAINT reject_review_status_activity
+         CHECK (field <> 'Review status' OR after_value <> 'Done')",
     )
     .unwrap();
     assert_eq!(
@@ -2180,6 +2181,8 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
     assert_eq!(after_failure.items, window.items);
     assert_eq!(after_failure.columns.cells, window.columns.cells);
     assert_eq!(native.item_activity(SELECTED, item).unwrap(), history);
+    db.batch_execute("ALTER TABLE item_activity DROP CONSTRAINT reject_review_status_activity")
+        .unwrap();
 
     let [first, rejected, last] = [filler[497], filler[498], filler[499]];
     let renamed = native
@@ -2228,13 +2231,24 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
         let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
         (request, body)
     };
-    let browser_save = |target, revision, value: &str| {
+    let browser_status = |column, target, edit: &StatusEdit| {
         let (request, body) = browser_graphql(
             "PUT",
-            &format!("/navigation/status/{SELECTED}/{primary}/{target}"),
-            Some(&json!({"revision":revision,"value":value})),
+            &format!("/navigation/status/{SELECTED}/{column}/{target}"),
+            Some(&json!(edit)),
         );
         gql::decode::<StatusCell>(&request, &body).map(|(cell, _)| cell)
+    };
+    let browser_save = |target, revision, value: &str| {
+        browser_status(
+            primary,
+            target,
+            &StatusEdit {
+                revision,
+                value: Some(value.into()),
+                operation_id: None,
+            },
+        )
     };
     let browser_row = |target, query: &str| {
         let path =
@@ -2702,12 +2716,20 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
     // Arrival order must not determine where automatically moved rows land.
     let saved_distant = browser_save(distant.id, distant.revision, "working").unwrap();
     // Review a committed save without its reply and a save that rolled back.
-    let _ = native.set_status(
-        SELECTED,
-        primary,
-        cached.id,
-        cached.revision,
-        Some("working".into()),
+    let cached_edit = StatusEdit {
+        revision: cached.revision,
+        value: Some("working".into()),
+        operation_id: Some(Uuid::new_v4()),
+    };
+    let unloaded_edit = StatusEdit {
+        revision: unloaded.revision,
+        value: Some("working".into()),
+        operation_id: Some(Uuid::new_v4()),
+    };
+    drop(
+        native
+            .set_status_edit(SELECTED, primary, cached.id, &cached_edit)
+            .unwrap(),
     );
     db.batch_execute(&format!(
         "ALTER TABLE item_activity ADD CONSTRAINT bulk_status_interrupted
@@ -2716,7 +2738,7 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
     ))
     .unwrap();
     assert_eq!(
-        browser_save(unloaded.id, unloaded.revision, "working"),
+        browser_status(primary, unloaded.id, &unloaded_edit),
         Err(EditError::AccessUnavailable)
     );
     let reviewed_source = read_group("g-90", board_revision);
@@ -2764,6 +2786,26 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
         (2, Some("done"))
     );
     assert_eq!((unsaved.revision, unsaved.value), (unloaded.revision, None));
+    let cached_retry = StatusEdit {
+        revision: saved_cached.revision,
+        ..cached_edit
+    };
+    assert_eq!(
+        browser_status(primary, cached.id, &cached_retry),
+        Ok(saved_cached.clone())
+    );
+    assert_eq!(
+        native.set_status_edit(
+            SELECTED,
+            primary,
+            cached.id,
+            &StatusEdit {
+                value: Some("stuck".into()),
+                ..cached_retry.clone()
+            },
+        ),
+        Err(EditError::Conflict)
+    );
     assert_eq!(
         native.item_activity(SELECTED, cached.id).unwrap(),
         accepted_activity
@@ -2781,7 +2823,15 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
 
     db.batch_execute("ALTER TABLE item_activity DROP CONSTRAINT bulk_status_interrupted")
         .unwrap();
-    let saved_unloaded = browser_save(unloaded.id, unsaved.revision, "working").unwrap();
+    let saved_unloaded = browser_status(
+        primary,
+        unloaded.id,
+        &StatusEdit {
+            revision: unsaved.revision,
+            ..unloaded_edit
+        },
+    )
+    .unwrap();
 
     let source = read_group("g-90", board_revision);
     let destination = read_group("g-20", board_revision);
@@ -2882,7 +2932,93 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
     };
     assert_eq!(other_cells(&page), other_cells(&first_page));
 
+    let follow_on = json!({
+        "trigger":{"kind":"column_changed","column_id":secondary,"value":"stuck"},
+        "conditions":[],
+        "actions":[{"kind":"change_status","column_id":secondary,"value":"done"}],
+    })
+    .to_string();
+    db.execute(
+        "INSERT INTO automations(id,board_id,name,trigger,action,enabled,created_by,definition)
+         VALUES($1,$2,'Finish Review status','When Status changes','Change Status',true,$3,$4::text::jsonb)",
+        &[&Uuid::new_v4(), &SELECTED, &case.member, &follow_on],
+    )
+    .unwrap();
+    // The same token names a new operation in a different Status column. Its
+    // first rule changes Working to Stuck and the following rule changes it to Done.
+    drop(browser_status(secondary, cached.id, &cached_retry).unwrap());
+    let history = native.item_activity(SELECTED, cached.id).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(
+        (
+            history[0].field.as_str(),
+            history[0].after.as_str(),
+            history[0].revision
+        ),
+        ("Review status", "Done", 3)
+    );
+    assert_eq!(&history[1..], &accepted_activity);
+    let runs = native.automation_history(SELECTED, None, 0).unwrap();
+    assert_eq!(
+        runs.runs
+            .iter()
+            .filter(|run| run.item_id == cached.id.to_string())
+            .count(),
+        3
+    );
+    let secondary_retry = StatusEdit {
+        revision: 3,
+        ..cached_retry
+    };
+    assert_eq!(
+        native.set_status_edit(SELECTED, secondary, cached.id, &secondary_retry),
+        Ok(StatusCell {
+            item_id: cached.id,
+            revision: 3,
+            value: Some("done".into()),
+        })
+    );
+    let final_row = browser_row(cached.id, &search_query);
+    assert_eq!(final_row.items[0].revision, 3);
+    assert_eq!(
+        final_row.status.unwrap().cells[0].value.as_deref(),
+        Some("done")
+    );
+    assert_eq!(native.item_activity(SELECTED, cached.id).unwrap(), history);
+    assert_eq!(native.automation_history(SELECTED, None, 0).unwrap(), runs);
+
+    let deliberate_edit = StatusEdit {
+        operation_id: Some(Uuid::new_v4()),
+        ..secondary_retry.clone()
+    };
+    assert_eq!(
+        browser_status(secondary, cached.id, &deliberate_edit),
+        Ok(StatusCell {
+            item_id: cached.id,
+            revision: 4,
+            value: Some("done".into()),
+        })
+    );
+    let deliberate_runs = native.automation_history(SELECTED, None, 0).unwrap();
+    let new_runs: Vec<_> = deliberate_runs
+        .runs
+        .iter()
+        .filter(|run| run.item_revision == 4 && run.item_id == cached.id.to_string())
+        .collect();
+    assert_eq!(new_runs.len(), 2);
+    assert_ne!(new_runs[0].rule_id, new_runs[1].rule_id);
+    assert!(
+        new_runs
+            .iter()
+            .all(|run| run.outcome == AutomationOutcome::Succeeded)
+    );
+    assert_eq!(native.item_activity(SELECTED, cached.id).unwrap(), history);
+
     case.catalog.membership(&case.f, false);
+    assert_eq!(
+        browser_status(secondary, cached.id, &secondary_retry),
+        Err(EditError::PermissionDenied)
+    );
     assert_eq!(
         native
             .read_group_selection(SELECTED, "g-20", search)

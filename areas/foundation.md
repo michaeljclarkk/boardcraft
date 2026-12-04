@@ -78,10 +78,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Edit primary and secondary Status labels from the bulk palette and keep loading later rows after an imported label changes
 - [x] Move a selection with unloaded rows through Status automation while preserving order, selection and the destination group checkbox
 - [x] Review an interrupted bulk Status save in place and retry only a row whose requested change did not save
+- [x] Recover the final Status when an automation rewrites the chosen label and the save reply times out
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 — Windows, Chrome and Android kept the same two Demo Tasks rows selected and recovered the final Done label after a timeout. No Retry advanced a revision or repeated the automation. Both original To Do labels were restored. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--recover-a-status-rewritten-by-automation)
 
 2026-12-04 — Chrome recovered two delayed save replies without another write. Windows and Android retried individual unsaved Category rows while keeping the selection in place. PostgreSQL confirmed one run per row for each test rule. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--retry-an-interrupted-bulk-status-save)
 
