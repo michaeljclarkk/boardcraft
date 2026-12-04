@@ -468,8 +468,8 @@ impl WorkspaceTransport for AuxiliaryServices {
     }
 }
 
-struct Visit {
-    workspace: Entity<Workspace>,
+pub(super) struct Visit {
+    pub(super) workspace: Entity<Workspace>,
     rejected: usize,
     _events: Subscription,
 }
@@ -503,7 +503,7 @@ fn read_open() -> MainTableRead {
     MainTableRead::from_response(groups, 1, 1, true, true).unwrap()
 }
 
-fn visit(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Visit>) {
+pub(super) fn visit(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Visit>) {
     visit_with(cx, Session::with_snapshot_for_tests(read()), None)
 }
 

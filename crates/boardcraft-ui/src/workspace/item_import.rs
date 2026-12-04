@@ -477,7 +477,8 @@ impl ItemImport {
         cx: &mut Context<Self>,
     ) {
         if record.receipt.is_some() {
-            self.accept_result(record, w, cx);
+            let recovered_submission = draft.is_some_and(|draft| draft.configuration.is_some());
+            self.accept_result(record, recovered_submission, w, cx);
             return;
         }
         let Some(preview) = record.preview.take() else {
@@ -756,7 +757,7 @@ impl ItemImport {
             },
             |view, accepted, w, cx| {
                 if accepted.state == ItemImportState::Completed {
-                    view.accept_result(accepted, w, cx);
+                    view.accept_result(accepted, true, w, cx);
                 } else {
                     view.error = accepted.error.clone();
                     view.record = Some(accepted);
@@ -772,9 +773,14 @@ impl ItemImport {
     fn accept_result(
         &mut self,
         mut record: ItemImportRecord,
+        refresh_board: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let updated_item = record
+            .receipt
+            .as_ref()
+            .and_then(|receipt| receipt.updated_item);
         record.preview = None;
         self.recent.retain(|entry| entry.id != record.id);
         self.recent.insert(0, record.clone());
@@ -782,7 +788,18 @@ impl ItemImport {
         self.upload = None;
         self.change_step(Step::Matches);
         self.retain(w, cx);
-        let _ = self.owner.update(cx, |owner, cx| owner.refresh(w, cx));
+        if refresh_board {
+            let _ = self.owner.update(cx, |owner, cx| {
+                if owner.displayed_board() != Some(self.board.id) {
+                    return;
+                }
+                if let Some((table, item)) = owner.table.as_ref().zip(updated_item) {
+                    table.update(cx, |table, cx| table.refresh_imported_item(item, w, cx));
+                } else {
+                    owner.refresh(w, cx);
+                }
+            });
+        }
     }
 
     fn retain(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -2001,8 +2018,11 @@ mod tests {
                 added: 1,
                 updated: 0,
                 skipped: 0,
+                updated_item: None,
             });
-            view.update(cx, |view, cx| view.accept_result(accepted.clone(), w, cx));
+            view.update(cx, |view, cx| {
+                view.accept_result(accepted.clone(), true, w, cx)
+            });
             w.render_frame(cx);
             assert_eq!(w.find("item-import-done").label(), Some("Done"));
 
@@ -2022,6 +2042,71 @@ mod tests {
             w.render_frame(cx);
             assert_eq!(w.find("item-import-done").label(), Some("Done"));
             assert_eq!(view.read(cx).recent, [accepted]);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn reopening_completed_import_keeps_the_board_ready(cx: &mut TestAppContext) {
+        let (window, visit) = super::super::tests::visit(cx);
+        let (workspace, table, view) = cx
+            .update_window(window, |_, w, cx| {
+                let workspace = visit.read(cx).workspace.clone();
+                let board = workspace.read(cx).displayed_board().unwrap();
+                let table = workspace.read(cx).table.clone().unwrap();
+                let view = cx.new(|cx| {
+                    ItemImport::new(
+                        workspace.downgrade(),
+                        Session::unavailable(),
+                        ImportBoard {
+                            id: board,
+                            revision: 1,
+                            groups: vec![],
+                            columns: vec![],
+                        },
+                        "item-import-reopen-fixture".into(),
+                        false,
+                        w,
+                        cx,
+                    )
+                });
+                (workspace, table, view)
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(window, |_, w, cx| {
+            assert!(!table.read(cx).is_busy(cx));
+            let completed = ItemImportRecord {
+                id: Uuid::from_u128(8),
+                file_name: "pasted-items.csv".into(),
+                revision: 3,
+                state: ItemImportState::Completed,
+                preview: None,
+                configuration: None,
+                issues: vec![],
+                error: None,
+                receipt: Some(boardcraft_mobile_edit_client::ItemImportReceipt {
+                    added: 1,
+                    updated: 0,
+                    skipped: 0,
+                    updated_item: None,
+                }),
+            };
+            view.update(cx, |view, cx| {
+                view.accept_loaded(completed.clone(), None, w, cx)
+            });
+            assert_eq!(view.read(cx).record.as_ref(), Some(&completed));
+            assert_eq!(workspace.read(cx).table.as_ref(), Some(&table));
+            assert!(!table.read(cx).is_busy(cx));
+
+            view.update(cx, |view, cx| {
+                let draft = serde_json::from_str(view.wanted.as_deref().unwrap()).unwrap();
+                view.accept_loaded(completed.clone(), Some(draft), w, cx);
+            });
+            assert_eq!(view.read(cx).record.as_ref(), Some(&completed));
+            assert_eq!(workspace.read(cx).table.as_ref(), Some(&table));
+            assert!(!table.read(cx).is_busy(cx));
         })
         .unwrap();
     }

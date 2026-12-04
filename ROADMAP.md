@@ -16,13 +16,15 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
-**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Status and Text save in place on the 6,582-item board. A failed Text save can retry in place, and an automated Category change removes only the affected row from a filter. Named views reopen and page beyond the initial rows. [Next task](docs/roadmap.md#next-task)
+**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Status, Text and one-row spreadsheet Update save in place on the 6,582-item board. A failed Text save can retry in place, and an automated Category change removes only the affected row from a filter. Named views reopen and page beyond the initial rows. [Next task](docs/roadmap.md#next-task)
 
 **Runtime direction, 2026-12-02:** Michael requested the full boardcraft app on a separate Pixel from now on, not a fixture on the old regular emulator. Boardcraft now uses Pixel10 AVD `Tuesday_Test_Pixel_16G`/`emulator-5556` (historical name), alongside Tuesday on `Tuesday_Test_Pixel_10_API_36_1`/`emulator-5554`. The persistent application remains at5085. The runbook records this as the default Android target; this runtime/documentation request does not resume port implementation.
 
 **Owner acceptance and stop, 2026-12-02.** Michael personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: Tuesday mobile does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+**2026-12-04 — Foundation spreadsheet Update on a large board.** Windows and Android imported TSV and Chrome entered CSV through the wizard. All three updated the same existing row and kept its surroundings in place. Chrome reopened the Windows receipt and kept the selection. PostgreSQL recorded one accepted revision per Update, and the original Text was restored. An accidental Android Add was archived in its own group. Foundation is 98%. UI agent `01a23e6c-4ecb-77f3-97db-2b4032261498`. Cross-platform agent `01a23e6c-3148-7ed2-b5b9-4e59b46a6f0a`. [Workflow checks](docs/workflows.md#2026-12-04--spreadsheet-update-on-a-large-board)
 
 **2026-12-04 — Foundation automation changes a filtered row.** Windows, Chrome and Android each saved Text that changed the test row's Category to Investigation. The one row left Blank in place. Chrome paged later matches, and Windows kept the selected sibling, draft and scroll. PostgreSQL recorded both changes at one revision per accepted run. The test values were restored and the local test rule was disabled. Foundation is 98%. UI agent `01a23e57-9e98-79b2-9986-79217359a07d`. Cross-platform agent `01a23e57-82bb-7c10-a60d-7d0be5983b37`. [Workflow checks](docs/workflows.md#2026-12-04--automation-changes-a-filtered-row)
 

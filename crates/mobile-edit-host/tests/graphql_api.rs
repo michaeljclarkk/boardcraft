@@ -1012,7 +1012,8 @@ fn item_import_keeps_private_uploads_and_replays_a_browser_apply_receipt() {
         Some(ItemImportReceipt {
             added: 1,
             updated: 0,
-            skipped: 1
+            skipped: 1,
+            updated_item: None,
         })
     );
     assert_eq!(
@@ -1032,7 +1033,7 @@ fn item_import_keeps_private_uploads_and_replays_a_browser_apply_receipt() {
 }
 
 #[test]
-fn item_import_adds_to_an_existing_group_beyond_the_legacy_grid_limit() {
+fn item_import_adds_and_updates_in_an_existing_group_beyond_the_legacy_grid_limit() {
     use boardcraft_mobile_edit_client::{
         CellValue, EditClient, ItemImportColumn, ItemImportConfig, ItemImportDuplicates,
         ItemImportReceipt, ItemImportRecord, ItemImportState, gql,
@@ -1110,32 +1111,37 @@ fn item_import_adds_to_an_existing_group_beyond_the_legacy_grid_limit() {
     let binding: String = serde_json::from_str(&login.body).unwrap();
     let cookie = login.cookie.unwrap();
     let cookie = cookie.split(';').next().unwrap();
-    let apply_path = format!(
-        "/navigation/item-imports/{}/{id}/apply?revision={}",
-        f.board, ready.revision
-    );
-    let call = gql::translate("POST", &apply_path, None).unwrap();
-    let reply = send(
-        web.port,
-        "POST",
-        "/web/api/graphql",
-        &[
-            ("Origin", &origin),
-            ("Boardcraft-Web", &binding),
-            ("Cookie", cookie),
-        ],
-        &json!({ "query": call.document, "variables": call.variables }).to_string(),
-    );
-    assert_eq!(reply.status, 200);
-    let (completed, _): (ItemImportRecord, _) =
-        gql::decode_item_import(&call, &json_body(&reply)).unwrap();
+    let apply_web = |id: Uuid, revision: i64| -> ItemImportRecord {
+        let path = format!(
+            "/navigation/item-imports/{}/{id}/apply?revision={revision}",
+            f.board
+        );
+        let call = gql::translate("POST", &path, None).unwrap();
+        let reply = send(
+            web.port,
+            "POST",
+            "/web/api/graphql",
+            &[
+                ("Origin", &origin),
+                ("Boardcraft-Web", &binding),
+                ("Cookie", cookie),
+            ],
+            &json!({ "query": call.document, "variables": call.variables }).to_string(),
+        );
+        assert_eq!(reply.status, 200);
+        gql::decode_item_import(&call, &json_body(&reply))
+            .unwrap()
+            .0
+    };
+    let completed = apply_web(id, ready.revision);
     assert_eq!(completed.state, ItemImportState::Completed);
     assert_eq!(
         completed.receipt,
         Some(ItemImportReceipt {
             added: 1,
             updated: 0,
-            skipped: 0
+            skipped: 0,
+            updated_item: None,
         })
     );
     assert_eq!(
@@ -1164,6 +1170,61 @@ fn item_import_adds_to_an_existing_group_beyond_the_legacy_grid_limit() {
             && cell.column_id == approved
             && cell.value == CellValue::Checkbox(Some(true))
     }));
+
+    let update = Uuid::new_v4();
+    let uploaded = client
+        .upload_item_import(
+            f.board,
+            update,
+            "update.tsv",
+            b"Item\tApproved\nImported\tno",
+        )
+        .unwrap();
+    let config = ItemImportConfig {
+        board_revision: after.revision(),
+        duplicates: ItemImportDuplicates::Update,
+        ..config
+    };
+    let ready = client
+        .validate_item_import(f.board, update, uploaded.revision, &config)
+        .unwrap();
+    assert_eq!(ready.state, ItemImportState::Ready);
+    let completed = apply_web(update, ready.revision);
+    assert_eq!(completed.state, ItemImportState::Completed);
+    assert_eq!(
+        completed.receipt,
+        Some(ItemImportReceipt {
+            added: 0,
+            updated: 1,
+            skipped: 0,
+            updated_item: Some(imported.id),
+        })
+    );
+    assert_eq!(
+        client.read_item_import(f.board, update, 1).unwrap(),
+        completed
+    );
+    assert_eq!(
+        client
+            .apply_item_import(f.board, update, ready.revision)
+            .unwrap(),
+        completed
+    );
+    let structure = client.read_main_table_structure(f.board).unwrap();
+    assert_eq!(structure.revision(), after.revision());
+    assert_eq!(structure.groups()[0].item_count(), 503);
+    let row = client.read_main_table_window(f.board, 502, 1).unwrap();
+    assert_eq!(row.board_revision, tail.board_revision);
+    assert_eq!(row.items[0].id, imported.id);
+    assert_eq!(row.items[0].revision, imported.revision + 1);
+    assert!(row.columns.cells.iter().any(|cell| {
+        cell.item_id == imported.id
+            && cell.column_id == approved
+            && cell.value == CellValue::Checkbox(Some(false))
+    }));
+    let legacy: ItemImportReceipt =
+        serde_json::from_value(json!({"added": 0, "updated": 1, "skipped": 0})).unwrap();
+    assert_eq!(legacy.updated_item, None);
 }
 
 #[test]

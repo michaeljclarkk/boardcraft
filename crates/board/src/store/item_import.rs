@@ -76,6 +76,8 @@ pub struct ItemImportReceipt {
     pub added: u32,
     pub updated: u32,
     pub skipped: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_item: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

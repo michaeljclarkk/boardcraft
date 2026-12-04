@@ -574,6 +574,20 @@ pub(super) fn apply(
             ItemImportDuplicates::Update => chosen.push((row, existing.first().copied())),
         }
     }
+    let single_update = if let [(_, Some(item))] = chosen.as_slice()
+        && prepared.columns.is_empty()
+        && prepared.labels.is_empty()
+    {
+        let group: String = tx
+            .query_one(
+                "SELECT group_id FROM board_items WHERE board_id=$1 AND id=$2 FOR UPDATE",
+                &[&board.as_uuid(), &item.as_uuid()],
+            )?
+            .get(0);
+        Some((*item, group))
+    } else {
+        None
+    };
     let group = config
         .group_id
         .clone()
@@ -597,10 +611,12 @@ pub(super) fn apply(
         })?;
     }
     if !chosen.is_empty() || !prepared.columns.is_empty() {
-        tx.execute(
-            "UPDATE boards SET revision=revision+1 WHERE id=$1",
-            &[&board.as_uuid()],
-        )?;
+        if single_update.is_none() {
+            tx.execute(
+                "UPDATE boards SET revision=revision+1 WHERE id=$1",
+                &[&board.as_uuid()],
+            )?;
+        }
         for column in prepared.columns {
             let position: i64 = tx
                 .query_one(
@@ -720,6 +736,23 @@ pub(super) fn apply(
         if existing.is_none() {
             automation::apply(tx, board, item, automation::Event::item_created(actor))
                 .map_err(engine_error)?;
+        }
+    }
+    if let Some((item, original_group)) = single_update {
+        // A field edit can move the item through an automation.
+        let stayed_in_group: bool = tx
+            .query_one(
+                "SELECT group_id=$3 FROM board_items WHERE board_id=$1 AND id=$2",
+                &[&board.as_uuid(), &item.as_uuid(), &original_group],
+            )?
+            .get(0);
+        if stayed_in_group {
+            receipt.updated_item = Some(item.as_uuid());
+        } else {
+            tx.execute(
+                "UPDATE boards SET revision=revision+1 WHERE id=$1",
+                &[&board.as_uuid()],
+            )?;
         }
     }
     Ok(receipt)
