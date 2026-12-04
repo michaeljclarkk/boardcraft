@@ -74,10 +74,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Move a loaded row in place when a Status save triggers a same-board group move on a large board
 - [x] Update selected loaded Status rows and their summaries in place on a large board
 - [x] Save the primary Status of a selection across unloaded rows and read the values on later pages
+- [x] Save and clear a secondary Status in bulk while preserving the primary values and selection
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 — Windows, Chrome and Android used bulk Priority on the same two Demo Tasks records. The original High values were restored, and PostgreSQL preserved their primary Status and neighboring data. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--bulk-secondary-status)
 
 2026-12-04 — Windows, Chrome and Android saved and retained the same 51-row selection across an unloaded page. Android restored the original blanks and archived the scratch group. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--bulk-status-across-unloaded-rows)
 
