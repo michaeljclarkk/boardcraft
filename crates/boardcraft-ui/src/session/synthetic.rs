@@ -56,6 +56,8 @@ struct Unavailable {
     dependency: Option<DependencyTestState>,
     #[cfg(test)]
     extraction: Option<ExtractionTestState>,
+    #[cfg(test)]
+    drafts: RefCell<HashMap<String, String>>,
 }
 
 #[cfg(test)]
@@ -993,6 +995,11 @@ impl BoardTransport for Unavailable {
             let value = extraction.drafts.borrow().get(&_key).cloned();
             return Box::pin(async move { Ok(value) });
         }
+        #[cfg(test)]
+        if _key.starts_with("bulk-status:") {
+            let value = self.drafts.borrow().get(&_key).cloned();
+            return Box::pin(async move { Ok(value) });
+        }
         Box::pin(async { Ok(None) })
     }
     fn update_label_draft(
@@ -1008,6 +1015,19 @@ impl BoardTransport for Unavailable {
             .filter(|_| _key.starts_with("extraction:"))
         {
             let mut drafts = extraction.drafts.borrow_mut();
+            if drafts.get(&_key) != _expected.as_ref() {
+                return Box::pin(async { Ok(false) });
+            }
+            if let Some(value) = _wanted {
+                drafts.insert(_key, value);
+            } else {
+                drafts.remove(&_key);
+            }
+            return Box::pin(async { Ok(true) });
+        }
+        #[cfg(test)]
+        if _key.starts_with("bulk-status:") {
+            let mut drafts = self.drafts.borrow_mut();
             if drafts.get(&_key) != _expected.as_ref() {
                 return Box::pin(async { Ok(false) });
             }

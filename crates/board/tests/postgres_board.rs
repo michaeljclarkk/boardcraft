@@ -1,5 +1,5 @@
 use boardcraft_board::store::SaveError;
-use boardcraft_board::{Board, BoardId, ItemId, RenameError, automation, store};
+use boardcraft_board::{Board, BoardId, ItemId, RenameError, automation, history, store};
 use postgres::{Client, Config, NoTls, error::SqlState};
 use uuid::Uuid;
 
@@ -10251,4 +10251,47 @@ fn people_keeps_assigned_members_and_atomic_history() {
     assert_eq!(history, 5);
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
+}
+
+#[test]
+fn board_activity_reads_every_item_newest_first_and_pages() {
+    let config = test_config();
+    let schema = format!("board_activity_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let sketch = ItemId::new(Uuid::new_v4()).unwrap();
+    let ink = ItemId::new(Uuid::new_v4()).unwrap();
+    let mut seed = Board::new(board);
+    seed.add_item(sketch, "Sketch").unwrap();
+    seed.add_item(ink, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let actor = Uuid::new_v4();
+    db.batch_execute(&format!(
+        "INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,occurred_at,field,before_value,after_value) VALUES
+         ('{board}', '{sketch}', 1, '{actor}', 'Review', '2026-12-04T01:00:00Z', 'name', 'Old', 'Sketch'),
+         ('{board}', '{ink}', 2, '{actor}', 'Review', '2026-12-04T02:00:00Z', 'name', 'Old', 'Ink'),
+         ('{board}', '{sketch}', 3, '{actor}', 'Review', '2026-12-04T03:00:00Z', 'Status', 'Working', 'Done')",
+        board = board.as_uuid(),
+        sketch = sketch.as_uuid(),
+        ink = ink.as_uuid(),
+        actor = actor,
+    ))
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    let newest = history::board_entries(&mut tx, board, 0, 2).unwrap();
+    assert_eq!(newest.len(), 2);
+    assert_eq!(newest[0].item_id, sketch.as_uuid());
+    assert_eq!(newest[0].field, "Status");
+    assert_eq!(newest[1].item_id, ink.as_uuid());
+    let older = history::board_entries(&mut tx, board, 2, 2).unwrap();
+    assert_eq!(older.len(), 1);
+    assert_eq!(older[0].item_id, sketch.as_uuid());
+    assert_eq!(older[0].field, "name");
+    assert_eq!(history::entries(&mut tx, board, sketch).unwrap().len(), 2);
+    tx.rollback().unwrap();
 }

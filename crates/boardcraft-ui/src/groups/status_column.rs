@@ -165,6 +165,9 @@ impl StatusColumn {
         if let Some(read) = read {
             self.bulk.review(&read);
             self.accept(read, cx);
+            if let Some(notice) = self.bulk.notice() {
+                self.notice = Some(notice);
+            }
         } else {
             self.accepted = None;
             self.cells.clear();
@@ -883,6 +886,7 @@ impl Table {
                 self.status.bulk.review(&read);
                 self.status.accept(read, cx);
                 self.status.notice = self.status.bulk.notice().or(notice);
+                self.sync_bulk_status_journal(cx);
             }
             Err(error) => {
                 self.status.failed = true;
@@ -1167,6 +1171,7 @@ impl Table {
                 self.status.row_review = Some(review);
             }
         }
+        self.sync_bulk_status_journal(cx);
         cx.notify();
     }
 
@@ -1241,6 +1246,7 @@ impl Table {
                 });
             }
         }
+        self.sync_bulk_status_journal(cx);
         cx.notify();
         !access_lost
     }

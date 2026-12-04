@@ -1387,7 +1387,7 @@ impl Table {
                                     let _ = activity.update(cx, |t, cx| {
                                         cx.emit(OpenActivity {
                                             board: t.board,
-                                            item: item_id,
+                                            item: Some(item_id),
                                             title: activity_title.clone(),
                                         });
                                     });

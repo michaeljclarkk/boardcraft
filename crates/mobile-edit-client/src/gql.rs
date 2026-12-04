@@ -489,6 +489,21 @@ fn build(
         ("GET", ["navigation", "events", "items", board, item]) => {
             item_read(board, item, "mainTableItem")
         }
+        ("GET", ["navigation", "activity", board]) => call(
+            "boardActivity",
+            "query",
+            &[
+                ("boardId", "UUID!"),
+                ("offset", "Int!"),
+                ("limit", "Int!"),
+            ],
+            &[],
+            Some(json!({
+                "boardId": board,
+                "offset": query.int("offset", 0)?,
+                "limit": query.int("limit", 200)?,
+            })),
+        ),
         ("GET", ["navigation", "activity", board, item]) => item_read(board, item, "itemActivity"),
         ("GET", ["navigation", "notifications"]) => call(
             "notificationInbox",
@@ -1181,7 +1196,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "automationHistory" => Some(AUTOMATION_HISTORY),
         "notificationInbox" => Some(INBOX),
         "markNotificationRead" => Some(NOTIFICATION),
-        "itemActivity" => Some(ACTIVITY),
+        "itemActivity" | "boardActivity" => Some(ACTIVITY),
         "connectionPreview" => Some(CONNECTION_PREVIEW),
         "connectionBoards" => Some("{items{id name workspaceName} hasMore}"),
         "mirrorChoices" => Some("{id name columns{id name kind}}"),

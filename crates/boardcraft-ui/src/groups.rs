@@ -67,7 +67,8 @@ impl EventEmitter<AccessLost> for Table {}
 #[non_exhaustive]
 pub struct OpenActivity {
     pub board: Uuid,
-    pub item: Uuid,
+    /// `None` opens the board-wide activity log.
+    pub item: Option<Uuid>,
     pub title: String,
 }
 impl EventEmitter<OpenActivity> for Table {}
@@ -952,6 +953,7 @@ impl Table {
                         let reload = tools.clone();
                         let recovery = tools.clone();
                         let column = tools.clone();
+                        let activity = tools.clone();
                         menu.item(
                             PopupMenuItem::new("Add group")
                                 .disabled(busy || !manageable)
@@ -975,6 +977,17 @@ impl Table {
                                     let _ = reload.update(cx, |t, cx| t.reload(w, cx));
                                 }),
                         )
+                        .item(PopupMenuItem::new("Activity log").disabled(busy).on_click(
+                            move |_, _, cx| {
+                                let _ = activity.update(cx, |t, cx| {
+                                    cx.emit(OpenActivity {
+                                        board: t.board,
+                                        item: None,
+                                        title: "Activity Log".into(),
+                                    });
+                                });
+                            },
+                        ))
                         .item(
                             PopupMenuItem::new("Archived & deleted content")
                                 .disabled(busy)

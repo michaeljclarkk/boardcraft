@@ -441,6 +441,7 @@ impl Table {
             self.columns.draft_actor = self.columns.accepted.as_ref().map(|read| read.actor_id);
             self.discover_cell_drafts(w, cx);
         }
+        self.discover_bulk_status_journal(cx);
         cx.notify();
     }
 

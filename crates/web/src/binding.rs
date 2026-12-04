@@ -149,6 +149,7 @@ fn draft_key(key: &str) -> Result<(), ()> {
     } else if let Some(suffix) = key
         .strip_prefix("item-import:")
         .or_else(|| key.strip_prefix("item-entry:"))
+        .or_else(|| key.strip_prefix("bulk-status:"))
     {
         (suffix, 2)
     } else if let Some(actor) = key.strip_prefix("profile-title:") {

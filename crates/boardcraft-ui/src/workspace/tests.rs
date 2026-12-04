@@ -5,8 +5,8 @@ use boardcraft_mobile_edit_client::{
     SearchScopeChoice, ThemePalette, ViewFilters, WorkspaceAsset, WorkspaceCollaborator,
 };
 use gpui_kit::{
-    AnyWindowHandle, Bounds, InputEvent, TestAppContext, TouchEvent, TouchId, TouchPhase,
-    WindowBounds, WindowOptions, px, size,
+    AnyWindowHandle, Bounds, InputEvent, MouseButton, TestAppContext, TouchEvent, TouchId,
+    TouchPhase, WindowBounds, WindowOptions, px, size,
     test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
 use std::{
@@ -57,6 +57,22 @@ impl WorkspaceTransport for Services {
     }
     fn activity(&self, _: Uuid, _: Uuid) -> WorkspaceFuture<Vec<ActivityEntry>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+    fn board_activity(&self, _: Uuid, _: i64, _: i64) -> WorkspaceFuture<Vec<ActivityEntry>> {
+        Box::pin(async {
+            Ok(vec![ActivityEntry {
+                id: Uuid::from_u128(950),
+                board_id: Uuid::from_u128(201),
+                item_id: Uuid::from_u128(59),
+                actor_id: Uuid::from_u128(601),
+                actor_name: "Review".into(),
+                occurred_at: "2026-12-04T03:00:00Z".into(),
+                field: "Status".into(),
+                before: "Working on it".into(),
+                after: "Done".into(),
+                revision: 3,
+            }])
+        })
     }
     fn people(&self, _: String) -> WorkspaceFuture<Vec<DirectoryUser>> {
         Box::pin(async { Ok(Vec::new()) })
@@ -1597,6 +1613,49 @@ fn mobile_board_actions_open_the_shared_group_editor_first(cx: &mut TestAppConte
         w.render_frame(cx);
         assert!(w.try_find("group-name").is_none());
         assert!(w.try_find("mobile-board-more").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn board_tools_activity_log_opens_the_shared_board_history(cx: &mut TestAppContext) {
+    let (window, visit) = visit_with(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        Some(BoardDestination::board(Uuid::from_u128(201))),
+    );
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("board-tools-menu", cx);
+        let activity = w
+            .within("popup-menu")
+            .find_by_label("Activity log")
+            .bounds()
+            .center();
+        w.pointer_down(activity, MouseButton::Left, cx);
+        w.pointer_up(activity, MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let view = workspace.read(cx);
+        assert!(matches!(view.page, Page::Activity));
+        assert_eq!(view.activity.len(), 1);
+        assert_eq!(
+            view.activity_target.as_ref().map(|(_, item, _)| *item),
+            Some(None)
+        );
+        assert!(workspace.update(cx, |workspace, cx| workspace.back(w, cx)));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Board));
+        assert!(w.try_find("activity-log").is_none());
     })
     .unwrap();
 }

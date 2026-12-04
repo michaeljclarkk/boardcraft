@@ -163,6 +163,7 @@ impl NativeSessionTransport {
         } else if let Some(suffix) = key
             .strip_prefix("item-import:")
             .or_else(|| key.strip_prefix("item-entry:"))
+            .or_else(|| key.strip_prefix("bulk-status:"))
         {
             (suffix, 2)
         } else if let Some(actor) = key.strip_prefix("profile-title:") {
@@ -826,6 +827,14 @@ impl WorkspaceTransport for NativeSessionTransport {
     fn activity(&self, board: Uuid, item: Uuid) -> WorkspaceFuture<Vec<ActivityEntry>> {
         self.request(move |client| client.item_activity(board, item))
     }
+    fn board_activity(
+        &self,
+        board: Uuid,
+        offset: i64,
+        limit: i64,
+    ) -> WorkspaceFuture<Vec<ActivityEntry>> {
+        self.request(move |client| client.board_activity(board, offset, limit))
+    }
     fn people(&self, query: String) -> WorkspaceFuture<Vec<DirectoryUser>> {
         self.request(move |client| client.list_users(&query))
     }
@@ -1045,6 +1054,11 @@ mod tests {
         let file = transport.draft_file(&key).unwrap();
         let label_key = format!("status-labels:{actor}:{board}:{column}");
         assert_ne!(file, transport.draft_file(&label_key).unwrap());
+        assert!(
+            transport
+                .draft_file(&format!("bulk-status:{actor}:{board}"))
+                .is_ok()
+        );
         assert!(file.starts_with(&directory));
         assert!(transport.legacy_draft_file(&key).is_none());
         assert!(

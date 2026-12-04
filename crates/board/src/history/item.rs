@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 pub struct Entry {
     pub id: Uuid,
+    pub item_id: Uuid,
     pub actor_id: Uuid,
     pub actor_name: String,
     pub occurred_at: String,
@@ -460,6 +461,17 @@ pub fn entries(
     board: BoardId,
     item: ItemId,
 ) -> Result<Vec<Entry>, postgres::Error> {
-    tx.query("SELECT actor_id,actor_name,to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),field,before_value,after_value,revision,id,column_id
-        FROM item_activity WHERE board_id=$1 AND item_id=$2 ORDER BY revision DESC,occurred_at DESC,id", &[&board.as_uuid(),&item.as_uuid()])?.into_iter().map(|r| Ok(Entry{id:r.try_get(7)?,actor_id:r.try_get(0)?,actor_name:r.try_get(1)?,occurred_at:r.try_get(2)?,field:r.try_get(3)?,before:r.try_get(4)?,after:r.try_get(5)?,revision:r.try_get(6)?,column_id:r.try_get(8)?})).collect()
+    tx.query("SELECT actor_id,actor_name,to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),field,before_value,after_value,revision,id,column_id,item_id
+        FROM item_activity WHERE board_id=$1 AND item_id=$2 ORDER BY revision DESC,occurred_at DESC,id", &[&board.as_uuid(),&item.as_uuid()])?.into_iter().map(|r| Ok(Entry{id:r.try_get(7)?,item_id:r.try_get(9)?,actor_id:r.try_get(0)?,actor_name:r.try_get(1)?,occurred_at:r.try_get(2)?,field:r.try_get(3)?,before:r.try_get(4)?,after:r.try_get(5)?,revision:r.try_get(6)?,column_id:r.try_get(8)?})).collect()
+}
+
+/// Newest-first board activity, bounded by the caller's offset and limit.
+pub fn board_entries(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+    offset: i64,
+    limit: i64,
+) -> Result<Vec<Entry>, postgres::Error> {
+    tx.query("SELECT actor_id,actor_name,to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),field,before_value,after_value,revision,id,column_id,item_id
+        FROM item_activity WHERE board_id=$1 ORDER BY occurred_at DESC,id DESC OFFSET $2 LIMIT $3", &[&board.as_uuid(),&offset,&limit])?.into_iter().map(|r| Ok(Entry{id:r.try_get(7)?,item_id:r.try_get(9)?,actor_id:r.try_get(0)?,actor_name:r.try_get(1)?,occurred_at:r.try_get(2)?,field:r.try_get(3)?,before:r.try_get(4)?,after:r.try_get(5)?,revision:r.try_get(6)?,column_id:r.try_get(8)?})).collect()
 }
