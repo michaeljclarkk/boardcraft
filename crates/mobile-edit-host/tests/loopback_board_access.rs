@@ -1906,7 +1906,8 @@ fn status_cell_known_revision_clear_history_and_recovery() {
 #[test]
 fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
     use boardcraft_mobile_edit_client::{
-        CellEdit, CellValue, ColumnKind, TableWindow, TypedCell, ViewFilters, gql,
+        CellEdit, CellValue, ColumnKind, NameEdit, StatusCell, TableWindow, TypedCell, ViewFilters,
+        gql,
     };
     use selection::SELECTED;
     use serde_json::json;
@@ -2178,6 +2179,149 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
     assert_eq!(after_failure.items, window.items);
     assert_eq!(after_failure.columns.cells, window.columns.cells);
     assert_eq!(native.item_activity(SELECTED, item).unwrap(), history);
+
+    let [first, rejected, last] = [filler[497], filler[498], filler[499]];
+    let renamed = native
+        .rename_main_table_item(
+            SELECTED,
+            rejected,
+            &NameEdit {
+                title: "Review item renamed separately".into(),
+                revision: 1,
+            },
+        )
+        .unwrap();
+    assert_eq!(renamed.revision, 2);
+    db.batch_execute("ALTER TABLE item_activity ADD CHECK (field <> 'Status' OR revision <> 3)")
+        .unwrap();
+    let blank = ViewFilters {
+        include_empty_status: true,
+        ..filters.clone()
+    };
+    let blank_query = blank.main_table_query("");
+    let groups = |filters| {
+        let table = native
+            .read_main_table_structure_with_filters(SELECTED, "", filters)
+            .unwrap();
+        assert_eq!(table.revision(), initial.board_revision);
+        assert_eq!(table.view_revision(), initial.view_revision);
+        table
+    };
+    let count =
+        |layout: &boardcraft_mobile_edit_client::MainTableRead| layout.groups()[0].item_count();
+    let original_count = count(&groups(&filters));
+    let blank_count = count(&groups(&blank));
+    let rejected_before = native
+        .read_projected_table_item(SELECTED, rejected, "", &blank)
+        .unwrap();
+    assert_eq!(rejected_before.items, [renamed]);
+    let rejected_history = native.item_activity(SELECTED, rejected).unwrap();
+    let browser_graphql = |method, path: &str, input: Option<&serde_json::Value>| {
+        let request = gql::translate(method, path, input).unwrap();
+        let reply = browser(
+            "POST",
+            "/web/api/graphql",
+            &json!({"query":request.document,"variables":request.variables}),
+        );
+        assert_eq!(reply.status, 200);
+        let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+        (request, body)
+    };
+    let browser_save = |target| {
+        let (request, body) = browser_graphql(
+            "PUT",
+            &format!("/navigation/status/{SELECTED}/{primary}/{target}"),
+            Some(&json!({"revision":1,"value":"stuck"})),
+        );
+        gql::decode::<StatusCell>(&request, &body).map(|(cell, _)| cell)
+    };
+    let browser_row = |target, query: &str| {
+        let path =
+            format!("/navigation/boards/{SELECTED}/main-table/window/0/1?{query}&item={target}");
+        let (request, body) = browser_graphql("GET", &path, None);
+        gql::decode::<TableWindow>(&request, &body)
+            .unwrap()
+            .0
+            .checked_projected_item(target)
+            .unwrap()
+    };
+    let mut removed = 0;
+    for (target, rank) in [(first, offset - 2), (rejected, offset - 1), (last, offset)] {
+        let result = if target == first {
+            native.set_status(SELECTED, primary, target, 1, Some("stuck".into()))
+        } else {
+            browser_save(target)
+        };
+        let (revision, value) = if target == rejected {
+            assert_eq!(result, Err(EditError::AccessUnavailable));
+            (2, None)
+        } else {
+            let saved = result.unwrap();
+            assert_eq!((saved.item_id, saved.revision), (target, 2));
+            assert_eq!(saved.value.as_deref(), Some("stuck"));
+            removed += 1;
+            (2, Some("stuck"))
+        };
+        let layout = groups(&filters);
+        assert_eq!(count(&layout), original_count);
+        let exact = native
+            .read_projected_table_item(SELECTED, target, "", &filters)
+            .unwrap();
+        for row in [exact, browser_row(target, &query)] {
+            assert_eq!(row.offset, rank);
+            assert_eq!((row.items[0].id, row.items[0].revision), (target, revision));
+            assert_eq!(row.search_revision, layout.search_revision());
+            let cell = row.status.unwrap().cells.remove(0);
+            assert_eq!(
+                (cell.item_id, cell.revision, cell.value.as_deref()),
+                (target, revision, value)
+            );
+            if let Some(value) = value {
+                assert!(row.columns.cells.iter().any(|cell| {
+                    cell.item_id == target
+                        && cell.column_id == primary
+                        && cell.revision == revision
+                        && cell.value == CellValue::Status(Some(value.into()))
+                }));
+            }
+        }
+        let blank_layout = groups(&blank);
+        assert_eq!(count(&blank_layout), blank_count - removed);
+        let filtered = native
+            .read_projected_table_item(SELECTED, target, "", &blank)
+            .unwrap();
+        for row in [filtered, browser_row(target, &blank_query)] {
+            assert_eq!(row.search_revision, blank_layout.search_revision());
+            assert_eq!(row.items.is_empty(), target != rejected);
+        }
+        let rejected_row = native
+            .read_projected_table_item(SELECTED, rejected, "", &blank)
+            .unwrap();
+        assert_eq!(rejected_row.offset, rejected_before.offset - 1);
+        assert_eq!(rejected_row.items, rejected_before.items);
+        assert_eq!(rejected_row.search_revision, blank_layout.search_revision());
+    }
+    for target in [first, last] {
+        let activity = native.item_activity(SELECTED, target).unwrap();
+        assert_eq!(activity.len(), 1);
+        let saved = &activity[0];
+        assert_eq!(
+            (saved.field.as_str(), saved.after.as_str(), saved.revision),
+            ("Status", "Stuck", 2)
+        );
+    }
+    assert_eq!(
+        native.item_activity(SELECTED, rejected).unwrap(),
+        rejected_history
+    );
+    assert_eq!(native.item_activity(SELECTED, item).unwrap(), history);
+    assert_eq!(
+        native
+            .read_main_table_window(SELECTED, offset + 1, 1)
+            .unwrap()
+            .items,
+        [window.items[1].clone()]
+    );
 }
 
 #[path = "fixture/caller.rs"]

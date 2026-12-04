@@ -54,24 +54,36 @@ struct Unavailable {
 
 #[cfg(test)]
 struct WindowedStatusTest {
-    column: Uuid,
-    item: Uuid,
-    edit: StatusEdit,
-    result: Result<StatusCell, EditError>,
-    exact_row: Option<TableWindow>,
     writes: Rc<Cell<usize>>,
+    completed: Cell<usize>,
+    steps: Vec<WindowedStatusStep>,
+    exact_row: Option<TableWindow>,
 }
 
 #[cfg(test)]
+type WindowedStatusStep = (
+    (Uuid, Uuid, StatusEdit),
+    Result<StatusCell, EditError>,
+    TableWindow,
+);
+
+#[cfg(test)]
 impl WindowedStatusTest {
+    fn current(&self) -> &WindowedStatusStep {
+        &self.steps[self.completed.get().saturating_sub(1)]
+    }
+
     fn write(&self, column: Uuid, item: Uuid, edit: &StatusEdit) -> Result<StatusCell, EditError> {
+        let ((expected_column, expected_item, expected_edit), result, _) =
+            &self.steps[self.completed.get()];
         assert_eq!(
             (column, item, edit.revision),
-            (self.column, self.item, self.edit.revision)
+            (*expected_column, *expected_item, expected_edit.revision)
         );
-        assert_eq!(edit.value, self.edit.value);
+        assert_eq!(edit.value, expected_edit.value);
+        self.completed.set(self.completed.get() + 1);
         self.writes.set(self.writes.get() + 1);
-        self.result.clone()
+        result.clone()
     }
 }
 
@@ -576,7 +588,11 @@ impl BoardTransport for Unavailable {
         if self.expected_search.as_deref().unwrap_or_default() != search {
             return unavailable();
         }
-        let window = self.item_window.clone();
+        let window = self
+            .windowed_status
+            .as_ref()
+            .map(|test| test.current().2.clone())
+            .or_else(|| self.item_window.clone());
         let text_removal = self.projected_text_removal.is_some();
         Box::pin(async move {
             window
@@ -637,7 +653,9 @@ impl BoardTransport for Unavailable {
                 self.windowed_status
                     .as_ref()
                     .filter(|test| {
-                        test.item == item && search.is_empty() && *filters == ViewFilters::default()
+                        test.current().0.1 == item
+                            && search.is_empty()
+                            && *filters == ViewFilters::default()
                     })
                     .and_then(|test| test.exact_row.clone())
             });
@@ -1121,18 +1139,29 @@ impl Session {
         result: Result<StatusCell, EditError>,
         writes: Rc<Cell<usize>>,
     ) -> Self {
-        let (column, item, edit) = expected;
+        Self::with_windowed_status_steps_for_tests(
+            table,
+            vec![(expected, result, window)],
+            exact_row,
+            writes,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_windowed_status_steps_for_tests(
+        table: MainTableRead,
+        steps: Vec<WindowedStatusStep>,
+        exact_row: Option<TableWindow>,
+        writes: Rc<Cell<usize>>,
+    ) -> Self {
         Self::new(Rc::new(Unavailable {
             table: Some(table),
-            columns: Some(window.columns.clone()),
-            item_window: Some(window),
+            columns: Some(steps[0].2.columns.clone()),
             windowed_status: Some(WindowedStatusTest {
-                column,
-                item,
-                edit,
-                result,
-                exact_row,
                 writes,
+                completed: Cell::new(0),
+                steps,
+                exact_row,
             }),
             ..Default::default()
         }))

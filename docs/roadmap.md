@@ -6,7 +6,7 @@ Updated 2026-12-04. This file holds the one task to work on next. The delivery o
 
 ## Next task
 
-**Next — Foundation bulk Status save on a large board.** Change the label of selected rows and update their cells and summaries in place on Windows, Chrome and Android. Verify that neighboring rows, scroll, drafts and the retained selection stay in place. [Latest workflow checks](workflows.md#2026-12-04--status-save-with-an-automatic-group-move)
+**Next — Foundation bulk Status across unloaded rows.** Apply a label to a selection that extends beyond the loaded Main table rows. Keep the selection, visible rows, scroll and drafts in place and check that later pages show the accepted values. [Latest workflow checks](workflows.md#2026-12-04--bulk-status-save-on-a-large-board)
 
 **Current owner direction, 2026-12-02 — Mobile is Tuesday mobile's screens, not the desktop layout.** Verified against `../Tuesday/Mobile/Tuesday.Mobile`: native Home (Rise and shine), Chats (Sidekick), My Work, Notifications, the item screen and More, plus the board with a native top bar and dock; More is deprecated into App Settings. `Shell/ShellNavigation.cs` chooses `boardFind` or `writeUpdate`, and `Views/ShellTabBar.xaml` is the five-tab bar shown only on native pages. Each screen is built once in `crates/boardcraft-ui` and presented only on mobile; Windows and browser keep Tuesday's desktop layout from the same shared components, with the board's own mobile conditions inside that shared implementation.
 

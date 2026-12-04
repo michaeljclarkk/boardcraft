@@ -72,10 +72,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Update one loaded row from a spreadsheet on a large board and reopen its receipt without reapplying the import
 - [x] Move a loaded row in place when a Text save triggers a same-board group move on a large board
 - [x] Move a loaded row in place when a Status save triggers a same-board group move on a large board
+- [x] Update selected loaded Status rows and their summaries in place on a large board
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 — Windows, Chrome and Android kept both loaded rows selected through bulk Category. Chrome removed only the rows that stopped matching Bug Fix. Android restored both original empty values. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--bulk-status-save-on-a-large-board)
 
 2026-12-04 — Windows, Chrome and Android moved one Status-edited row in place and updated the two affected summaries. The test item returned to its original group, position and empty Category, and the test rules were disabled. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--status-save-with-an-automatic-group-move)
 
