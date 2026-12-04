@@ -11,17 +11,29 @@ use uuid::Uuid;
 const PURGE_DELETED_FILES: &str = "purge-deleted-files";
 const PURGE_FILE: &str = "purge-file";
 const DELIVER_LOCAL_NOTIFICATIONS: &str = "deliver-local-notifications";
+const RUN_BOARD_IMPORTS: &str = "run-board-imports";
 
 pub(super) fn start(client: Client) -> Result<Runner, &'static str> {
     let worker = Worker::new(client)
         .register(PURGE_FILE, purge_file)
         .register(PURGE_DELETED_FILES, purge_file)
         .register(DELIVER_LOCAL_NOTIFICATIONS, deliver_local_notifications)
+        .register(RUN_BOARD_IMPORTS, run_board_imports)
         .register_recurring(PURGE_DELETED_FILES, "* * * * *")
         .map_err(|_| "cannot register the recurring durable jobs")?
         .register_recurring(DELIVER_LOCAL_NOTIFICATIONS, "* * * * *")
+        .map_err(|_| "cannot register the recurring durable jobs")?
+        .register_recurring(RUN_BOARD_IMPORTS, "* * * * *")
         .map_err(|_| "cannot register the recurring durable jobs")?;
     Ok(worker.spawn())
+}
+
+fn run_board_imports(context: &mut Context<'_>) -> Result<(), JobError> {
+    boardcraft_board::store::item_import::process_due(context.db, 4).map_err(|error| {
+        log::error!("board import sweep failed: {error:?}");
+        JobError::retry("The board import worker could not finish.")
+    })?;
+    Ok(())
 }
 
 fn deliver_local_notifications(context: &mut Context<'_>) -> Result<(), JobError> {
@@ -272,6 +284,85 @@ mod tests {
         assert_eq!(
             store::read_file(&mut tx, board, column, item, file).unwrap(),
             b"original"
+        );
+    }
+
+    #[test]
+    fn the_recurring_board_import_job_completes_a_queued_import() {
+        use boardcraft_board::store::item_import::{
+            self, ItemImportConfig, ItemImportDuplicates, ItemImportState,
+        };
+
+        let fixture = Fixture::new();
+        let mut db = fixture.client();
+        let board = BoardId::new(Uuid::new_v4()).unwrap();
+        let item = ItemId::new(Uuid::new_v4()).unwrap();
+        let mut seed = Board::new(board);
+        seed.add_item(item, "Existing").unwrap();
+        store::create_board(&mut db, &seed).unwrap();
+        let actor = Uuid::new_v4();
+        let import = Uuid::new_v4();
+        let mut tx = db.transaction().unwrap();
+        let uploaded = item_import::upload(
+            &mut tx,
+            board,
+            actor,
+            import,
+            "items.csv",
+            b"Item\nImported",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let baseline = store::read_column_structure(&mut db, board)
+            .unwrap()
+            .board_revision;
+        let mut tx = db.transaction().unwrap();
+        let ready = item_import::validate(
+            &mut tx,
+            board,
+            actor,
+            import,
+            uploaded.revision,
+            ItemImportConfig {
+                board_revision: baseline,
+                group_id: None,
+                header_row: 1,
+                item_name_index: 0,
+                duplicates: ItemImportDuplicates::Add,
+                match_column_id: "$name".into(),
+                columns: vec![],
+            },
+        )
+        .unwrap();
+        assert_eq!(ready.state, ItemImportState::Ready);
+        let queued = item_import::queue(&mut tx, board, actor, import, ready.revision).unwrap();
+        assert_eq!(queued.state, ItemImportState::Queued);
+        tx.commit().unwrap();
+
+        let mut context = Context {
+            db: &mut db,
+            job_id: Uuid::new_v4(),
+            name: RUN_BOARD_IMPORTS,
+            attempt: 1,
+            max_attempts: 5,
+            payload: json!({}),
+        };
+        run_board_imports(&mut context).unwrap();
+        let completed =
+            item_import::read(&mut db.transaction().unwrap(), board, actor, import, 1).unwrap();
+        assert_eq!(completed.state, ItemImportState::Completed);
+        assert_eq!(
+            completed.receipt.as_ref().map(|receipt| receipt.added),
+            Some(1)
+        );
+        assert_eq!(
+            db.query_one(
+                "SELECT count(*) FROM board_items WHERE board_id=$1",
+                &[&board.as_uuid()]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+            2
         );
     }
 

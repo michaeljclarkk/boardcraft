@@ -667,6 +667,13 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         ))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (63)", &[])?;
     }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=64", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0064_item_import_leases.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (64)", &[])?;
+    }
     tx.commit()
 }
 

@@ -6,7 +6,7 @@ Updated 2026-12-04. This file holds the one task to work on next. The delivery o
 
 ## Next task
 
-**Next — Owner decides.** The durable jobs engine, file purge and notification delivery are ported and observed live; six remaining reference job bodies need imports, captures, conversations, Aircall or Sidekick. Windows and Android acceptance for the new Foundation slices is still open. [Delivery](workflows.md#2026-12-04--delivernotifications) · [Durable jobs](workflows.md#2026-12-04--durable-jobs-engine-and-file-purge) · [Cold restart](workflows.md#2026-12-04--cold-restart-bulk-status-recovery) · [Board Activity](workflows.md#2026-12-04--board-activity-log)
+**Next — Owner decides.** The durable jobs engine, file purge, notification delivery and spreadsheet-import worker are ported and observed live; five remaining reference job bodies need Monday captures/import sets, scheduled posts, Aircall or Sidekick. Windows and Android acceptance for the new Foundation slices is still open. [Import](workflows.md#2026-12-04--runcsvimports) · [Delivery](workflows.md#2026-12-04--delivernotifications) · [Durable jobs](workflows.md#2026-12-04--durable-jobs-engine-and-file-purge) · [Cold restart](workflows.md#2026-12-04--cold-restart-bulk-status-recovery) · [Board Activity](workflows.md#2026-12-04--board-activity-log)
 
 **Current owner direction, 2026-12-02 — Mobile is Tuesday mobile's screens, not the desktop layout.** Verified against `../Tuesday/Mobile/Tuesday.Mobile`: native Home (Rise and shine), Chats (Sidekick), My Work, Notifications, the item screen and More, plus the board with a native top bar and dock; More is deprecated into App Settings. `Shell/ShellNavigation.cs` chooses `boardFind` or `writeUpdate`, and `Views/ShellTabBar.xaml` is the five-tab bar shown only on native pages. Each screen is built once in `crates/boardcraft-ui` and presented only on mobile; Windows and browser keep Tuesday's desktop layout from the same shared components, with the board's own mobile conditions inside that shared implementation.
 
@@ -102,7 +102,7 @@ The board's chrome (back/title/overflow, view row, `+` add view, no desktop tab 
 
 Status Edit labels still needs its own current-build IME/Back, default ordering, Custom chooser and dimensions checks. Text Enter now saves and dismisses the Android keyboard through the existing Rust IME patch. Compact name geometry and scroll overshoot/changed-extent recovery were corrected and tested; full source activity, dialog centering, table chrome/density, toolbar/group-heading panning, realtime delivery and native reference Text/rotation observations remain open. Keep Windows, Chrome, Android and the reference running together.
 
-Current area estimates: Foundation100%, Columns63%, UI51%, Android41%, Automation58%, Jobs60%; other area estimates are unchanged. Older scoped Main table estimates (Windows45%, Android38%) describe earlier observations and were not reassessed as whole-client figures. Native evidence and debug-stack workarounds are recorded in the workflow register.
+Current area estimates: Foundation100%, Columns63%, UI51%, Android41%, Automation58%, Jobs70%, Import5%; other area estimates are unchanged. Older scoped Main table estimates (Windows45%, Android38%) describe earlier observations and were not reassessed as whole-client figures. Native evidence and debug-stack workarounds are recorded in the workflow register.
 
 Acceptance:
 

@@ -2,7 +2,7 @@
 id: jobs
 name: Durable jobs
 order: 11
-percent: 60
+percent: 70
 code: crates/jobs
 ---
 # Durable jobs
@@ -30,6 +30,14 @@ Live evidence, 2026-12-04, persistent Review board `9556925d-ab54-4ad5-b093-a135
 - The recurring `purge-deleted-files` row ran at startup and completed.
 - The server was stopped with queued work present (`purge-file`, state `queued`, attempts 0, file bytes 10). After restart the same row ran once: state `succeeded`, one attempt, bytes 0, purge receipt set.
 
+The `run-board-imports` recurring sweep is also ported. Board migration `0064_item_import_leases.sql` moves existing completed rows to state 5 and adds `Queued`/`Running`/`Failed`, `lease_id`, `lease_until`, `progress_stage` and `processed_rows`. The GraphQL apply accepts the ready import into `Queued` in the owner transaction, commits it, then nudges the same claim/process path; a failed nudge leaves the queue for the recurring worker. The worker claims `Queued` or an expired `Running` row with `FOR UPDATE SKIP LOCKED`, commits a two-minute lease, applies the existing atomic mapping in one transaction and records `Completed` or a terminal `Failed` error; a user re-review can queue it again. The existing synchronous `apply_now` remains for direct store checks, while tests and the worker exercise the claim/lease path.
+
+Live evidence for imports, same date, on a scratch private board removed afterwards:
+
+- The first import uploaded and validated to `READY`, applied through the GraphQL mutation and returned `COMPLETED`, revision 5, receipt added 2. PostgreSQL showed state 5, `progress_stage='Complete'`, `processed_rows=2`, no lease, and two items `Alpha`/`Beta`.
+- The second import was uploaded and validated, the server was stopped, its row was moved to `Queued`, then the server restarted. The recurring `run-board-imports` job claimed and completed it without an API request: state 5, revision 5, receipt added 2, four board items total (`Alpha`, `Beta`, `Gamma`, `Delta`). Two `run-board-imports` queue receipts succeeded.
+- The scratch board and both imports were deleted; the Review board was untouched.
+
 The `deliver-local-notifications` recurring sweep is also ported. Automation `Notify` actions now write a `notification_deliveries` intent inside the item transaction (board migration `0063_notification_deliveries.sql`) instead of inserting an inbox row directly. The job claims one due receipt with `FOR UPDATE SKIP LOCKED`, reads the recipient's category/master preferences and current board/item access, then inserts one inbox row whose id and `delivery_id` are the receipt id. A lost grant or an opted-out category records `suppressed`; an email request records `not_configured` and still delivers in-app because this build has no mail sender. Failures keep the reference's bounded `1, 2, 4, 8` minute retry and terminal fifth attempt. The inbox carries `delivery_id`, `email_status` and `push_eligible`; host migration `0010_notification_deliveries.sql` adds those columns and widens the kind check to the reference's seven kinds.
 
 Live evidence for delivery, same date and board:
@@ -38,6 +46,6 @@ Live evidence for delivery, same date and board:
 - A second rule addressed a member with no workspace membership or board subscription. Its receipt became `suppressed` with no inbox row while the creator's receipt delivered. Both test rules and their fixture receipts were removed and the item title restored afterwards.
 - Retry is covered by PostgreSQL checks (one failed inbox insert, then a forced due time and a successful second attempt without a duplicate row), not induced in the live server.
 
-Focused checks: `cargo test -p boardcraft-jobs` ran 6 cron checks and 16 PostgreSQL queue/retry/restart/cancel checks. `cargo test -p boardcraft-mobile-edit-host --lib notification_delivery::` ran 6 delivery checks covering allowed delivery, replay, lost grant, category opt-out, email-enabled in-app delivery, failure recovery, idempotency and backoff. `cargo test -p boardcraft-mobile-edit-host --lib job_workers::` ran 3 file-purge checks. The board automation/button/date suite and the loopback automation route check pass after the producer change. The reference exposes no Jobs screen or Hangfire dashboard, so no product UI was added.
+Focused checks: `cargo test -p boardcraft-jobs` ran 6 cron checks and 16 PostgreSQL queue/retry/restart/cancel checks. `cargo test -p boardcraft-mobile-edit-host --lib notification_delivery::` ran 6 delivery checks covering allowed delivery, replay, lost grant, category opt-out, email-enabled in-app delivery, failure recovery, idempotency and backoff. `cargo test -p boardcraft-mobile-edit-host --lib job_workers::` ran 4 checks, including the recurring board-import job completing a queued import. The four item-import checks cover queue/claim/lease/reclaim, stale-board failure and re-review retry; the GraphQL import add/update check passes through queue and nudge, and the two shared UI import checks pass. The board automation/button/date suite and the loopback automation route check pass after the producer change. The reference exposes no Jobs screen or Hangfire dashboard, so no product UI was added.
 
-Remaining reference job bodies are blocked on their own areas, not on this engine: `RunCsvImports`/`RunMondayCaptures`/`ResolveMondayImportSets` (imports and captures), `PublishScheduledPosts` (conversations and scheduled updates), `ProcessAircallReceipts` (Aircall integration) and `SidekickSweep` (Sidekick AI). Fire-and-forget producers `RunAccountExport` and `SidekickWorker` are blocked the same way.
+Remaining reference job bodies are blocked on their own areas, not on this engine: `RunMondayCaptures`/`ResolveMondayImportSets` (Monday captures and import sets), `PublishScheduledPosts` (conversations and scheduled updates), `ProcessAircallReceipts` (Aircall integration) and `SidekickSweep` (Sidekick AI). Fire-and-forget producers `RunAccountExport` and `SidekickWorker` are blocked the same way.

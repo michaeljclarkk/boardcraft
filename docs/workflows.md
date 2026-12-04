@@ -1,5 +1,13 @@
 # Workflow and gap register
 
+## 2026-12-04 — RunCsvImports
+
+Existing-board spreadsheet imports now run through the durable queue. The GraphQL apply commits `Queued` in the owner transaction and then nudges the claim/process path; a failed nudge leaves the row for the recurring worker. `claim_one` takes `Queued` or an expired `Running` row with `FOR UPDATE SKIP LOCKED`, commits a two-minute lease, and the worker applies the existing atomic mapping, recording `Completed` or a terminal `Failed` message. Re-review can queue a failed import again. Existing completed rows moved from state 3 to state 5 in migration 64; `lease_id`, `lease_until`, `progress_stage` and `processed_rows` are new.
+
+Live on a scratch private board (removed afterwards): the first import uploaded, validated to `READY`, applied through `importSpreadsheetItems` and returned `COMPLETED` revision 5 with receipt added 2; PostgreSQL showed `progress_stage='Complete'`, `processed_rows=2`, no lease and items `Alpha`/`Beta`. A second import was uploaded and validated, the server stopped, its row moved to `Queued`, and the server restarted. The recurring `run-board-imports` job completed it without an API request: state 5, revision 5, receipt added 2, four items total. Two `run-board-imports` queue receipts succeeded.
+
+PostgreSQL checks: four item-import checks pass for queue/claim/lease/reclaim, completion and the stale-board failure followed by re-review and retry; the recurring job handler check passes; the GraphQL add/update import check and both shared UI import checks pass. New-board import, Monday captures, pause/cancel, export and the full progress screen remain open.
+
 ## 2026-12-04 — DeliverNotifications
 
 Automation `Notify` actions now queue a durable `notification_deliveries` intent in the same item transaction instead of inserting an inbox row immediately. The recurring `deliver-local-notifications` job claims due receipts with `FOR UPDATE SKIP LOCKED`, applies the recipient's category and email/push preferences plus current board and item access, and inserts one inbox row whose identity is the delivery id. The email request records `not_configured` because this build has no sender; in-app delivery still succeeds. A lost grant or opted-out category records `suppressed`. Failures retry after `1, 2, 4, 8` minutes and become terminal on the fifth automatic attempt.

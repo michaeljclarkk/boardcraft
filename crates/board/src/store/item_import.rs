@@ -1,6 +1,6 @@
 //! Durable spreadsheet review and application on an existing board.
 use crate::BoardId;
-use postgres::{Row, Transaction};
+use postgres::{Client, Row, Transaction};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
@@ -38,7 +38,10 @@ pub enum ItemImportState {
     Uploaded,
     Invalid,
     Ready,
+    Queued,
+    Running,
     Completed,
+    Failed,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -127,7 +130,10 @@ fn record(row: &Row) -> Result<ItemImportRecord, ItemImportError> {
         0 => ItemImportState::Uploaded,
         1 => ItemImportState::Invalid,
         2 => ItemImportState::Ready,
-        3 => ItemImportState::Completed,
+        3 => ItemImportState::Queued,
+        4 => ItemImportState::Running,
+        5 => ItemImportState::Completed,
+        6 => ItemImportState::Failed,
         _ => return Err(rejected("Could not read the saved import.")),
     };
     Ok(ItemImportRecord {
@@ -266,6 +272,14 @@ pub fn validate(
     if previous.state == ItemImportState::Completed {
         return Ok(previous);
     }
+    if matches!(
+        previous.state,
+        ItemImportState::Queued | ItemImportState::Running
+    ) {
+        return Err(ItemImportError::Conflict(
+            "This import is already processing.".into(),
+        ));
+    }
     if previous.revision != expected_revision {
         return Err(ItemImportError::Conflict(STALE_REVIEW.into()));
     }
@@ -296,7 +310,10 @@ pub fn validate(
     Ok(result)
 }
 
-pub fn apply(
+/// Apply a ready (or already claimed running) import in the caller's
+/// transaction. The API queues first and the worker calls this after claiming;
+/// tests use it directly to cover the existing atomic publication.
+pub fn apply_now(
     tx: &mut Transaction<'_>,
     board: BoardId,
     actor: Uuid,
@@ -312,10 +329,12 @@ pub fn apply(
     if previous.revision != expected_revision {
         return Err(ItemImportError::Conflict(STALE_REVIEW.into()));
     }
-    let Some(config) = previous
-        .configuration
-        .filter(|_| previous.state == ItemImportState::Ready)
-    else {
+    let Some(config) = previous.configuration.filter(|_| {
+        matches!(
+            previous.state,
+            ItemImportState::Ready | ItemImportState::Running
+        )
+    }) else {
         return Err(rejected(
             "Review the complete spreadsheet successfully before importing.",
         ));
@@ -328,14 +347,186 @@ pub fn apply(
         ));
     }
     let receipt = mapping::apply(tx, board, actor, actor_name, id, &config, prepared)?;
+    let processed = receipt.added + receipt.updated + receipt.skipped;
     let receipt = serde_json::to_string(&receipt)
         .map_err(|_| rejected("Could not save the import receipt."))?;
     record(&tx.query_one(
         &format!(
-            "UPDATE board_item_imports SET state=3,revision=revision+1,
-            receipt=$2::text::jsonb,updated_at=clock_timestamp()
+            "UPDATE board_item_imports SET state=5,revision=revision+1,
+            receipt=$2::text::jsonb,lease_id=NULL,lease_until=NULL,error_text=NULL,
+            progress_stage='Complete',processed_rows=$3,updated_at=clock_timestamp()
             WHERE id=$1 RETURNING {RECORD_FIELDS}"
         ),
-        &[&id, &receipt],
+        &[&id, &receipt, &(processed as i32)],
     )?)
+}
+
+/// Accept the ready import into the durable queue. The row is the work receipt;
+/// the recurring worker or the caller's nudge claims it afterwards.
+pub fn queue(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+    actor: Uuid,
+    id: Uuid,
+    expected_revision: i64,
+) -> Result<ItemImportRecord, ItemImportError> {
+    let row = read_row(tx, board, actor, id, true)?;
+    let previous = record(&row)?;
+    if previous.state == ItemImportState::Completed {
+        return Ok(previous);
+    }
+    if previous.revision != expected_revision {
+        return Err(ItemImportError::Conflict(STALE_REVIEW.into()));
+    }
+    if previous.state != ItemImportState::Ready || previous.configuration.is_none() {
+        return Err(rejected(
+            "Review the complete spreadsheet successfully before importing.",
+        ));
+    }
+    record(&tx.query_one(
+        &format!(
+            "UPDATE board_item_imports SET state=3,revision=revision+1,error_text=NULL,
+            lease_id=NULL,lease_until=NULL,progress_stage='Queued',processed_rows=0,
+            updated_at=clock_timestamp()
+            WHERE id=$1 RETURNING {RECORD_FIELDS}"
+        ),
+        &[&id],
+    )?)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ImportClaim {
+    pub id: Uuid,
+    pub lease_id: Uuid,
+    pub revision: i64,
+}
+
+/// Claim one queued import, or an expired running import, with
+/// `FOR UPDATE SKIP LOCKED`. The lease is committed before processing.
+pub fn claim_one(
+    db: &mut Client,
+    id: Option<Uuid>,
+) -> Result<Option<ImportClaim>, ItemImportError> {
+    let mut tx = db.transaction()?;
+    let lease = Uuid::new_v4();
+    let row = tx.query_opt(
+        "WITH due AS (
+             SELECT id FROM board_item_imports
+             WHERE (id=$1 OR $1 IS NULL)
+               AND (state=3 OR (state=4 AND lease_until < now()))
+             ORDER BY updated_at, id
+             LIMIT 1
+             FOR UPDATE SKIP LOCKED
+         )
+         UPDATE board_item_imports i
+         SET state=4, lease_id=$2, lease_until=now()+interval '2 minutes',
+             revision=i.revision+1, error_text=NULL, progress_stage='Importing items',
+             processed_rows=0, updated_at=clock_timestamp()
+         FROM due WHERE i.id=due.id
+         RETURNING i.id, i.lease_id, i.revision",
+        &[&id, &lease],
+    )?;
+    tx.commit()?;
+    Ok(row.map(|row| ImportClaim {
+        id: row.get(0),
+        lease_id: row.get(1),
+        revision: row.get(2),
+    }))
+}
+
+/// Process a claimed import and record its terminal receipt or failure.
+pub fn process_claimed(db: &mut Client, claim: ImportClaim) -> Result<(), ItemImportError> {
+    match process_claim_transaction(db, claim) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let message = processing_message(&error);
+            if let ItemImportError::Database(database) = &error {
+                log::error!(
+                    "item import {} failed sqlstate={:?}",
+                    claim.id,
+                    database.code()
+                );
+            }
+            fail_claim(db, claim, &message)?;
+            Ok(())
+        }
+    }
+}
+
+fn process_claim_transaction(db: &mut Client, claim: ImportClaim) -> Result<(), ItemImportError> {
+    let mut tx = db.transaction()?;
+    let row = tx.query_opt(
+        "SELECT board_id,owner_id,revision FROM board_item_imports
+         WHERE id=$1 AND state=4 AND lease_id=$2 AND lease_until > now()
+         FOR UPDATE",
+        &[&claim.id, &claim.lease_id],
+    )?;
+    let Some(row) = row else {
+        tx.rollback()?;
+        return Ok(());
+    };
+    let board =
+        BoardId::new(row.get(0)).ok_or_else(|| rejected("The saved import has no board."))?;
+    let owner: Uuid = row.get(1);
+    let revision: i64 = row.get(2);
+    // The host always supplies accounts; the board-only schema tests do not, so
+    // resolve the display name only when the table exists.
+    let has_accounts: bool = tx
+        .query_one("SELECT to_regclass('accounts') IS NOT NULL", &[])?
+        .get(0);
+    let actor_name: String = if has_accounts {
+        tx.query_opt("SELECT username FROM accounts WHERE id=$1", &[&owner])?
+            .map_or_else(|| "Owner".into(), |row| row.get(0))
+    } else {
+        "Owner".into()
+    };
+    apply_now(&mut tx, board, owner, &actor_name, claim.id, revision)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn fail_claim(db: &mut Client, claim: ImportClaim, message: &str) -> Result<(), ItemImportError> {
+    let mut tx = db.transaction()?;
+    tx.execute(
+        "UPDATE board_item_imports
+         SET state=6, revision=revision+1, error_text=$3, lease_id=NULL, lease_until=NULL,
+             progress_stage='Failed', updated_at=clock_timestamp()
+         WHERE id=$1 AND state=4 AND lease_id=$2",
+        &[&claim.id, &claim.lease_id, &message],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn processing_message(error: &ItemImportError) -> String {
+    match error {
+        ItemImportError::Missing => "The saved import is unavailable.".into(),
+        ItemImportError::Conflict(message) | ItemImportError::Rejected(message) => message.clone(),
+        ItemImportError::Database(_) => {
+            "Processing failed. Retry resumes the saved file and mapping without duplicating accepted rows.".into()
+        }
+    }
+}
+
+/// Claim and process the named import. The API calls this after committing the
+/// queue row; the recurring job calls [`process_due`] without an identity.
+pub fn process_one(db: &mut Client, id: Uuid) -> Result<bool, ItemImportError> {
+    let Some(claim) = claim_one(db, Some(id))? else {
+        return Ok(false);
+    };
+    process_claimed(db, claim)?;
+    Ok(true)
+}
+
+/// Claim up to `maximum` imports, matching the reference worker's bounded sweep.
+pub fn process_due(db: &mut Client, maximum: usize) -> Result<usize, ItemImportError> {
+    let mut processed = 0;
+    for _ in 0..maximum {
+        let Some(claim) = claim_one(db, None)? else {
+            break;
+        };
+        process_claimed(db, claim)?;
+        processed += 1;
+    }
+    Ok(processed)
 }

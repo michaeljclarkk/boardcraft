@@ -38,8 +38,14 @@ pub enum ItemImportState {
     Invalid,
     #[serde(alias = "READY")]
     Ready,
+    #[serde(alias = "QUEUED")]
+    Queued,
+    #[serde(alias = "RUNNING")]
+    Running,
     #[serde(alias = "COMPLETED")]
     Completed,
+    #[serde(alias = "FAILED")]
+    Failed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

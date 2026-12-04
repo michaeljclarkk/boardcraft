@@ -1569,10 +1569,20 @@ impl Mutation {
         id: Uuid,
         revision: i32,
     ) -> FieldResult<GqlItemImportRecord> {
-        context.item_import(board_id, |tx, board, actor| {
-            let name = crate::history_actor_name(tx, actor)?;
-            store::item_import::apply(tx, board, actor, &name, id, i64::from(revision))
+        let _: GqlItemImportRecord = context.item_import(board_id, |tx, board, actor| {
+            store::item_import::queue(tx, board, actor, id, i64::from(revision))
                 .map_err(item_import::import_error)
+        })?;
+        // The queue is accepted and committed. Nudge the same claim/process path;
+        // a failed nudge leaves the queued receipt for the recurring worker and
+        // must not reject the accepted import.
+        if let Ok(mut db) = context.db.lock()
+            && let Err(error) = store::item_import::process_one(&mut db, id)
+        {
+            log::error!("board import nudge failed: {error:?}");
+        }
+        context.item_import(board_id, |tx, board, actor| {
+            store::item_import::read(tx, board, actor, id, 1).map_err(item_import::import_error)
         })
     }
 
