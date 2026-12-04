@@ -67,7 +67,6 @@ struct StatusRowReview {
     target: Target,
     label: String,
     saved: Result<i64, EditError>,
-    leaves_view: bool,
     reload_board: bool,
 }
 
@@ -996,7 +995,6 @@ impl Table {
                     target,
                     label,
                     saved: Err(EditError::Conflict),
-                    leaves_view: false,
                     reload_board: true,
                 },
                 Err(EditError::Conflict),
@@ -1015,7 +1013,6 @@ impl Table {
             cx.background_executor().clone(),
         );
         self.status.request = Some(cx.spawn_in(w, async move |table, cx| {
-            let mut leaves_view = false;
             let saved = if primary {
                 session::set_status(
                     &binding,
@@ -1029,10 +1026,7 @@ impl Table {
                     &executor,
                 )
                 .await
-                .map(|cell| {
-                    leaves_view = !filters.matches_status(cell.value.as_deref());
-                    cell.revision
-                })
+                .map(|cell| cell.revision)
             } else {
                 session::save_cell(
                     &binding,
@@ -1052,18 +1046,16 @@ impl Table {
                 Err(error @ (EditError::SessionRejected | EditError::PermissionDenied)) => {
                     Err(error)
                 }
-                Ok(_) if leaves_view => {
-                    row_windows::read_status_removal(
+                _ => {
+                    row_windows::read_projected_saved_row(
                         &binding,
                         board,
                         target.item,
+                        ordinal,
                         &search,
                         &filters,
                     )
                     .await
-                }
-                _ => {
-                    row_windows::read_status_row(&binding, board, ordinal, &search, &filters).await
                 }
             };
             let _ = table.update_in(cx, |table, w, cx| {
@@ -1072,7 +1064,6 @@ impl Table {
                         target,
                         label,
                         saved,
-                        leaves_view,
                         reload_board: false,
                     },
                     reread,
@@ -1100,18 +1091,15 @@ impl Table {
         let (binding, board) = (self.binding.clone(), self.board);
         let filters = self.view_filters.clone();
         self.status.request = Some(cx.spawn_in(w, async move |table, cx| {
-            let reread = if review.leaves_view {
-                row_windows::read_status_removal(
-                    &binding,
-                    board,
-                    review.target.item,
-                    &search,
-                    &filters,
-                )
-                .await
-            } else {
-                row_windows::read_status_row(&binding, board, ordinal, &search, &filters).await
-            };
+            let reread = row_windows::read_projected_saved_row(
+                &binding,
+                board,
+                review.target.item,
+                ordinal,
+                &search,
+                &filters,
+            )
+            .await;
             let _ = table.update_in(cx, |table, w, cx| {
                 table.finish_windowed_status(review, reread, w, cx);
             });
@@ -1306,13 +1294,13 @@ mod tests {
     }
 
     fn large_status_structure() -> MainTableRead {
-        large_status_structure_with_first_count(1)
+        large_status_structure_with_counts(1, 1)
     }
 
-    fn large_status_structure_with_first_count(count: usize) -> MainTableRead {
+    fn large_status_structure_with_counts(first: usize, second: usize) -> MainTableRead {
         let groups = serde_json::from_value(serde_json::json!([
-            {"id":"g-a", "name":"Work", "colour":"#443322", "revision":1, "collapsed":false, "item_count":count, "items":[]},
-            {"id":"g-b", "name":"Other", "colour":"#443322", "revision":1, "collapsed":false, "item_count":1, "items":[]},
+            {"id":"g-a", "name":"Work", "colour":"#443322", "revision":1, "collapsed":false, "item_count":first, "items":[]},
+            {"id":"g-b", "name":"Other", "colour":"#443322", "revision":1, "collapsed":false, "item_count":second, "items":[]},
             {"id":"g-more", "name":"More", "colour":"#443322", "revision":1, "collapsed":false, "item_count":504, "items":[]},
         ])).unwrap();
         MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap()
@@ -1450,11 +1438,10 @@ mod tests {
                         },
                         label: "Done".into(),
                         saved: Ok(2),
-                        leaves_view: true,
                         reload_board: false,
                     },
                     Ok(row_windows::StatusRowRead::Removed(
-                        large_status_structure_with_first_count(0).with_search_revision(after),
+                        large_status_structure_with_counts(0, 1).with_search_revision(after),
                         columns,
                         SavedItem {
                             id: item,
@@ -1512,6 +1499,7 @@ mod tests {
                     board.binding = session::Session::with_windowed_status_for_tests(
                         large_status_structure(),
                         latest,
+                        None,
                         (
                             column,
                             item,
@@ -1581,6 +1569,87 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn windowed_status_moves_the_saved_row_and_updates_both_summaries(cx: &mut TestAppContext) {
+        let [item, other, column] = [59, 61, 500].map(Uuid::from_u128);
+        let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+        let writes = Rc::new(Cell::new(0));
+        let existing = cx
+            .update_window(handle, |_, w, cx| {
+                table.update(cx, |board, cx| mount_large_status_board(board, w, cx));
+                w.render_frame(cx);
+                w.click(format!("check-{other}"), cx);
+                w.click("add-input-g-b", cx);
+                w.input("Retained entry", cx);
+                assert_eq!(
+                    w.find(format!("status-summary-g-a-{column}-working"))
+                        .label(),
+                    Some("Working on it · 1 (100%)")
+                );
+                let board = table.read(cx);
+                let row_entities = [item, other].map(|item| board.rows[&item].entity_id());
+                table.update(cx, |board, _| {
+                    board.binding = session::Session::with_windowed_status_for_tests(
+                        large_status_structure_with_counts(0, 2),
+                        status_window(0, &[(61, 1, "Sketch")], "working", "working"),
+                        Some(status_window(1, &[(59, 2, "Ink")], "done", "working")),
+                        (
+                            column,
+                            item,
+                            StatusEdit {
+                                revision: 1,
+                                value: Some("done".into()),
+                            },
+                        ),
+                        Ok(StatusCell {
+                            item_id: item,
+                            revision: 2,
+                            value: Some("done".into()),
+                        }),
+                        writes.clone(),
+                    );
+                });
+                w.click(format!("status-{item}"), cx);
+                w.click("status-choice-done", cx);
+                row_entities
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 1);
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let board = table.read(cx);
+            assert!(!board.pending && !board.reconcile);
+            assert!(board.status.notice.is_none());
+            assert_eq!(board.loaded_item(0), Some(other));
+            assert_eq!(board.loaded_item(1), Some(item));
+            assert_eq!(
+                [item, other].map(|item| board.rows[&item].entity_id()),
+                existing
+            );
+            assert_eq!(w.find(format!("check-{other}")).checked(), Some(true));
+            assert_eq!(w.find("add-input-g-b").value(), Some("Retained entry"));
+            assert_eq!(
+                w.find(format!("status-{item}")).label(),
+                Some("Status for Ink: Done")
+            );
+            assert!(
+                w.try_find(format!("status-summary-g-a-{column}-working"))
+                    .is_none()
+            );
+            assert_eq!(
+                w.find(format!("status-summary-g-b-{column}-working"))
+                    .label(),
+                Some("Working on it · 1 (50%)")
+            );
+            assert_eq!(
+                w.find(format!("status-summary-g-b-{column}-done")).label(),
+                Some("Done · 1 (50%)")
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn windowed_status_secondary_reviews_uncertain_write_without_replay(cx: &mut TestAppContext) {
         let [item, column] = [59, 503].map(Uuid::from_u128);
         let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
@@ -1602,6 +1671,7 @@ mod tests {
                 board.binding = session::Session::with_windowed_status_for_tests(
                     large_status_structure(),
                     latest(1),
+                    None,
                     expected(),
                     Err(EditError::Transport),
                     writes.clone(),
@@ -1633,8 +1703,9 @@ mod tests {
             assert_eq!(w.find("review-status-row").label(), Some("Review status"));
             table.update(cx, |board, _| {
                 board.binding = session::Session::with_windowed_status_for_tests(
-                    large_status_structure(),
-                    latest(0),
+                    large_status_structure_with_counts(0, 2),
+                    status_window(0, &[(61, 1, "Sketch")], "working", "working"),
+                    Some(latest(1)),
                     expected(),
                     Err(EditError::Conflict),
                     writes.clone(),
@@ -1648,6 +1719,7 @@ mod tests {
         cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);
             assert!(!table.read(cx).reconcile);
+            assert_eq!(table.read(cx).loaded_item(1), Some(item));
             assert_eq!(
                 w.find(format!("status-{column}-{item}")).label(),
                 Some("Priority for Ink: Done")

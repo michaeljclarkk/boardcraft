@@ -58,6 +58,7 @@ struct WindowedStatusTest {
     item: Uuid,
     edit: StatusEdit,
     result: Result<StatusCell, EditError>,
+    exact_row: Option<TableWindow>,
     writes: Rc<Cell<usize>>,
 }
 
@@ -631,7 +632,15 @@ impl BoardTransport for Unavailable {
             .as_ref()
             .filter(|(expected, target, _)| expected == filters && target.id == item)
             .filter(|_| self.expected_search.as_deref() == Some(search))
-            .map(|(_, _, window)| window.clone());
+            .map(|(_, _, window)| window.clone())
+            .or_else(|| {
+                self.windowed_status
+                    .as_ref()
+                    .filter(|test| {
+                        test.item == item && search.is_empty() && *filters == ViewFilters::default()
+                    })
+                    .and_then(|test| test.exact_row.clone())
+            });
         Box::pin(async move { proof.ok_or(EditError::Transport) })
     }
     #[cfg(test)]
@@ -1107,6 +1116,7 @@ impl Session {
     pub(crate) fn with_windowed_status_for_tests(
         table: MainTableRead,
         window: TableWindow,
+        exact_row: Option<TableWindow>,
         expected: (Uuid, Uuid, StatusEdit),
         result: Result<StatusCell, EditError>,
         writes: Rc<Cell<usize>>,
@@ -1121,6 +1131,7 @@ impl Session {
                 item,
                 edit,
                 result,
+                exact_row,
                 writes,
             }),
             ..Default::default()

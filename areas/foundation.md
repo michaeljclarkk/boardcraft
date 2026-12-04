@@ -71,10 +71,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Remove only the saved row when its automation changes Category and it no longer matches the large-board filter
 - [x] Update one loaded row from a spreadsheet on a large board and reopen its receipt without reapplying the import
 - [x] Move a loaded row in place when a Text save triggers a same-board group move on a large board
+- [x] Move a loaded row in place when a Status save triggers a same-board group move on a large board
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 — Windows, Chrome and Android moved one Status-edited row in place and updated the two affected summaries. The test item returned to its original group, position and empty Category, and the test rules were disabled. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--status-save-with-an-automatic-group-move)
 
 2026-12-04 — Windows, Chrome and Android moved the saved row between the same two groups while preserving the surrounding board. The test item, group position and empty Venue Text were restored, and the two test rules were disabled. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--text-save-with-an-automatic-group-move)
 
