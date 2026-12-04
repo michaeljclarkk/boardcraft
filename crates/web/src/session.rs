@@ -1076,25 +1076,20 @@ pub(super) async fn save_status_label(
     key: &str,
     edit: &boardcraft_mobile_edit_client::StatusLabelEdit,
     executor: &gpui_kit::BackgroundExecutor,
-) -> Result<boardcraft_mobile_edit_client::StatusChoice, EditError> {
+) -> Result<boardcraft_mobile_edit_client::SavedStatusLabel, EditError> {
     if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err(EditError::InvalidDraft);
     }
-    let (saved, _) = request::<boardcraft_mobile_edit_client::StatusChoice>(
+    let (saved, _) = request_with_decoder(
         binding,
         "PUT",
         &format!("/navigation/status/{board}/{column}/labels/{key}"),
         body(edit)?,
         executor,
+        boardcraft_mobile_edit_client::gql::decode_status_label_save,
     )
     .await?;
-    if saved.key != key
-        || edit.label.as_ref().is_some_and(|s| s != &saved.label)
-        || edit.color.as_ref().is_some_and(|s| s != &saved.color)
-    {
-        return Err(EditError::Transport);
-    }
-    Ok(saved)
+    saved.checked_choice(key, edit)
 }
 
 pub(super) async fn list_views(

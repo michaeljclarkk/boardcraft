@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[cfg(not(target_family = "wasm"))]
-use crate::{EditClient, EditError};
+use crate::EditClient;
+use crate::EditError;
 
 /// The board's Status column, ordered palette and active item cells.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +43,50 @@ pub struct StatusLabelEdit {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+}
+
+/// The accepted palette choice and, when available, its transaction's revisions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedStatusLabel {
+    #[serde(flatten)]
+    pub choice: StatusChoice,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revisions: Option<StatusLabelRevisions>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusLabelRevisions {
+    pub previous_board_revision: i64,
+    pub board_revision: i64,
+    pub previous_column_revision: i64,
+    pub column_revision: i64,
+}
+
+impl StatusLabelRevisions {
+    pub fn is_valid(&self) -> bool {
+        let board_delta = self
+            .board_revision
+            .checked_sub(self.previous_board_revision);
+        let column_delta = self
+            .column_revision
+            .checked_sub(self.previous_column_revision);
+        self.previous_board_revision > 0
+            && self.previous_column_revision > 0
+            && matches!(board_delta, Some(0 | 1))
+            && board_delta == column_delta
+    }
+}
+
+impl SavedStatusLabel {
+    pub fn checked_choice(self, key: &str, edit: &StatusLabelEdit) -> Result<Self, EditError> {
+        if self.choice.key != key
+            || edit.label.as_ref().is_some_and(|s| s != &self.choice.label)
+            || edit.color.as_ref().is_some_and(|s| s != &self.choice.color)
+        {
+            return Err(EditError::Transport);
+        }
+        Ok(self)
+    }
 }
 
 /// The Status value and the item's current shared revision, including an empty cell.
@@ -84,23 +129,18 @@ impl EditClient {
         column: Uuid,
         key: &str,
         edit: &StatusLabelEdit,
-    ) -> Result<StatusChoice, EditError> {
+    ) -> Result<SavedStatusLabel, EditError> {
         // Product-generated keys contain only path-safe ASCII.
         if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return Err(EditError::InvalidDraft);
         }
-        let (saved, _): (StatusChoice, _) = self.gql_as(
+        let (saved, _) = self.gql_with_decoder(
             "PUT",
             &format!("/navigation/status/{board}/{column}/labels/{key}"),
             Some(serde_json::to_value(edit).map_err(|_| EditError::InvalidDraft)?),
+            crate::gql::decode_status_label_save,
         )?;
-        if saved.key != key
-            || edit.label.as_ref().is_some_and(|s| s != &saved.label)
-            || edit.color.as_ref().is_some_and(|s| s != &saved.color)
-        {
-            return Err(EditError::Transport);
-        }
-        Ok(saved)
+        saved.checked_choice(key, edit)
     }
 
     pub fn read_status(&self, board: Uuid) -> Result<StatusTable, EditError> {

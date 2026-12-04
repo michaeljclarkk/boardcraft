@@ -1,7 +1,8 @@
 use crate::{ApiResult, access, read_json};
 use boardcraft_board::{BoardId, ItemId, columns};
 use boardcraft_mobile_edit_client::{
-    StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable,
+    SavedStatusLabel, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabelRevisions,
+    StatusLabels, StatusTable,
 };
 use postgres::Client;
 use tiny_http::Method;
@@ -160,10 +161,18 @@ fn labels_route(
             patch.color.as_deref(),
         )
         .map_err(status)?;
-        serde_json::to_vec(&StatusChoice {
-            key: saved.key,
-            label: saved.label,
-            color: saved.color,
+        serde_json::to_vec(&SavedStatusLabel {
+            choice: StatusChoice {
+                key: saved.choice.key,
+                label: saved.choice.label,
+                color: saved.choice.color,
+            },
+            revisions: Some(StatusLabelRevisions {
+                previous_board_revision: saved.previous_board_revision,
+                board_revision: saved.board_revision,
+                previous_column_revision: saved.previous_column_revision,
+                column_revision: saved.column_revision,
+            }),
         })
     } else {
         let choices = columns::read_status_labels(&mut tx, board, column)

@@ -11,7 +11,9 @@ use boardcraft_account::Account;
 use boardcraft_board::{
     BoardId, ItemId, automation, columns as status_store, history, store, views::ViewFilters,
 };
-use boardcraft_mobile_edit_client::{MainTableRead, TableWindow};
+use boardcraft_mobile_edit_client::{
+    MainTableRead, SavedStatusLabel, StatusLabelRevisions, TableWindow,
+};
 use juniper::http::GraphQLRequest;
 use juniper::{
     DefaultScalarValue, EmptySubscription, FieldError, FieldResult, RootNode, graphql_object,
@@ -42,6 +44,7 @@ pub(crate) struct GraphqlContext {
     mode: Mode,
     hub: realtime::Hub,
     metadata: Mutex<Option<ReadMetadata>>,
+    status_label_revisions: Mutex<Vec<StatusLabelRevisions>>,
 }
 
 impl juniper::Context for GraphqlContext {}
@@ -1592,11 +1595,21 @@ impl Mutation {
         key: String,
         input: String,
     ) -> FieldResult<GqlStatusChoice> {
-        payload(context.call_text(
+        let saved: SavedStatusLabel = payload(context.call_text(
             Method::Put,
             format!("/navigation/status/{board_id}/{column_id}/labels/{key}"),
             &input,
-        )?)
+        )?)?;
+        if let Some(revisions) = saved.revisions
+            && let Ok(mut receipts) = context.status_label_revisions.lock()
+        {
+            receipts.push(revisions);
+        }
+        Ok(GqlStatusChoice {
+            key: saved.choice.key,
+            label: saved.choice.label,
+            color: saved.choice.color,
+        })
     }
 
     fn save_board_connections(
@@ -1962,26 +1975,37 @@ pub(crate) fn route(
         mode,
         hub: hub.clone(),
         metadata: Mutex::new(None),
+        status_label_revisions: Mutex::new(Vec::new()),
     };
     let response = request.execute_sync(&schema(), &context);
     let mut body = serde_json::to_value(&response).unwrap_or_else(|_| Value::Null);
-    if let Value::Object(ref mut map) = body
-        && let Some(metadata) = context
+    if let Value::Object(ref mut map) = body {
+        let mut boardcraft = serde_json::Map::new();
+        if let Some(metadata) = context
             .metadata
             .lock()
             .ok()
             .and_then(|mut slot| slot.take())
-    {
-        let mut extensions = serde_json::Map::new();
-        let mut boardcraft = serde_json::Map::new();
-        boardcraft.insert("editable".into(), Value::Bool(metadata.can_edit));
-        boardcraft.insert("manageable".into(), Value::Bool(metadata.owner));
-        if let Some((board_revision, view_revision)) = metadata.revision {
-            boardcraft.insert("boardRevision".into(), Value::from(board_revision));
-            boardcraft.insert("viewRevision".into(), Value::from(view_revision));
+        {
+            boardcraft.insert("editable".into(), Value::Bool(metadata.can_edit));
+            boardcraft.insert("manageable".into(), Value::Bool(metadata.owner));
+            if let Some((board_revision, view_revision)) = metadata.revision {
+                boardcraft.insert("boardRevision".into(), Value::from(board_revision));
+                boardcraft.insert("viewRevision".into(), Value::from(view_revision));
+            }
         }
-        extensions.insert("boardcraft".into(), Value::Object(boardcraft));
-        map.insert("extensions".into(), Value::Object(extensions));
+        // With aliased writes, a single response receipt would be ambiguous.
+        if let Ok(receipts) = context.status_label_revisions.lock()
+            && let [revisions] = receipts.as_slice()
+        {
+            boardcraft.insert("statusLabelRevisions".into(), serde_json::json!(revisions));
+        }
+        if !boardcraft.is_empty() {
+            map.insert(
+                "extensions".into(),
+                serde_json::json!({"boardcraft": boardcraft}),
+            );
+        }
     }
     Ok((
         serde_json::to_vec(&body).expect("serializable GraphQL response"),

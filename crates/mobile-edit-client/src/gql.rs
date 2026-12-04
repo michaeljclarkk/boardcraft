@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::{
     ColumnSaveError, EditError, ExtractionError, ItemImportConfig, ItemImportDuplicates,
-    ItemImportError, TimeSessionOutcome, ViewFilters,
+    ItemImportError, SavedStatusLabel, StatusLabelRevisions, TimeSessionOutcome, ViewFilters,
 };
 
 #[derive(Clone, Debug)]
@@ -1504,6 +1504,23 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
     Ok((value, meta))
 }
 
+pub fn decode_status_label_save(
+    call: &Call,
+    response: &Value,
+) -> Result<(SavedStatusLabel, Meta), EditError> {
+    let (choice, meta) = decode(call, response)?;
+    // Keep the GraphQL selection compatible with hosts that only return the choice.
+    let revisions = response
+        .pointer("/extensions/boardcraft/statusLabelRevisions")
+        .map(|value| serde_json::from_value::<StatusLabelRevisions>(value.clone()))
+        .transpose()
+        .map_err(|_| EditError::Transport)?;
+    if revisions.is_some_and(|revisions| !revisions.is_valid()) {
+        return Err(EditError::Transport);
+    }
+    Ok((SavedStatusLabel { choice, revisions }, meta))
+}
+
 pub fn decode_column_save<T: DeserializeOwned>(
     call: &Call,
     response: &Value,
@@ -1832,13 +1849,67 @@ impl Query {
 
 #[cfg(test)]
 mod tests {
-    use super::{Call, decode, translate};
+    use super::{Call, decode, decode_status_label_save, translate};
     use crate::{
         ButtonOutcome, CreatedMyWorkItem, EditError, MyWorkBucketKind, MyWorkData, MyWorkInput,
-        QuickSearchKind, QuickSearchPage, quick_search_path,
+        QuickSearchKind, QuickSearchPage, StatusLabelRevisions, quick_search_path,
     };
-    use serde_json::json;
+    use serde_json::{Value, json};
     use uuid::Uuid;
+
+    #[test]
+    fn label_save_decodes_legacy_and_checked_revision_receipts() {
+        let call = translate(
+            "PUT",
+            &format!(
+                "/navigation/status/{}/{}/labels/done",
+                Uuid::from_u128(1),
+                Uuid::from_u128(2)
+            ),
+            Some(&json!({"label":"Reviewed"})),
+        )
+        .unwrap();
+        let choice = json!({"key":"done","label":"Reviewed","color":"#123456"});
+        let mut response = json!({"data":{"saveStatusLabel":choice}});
+        let (saved, _) = decode_status_label_save(&call, &response).unwrap();
+        assert_eq!(saved.revisions, None);
+        assert_eq!(serde_json::to_value(saved).unwrap(), choice);
+
+        let revisions = StatusLabelRevisions {
+            previous_board_revision: 12,
+            board_revision: 13,
+            previous_column_revision: 7,
+            column_revision: 8,
+        };
+        response["extensions"] = json!({"boardcraft":{"statusLabelRevisions":revisions}});
+        let (saved, _) = decode_status_label_save(&call, &response).unwrap();
+        assert_eq!(saved.revisions, Some(revisions));
+
+        for malformed in [
+            Value::Null,
+            json!({"board_revision": 13}),
+            json!(StatusLabelRevisions {
+                previous_board_revision: 0,
+                board_revision: 1,
+                ..revisions
+            }),
+            json!(StatusLabelRevisions {
+                column_revision: 7,
+                ..revisions
+            }),
+            json!(StatusLabelRevisions {
+                board_revision: 14,
+                column_revision: 9,
+                ..revisions
+            }),
+        ] {
+            response["extensions"]["boardcraft"]["statusLabelRevisions"] = malformed;
+            assert_eq!(
+                decode_status_label_save(&call, &response),
+                Err(EditError::Transport)
+            );
+        }
+    }
 
     #[test]
     fn quick_search_preserves_text_offset_and_row_kind_in_graphql() {

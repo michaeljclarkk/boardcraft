@@ -1019,7 +1019,7 @@ impl Table {
             )
             .clear(
                 Button::new("clear-selected")
-                    .disabled(self.pending)
+                    .disabled(self.pending || self.status.bulk_labels_active())
                     .on_click(cx.listener(|t, _, w, cx| {
                         t.clear_selection();
                         t.reset_bulk_status_choice();

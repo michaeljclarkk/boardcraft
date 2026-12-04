@@ -1,7 +1,9 @@
 //! Unavailable I/O for existing interaction tests that finish before a write.
 use super::*;
 #[cfg(test)]
-use boardcraft_mobile_edit_client::{ColumnKind, ExtractionSettings, FormulaSettings};
+use boardcraft_mobile_edit_client::{
+    ColumnKind, ExtractionSettings, FormulaSettings, StatusLabelRevisions,
+};
 use std::{cell::RefCell, collections::VecDeque};
 #[derive(Default)]
 struct Unavailable {
@@ -38,6 +40,10 @@ struct Unavailable {
     windowed_command: Option<(TableCommand, Result<(), EditError>)>,
     #[cfg(test)]
     windowed_status: Option<WindowedStatusTest>,
+    #[cfg(test)]
+    status_labels: RefCell<Vec<StatusLabels>>,
+    #[cfg(test)]
+    status_label_revisions: Cell<Option<StatusLabelRevisions>>,
     #[cfg(test)]
     selected_rows: Vec<SavedItem>,
     #[cfg(test)]
@@ -890,16 +896,46 @@ impl BoardTransport for Unavailable {
         }
         unavailable()
     }
-    fn read_status_labels(&self, _: Uuid, _: Uuid) -> BoardFuture<StatusLabels> {
+    fn read_status_labels(&self, _: Uuid, _column: Uuid) -> BoardFuture<StatusLabels> {
+        #[cfg(test)]
+        if let Some(labels) = self
+            .status_labels
+            .borrow()
+            .iter()
+            .find(|labels| labels.column_id == _column)
+            .cloned()
+        {
+            return Box::pin(async move { Ok(labels) });
+        }
         unavailable()
     }
     fn save_status_label(
         &self,
         _: Uuid,
-        _: Uuid,
-        _: String,
-        _: StatusLabelEdit,
-    ) -> BoardFuture<StatusChoice> {
+        _column: Uuid,
+        _key: String,
+        _edit: StatusLabelEdit,
+    ) -> BoardFuture<SavedStatusLabel> {
+        #[cfg(test)]
+        if let Some(choice) = self
+            .status_labels
+            .borrow_mut()
+            .iter_mut()
+            .find(|labels| labels.column_id == _column && labels.can_edit)
+            .and_then(|labels| labels.choices.iter_mut().find(|choice| choice.key == _key))
+        {
+            if let Some(label) = _edit.label {
+                choice.label = label;
+            }
+            if let Some(color) = _edit.color {
+                choice.color = color;
+            }
+            let saved = SavedStatusLabel {
+                choice: choice.clone(),
+                revisions: self.status_label_revisions.take(),
+            };
+            return Box::pin(async move { Ok(saved) });
+        }
         unavailable()
     }
     fn list_views(&self, _: Uuid) -> BoardFuture<Vec<SavedView>> {
@@ -956,6 +992,20 @@ impl BoardTransport for Unavailable {
 impl Session {
     pub(crate) fn unavailable() -> Self {
         Self::new(Rc::new(Unavailable::default()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_status_labels_for_tests(
+        labels: Vec<StatusLabels>,
+        revisions: StatusLabelRevisions,
+        next_window: TableWindow,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            status_labels: RefCell::new(labels),
+            status_label_revisions: Cell::new(Some(revisions)),
+            item_window: Some(next_window),
+            ..Default::default()
+        }))
     }
 
     pub(crate) fn with_snapshot_for_tests(table: MainTableRead) -> Self {

@@ -1,11 +1,17 @@
-//! Inline label configuration keeps drafts in the board visit and submits once.
+//! Label configuration keeps drafts in the board visit and submits once.
 use super::*;
 use crate::{LabelEntry, STATUS_LABEL_COLORS, StatusLabelEditor, StatusLabelEvent};
-use boardcraft_mobile_edit_client::{StatusLabelEdit, StatusLabels};
+use boardcraft_mobile_edit_client::{SavedStatusLabel, StatusLabelEdit, StatusLabels};
 use gpui_kit::base::actions::Cancel;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LabelPicker {
+    Item(Uuid),
+    Bulk,
+}
+
 pub(super) struct LabelManagement {
-    pub(super) item: Option<Uuid>,
+    pub(super) picker: Option<LabelPicker>,
     pub(super) close_requested: bool,
     column: Uuid,
     opening: bool,
@@ -31,7 +37,7 @@ pub(super) struct LabelManagement {
 impl LabelManagement {
     pub(super) fn new() -> Self {
         Self {
-            item: None,
+            picker: None,
             close_requested: false,
             column: Uuid::nil(),
             opening: false,
@@ -58,6 +64,7 @@ impl LabelManagement {
     pub(super) fn blocked(&self, cx: &App) -> bool {
         self.opening
             || self.saving
+            || self.draft_writing
             || self.unreadable
             || self.storage_failed
             || !self.queued.is_empty()
@@ -150,12 +157,12 @@ fn merge(queue: &mut Vec<(String, StatusLabelEdit)>, key: String, patch: StatusL
 impl Table {
     pub(super) fn status_labels_content(
         &mut self,
-        item: Uuid,
+        picker: LabelPicker,
         popup: WeakEntity<PopoverState>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.status.labels.item != Some(item) {
+        if self.status.labels.picker != Some(picker) {
             return None;
         }
         self.status.labels.popup = Some(popup);
@@ -222,18 +229,40 @@ impl Table {
 
     pub(super) fn open_status_labels(
         &mut self,
-        item: Uuid,
+        picker: LabelPicker,
         column: Uuid,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy() || !self.read.is_manageable() {
+        if self.busy() || !self.read.is_manageable() || self.status.labels.blocked(cx) {
             return;
         }
-        self.status.labels.item = Some(item);
+        if !self.status.labels.column.is_nil() && self.status.labels.column != column {
+            self.status.labels = LabelManagement::new();
+        }
         self.status.labels.column = column;
+        self.status.labels.picker = Some(picker);
         self.status.labels.close_requested = false;
         self.read_status_labels(w, cx);
+    }
+
+    pub(super) fn keep_status_label_picker_open(
+        &mut self,
+        picker: LabelPicker,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        if self.status.labels.picker != Some(picker) {
+            return false;
+        }
+        if self.status.labels.blocked(cx) {
+            self.status.labels.close_requested = true;
+            self.status.labels.focus(w, cx);
+            return true;
+        }
+        self.status.labels.picker = None;
+        self.status.labels.close_requested = false;
+        false
     }
 
     pub(in crate::groups) fn leave_status_labels(
@@ -244,25 +273,26 @@ impl Table {
         if self.status.labels.blocked(cx) {
             return;
         }
-        self.status.labels.item = None;
+        let picker = self.status.labels.picker.take();
         self.status.labels.close_requested = false;
-        if let Some(item) = self
+        if let Some(popup) = self
             .status
             .labels
             .popup
             .as_ref()
             .and_then(WeakEntity::upgrade)
         {
-            let focus = self
-                .status
-                .cells
-                .values()
-                .find(|focus| focus.open.get())
-                .map(|focus| focus.selected.clone());
+            let focus = match picker {
+                Some(LabelPicker::Item(item)) => {
+                    self.status.cells.get(&item).map(|focus| &focus.selected)
+                }
+                Some(LabelPicker::Bulk) => Some(&self.status.bulk.initial),
+                None => None,
+            };
             if let Some(focus) = focus {
                 focus.focus(w, cx);
             }
-            item.update(cx, |_, cx| cx.notify());
+            popup.update(cx, |_, cx| cx.notify());
         }
         cx.notify();
     }
@@ -325,14 +355,14 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if generation != self.status.generation || self.status.labels.item.is_none() {
+        if generation != self.status.generation || self.status.labels.picker.is_none() {
             return;
         }
         self.status.labels.opening = false;
         match result {
             Ok(read) if read.column_id == self.status.labels.column => {
                 self.status.labels.can_edit = read.can_edit;
-                self.accept_status_label_choices(&read.choices, cx);
+                self.label_choices_mut().clone_from(&read.choices);
                 if self.status.labels.unreadable || self.status.labels.storage_failed {
                     cx.notify();
                     return;
@@ -359,7 +389,6 @@ impl Table {
                             editor.restore_patch(key, patch.label, patch.color, w, cx)
                         });
                     }
-                    editor.update(cx, |editor, cx| editor.focus_first(w, cx));
                     self.status.labels.editor = Some(editor.clone());
                 } else {
                     self.status.labels.recovered.clear();
@@ -367,6 +396,7 @@ impl Table {
                 if read.can_edit
                     && let Some(editor) = &self.status.labels.editor
                 {
+                    editor.update(cx, |editor, cx| editor.focus_first(w, cx));
                     self.status.labels.queued.clear();
                     // A recovered patch may already have committed before its reply
                     // was lost. Reconcile those fields without resubmitting them.
@@ -397,11 +427,18 @@ impl Table {
         cx.notify();
     }
 
-    fn accept_status_label_choices(&mut self, choices: &[StatusChoice], cx: &mut Context<Self>) {
-        if let Some(table) = &mut self.status.accepted {
-            table.choices = choices.to_vec();
+    fn label_choices_mut(&mut self) -> &mut Vec<StatusChoice> {
+        let column = self.status.labels.column;
+        if let Some(table) = self
+            .status
+            .accepted
+            .as_mut()
+            .filter(|table| table.column_id == column)
+        {
+            &mut table.choices
+        } else {
+            self.status.secondary_palettes.entry(column).or_default()
         }
-        cx.notify();
     }
 
     fn label_event(&mut self, event: &StatusLabelEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -499,7 +536,7 @@ impl Table {
         generation: Uuid,
         key: String,
         patch: StatusLabelEdit,
-        result: Result<StatusChoice, EditError>,
+        result: Result<SavedStatusLabel, EditError>,
         reread: Option<Result<StatusLabels, EditError>>,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -509,11 +546,17 @@ impl Table {
         }
         self.status.labels.saving = false;
         let accepted = match result {
-            Ok(choice) => Some(choice),
+            Ok(saved) => {
+                if let Some(revisions) = saved.revisions {
+                    let column = self.status.labels.column;
+                    self.accept_status_label_revisions(column, revisions);
+                }
+                Some(saved.choice)
+            }
             Err(_) => match reread {
                 Some(Ok(read)) if read.column_id == self.status.labels.column => {
                     self.status.labels.can_edit = read.can_edit;
-                    self.accept_status_label_choices(&read.choices, cx);
+                    self.label_choices_mut().clone_from(&read.choices);
                     read.choices
                         .into_iter()
                         .find(|choice| choice.key == key && satisfies(choice, &patch))
@@ -522,16 +565,11 @@ impl Table {
             },
         };
         if let Some(choice) = accepted {
-            if let Some(table) = &mut self.status.accepted {
-                if let Some(current) = table
-                    .choices
-                    .iter_mut()
-                    .find(|current| current.key == choice.key)
-                {
-                    *current = choice.clone();
-                } else {
-                    table.choices.push(choice.clone());
-                }
+            let choices = self.label_choices_mut();
+            if let Some(current) = choices.iter_mut().find(|current| current.key == choice.key) {
+                *current = choice.clone();
+            } else {
+                choices.push(choice.clone());
             }
             if let Some(editor) = &self.status.labels.editor {
                 editor.update(cx, |editor, cx| editor.accept_in(entry(&choice), w, cx));
@@ -565,11 +603,16 @@ impl Table {
 
     fn close_status_labels_when_saved(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.status.labels.close_requested && !self.status.labels.blocked(cx) {
-            self.status.labels.item = None;
-            self.status.labels.close_requested = false;
-            for focus in self.status.cells.values() {
-                focus.open.set(false);
+            match self.status.labels.picker.take() {
+                Some(LabelPicker::Item(item)) => {
+                    if let Some(focus) = self.status.cells.get(&item) {
+                        focus.open.set(false);
+                    }
+                }
+                Some(LabelPicker::Bulk) => self.status.bulk.open.set(false),
+                None => {}
             }
+            self.status.labels.close_requested = false;
             if let Some(popup) = &self.status.labels.popup {
                 let _ = popup.update(cx, |popup, cx| popup.dismiss(w, cx));
             }
@@ -621,6 +664,7 @@ impl Table {
                         table.status.labels.blocked_save=true;
                         table.status.labels.error=Some("The label draft could not be retained or changed in another tab. Keep this editor open and retry label recovery.".into());
                     }
+                    table.close_status_labels_when_saved(w,cx);
                     cx.notify();
                 });
             }));
@@ -658,7 +702,9 @@ impl Table {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+    use crate::groups::status_column::tests::{large_status_structure_with_counts, status_window};
     use crate::groups::tests::visit_titles;
+    use boardcraft_mobile_edit_client::StatusLabelRevisions;
     use gpui_kit::{
         TestAppContext,
         test::{TestEventExt, TestQueryExt, TestWindowExt},
@@ -820,7 +866,7 @@ mod tests {
             assert_ne!(w.find("status-back-to-labels").disabled(), Some(true));
             w.click("status-back-to-labels", cx);
             assert!(
-                table.read(cx).status.labels.item.is_some(),
+                table.read(cx).status.labels.picker.is_some(),
                 "Back stays normal-looking but does not leave pending drafts"
             );
             assert_eq!(w.find("label-name-done").value(), Some("Recovered done"));
@@ -945,6 +991,182 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn bulk_edit_renames_only_the_chosen_column_and_returns_to_its_picker(cx: &mut TestAppContext) {
+        let [ink, sketch, later_item, primary, priority, actor] =
+            [59, 61, 200, 500, 503, 700].map(Uuid::from_u128);
+        let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+        let mut original_rows = None;
+        cx.update_window(handle, |_, w, cx| {
+            cx.set_reduce_motion(true);
+            table.update(cx, |table, cx| {
+                let initial = [(59, 1, "Ink"), (61, 1, "Sketch")]
+                    .into_iter()
+                    .chain((100..146).map(|id| (id, 1, "Loaded item")))
+                    .collect::<Vec<_>>();
+                let window = status_window(0, &initial, "working", "working");
+                let later = (200..248)
+                    .map(|id| (id, 1, "Later item"))
+                    .collect::<Vec<_>>();
+                let mut next_window = status_window(48, &later, "working", "working");
+                next_window.board_revision = 8;
+                next_window.columns.board_revision = 8;
+                next_window.columns.columns[1].revision = 2;
+                table.read = large_status_structure_with_counts(2, 0);
+                table.mount_snapshot(Some((window.columns.clone(), None)), Some(window), w, cx);
+                let priority_choices = vec![StatusChoice {
+                    key: "working".into(),
+                    label: "High".into(),
+                    color: "#e2445c".into(),
+                }];
+                table
+                    .status
+                    .secondary_palettes
+                    .insert(priority, priority_choices.clone());
+                table.binding = session::Session::with_status_labels_for_tests(
+                    vec![
+                        StatusLabels {
+                            actor_id: actor,
+                            column_id: primary,
+                            choices: palette().choices,
+                            can_edit: true,
+                        },
+                        StatusLabels {
+                            actor_id: actor,
+                            column_id: priority,
+                            choices: priority_choices,
+                            can_edit: true,
+                        },
+                    ],
+                    StatusLabelRevisions {
+                        previous_board_revision: 7,
+                        board_revision: 8,
+                        previous_column_revision: 1,
+                        column_revision: 2,
+                    },
+                    next_window,
+                );
+                original_rows = Some([ink, sketch].map(|item| table.rows[&item].entity_id()));
+            });
+            w.render_frame(cx);
+            w.click("add-input-g-a", cx);
+            w.input("Keep this entry", cx);
+            w.click(format!("check-{ink}"), cx);
+            w.click(format!("check-{sketch}"), cx);
+            w.click("bulk-status-column", cx);
+            let option = w
+                .within("popup-menu")
+                .find_by_label("Priority")
+                .bounds()
+                .center();
+            w.pointer_down(option, MouseButton::Left, cx);
+            w.pointer_up(option, MouseButton::Left, cx);
+            w.click("bulk-status-label", cx);
+            w.click("bulk-status-edit-labels", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("clear-selected").disabled(), Some(true));
+            assert_eq!(w.find("bulk-status-column").disabled(), Some(true));
+            assert_eq!(w.find("label-name-working").value(), Some("High"));
+            assert_eq!(w.find("label-name-working").focused(), Some(true));
+            w.click("label-name-working", cx);
+            w.press("ctrl-a", cx);
+            w.input("Urgent", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("label-name-working").value(), Some("Urgent"));
+            assert_eq!(
+                w.find(format!("status-{priority}-{ink}")).label(),
+                Some("Priority for Ink: Urgent")
+            );
+            assert_eq!(
+                w.find(format!("status-summary-g-a-{priority}-working"))
+                    .label(),
+                Some("Urgent · 2 (100%)")
+            );
+            assert_eq!(
+                w.find(format!("status-{ink}")).label(),
+                Some("Status for Ink: Working on it")
+            );
+            assert_eq!(w.find("add-input-g-a").value(), Some("Keep this entry"));
+            let board = table.read(cx);
+            assert_eq!(board.selection, [ink, sketch]);
+            assert_eq!(board.read.revision(), 8);
+            let columns = board.columns.accepted.as_ref().unwrap();
+            assert_eq!(columns.board_revision, 8);
+            assert_eq!(columns.columns[0].revision, 1);
+            assert_eq!(columns.columns[1].revision, 2);
+            assert_eq!(board.loaded_item(48), None);
+            assert_eq!(
+                original_rows,
+                Some([ink, sketch].map(|item| board.rows[&item].entity_id()))
+            );
+            assert_eq!(board.status.cell(ink).unwrap().revision, 1);
+            assert!(!board.pending && !board.reconcile && board.request.is_none());
+
+            w.click("status-back-to-labels", cx);
+            let choice = w.find("bulk-status-choice-working");
+            assert_eq!(choice.label(), Some("Urgent"));
+            assert_eq!(choice.focused(), Some(true));
+            w.press("escape", cx);
+            assert_eq!(w.find("bulk-status-label").focused(), Some(true));
+            w.click("bulk-status-column", cx);
+            let option = w
+                .within("popup-menu")
+                .find_by_label("Status")
+                .bounds()
+                .center();
+            w.pointer_down(option, MouseButton::Left, cx);
+            w.pointer_up(option, MouseButton::Left, cx);
+            w.click("bulk-status-label", cx);
+            w.click("bulk-status-edit-labels", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("label-name-working").value(), Some("Working on it"));
+            assert!(w.find("label-name-done").visible());
+            w.click("status-back-to-labels", cx);
+            assert_eq!(
+                w.find("bulk-status-choice-working").label(),
+                Some("Working on it")
+            );
+            w.press("escape", cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(-1680.),
+                )),
+                cx,
+            );
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let board = table.read(cx);
+            assert_eq!(board.loaded_item(48), Some(later_item));
+            assert_eq!(board.selection, [ink, sketch]);
+            assert_eq!(board.status.cell(later_item).unwrap().revision, 1);
+            assert!(!board.pending && !board.reconcile && board.request.is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn pending_and_failed_color_keep_editor_selection_and_cell_revisions(cx: &mut TestAppContext) {
         let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
         cx.update(|cx| cx.set_reduce_motion(true));
@@ -970,7 +1192,7 @@ mod tests {
             assert!(table.read(cx).status.labels.saving);
             assert_ne!(w.find("status-back-to-labels").disabled(), Some(true));
             w.click("status-back-to-labels", cx);
-            assert!(table.read(cx).status.labels.item.is_some());
+            assert!(table.read(cx).status.labels.picker.is_some());
             w.press("escape", cx);
             assert!(w.find("status-label-editor").visible());
             table.update(cx, |table, cx| {
@@ -1032,6 +1254,19 @@ mod tests {
             w.click(format!("status-{}", Uuid::from_u128(59)), cx);
             assert!(w.find("status-choice-working").visible());
             assert!(w.try_find("status-edit-labels").is_none());
+            w.press("escape", cx);
+            w.click(format!("check-{}", Uuid::from_u128(59)), cx);
+            w.click("bulk-status-column", cx);
+            let status = w
+                .within("popup-menu")
+                .find_by_label("Status")
+                .bounds()
+                .center();
+            w.pointer_down(status, MouseButton::Left, cx);
+            w.pointer_up(status, MouseButton::Left, cx);
+            w.click("bulk-status-label", cx);
+            assert!(w.find("bulk-status-choice-working").visible());
+            assert!(w.try_find("bulk-status-edit-labels").is_none());
         })
         .unwrap();
     }

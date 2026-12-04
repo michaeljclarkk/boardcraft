@@ -1906,8 +1906,9 @@ fn status_cell_known_revision_clear_history_and_recovery() {
 #[test]
 fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
     use boardcraft_mobile_edit_client::{
-        CellEdit, CellValue, ColumnKind, GroupSelection, NameEdit, StatusCell, StatusLabels,
-        TableWindow, TypedCell, ViewFilters, gql,
+        CellEdit, CellValue, ColumnKind, GroupSelection, NameEdit, SavedStatusLabel, StatusCell,
+        StatusChoice, StatusLabelEdit, StatusLabelRevisions, StatusLabels, TableWindow, TypedCell,
+        ViewFilters, gql,
     };
     use selection::SELECTED;
     use serde_json::json;
@@ -2325,7 +2326,7 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
 
     let search = "Review item";
     let search_query = ViewFilters::default().main_table_query(search);
-    let read_selected_group = || {
+    let read_selected_group = |board_revision| {
         let native_group = native
             .read_group_selection(SELECTED, "g-90", search)
             .unwrap();
@@ -2339,14 +2340,14 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
             .checked("g-90", search)
             .unwrap();
         for read in [&native_group, &browser_group] {
-            assert_eq!(read.board_revision, initial.board_revision);
+            assert_eq!(read.board_revision, board_revision);
             assert_eq!(read.view_revision, initial.view_revision);
             assert_eq!(read.search_revision, native_group.search_revision);
             assert_eq!(read.items, native_group.items);
         }
         native_group
     };
-    let read_page = |start, len| {
+    let read_page = |start, len, board_revision| {
         let native_page = native
             .read_main_table_window_with_search(SELECTED, start, len, search)
             .unwrap();
@@ -2359,18 +2360,20 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
             .checked(start, len)
             .unwrap();
         for read in [&native_page, &browser_page] {
-            assert_eq!(read.board_revision, initial.board_revision);
+            assert_eq!(read.board_revision, board_revision);
             assert_eq!(read.view_revision, initial.view_revision);
             assert_eq!(read.search_revision, native_page.search_revision);
             assert_eq!(read.items, native_page.items);
             assert_eq!(read.status, native_page.status);
+            assert_eq!(read.columns.columns, native_page.columns.columns);
             assert_eq!(read.columns.cells, native_page.columns.cells);
         }
         native_page
     };
-    let selected = read_selected_group();
-    let cached = read_page(0, 48);
-    let adjacent = read_page(48, 48);
+    let mut board_revision = initial.board_revision;
+    let selected = read_selected_group(board_revision);
+    let cached = read_page(0, 48, board_revision);
+    let adjacent = read_page(48, 48, board_revision);
     let cached_target = &selected.items[0];
     let unloaded_target = &selected.items[496];
     assert_eq!(cached.items, selected.items[..48]);
@@ -2391,7 +2394,7 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
         .unwrap();
     let saved_unloaded = browser_save(unloaded_target.id).unwrap();
 
-    let updated = read_selected_group();
+    let updated = read_selected_group(board_revision);
     let layout = native
         .read_main_table_structure_with_search(SELECTED, search)
         .unwrap();
@@ -2405,12 +2408,12 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
     expected[496].revision = 2;
     assert_eq!(updated.items, expected);
 
-    let refreshed = read_page(0, 48);
-    let adjacent_after = read_page(48, 48);
+    let refreshed = read_page(0, 48, board_revision);
+    let adjacent_after = read_page(48, 48, board_revision);
     assert_eq!(adjacent_after.items, adjacent.items);
     assert_eq!(adjacent_after.status, adjacent.status);
     assert_eq!(refreshed.items[1..], cached.items[1..]);
-    let later_page = read_page(480, 48);
+    let later_page = read_page(480, 48, board_revision);
     for (page, start, saved) in [
         (refreshed, 0, saved_cached),
         (later_page, 480, saved_unloaded),
@@ -2421,40 +2424,74 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
         assert!(page.status.unwrap().cells.contains(&saved));
     }
 
-    let review_key = format!("l-{}", Uuid::new_v4());
+    let review_key = "source-0".to_owned();
+    db.execute(
+        "UPDATE status_labels SET position=$2 WHERE column_id=$1 AND key='empty'",
+        &[&secondary, &i16::MAX],
+    )
+    .unwrap();
     db.execute(
         "INSERT INTO status_labels(column_id,key,label,color,position)
          VALUES ($1,$2,'Requires approval','#123456',4)",
         &[&secondary, &review_key],
     )
     .unwrap();
-    let palette = native.read_status_labels(SELECTED, secondary).unwrap();
-    let palette_path = format!("/navigation/status/{SELECTED}/{secondary}/labels");
-    let (request, body) = browser_graphql("GET", &palette_path, None);
-    assert_eq!(
-        gql::decode::<StatusLabels>(&request, &body).unwrap().0,
-        palette
-    );
+    let read_positions = || {
+        case.f
+            .connect()
+            .query(
+                "SELECT key,position FROM status_labels WHERE column_id=$1 ORDER BY position",
+                &[&secondary],
+            )
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.get::<_, String>(0), row.get::<_, i16>(1)))
+            .collect::<Vec<_>>()
+    };
+    let positions = read_positions();
+    assert_eq!(positions.last(), Some(&("empty".into(), i16::MAX)));
+    let browser_palette = |column| {
+        let path = format!("/navigation/status/{SELECTED}/{column}/labels");
+        let (request, body) = browser_graphql("GET", &path, None);
+        gql::decode::<StatusLabels>(&request, &body).map(|(labels, _)| labels)
+    };
+    let read_palette = |column| {
+        let labels = native.read_status_labels(SELECTED, column).unwrap();
+        assert_eq!(browser_palette(column).unwrap(), labels);
+        labels
+    };
+    let palette = read_palette(secondary);
+    assert!(!palette.can_edit);
     assert_eq!(
         palette
             .choices
             .iter()
             .map(|choice| choice.key.as_str())
             .collect::<Vec<_>>(),
-        ["working", "done", "stuck", "empty", review_key.as_str()]
+        ["working", "done", "stuck", review_key.as_str(), "empty"]
     );
-    assert_eq!(
-        palette.choices.last().map(|choice| choice.label.as_str()),
-        Some("Requires approval")
-    );
+    let review_index = palette
+        .choices
+        .iter()
+        .position(|choice| choice.key == review_key)
+        .unwrap();
+    let original_choice = &palette.choices[review_index];
+    assert_eq!(original_choice.label, "Requires approval");
+    let primary_palette = read_palette(primary);
     assert!(
-        native
-            .read_status_labels(SELECTED, primary)
-            .unwrap()
+        primary_palette
             .choices
             .iter()
             .all(|choice| choice.key != review_key)
     );
+    let browser_label = |edit: &StatusLabelEdit| {
+        let (request, body) = browser_graphql(
+            "PUT",
+            &format!("/navigation/status/{SELECTED}/{secondary}/labels/{review_key}"),
+            Some(&serde_json::to_value(edit).unwrap()),
+        );
+        gql::decode_status_label_save(&request, &body).map(|(label, _)| label)
+    };
 
     let browser_secondary = |target, edit: &CellEdit| {
         let (request, body) = browser_graphql(
@@ -2466,7 +2503,7 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
     };
     let mut expected = updated.items;
     let mut search_revision = updated.search_revision;
-    for (revision, value) in [(3, Some(review_key)), (4, None)] {
+    for (revision, value) in [(3, Some(review_key.clone())), (4, None)] {
         let edit = CellEdit {
             revision: revision - 1,
             value: CellValue::Status(value),
@@ -2477,10 +2514,10 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
                 .unwrap(),
             browser_secondary(filler[496], &edit).unwrap(),
         ];
-        let selected_after = read_selected_group();
+        let selected_after = read_selected_group(board_revision);
         assert_ne!(selected_after.search_revision, search_revision);
         search_revision = selected_after.search_revision;
-        for (saved, rank) in written.into_iter().zip([0, 496]) {
+        for (saved, rank) in written.iter().zip([0, 496]) {
             expected[rank].revision = revision;
             let item = &expected[rank];
             assert_eq!(saved.item_id, item.id);
@@ -2496,21 +2533,138 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
                 assert_eq!(row.offset, rank);
                 assert_eq!(row.items.as_slice(), std::slice::from_ref(item));
                 assert_eq!(row.search_revision, search_revision);
-                assert!(row.columns.cells.contains(&saved));
+                assert!(row.columns.cells.contains(saved));
                 let status = row.status.unwrap();
                 assert_eq!(status.column_id, primary);
                 assert_eq!(status.cells[0].value.as_deref(), Some("stuck"));
             }
             let start = rank / 48 * 48;
-            let page = read_page(start, 48);
+            let page = read_page(start, 48, board_revision);
             assert_eq!(
                 page.items,
                 selected_after.items[start..start + page.items.len()]
             );
-            assert!(page.columns.cells.contains(&saved));
+            assert!(page.columns.cells.contains(saved));
         }
         assert_eq!(selected_after.items, expected);
-        assert_eq!(read_page(48, 48).columns.cells, adjacent.columns.cells);
+        assert_eq!(
+            read_page(48, 48, board_revision).columns.cells,
+            adjacent.columns.cells
+        );
+
+        if revision == 3 {
+            let updated_choice = StatusChoice {
+                key: review_key.clone(),
+                label: "Approved for review".into(),
+                color: "#2468AC".into(),
+            };
+            let patch = |choice: &StatusChoice| StatusLabelEdit {
+                label: Some(choice.label.clone()),
+                color: Some(choice.color.clone()),
+            };
+            let rename = patch(&updated_choice);
+            assert_eq!(
+                native.save_status_label(SELECTED, secondary, &review_key, &rename),
+                Err(EditError::PermissionDenied)
+            );
+            assert_eq!(browser_label(&rename), Err(EditError::PermissionDenied));
+            assert_eq!(read_palette(secondary), palette);
+
+            let mut set_role = |role: &str| {
+                db.execute(
+                    "UPDATE accounts SET role=$1 WHERE id=$2",
+                    &[&role, &case.member],
+                )
+                .unwrap();
+            };
+            set_role("owner");
+            assert_eq!(
+                native.save_status_label(SELECTED, secondary, "source-1", &rename),
+                Err(EditError::InvalidDraft)
+            );
+            let mut expected_palette = palette.clone();
+            expected_palette.can_edit = true;
+            let column_revision = |page: &TableWindow| {
+                page.columns
+                    .columns
+                    .iter()
+                    .find(|column| column.id == secondary)
+                    .unwrap()
+                    .revision
+            };
+            let mut expected_column_revision = column_revision(&cached);
+            let mut check_label = |saved: SavedStatusLabel, choice: &StatusChoice, delta| {
+                assert_eq!(&saved.choice, choice);
+                assert_eq!(
+                    saved.revisions,
+                    Some(StatusLabelRevisions {
+                        previous_board_revision: board_revision,
+                        board_revision: board_revision + delta,
+                        previous_column_revision: expected_column_revision,
+                        column_revision: expected_column_revision + delta,
+                    })
+                );
+                expected_palette.choices[review_index] = choice.clone();
+                assert_eq!(read_palette(secondary), expected_palette);
+                assert_eq!(read_palette(primary).choices, primary_palette.choices);
+                assert_eq!(read_positions(), positions);
+                board_revision += delta;
+                expected_column_revision += delta;
+                let group = read_selected_group(board_revision);
+                assert_eq!(group.items, expected);
+                assert_eq!(group.search_revision, search_revision);
+                for (start, saved_cell) in [0, 480].into_iter().zip(&written) {
+                    let page = read_page(start, 48, board_revision);
+                    assert_eq!(page.items, expected[start..start + page.items.len()]);
+                    assert_eq!(page.search_revision, search_revision);
+                    assert_eq!(column_revision(&page), expected_column_revision);
+                    assert!(page.columns.cells.contains(saved_cell));
+                }
+                let page = read_page(48, 48, board_revision);
+                assert_eq!(page.items, adjacent.items);
+                assert_eq!(page.columns.cells, adjacent.columns.cells);
+            };
+            check_label(
+                native
+                    .save_status_label(SELECTED, secondary, &review_key, &rename)
+                    .unwrap(),
+                &updated_choice,
+                1,
+            );
+            check_label(browser_label(&rename).unwrap(), &updated_choice, 0);
+            check_label(
+                browser_label(&patch(original_choice)).unwrap(),
+                original_choice,
+                1,
+            );
+            let new_choice = StatusChoice {
+                key: format!("l-{}", Uuid::new_v4()),
+                label: "Pending confirmation".into(),
+                color: "#112233".into(),
+            };
+            let added = native
+                .save_status_label(SELECTED, secondary, &new_choice.key, &patch(&new_choice))
+                .unwrap();
+            assert_eq!(added.choice, new_choice);
+            assert_eq!(
+                added.revisions,
+                Some(StatusLabelRevisions {
+                    previous_board_revision: board_revision,
+                    board_revision: board_revision + 1,
+                    previous_column_revision: expected_column_revision,
+                    column_revision: expected_column_revision + 1,
+                })
+            );
+            board_revision += 1;
+            let mut expected_positions = positions.clone();
+            expected_positions.insert(review_index + 1, (new_choice.key.clone(), 5));
+            assert_eq!(read_positions(), expected_positions);
+            expected_palette
+                .choices
+                .insert(review_index + 1, new_choice);
+            assert_eq!(read_palette(secondary), expected_palette);
+            set_role("member");
+        }
     }
     for target in [filler[0], filler[496]] {
         assert_eq!(
@@ -2537,11 +2691,7 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
         native.read_status_labels(SELECTED, secondary),
         Err(EditError::PermissionDenied)
     );
-    let (request, body) = browser_graphql("GET", &palette_path, None);
-    assert_eq!(
-        gql::decode::<StatusLabels>(&request, &body).map(|(labels, _)| labels),
-        Err(EditError::PermissionDenied)
-    );
+    assert_eq!(browser_palette(secondary), Err(EditError::PermissionDenied));
     assert_eq!(
         browser_secondary(
             filler[496],

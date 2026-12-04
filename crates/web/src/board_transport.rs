@@ -541,7 +541,7 @@ impl BoardTransport for BrowserSessionTransport {
         column: Uuid,
         key: String,
         edit: StatusLabelEdit,
-    ) -> BoardFuture<StatusChoice> {
+    ) -> BoardFuture<SavedStatusLabel> {
         let s = self.clone();
         Box::pin(async move {
             session::save_status_label(&s.binding, board, column, &key, &edit, &s.executor).await
