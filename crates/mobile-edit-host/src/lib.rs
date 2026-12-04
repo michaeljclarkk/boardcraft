@@ -11,6 +11,7 @@ mod global_search;
 mod graphql;
 mod home;
 mod item_import;
+mod job_workers;
 mod my_work;
 mod notifications;
 mod quick_search;
@@ -134,6 +135,7 @@ impl ApiError {
 pub struct Host {
     server: Arc<Server>,
     worker: Option<thread::JoinHandle<()>>,
+    jobs: Option<boardcraft_jobs::Runner>,
     pub port: u16,
 }
 
@@ -181,6 +183,7 @@ impl Host {
             .connect(NoTls)
             .map_err(|_| "database connection failed")?;
         store::migrate(&mut db).map_err(|_| "board migration failed")?;
+        boardcraft_jobs::migrate(&mut db).map_err(|_| "job migration failed")?;
         boardcraft_account::migrate(config).map_err(|_| "account migration failed")?;
         access::migrate(&mut db).map_err(|_| "board access migration failed")?;
         Ok(())
@@ -195,7 +198,16 @@ impl Host {
         dist: &std::path::Path,
     ) -> Result<Self, &'static str> {
         let assets = web_assets::Assets::load(dist)?;
-        Self::listen_on(config, board, Mode::Web, Some(assets), false, bind, false)
+        Self::listen_on(
+            config,
+            board,
+            Mode::Web,
+            Some(assets),
+            false,
+            bind,
+            false,
+            true,
+        )
     }
 
     /// Serve a passwordless local viewer as the fixed synthetic Review owner.
@@ -223,9 +235,14 @@ impl Host {
             disposable_viewer,
             SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
             true,
+            false,
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "One private constructor carries the listener mode, assets, bind and independent test/database flags"
+    )]
     fn listen_on(
         config: &Config,
         board: BoardId,
@@ -234,12 +251,21 @@ impl Host {
         disposable_viewer: bool,
         bind: SocketAddrV4,
         require_test_database: bool,
+        run_jobs: bool,
     ) -> Result<Self, &'static str> {
         let navigation = mode != Mode::Scoped;
         if require_test_database && config.get_dbname() != Some("rustday_test") {
             return Err("expected explicit rustday_test database");
         }
         Self::migrate(config)?;
+        let jobs = if run_jobs {
+            let client = config
+                .connect(NoTls)
+                .map_err(|_| "job worker database connection failed")?;
+            Some(job_workers::start(client)?)
+        } else {
+            None
+        };
         let mut db = config
             .connect(NoTls)
             .map_err(|_| "database connection failed")?;
@@ -390,6 +416,7 @@ impl Host {
         Ok(Self {
             server,
             worker: Some(worker),
+            jobs,
             port,
         })
     }
@@ -397,6 +424,7 @@ impl Host {
 
 impl Drop for Host {
     fn drop(&mut self) {
+        self.jobs.take();
         self.server.unblock();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();

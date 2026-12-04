@@ -756,6 +756,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "boardcraft-jobs"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "postgres",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "boardcraft-mobile-edit-client"
 version = "0.1.0"
 dependencies = [
@@ -772,6 +782,7 @@ version = "0.1.0"
 dependencies = [
  "boardcraft-account",
  "boardcraft-board",
+ "boardcraft-jobs",
  "boardcraft-mobile-edit-client",
  "juniper",
  "log",
@@ -5732,6 +5743,8 @@ dependencies = [
  "bytes",
  "fallible-iterator",
  "postgres-protocol",
+ "serde_core",
+ "serde_json",
  "uuid",
 ]
 

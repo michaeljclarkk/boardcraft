@@ -147,6 +147,7 @@ pub(super) fn route(
                 store::RemoveColumnFile::new(input.item_revision, input.column_revision),
             )
             .map_err(error)?;
+            crate::job_workers::queue_file_purge(&mut tx, file).map_err(|_| 503u16)?;
             b"true".to_vec()
         }
     };
