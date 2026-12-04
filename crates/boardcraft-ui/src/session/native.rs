@@ -619,9 +619,7 @@ impl BoardTransport for NativeSessionTransport {
         item: Uuid,
         edit: StatusEdit,
     ) -> BoardFuture<StatusCell> {
-        self.request(move |client| {
-            client.set_status(board, column, item, edit.revision, edit.value)
-        })
+        self.request(move |client| client.set_status_edit(board, column, item, &edit))
     }
     fn read_status_labels(&self, board: Uuid, column: Uuid) -> BoardFuture<StatusLabels> {
         self.request(move |client| client.read_status_labels(board, column))

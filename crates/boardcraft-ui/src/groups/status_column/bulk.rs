@@ -123,14 +123,21 @@ mod tests {
     fn bulk_status_reconnect_accepts_a_committed_row_without_a_duplicate_write(
         cx: &mut TestAppContext,
     ) {
-        check_interrupted_bulk_status(cx, true);
+        check_interrupted_bulk_status(cx, InterruptedStatus::Committed);
     }
 
     #[gpui_kit::test]
     fn bulk_status_reconnect_retries_an_unsaved_row_from_its_current_revision(
         cx: &mut TestAppContext,
     ) {
-        check_interrupted_bulk_status(cx, false);
+        check_interrupted_bulk_status(cx, InterruptedStatus::RolledBack);
+    }
+
+    #[gpui_kit::test]
+    fn bulk_status_reconnect_keeps_an_automated_label_using_the_original_operation(
+        cx: &mut TestAppContext,
+    ) {
+        check_interrupted_bulk_status(cx, InterruptedStatus::Rewritten);
     }
 
     #[gpui_kit::test]
@@ -172,7 +179,15 @@ mod tests {
                             value: value.clone(),
                         });
                         (
-                            (priority, item, StatusEdit { revision, value }),
+                            (
+                                priority,
+                                item,
+                                StatusEdit {
+                                    revision,
+                                    value,
+                                    operation_id: None,
+                                },
+                            ),
                             result,
                             window,
                         )
@@ -203,6 +218,7 @@ mod tests {
                     steps,
                     None,
                     writes.clone(),
+                    None,
                 );
             });
             w.render_frame(cx);
@@ -288,6 +304,7 @@ mod tests {
                             let edit = StatusEdit {
                                 revision: 1,
                                 value: Some("done".into()),
+                                operation_id: None,
                             };
                             let (result, label) = if uncertain && item == second {
                                 (Err(EditError::Transport), "working")
@@ -313,6 +330,7 @@ mod tests {
                         outcomes,
                         None,
                         writes.clone(),
+                        None,
                     );
                 });
                 w.render_frame(cx);
@@ -398,16 +416,25 @@ mod tests {
         assert_eq!(writes.get(), 2);
     }
 
-    fn check_interrupted_bulk_status(cx: &mut TestAppContext, committed: bool) {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum InterruptedStatus {
+        Committed,
+        RolledBack,
+        Rewritten,
+    }
+
+    fn check_interrupted_bulk_status(cx: &mut TestAppContext, outcome: InterruptedStatus) {
         let [first, second, sibling, column] = [59, 61, 63, 500].map(Uuid::from_u128);
         let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
         let layout = large_status_structure_with_counts(3, 0);
         let mut rows = vec![(59, 1, "Ink"), (61, 1, "Sketch"), (63, 1, "Paper")];
         rows.extend((200..245).map(|id| (id, 1, "Later item")));
         let writes = Rc::new(Cell::new(0));
+        let last_operation = Rc::new(Cell::new(None));
         let edit = |revision| StatusEdit {
             revision,
             value: Some("done".into()),
+            operation_id: None,
         };
         let saved = |item_id, revision| StatusCell {
             item_id,
@@ -443,6 +470,7 @@ mod tests {
                         ],
                         None,
                         writes.clone(),
+                        Some(last_operation.clone()),
                     );
                 });
                 w.render_frame(cx);
@@ -475,11 +503,30 @@ mod tests {
             })
             .unwrap();
         cx.run_until_parked();
+        let original_operation = last_operation.get().expect("tracked bulk write");
+        assert!(!original_operation.is_nil());
+        let committed = outcome != InterruptedStatus::RolledBack;
+        let label = match outcome {
+            InterruptedStatus::Committed => "done",
+            InterruptedStatus::RolledBack => "working",
+            InterruptedStatus::Rewritten => "stuck",
+        };
+        let final_label = if committed { label } else { "done" };
+        let final_revision = if committed { 2 } else { 3 };
+        let final_cell = StatusCell {
+            item_id: second,
+            revision: final_revision,
+            value: Some(final_label.into()),
+        };
         cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);
             let board = table.read(cx);
             assert!(!board.pending && !board.reconcile && !board.status.failed);
             assert!(!board.status.bulk.failures[0].reviewed);
+            assert_eq!(
+                board.status.bulk.failures[0].operation_id,
+                original_operation
+            );
             assert_eq!(board.status.cell(first).unwrap(), &saved(first, 2));
             assert_ne!(w.find(retry.clone()).disabled(), Some(true));
             w.click(retry.clone(), cx);
@@ -502,7 +549,6 @@ mod tests {
                     rows.swap(1, 2);
                 }
                 let offset = if committed { 2 } else { 1 };
-                let label = if committed { "done" } else { "working" };
                 let mut window = status_window(0, &rows, "working", "working");
                 fixture_status(&mut window, first, "done");
                 fixture_status(&mut window, second, label);
@@ -528,9 +574,21 @@ mod tests {
                     window,
                     groups,
                     (
-                        (column, second, edit(2)),
-                        Ok(saved(second, 3)),
-                        status_window(offset, &[(61, 3, "Sketch")], "done", "working"),
+                        (
+                            column,
+                            second,
+                            StatusEdit {
+                                operation_id: Some(original_operation),
+                                ..edit(2)
+                            },
+                        ),
+                        Ok(final_cell.clone()),
+                        status_window(
+                            offset,
+                            &[(61, final_revision, "Sketch")],
+                            final_label,
+                            "working",
+                        ),
                     ),
                     writes.clone(),
                 );
@@ -539,20 +597,26 @@ mod tests {
         })
         .unwrap();
         cx.run_until_parked();
-        assert_eq!(writes.get(), if committed { 2 } else { 3 });
+        assert_eq!(
+            writes.get(),
+            if outcome == InterruptedStatus::Committed {
+                2
+            } else {
+                3
+            }
+        );
         cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);
             let board = table.read(cx);
             assert!(!board.pending && !board.reconcile && !board.status.failed);
             assert!(board.request.is_none());
             assert_eq!(board.selection, [first, second]);
-            let revision = if committed { 2 } else { 3 };
-            assert_eq!(board.selection_records[&second].revision, revision);
+            assert_eq!(board.selection_records[&second].revision, final_revision);
             assert_eq!(board.rows[&sibling].entity_id(), before.0);
             assert_eq!(board.scroll.offset(), before.1);
             assert_eq!(board.entries["g-b"].input.read(cx).value(), "Draft stays");
             assert_eq!(board.status.cell(first).unwrap(), &saved(first, 2));
-            assert_eq!(board.status.cell(second).unwrap(), &saved(second, revision));
+            assert_eq!(board.status.cell(second).unwrap(), &final_cell);
             assert!(board.status.bulk.failures.is_empty());
             assert!(w.try_find(retry).is_none());
             if committed {
@@ -665,6 +729,7 @@ mod tests {
                         StatusEdit {
                             revision: 1,
                             value: Some("done".into()),
+                            operation_id: None,
                         },
                     ),
                     Ok(StatusCell {
@@ -859,6 +924,7 @@ mod tests {
                             let edit = StatusEdit {
                                 revision: 1,
                                 value: Some("done".into()),
+                                operation_id: None,
                             };
                             let (outcome, label) = if uncertain && item == unloaded {
                                 (Err(EditError::Transport), "working")
@@ -1014,6 +1080,7 @@ mod tests {
                         revision: 2,
                         value: Some("done".into()),
                     }),
+                    batch,
                     cx,
                 );
             });
@@ -1040,6 +1107,7 @@ mod tests {
                         revision: 2,
                         value: Some("done".into()),
                     }),
+                    batch,
                     cx,
                 );
                 table.finish_selection_status(batch, generation, None, cx);
@@ -1097,6 +1165,7 @@ mod tests {
                         revision: 3,
                         value: Some("done".into()),
                     }),
+                    batch,
                     cx,
                 );
                 assert!(
@@ -1116,6 +1185,7 @@ mod tests {
                     changed[1],
                     Some("done".into()),
                     Err(EditError::Transport),
+                    batch,
                     cx,
                 );
                 table.finish_selection_status(
@@ -1188,6 +1258,7 @@ mod tests {
                         revision: 9,
                         value: Some("done".into()),
                     }),
+                    batch,
                     cx,
                 );
                 assert_eq!(table.status.accepted.as_ref().unwrap().cells[0].revision, 1);
@@ -1196,6 +1267,7 @@ mod tests {
                     changed[0],
                     Some("done".into()),
                     Err(EditError::Transport),
+                    batch,
                     cx,
                 );
                 table.finish_selection_status(
@@ -1242,6 +1314,7 @@ struct SelectionTarget {
     generation: Uuid,
     column: Uuid,
     cells: Vec<SelectionCell>,
+    operation_id: Option<Uuid>,
 }
 
 #[derive(Clone)]
@@ -1254,6 +1327,7 @@ struct Failure {
     column: Uuid,
     item: Uuid,
     revision: i64,
+    operation_id: Uuid,
     name: String,
     value: Option<String>,
     label: String,
@@ -1266,26 +1340,9 @@ async fn write_selection_status(
     board: Uuid,
     target: Target,
     value: Option<String>,
-    primary: bool,
+    operation_id: Uuid,
     executor: &BackgroundExecutor,
 ) -> Result<StatusCell, EditError> {
-    if !primary {
-        let cell = session::save_cell(
-            binding,
-            board,
-            target.column,
-            target.item,
-            &CellEdit {
-                revision: target.revision,
-                value: CellValue::Status(value),
-            },
-            executor,
-        )
-        .await?;
-        return typed_status(&cell)
-            .filter(|_| cell.column_id == target.column && cell.item_id == target.item)
-            .ok_or(EditError::Conflict);
-    }
     session::set_status(
         binding,
         board,
@@ -1294,6 +1351,7 @@ async fn write_selection_status(
         &StatusEdit {
             revision: target.revision,
             value,
+            operation_id: Some(operation_id),
         },
         executor,
     )
@@ -1469,6 +1527,7 @@ impl Table {
             generation: self.status.generation,
             column,
             cells: cells?,
+            operation_id: None,
         })
     }
 
@@ -1796,6 +1855,7 @@ impl Table {
         let Some((batch, changed)) = self.begin_selection_status(&target, &value, cx) else {
             return;
         };
+        let operation_id = target.operation_id.unwrap_or(batch);
         let primary = self.bulk_status_is_primary(target.column);
         if changed
             .iter()
@@ -1818,9 +1878,15 @@ impl Table {
                 let executor = executor.clone();
                 let value = value.clone();
                 async move {
-                    let result =
-                        write_selection_status(&binding, board, target, value, primary, &executor)
-                            .await;
+                    let result = write_selection_status(
+                        &binding,
+                        board,
+                        target,
+                        value,
+                        operation_id,
+                        &executor,
+                    )
+                    .await;
                     (target, result)
                 }
             }))
@@ -1839,7 +1905,14 @@ impl Table {
                     Err(EditError::SessionRejected | EditError::PermissionDenied)
                 );
                 let _ = table.update(cx, |table, cx| {
-                    table.finish_selection_status_item(batch, item, value.clone(), result, cx)
+                    table.finish_selection_status_item(
+                        batch,
+                        item,
+                        value.clone(),
+                        result,
+                        operation_id,
+                        cx,
+                    )
                 });
                 if denied && (projection.is_some() || !primary) {
                     break;
@@ -1959,7 +2032,7 @@ impl Table {
         let filters = self.view_filters.clone();
         let executor = cx.background_executor().clone();
         let generation = selection.generation;
-        let primary = self.bulk_status_is_primary(selection.column);
+        let operation_id = selection.operation_id.unwrap_or(batch);
         self.status.request = Some(cx.spawn_in(w, async move |table, cx| {
             let mut unplaced = Vec::new();
             let mut needs_projection = false;
@@ -1983,7 +2056,7 @@ impl Table {
                     board,
                     target,
                     value.clone(),
-                    primary,
+                    operation_id,
                     &executor,
                 )
                 .await;
@@ -2050,7 +2123,14 @@ impl Table {
                         }
                         _ => false,
                     };
-                    table.finish_selection_status_item(batch, target, value.clone(), saved, cx);
+                    table.finish_selection_status_item(
+                        batch,
+                        target,
+                        value.clone(),
+                        saved,
+                        operation_id,
+                        cx,
+                    );
                     if accepted && let Some(cell) = proof {
                         table.review_cached_selection_status(target.column, &cell);
                     }
@@ -2107,6 +2187,7 @@ impl Table {
                             },
                             value.clone(),
                             Err(EditError::Transport),
+                            operation_id,
                             cx,
                         );
                     }
@@ -2146,6 +2227,7 @@ impl Table {
         target: Target,
         value: Option<String>,
         result: Result<StatusCell, EditError>,
+        operation_id: Uuid,
         cx: &mut Context<Self>,
     ) {
         if !self.selection_status_is_current(batch, target.generation) {
@@ -2195,6 +2277,7 @@ impl Table {
                     column: target.column,
                     item: target.item,
                     revision: target.revision,
+                    operation_id,
                     name,
                     value,
                     label,
@@ -2241,13 +2324,13 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(value) = self
+        let Some((value, operation_id)) = self
             .status
             .bulk
             .failures
             .iter()
             .find(|failure| (failure.column, failure.item) == (column, item) && failure.reviewed)
-            .map(|failure| failure.value.clone())
+            .map(|failure| (failure.value.clone(), failure.operation_id))
         else {
             return;
         };
@@ -2258,6 +2341,7 @@ impl Table {
             generation: self.status.generation,
             column,
             cells: vec![SelectionCell::Known(cell)],
+            operation_id: Some(operation_id),
         };
         self.set_selection_status(target, value, w, cx);
     }

@@ -925,6 +925,14 @@ fn enqueue_changes(
     after: &HashMap<String, Vec<String>>,
     source: &Event,
 ) {
+    // A tracked Status receipt refers to the requested change, before its cascading effects.
+    let source_key = source.source.as_ref().map(|key| {
+        if let Some(attempt) = key.strip_prefix("status-edit:") {
+            format!("status-effect:{attempt}")
+        } else {
+            key.clone()
+        }
+    });
     let mut columns: Vec<_> = before.keys().chain(after.keys()).collect();
     columns.sort();
     columns.dedup();
@@ -939,7 +947,7 @@ fn enqueue_changes(
                 after: value,
                 recipients: Vec::new(),
                 actor: source.actor,
-                source: source.source.clone(),
+                source: source_key.clone(),
             });
         }
     }

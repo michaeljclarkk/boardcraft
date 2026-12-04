@@ -106,6 +106,8 @@ pub struct StatusEdit {
     pub revision: i64,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<Uuid>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -162,13 +164,32 @@ impl EditClient {
         revision: i64,
         value: Option<String>,
     ) -> Result<StatusCell, EditError> {
-        let edit = StatusEdit { revision, value };
+        self.set_status_edit(
+            board,
+            column,
+            item,
+            &StatusEdit {
+                revision,
+                value,
+                operation_id: None,
+            },
+        )
+    }
+
+    /// A repeated operation can recover its accepted automation without running it again.
+    pub fn set_status_edit(
+        &self,
+        board: Uuid,
+        column: Uuid,
+        item: Uuid,
+        edit: &StatusEdit,
+    ) -> Result<StatusCell, EditError> {
         let (saved, _): (StatusCell, _) = self.gql_as(
             "PUT",
             &format!("/navigation/status/{board}/{column}/{item}"),
-            Some(serde_json::to_value(&edit).map_err(|_| EditError::InvalidDraft)?),
+            Some(serde_json::to_value(edit).map_err(|_| EditError::InvalidDraft)?),
         )?;
-        if saved.item_id != item || saved.revision < 1 || saved.revision < revision {
+        if saved.item_id != item || saved.revision < 1 || saved.revision < edit.revision {
             return Err(EditError::Transport);
         }
         Ok(saved)
@@ -186,6 +207,10 @@ mod tests {
         let edit: StatusEdit = from_value(clear.clone()).unwrap();
         assert_eq!(to_value(edit).unwrap(), clear);
         assert!(from_value::<StatusEdit>(json!({"revision": 3})).is_err());
+        let tracked =
+            json!({"revision": 3, "value": null, "operation_id": super::Uuid::from_u128(42)});
+        let edit: StatusEdit = from_value(tracked.clone()).unwrap();
+        assert_eq!(to_value(edit).unwrap(), tracked);
     }
 
     #[test]
