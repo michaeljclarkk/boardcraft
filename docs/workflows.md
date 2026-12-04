@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Durable jobs engine and file purge
+
+The reference's Hangfire surface is now one Rust queue in `crates/jobs`: `job_queue` receipts, durable `job_recurring` registrations, a dedicated worker connection, `FOR UPDATE SKIP LOCKED` claims, ten-minute leases, bounded `1, 2, 4, 8` minute retries and an inspection/cancel API. The persistent host starts one worker; test hosts do not.
+
+Accepted work and its receipt commit together. On the persistent Review board (`9556925d-ab54-4ad5-b093-a1356a437836`), deleting `jobs-fixture.txt` through the GraphQL `removeBoardColumnFile` mutation committed a `purge-file` receipt and returned `true`; the worker completed it at the first attempt. PostgreSQL showed state `succeeded`, `octet_length(content)=0`, `content_purged_at` set and the accepted `size=8`/name retained. The recurring `purge-deleted-files` row also ran and completed.
+
+Restart was observed: the server was stopped with a queued `purge-file` row for `restart.txt` (attempts 0, bytes 10). A new server process claimed the same row, ran it once and left state `succeeded`, one attempt, bytes 0 and the purge receipt. No duplicate queue row or second effect appeared.
+
+Focused checks: six cron checks and sixteen PostgreSQL queue checks in `crates/jobs/tests/postgres_jobs.rs` pass, including rollback-without-receipt, two-worker claims, lost-lease recovery, transient retry without duplicate effects, terminal permanent failure, exhausted attempts, cancellation, idempotency keys, recurring idempotence and handler panic isolation. Three host checks in `crates/mobile-edit-host/src/job_workers.rs` pass for same-transaction enqueue, rollback, replay-safe purge and the recurring sweep.
+
+The reference exposes no Jobs screen or Hangfire dashboard, so no product UI exists for inspection or cancellation; that workflow is the engine API and its checks, not a new screen. The other seven recurring job bodies remain blocked on imports, captures, conversations, Aircall, Sidekick and notification delivery. Their services and permissions were not invented. Jobs stays at 50%.
+
 ## 2026-12-04 — Board Activity log
 
 The board tools menu now offers Activity log. It opens the same shared activity surface on the board-wide history instead of one item. Chrome on the persistent Review board showed 12 changes with actor, field, before/after values and UTC timestamps, including the two bulk Status writes from the recovery check; Back returned to the board. The store check reads newest-first across two items and pages with offset/limit while item history remains unchanged. The shared UI check opens the log from the tools menu and returns. Windows desktop and WebAssembly builds pass. Android was not packaged and no Windows/Android Activity screen was observed. Date sections, relative ages, item thumbnails, the source board-log composition and live cross-client refresh remain open. Foundation reaches 100% for its store workflows; Columns and UI keep their own open gaps.

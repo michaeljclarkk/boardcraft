@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/account", "crates/board", "crates/boardcraft-ui", "crates/desktop", "crates/mobile-edit-client", "crates/mobile-edit-host", "crates/web"]
+members = ["crates/account", "crates/board", "crates/boardcraft-ui", "crates/desktop", "crates/jobs", "crates/mobile-edit-client", "crates/mobile-edit-host", "crates/web"]
 resolver = "3"
 
 [workspace.dependencies]
