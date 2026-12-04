@@ -58,6 +58,7 @@ struct WindowedStatusTest {
     completed: Cell<usize>,
     steps: Vec<WindowedStatusStep>,
     exact_row: Option<TableWindow>,
+    bulk_windows: Vec<TableWindow>,
 }
 
 #[cfg(test)]
@@ -591,7 +592,19 @@ impl BoardTransport for Unavailable {
         let window = self
             .windowed_status
             .as_ref()
-            .map(|test| test.current().2.clone())
+            .and_then(|test| {
+                if test.bulk_windows.is_empty() {
+                    return Some(test.current().2.clone());
+                }
+                test.bulk_windows
+                    .iter()
+                    .find(|window| {
+                        test.completed.get() == test.steps.len()
+                            && window.offset == offset
+                            && window.items.len() == limit
+                    })
+                    .cloned()
+            })
             .or_else(|| self.item_window.clone());
         let text_removal = self.projected_text_removal.is_some();
         Box::pin(async move {
@@ -652,12 +665,19 @@ impl BoardTransport for Unavailable {
             .or_else(|| {
                 self.windowed_status
                     .as_ref()
-                    .filter(|test| {
-                        test.current().0.1 == item
-                            && search.is_empty()
-                            && *filters == ViewFilters::default()
+                    .filter(|_| search.is_empty() && *filters == ViewFilters::default())
+                    .and_then(|test| {
+                        if test.bulk_windows.is_empty() {
+                            return (test.current().0.1 == item)
+                                .then(|| test.exact_row.clone())
+                                .flatten();
+                        }
+                        test.steps
+                            .iter()
+                            .take(test.completed.get())
+                            .find(|(expected, _, _)| expected.1 == item)
+                            .map(|(_, _, window)| window.clone())
                     })
-                    .and_then(|test| test.exact_row.clone())
             });
         Box::pin(async move { proof.ok_or(EditError::Transport) })
     }
@@ -1162,6 +1182,33 @@ impl Session {
                 completed: Cell::new(0),
                 steps,
                 exact_row,
+                bulk_windows: Vec::new(),
+            }),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_group_bulk_status_for_tests(
+        table: MainTableRead,
+        steps: Vec<WindowedStatusStep>,
+        group_selection: GroupSelection,
+        windows: Vec<TableWindow>,
+        writes: Rc<Cell<usize>>,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: Some(ColumnTable {
+                cells: Vec::new(),
+                ..windows[0].columns.clone()
+            }),
+            group_selection: Some(Ok(group_selection)),
+            windowed_status: Some(WindowedStatusTest {
+                writes,
+                completed: Cell::new(0),
+                steps,
+                exact_row: None,
+                bulk_windows: windows,
             }),
             ..Default::default()
         }))

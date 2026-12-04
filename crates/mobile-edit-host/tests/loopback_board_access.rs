@@ -1906,8 +1906,8 @@ fn status_cell_known_revision_clear_history_and_recovery() {
 #[test]
 fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
     use boardcraft_mobile_edit_client::{
-        CellEdit, CellValue, ColumnKind, NameEdit, StatusCell, TableWindow, TypedCell, ViewFilters,
-        gql,
+        CellEdit, CellValue, ColumnKind, GroupSelection, NameEdit, StatusCell, TableWindow,
+        TypedCell, ViewFilters, gql,
     };
     use selection::SELECTED;
     use serde_json::json;
@@ -2322,6 +2322,103 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
             .items,
         [window.items[1].clone()]
     );
+
+    let search = "Review item";
+    let search_query = ViewFilters::default().main_table_query(search);
+    let read_selected_group = || {
+        let native_group = native
+            .read_group_selection(SELECTED, "g-90", search)
+            .unwrap();
+        let path = format!(
+            "/navigation/boards/{SELECTED}/main-table/group-selection?group=g-90&{search_query}"
+        );
+        let (request, body) = browser_graphql("GET", &path, None);
+        let browser_group = gql::decode::<GroupSelection>(&request, &body)
+            .unwrap()
+            .0
+            .checked("g-90", search)
+            .unwrap();
+        for read in [&native_group, &browser_group] {
+            assert_eq!(read.board_revision, initial.board_revision);
+            assert_eq!(read.view_revision, initial.view_revision);
+            assert_eq!(read.search_revision, native_group.search_revision);
+            assert_eq!(read.items, native_group.items);
+        }
+        native_group
+    };
+    let read_page = |start, len| {
+        let native_page = native
+            .read_main_table_window_with_search(SELECTED, start, len, search)
+            .unwrap();
+        let path =
+            format!("/navigation/boards/{SELECTED}/main-table/window/{start}/{len}?{search_query}");
+        let (request, body) = browser_graphql("GET", &path, None);
+        let browser_page = gql::decode::<TableWindow>(&request, &body)
+            .unwrap()
+            .0
+            .checked(start, len)
+            .unwrap();
+        for read in [&native_page, &browser_page] {
+            assert_eq!(read.board_revision, initial.board_revision);
+            assert_eq!(read.view_revision, initial.view_revision);
+            assert_eq!(read.search_revision, native_page.search_revision);
+            assert_eq!(read.items, native_page.items);
+            assert_eq!(read.status, native_page.status);
+        }
+        native_page
+    };
+    let selected = read_selected_group();
+    let cached = read_page(0, 48);
+    let adjacent = read_page(48, 48);
+    let cached_target = &selected.items[0];
+    let unloaded_target = &selected.items[496];
+    assert_eq!(cached.items, selected.items[..48]);
+    assert_eq!(adjacent.items, selected.items[48..96]);
+    assert_eq!(
+        [cached_target.id, unloaded_target.id],
+        [filler[0], filler[496]]
+    );
+    assert_eq!([cached_target.revision, unloaded_target.revision], [1, 1]);
+    let saved_cached = native
+        .set_status(
+            SELECTED,
+            primary,
+            cached_target.id,
+            cached_target.revision,
+            Some("stuck".into()),
+        )
+        .unwrap();
+    let saved_unloaded = browser_save(unloaded_target.id).unwrap();
+
+    let updated = read_selected_group();
+    let layout = native
+        .read_main_table_structure_with_search(SELECTED, search)
+        .unwrap();
+    assert_eq!(layout.revision(), initial.board_revision);
+    assert_eq!(layout.view_revision(), initial.view_revision);
+    assert_eq!(updated.search_revision, layout.search_revision());
+    assert_ne!(updated.search_revision, selected.search_revision);
+    assert_eq!(layout.groups()[0].item_count(), selected.items.len());
+    let mut expected = selected.items;
+    expected[0].revision = 2;
+    expected[496].revision = 2;
+    assert_eq!(updated.items, expected);
+
+    let refreshed = read_page(0, 48);
+    let adjacent_after = read_page(48, 48);
+    assert_eq!(adjacent_after.items, adjacent.items);
+    assert_eq!(adjacent_after.status, adjacent.status);
+    assert_eq!(refreshed.items[1..], cached.items[1..]);
+    let later_page = read_page(480, 48);
+    for (page, start, saved) in [
+        (refreshed, 0, saved_cached),
+        (later_page, 480, saved_unloaded),
+    ] {
+        assert_eq!(page.search_revision, layout.search_revision());
+        assert_eq!(page.items, updated.items[start..start + page.items.len()]);
+        assert_eq!((saved.revision, saved.value.as_deref()), (2, Some("stuck")));
+        assert!(page.status.unwrap().cells.contains(&saved));
+    }
 }
 
 #[path = "fixture/caller.rs"]
