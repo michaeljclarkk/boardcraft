@@ -70,10 +70,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Retry a failed Text save against its loaded row on a filtered large board and retain other edits
 - [x] Remove only the saved row when its automation changes Category and it no longer matches the large-board filter
 - [x] Update one loaded row from a spreadsheet on a large board and reopen its receipt without reapplying the import
+- [x] Move a loaded row in place when a Text save triggers a same-board group move on a large board
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 — Windows, Chrome and Android moved the saved row between the same two groups while preserving the surrounding board. The test item, group position and empty Venue Text were restored, and the two test rules were disabled. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--text-save-with-an-automatic-group-move)
 
 2026-12-04 — Windows and Android imported TSV and Chrome updated the same row from CSV text. The shared board kept its selection and position, and Chrome reopened the Windows receipt. PostgreSQL preserved the original neighboring data and the original Venue Text was restored. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--spreadsheet-update-on-a-large-board)
 

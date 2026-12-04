@@ -117,7 +117,7 @@ impl Table {
         if let Ok(saved) = &result {
             self.read.accept_item_name(saved);
             if saved.revision > request.edit().revision {
-                self.refresh_item_derived(item, saved.revision, false, w, cx);
+                self.refresh_item_derived(item, saved.revision, None, w, cx);
             }
         }
         if let Err(error) = result {

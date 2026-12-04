@@ -616,19 +616,20 @@ impl Query {
         .map_err(|status| status_error(ApiError::from(status)))?;
         let search = main_table_search(search.as_deref())?;
         let filters = main_table_filters(filters)?;
-        let (board_revision, view_revision, items) = store::load_main_table_window_with_filters(
-            &mut tx,
-            board,
-            i64::from(offset),
-            i64::from(limit),
-            search,
-            &filters,
-            item_id,
-        )
-        .map_err(|error| match error {
-            store::GroupReadError::Missing => status_error(ApiError::Status(404)),
-            _ => internal(),
-        })?;
+        let (board_revision, view_revision, offset, items) =
+            store::load_main_table_window_with_filters(
+                &mut tx,
+                board,
+                i64::from(offset),
+                i64::from(limit),
+                search,
+                &filters,
+                item_id,
+            )
+            .map_err(|error| match error {
+                store::GroupReadError::Missing => status_error(ApiError::Status(404)),
+                _ => internal(),
+            })?;
         let search_revision = store::main_table_filter_revision(&mut tx, board, search, &filters)
             .map_err(|_| internal())?;
         let ids: Vec<_> = items.iter().map(|item| item.id.as_uuid()).collect();
@@ -661,7 +662,7 @@ impl Query {
             })
             .collect::<FieldResult<_>>()?;
         Ok(GqlMainTableWindow {
-            offset,
+            offset: i32::try_from(offset).map_err(|_| internal())?,
             board_revision: i32_revision(board_revision)?,
             view_revision: i32_revision(view_revision)?,
             search_revision,

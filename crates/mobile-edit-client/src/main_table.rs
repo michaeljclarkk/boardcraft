@@ -143,7 +143,7 @@ impl MainTableRead {
         appended: Option<(&str, &SavedItem)>,
     ) -> bool {
         if self.revision != next.revision
-            || !self.same_layout(next, appended.map(|(group, _)| (group, 1)))
+            || !self.same_layout(next, appended.map(|(group, _)| (group, 1)).as_slice())
         {
             return false;
         }
@@ -173,7 +173,7 @@ impl MainTableRead {
         if self.revision.checked_add(1) != Some(next.revision)
             || self.search_revision.is_some()
             || next.search_revision.is_some()
-            || !self.same_layout(next, None)
+            || !self.same_layout(next, &[])
         {
             return false;
         }
@@ -185,7 +185,7 @@ impl MainTableRead {
     pub fn accept_item_update(&mut self, next: &Self) -> bool {
         if self.revision != next.revision
             || self.search_revision.is_some() != next.search_revision.is_some()
-            || !self.same_layout(next, None)
+            || !self.same_layout(next, &[])
         {
             return false;
         }
@@ -200,7 +200,7 @@ impl MainTableRead {
             || self.search_revision.is_none()
             || next.search_revision.is_none()
             || self.search_revision == next.search_revision
-            || !self.same_layout(next, Some((group, -1)))
+            || !self.same_layout(next, &[(group, -1)])
         {
             return false;
         }
@@ -219,7 +219,45 @@ impl MainTableRead {
         true
     }
 
-    fn same_layout(&self, next: &Self, changed_count: Option<(&str, isize)>) -> bool {
+    /// Adopt the two group counts after the saved row is found at its new position.
+    pub fn accept_projected_item_move(
+        &mut self,
+        next: &Self,
+        source: &str,
+        destination: &str,
+        item: &SavedItem,
+    ) -> bool {
+        if !self.is_structure()
+            || !next.is_structure()
+            || self.revision != next.revision
+            || self.search_revision.is_some() != next.search_revision.is_some()
+            || source == destination
+            || !self.same_layout(next, &[(source, -1), (destination, 1)])
+        {
+            return false;
+        }
+        let Some(source) = self.groups.iter().position(|group| group.id == source) else {
+            return false;
+        };
+        let Some(destination) = self.groups.iter().position(|group| group.id == destination) else {
+            return false;
+        };
+        let Some(index) = self.groups[source]
+            .items
+            .iter()
+            .position(|current| current.id == item.id && current.revision <= item.revision)
+        else {
+            return false;
+        };
+        self.groups[source].item_count = next.groups[source].item_count;
+        self.groups[source].items.remove(index);
+        self.groups[destination].item_count = next.groups[destination].item_count;
+        self.groups[destination].items.push(item.clone());
+        self.search_revision = next.search_revision;
+        true
+    }
+
+    fn same_layout(&self, next: &Self, changed_counts: &[(&str, isize)]) -> bool {
         self.view_revision == next.view_revision
             && self.editable == next.editable
             && self.manageable == next.manageable
@@ -231,9 +269,10 @@ impl MainTableRead {
                     && before.revision == after.revision
                     && before.collapsed == after.collapsed
                     && before.item_count().checked_add_signed(
-                        changed_count
-                            .filter(|(id, _)| *id == before.id)
-                            .map_or(0, |(_, delta)| delta),
+                        changed_counts
+                            .iter()
+                            .find_map(|(id, delta)| (*id == before.id).then_some(*delta))
+                            .unwrap_or(0),
                     ) == Some(after.item_count())
             })
     }
@@ -403,11 +442,17 @@ impl TableWindow {
 
     /// Validate the bounded response to an exact projected-row request.
     pub fn checked_projected_item(self, item: Uuid) -> Result<Self, EditError> {
-        let window = self.checked(0, 1)?;
-        if item.is_nil() || window.items.first().is_some_and(|row| row.id != item) {
+        if item.is_nil()
+            || self.offset >= MainTableRead::MAX_WINDOWED_ROWS
+            || self
+                .items
+                .first()
+                .map_or(self.offset != 0, |row| row.id != item)
+        {
             return Err(EditError::Transport);
         }
-        Ok(window)
+        let offset = self.offset;
+        self.checked(offset, 1)
     }
 
     pub fn checked(mut self, offset: usize, limit: usize) -> Result<Self, EditError> {
@@ -725,6 +770,67 @@ impl EditClient {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projected_item_move_requires_the_two_exact_group_count_changes() {
+        let group = |id: &str, count| MainTableGroup {
+            id: id.into(),
+            name: id.into(),
+            colour: "#234567".into(),
+            revision: 1,
+            collapsed: false,
+            item_count: Some(count),
+            items: Vec::new(),
+        };
+        let snapshot = |counts: [usize; 3], stamp| {
+            MainTableRead::from_structure_response(
+                ["before", "other", "after"]
+                    .into_iter()
+                    .zip(counts)
+                    .map(|(id, count)| group(id, count))
+                    .collect(),
+                7,
+                3,
+                true,
+                true,
+            )
+            .unwrap()
+            .with_search_revision(Some(Uuid::from_u128(stamp)))
+        };
+        let item = SavedItem {
+            id: Uuid::from_u128(1),
+            title: "Moved".into(),
+            revision: 4,
+        };
+        let sibling = SavedItem {
+            id: Uuid::from_u128(2),
+            title: "Sibling".into(),
+            revision: 2,
+        };
+        let mut read = snapshot([2, 1, 2], 10);
+        read.replace_loaded_items("before", vec![item.clone()]);
+        read.replace_loaded_items("other", vec![sibling.clone()]);
+        let next = snapshot([1, 1, 3], 11);
+        let stale = SavedItem {
+            revision: 3,
+            ..item.clone()
+        };
+        assert!(!read.accept_projected_item_move(&next, "before", "after", &stale));
+        assert!(!read.accept_projected_item_move(
+            &snapshot([1, 2, 3], 11),
+            "before",
+            "after",
+            &item
+        ));
+        assert_eq!(read.groups()[0].items(), [item.clone()]);
+        assert!(read.accept_projected_item_move(&next, "before", "after", &item));
+        assert_eq!(read.groups()[0].item_count(), 1);
+        assert!(read.groups()[0].items().is_empty());
+        assert_eq!(read.groups()[1].items(), [sibling]);
+        assert_eq!(read.groups()[2].item_count(), 3);
+        assert_eq!(read.groups()[2].items(), [item]);
+        assert_eq!(read.search_revision(), next.search_revision());
+    }
 
     #[test]
     fn range_selection_requires_both_ordered_endpoints_and_matching_search_scope() {
