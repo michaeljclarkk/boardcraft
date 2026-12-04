@@ -2,7 +2,7 @@
 id: foundation
 name: Foundation: database and store
 order: 1
-percent: 98
+percent: 100
 code: crates/board/src/store, crates/board/migrations
 ---
 # Foundation: database and store
@@ -79,10 +79,14 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Move a selection with unloaded rows through Status automation while preserving order, selection and the destination group checkbox
 - [x] Review an interrupted bulk Status save in place and retry only a row whose requested change did not save
 - [x] Recover the final Status when an automation rewrites the chosen label and the save reply times out
-- [ ] Column values, cells and their validation
-- [ ] Import, history and derived data storage
+- [x] Column values, cells and their validation
+- [x] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 — Board Activity now reads the persisted item history across every item. Board tools → Activity log opens the same shared Activity surface with board-wide entries, search and paging. Chrome showed the 12 retained changes for the persistent Review board, including both Status writes above, and Back returned to the board. The store check reads newest-first and pages across two items, the shared UI check opens the board log from the tools menu and returns, and the existing item Activity host check still passes. Windows desktop and WebAssembly builds pass; Android was not packaged or observed in this slice. This closes the Foundation history workflow, not every Activity UI gap: date sections, relative ages, item thumbnails and exact reference composition remain open. [Workflow register](../docs/workflows.md#2026-12-04--board-activity-log)
+
+2026-12-04 — An unresolved bulk Status save now survives a client restart. Each failed row is retained with its item, column, requested label and original operation id in the actor/board draft journal; reopening the board restores its failure notice and per-row Retry even though the selection is gone. On Chrome, two selected rows failed while the host was stopped, the tab was closed, the host restarted, and a fresh tab restored both failures after sign-in. Retry read each current value and saved Done; SQL showed Review artwork at item/cell revision 14 and Sketch at 5 with matching Status activity. The new GPUI cold-restart check passes alongside the three interrupted-write checks, the native draft-key check passes, and Windows desktop and WebAssembly builds pass. The full shared UI suite reports 384 passed and the unmodified long-text corner-grip geometry check fails. Android was not packaged or observed. Committed, rolled-back and automation-rewritten outcomes remain covered by the shared tests; live Windows/Android recovery stays unobserved. [Workflow register](../docs/workflows.md#2026-12-04--cold-restart-bulk-status-recovery)
 
 2026-12-04 — Windows, Chrome and Android kept the same two Demo Tasks rows selected and recovered the final Done label after a timeout. No Retry advanced a revision or repeated the automation. Both original To Do labels were restored. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--recover-a-status-rewritten-by-automation)
 

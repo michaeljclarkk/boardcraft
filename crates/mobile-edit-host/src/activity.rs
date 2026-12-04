@@ -12,23 +12,42 @@ pub(super) fn read_as(
     path: &str,
     actor: Result<access::Actor, u16>,
 ) -> ApiResult {
-    let (board, item) = path
-        .strip_prefix("/navigation/activity/")
-        .and_then(|s| s.split_once('/'))
-        .ok_or(404u16)?;
     if req.method() != &Method::Get {
         return Err(404);
     }
+    let target = path.strip_prefix("/navigation/activity/").ok_or(404u16)?;
+    let (target, query) = target.split_once('?').unwrap_or((target, ""));
+    let (board, item) = match target.split_once('/') {
+        Some((board, item)) => (board, Some(item)),
+        None => (target, None),
+    };
     let board = board.parse().ok().and_then(BoardId::new).ok_or(404u16)?;
-    let item = item.parse().ok().and_then(ItemId::new).ok_or(404u16)?;
+    let item = item
+        .map(|item| item.parse().ok().and_then(ItemId::new).ok_or(404u16))
+        .transpose()?;
     let actor = actor?;
     let mut tx = db.transaction().map_err(|_| 503u16)?;
     let account = actor.resolve(&mut tx)?;
     access::authorize(&mut tx, &account, board, access::Operation::SelectedRead)?;
-    realtime::current_row(&mut tx, board, item)
-        .map_err(|_| 503u16)?
-        .ok_or(404u16)?;
-    let entries = history::entries(&mut tx, board, item).map_err(|_| 503u16)?;
+    let entries = match item {
+        Some(item) => {
+            realtime::current_row(&mut tx, board, item)
+                .map_err(|_| 503u16)?
+                .ok_or(404u16)?;
+            history::entries(&mut tx, board, item).map_err(|_| 503u16)?
+        }
+        None => {
+            let offset = query_value(query, "offset")
+                .and_then(|value| value.parse::<i64>().ok())
+                .unwrap_or(0)
+                .max(0);
+            let limit = query_value(query, "limit")
+                .and_then(|value| value.parse::<i64>().ok())
+                .unwrap_or(200)
+                .clamp(1, 500);
+            history::board_entries(&mut tx, board, offset, limit).map_err(|_| 503u16)?
+        }
+    };
     let columns: Vec<_> = entries
         .iter()
         .filter_map(|entry| entry.column_id)
@@ -53,7 +72,7 @@ pub(super) fn read_as(
         .map(|e| ActivityEntry {
             id: e.id,
             board_id: board.as_uuid(),
-            item_id: item.as_uuid(),
+            item_id: e.item_id,
             actor_id: e.actor_id,
             actor_name: e.actor_name,
             occurred_at: e.occurred_at,
@@ -65,4 +84,11 @@ pub(super) fn read_as(
         .collect::<Vec<_>>();
     tx.commit().map_err(|_| 503u16)?;
     Ok((serde_json::to_vec(&entries).map_err(|_| 500u16)?, None))
+}
+
+fn query_value<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    query.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        (name == key).then_some(value)
+    })
 }

@@ -1094,6 +1094,31 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
             Ok(entries)
         })
     }
+    fn board_activity(
+        &self,
+        board: Uuid,
+        offset: i64,
+        limit: i64,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<ActivityEntry>> {
+        let s = self.clone();
+        Box::pin(async move {
+            let entries: Vec<ActivityEntry> = session::navigation_request(
+                &s.binding,
+                "GET",
+                &format!("/navigation/activity/{board}?offset={offset}&limit={limit}"),
+                None,
+                &s.executor,
+            )
+            .await?;
+            if entries
+                .iter()
+                .any(|entry| entry.id.is_nil() || entry.board_id != board || entry.item_id.is_nil())
+            {
+                return Err(EditError::HostFault);
+            }
+            Ok(entries)
+        })
+    }
     fn people(
         &self,
         query: String,

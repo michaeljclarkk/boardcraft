@@ -19,6 +19,15 @@ pub(super) fn visit_titles(
     owner: bool,
     titles: [&str; 2],
 ) -> (AnyWindowHandle, Entity<Table>) {
+    visit_session_titles(cx, owner, titles, session::Session::unavailable())
+}
+
+pub(super) fn visit_session_titles(
+    cx: &mut TestAppContext,
+    owner: bool,
+    titles: [&str; 2],
+    binding: session::Session,
+) -> (AnyWindowHandle, Entity<Table>) {
     let group = |id: &str, item: u128, title: &str| json!({"id":id,"name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":[{"id":Uuid::from_u128(item),"revision":1,"title":title}]});
     let groups = serde_json::from_value(json!([
         group("g-a", 59, titles[0]),
@@ -26,10 +35,18 @@ pub(super) fn visit_titles(
     ]))
     .unwrap();
     let read = MainTableRead::from_response(groups, 7, 1, owner, owner).unwrap();
-    visit_read(cx, read)
+    visit_session_read(cx, read, binding)
 }
 
 fn visit_read(cx: &mut TestAppContext, read: MainTableRead) -> (AnyWindowHandle, Entity<Table>) {
+    visit_session_read(cx, read, session::Session::unavailable())
+}
+
+fn visit_session_read(
+    cx: &mut TestAppContext,
+    read: MainTableRead,
+    binding: session::Session,
+) -> (AnyWindowHandle, Entity<Table>) {
     cx.update(gpui_kit::init);
     cx.update(|cx| {
         gpui_kit::open_window(
@@ -44,7 +61,7 @@ fn visit_read(cx: &mut TestAppContext, read: MainTableRead) -> (AnyWindowHandle,
             |w, cx| {
                 cx.new(|cx| {
                     Table::new(
-                        session::Session::unavailable(),
+                        binding,
                         Uuid::from_u128(201),
                         "Review".into(),
                         read,

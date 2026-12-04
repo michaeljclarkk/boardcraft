@@ -983,6 +983,23 @@ impl Query {
         )?)
     }
 
+    fn board_activity(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        offset: Option<i32>,
+        limit: Option<i32>,
+    ) -> FieldResult<Vec<GqlActivityEntry>> {
+        payload(context.call(
+            Method::Get,
+            format!(
+                "/navigation/activity/{board_id}?offset={}&limit={}",
+                offset.unwrap_or(0).max(0),
+                limit.unwrap_or(200).clamp(1, 500),
+            ),
+            None,
+        )?)
+    }
+
     fn connection_preview(
         context: &GraphqlContext,
         board_id: Uuid,

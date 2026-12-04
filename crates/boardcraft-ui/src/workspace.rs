@@ -227,6 +227,9 @@ pub trait WorkspaceTransport {
     fn notification_action(&self, action: NotificationAction) -> WorkspaceFuture<()>;
     fn mark_seen(&self, ids: Vec<Uuid>) -> WorkspaceFuture<()>;
     fn activity(&self, board: Uuid, item: Uuid) -> WorkspaceFuture<Vec<ActivityEntry>>;
+    fn board_activity(&self, _: Uuid, _: i64, _: i64) -> WorkspaceFuture<Vec<ActivityEntry>> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn people(&self, query: String) -> WorkspaceFuture<Vec<DirectoryUser>>;
     fn board_link(&self, board: Uuid) -> String;
     fn parse_board_link(&self, text: &str) -> Option<Uuid> {
@@ -330,7 +333,7 @@ pub struct Workspace {
     desktop: desktop::Desktop,
     activity_query: Entity<InputState>,
     activity: Vec<ActivityEntry>,
-    activity_target: Option<(Uuid, Uuid, String)>,
+    activity_target: Option<(Uuid, Option<Uuid>, String)>,
     activity_offset: usize,
     item_screen: Option<Entity<ItemScreen>>,
     item_events: Vec<Subscription>,
@@ -866,7 +869,7 @@ impl Workspace {
                     }
                 }
                 ItemScreenEvent::OpenActivity { board, item, title } => {
-                    view.open_activity(*board, *item, title.clone(), window, cx)
+                    view.open_activity(*board, Some(*item), title.clone(), window, cx)
                 }
                 ItemScreenEvent::ExtractionSaved { board, cell } => {
                     if let Some(table) = &view.table {
@@ -2435,7 +2438,7 @@ impl Workspace {
                     self.activity_target
                         .as_ref()
                         .is_some_and(|(board, item, _)| {
-                            screen.board() == *board && screen.item() == *item
+                            screen.board() == *board && *item == Some(screen.item())
                         })
                 });
             self.generation += 1;
@@ -2653,7 +2656,7 @@ impl Workspace {
     pub(crate) fn open_activity(
         &mut self,
         board: Uuid,
-        item: Uuid,
+        item: Option<Uuid>,
         title: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2675,7 +2678,10 @@ impl Workspace {
         self.activity.clear();
         self.activity_offset = 0;
         self.activity_target = Some((board, item, title));
-        let work = self.services.activity(board, item);
+        let work = match item {
+            Some(item) => self.services.activity(board, item),
+            None => self.services.board_activity(board, 0, 200),
+        };
         self.requests
             .push(cx.spawn_in(window, async move |view, cx| {
                 let result = work.await;
@@ -3130,8 +3136,8 @@ impl Render for Workspace {
                     .touch(touch)
                     .disabled(self.pending)
                     .offset(self.activity_offset);
-                if let Some((_, _, title)) = &self.activity_target {
-                    activity = activity.title(title.clone());
+                if let Some((_, item, title)) = &self.activity_target {
+                    activity = activity.title(title.clone()).board(item.is_none());
                 }
                 if !self.pending {
                     activity = activity.entries(self.activity.clone());

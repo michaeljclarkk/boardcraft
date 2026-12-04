@@ -32,6 +32,7 @@ pub struct ActivityContent {
     retry: Option<Button>,
     disabled: bool,
     touch: bool,
+    board: bool,
 }
 
 impl ActivityContent {
@@ -45,7 +46,13 @@ impl ActivityContent {
             retry: None,
             disabled: false,
             touch: false,
+            board: false,
         }
+    }
+
+    pub fn board(mut self, board: bool) -> Self {
+        self.board = board;
+        self
     }
 
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
@@ -154,13 +161,21 @@ impl RenderOnce for ActivityContent {
         if count == 0 {
             return body
                 .child(Label::new(if query.is_empty() {
-                    "No captured activity for this item"
+                    if self.board {
+                        "No captured activity on this board"
+                    } else {
+                        "No captured activity for this item"
+                    }
                 } else {
                     "No matching activity"
                 }))
                 .child(
                     Label::new(if query.is_empty() {
-                        "Changes appear here after an item is edited."
+                        if self.board {
+                            "Board changes appear here after an item is edited."
+                        } else {
+                            "Changes appear here after an item is edited."
+                        }
                     } else {
                         "Try another person, change or value."
                     })

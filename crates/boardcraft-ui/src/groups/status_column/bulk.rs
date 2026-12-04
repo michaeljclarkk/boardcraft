@@ -4,6 +4,7 @@ use boardcraft_mobile_edit_client::{TableWindow, TypedCell};
 use futures::StreamExt;
 use gpui_kit::BackgroundExecutor;
 use gpui_kit::component::radio::{Radio, RadioGroup};
+use serde::{Deserialize, Serialize};
 
 pub(super) struct BulkStatus {
     chosen: Option<Uuid>,
@@ -16,13 +17,19 @@ pub(super) struct BulkStatus {
     batch: Uuid,
     pending: HashSet<Uuid>,
     failures: Vec<Failure>,
+    journal_key: Option<String>,
+    journal_raw: Option<String>,
+    journal_loaded: bool,
+    journal_pending: bool,
+    journal_dirty: bool,
+    journal_unavailable: bool,
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
     use crate::groups::status_column::tests::{large_status_structure_with_counts, status_window};
-    use crate::groups::tests::visit_titles;
+    use crate::groups::tests::{visit_session_titles, visit_titles};
     use gpui_kit::{
         TestAppContext,
         test::{TestEventExt, TestQueryExt, TestWindowExt},
@@ -622,6 +629,149 @@ mod tests {
             if committed {
                 assert_eq!(board.read.groups()[1].items()[0].id, second);
             }
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn bulk_status_journal_survives_a_cold_restart_and_clears_after_retry(cx: &mut TestAppContext) {
+        let [_, second, column] = [59, 61, 500].map(Uuid::from_u128);
+        let layout = large_status_structure_with_counts(2, 0);
+        let writes = Rc::new(Cell::new(0));
+        let last_operation = Rc::new(Cell::new(None));
+        let initial = status_window(
+            0,
+            &[(59, 1, "Ink"), (61, 1, "Sketch")],
+            "working",
+            "working",
+        );
+        let exact = status_window(0, &[(61, 1, "Sketch")], "working", "working");
+        let edit = |revision, operation_id| StatusEdit {
+            revision,
+            value: Some("done".into()),
+            operation_id,
+        };
+        let saved = StatusCell {
+            item_id: second,
+            revision: 2,
+            value: Some("done".into()),
+        };
+        let session = session::Session::with_windowed_status_steps_for_tests(
+            layout.clone(),
+            vec![
+                (
+                    (column, second, edit(1, None)),
+                    Err(EditError::Transport),
+                    initial.clone(),
+                ),
+                (
+                    (column, second, edit(1, None)),
+                    Ok(saved.clone()),
+                    status_window(0, &[(61, 2, "Sketch")], "done", "working"),
+                ),
+            ],
+            Some(exact),
+            writes.clone(),
+            Some(last_operation.clone()),
+        );
+        let (handle, table) = visit_session_titles(cx, true, ["Ink", "Sketch"], session.clone());
+        cx.update_window(handle, |_, w, cx| {
+            cx.set_reduce_motion(true);
+            table.update(cx, |board, cx| {
+                board.mount_snapshot(
+                    Some((initial.columns.clone(), initial.status.clone())),
+                    Some(initial.clone()),
+                    w,
+                    cx,
+                );
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            table.update(cx, |board, cx| {
+                board.selection = vec![second];
+                let target = board
+                    .capture_selection_status(column)
+                    .expect("selected status target");
+                board.set_selection_status(target, Some("done".into()), w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 1);
+        let operation = cx.update(|cx| {
+            let board = table.read(cx);
+            assert_eq!(board.status.bulk.failures.len(), 1);
+            board.status.bulk.failures[0].operation_id
+        });
+
+        let (restarted, restarted_table) =
+            visit_session_titles(cx, true, ["Ink", "Sketch"], session.clone());
+        cx.update_window(restarted, |_, w, cx| {
+            restarted_table.update(cx, |board, cx| {
+                board.mount_snapshot(
+                    Some((initial.columns.clone(), initial.status.clone())),
+                    Some(initial.clone()),
+                    w,
+                    cx,
+                );
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let retry = format!("bulk-status-retry-{second}");
+        cx.update_window(restarted, |_, w, cx| {
+            w.render_frame(cx);
+            let board = restarted_table.read(cx);
+            assert_eq!(board.status.bulk.failures.len(), 1);
+            assert_eq!(board.status.bulk.failures[0].item, second);
+            assert_eq!(board.status.bulk.failures[0].column, column);
+            assert_eq!(board.status.bulk.failures[0].value.as_deref(), Some("done"));
+            assert_eq!(board.status.bulk.failures[0].operation_id, operation);
+            assert!(board.selection.is_empty());
+            assert_eq!(
+                board.status.notice.as_deref(),
+                Some("1 Status changes need review. Selection is kept.")
+            );
+            assert_ne!(w.find(retry.clone()).disabled(), Some(true));
+            w.click(retry.clone(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(writes.get(), 2);
+        cx.update_window(restarted, |_, w, cx| {
+            w.render_frame(cx);
+            let board = restarted_table.read(cx);
+            assert!(board.status.bulk.failures.is_empty());
+            assert!(w.try_find(retry).is_none());
+            let accepted = board.status.cell(second).expect("accepted status cell");
+            assert_eq!(accepted.value.as_deref(), Some("done"));
+            assert_eq!(accepted.revision, 2);
+        })
+        .unwrap();
+
+        let (fresh, fresh_table) = visit_session_titles(cx, true, ["Ink", "Sketch"], session);
+        cx.update_window(fresh, |_, w, cx| {
+            fresh_table.update(cx, |board, cx| {
+                board.mount_snapshot(
+                    Some((initial.columns.clone(), initial.status.clone())),
+                    Some(initial),
+                    w,
+                    cx,
+                );
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(fresh, |_, w, cx| {
+            w.render_frame(cx);
+            let board = fresh_table.read(cx);
+            assert!(board.status.bulk.failures.is_empty());
+            assert!(board.status.notice.is_none());
+            assert!(w.try_find(format!("bulk-status-retry-{second}")).is_none());
+            assert!(board.selection.is_empty());
         })
         .unwrap();
     }
@@ -1335,6 +1485,30 @@ struct Failure {
     reviewed: bool,
 }
 
+/// One unresolved bulk Status write survives a client restart until it is
+/// reviewed. The original operation id is retained so a retry remains idempotent.
+#[derive(Serialize, Deserialize)]
+struct StoredFailure {
+    column: Uuid,
+    item: Uuid,
+    revision: i64,
+    operation_id: Uuid,
+    name: String,
+    value: Option<String>,
+    label: String,
+    conflict: bool,
+}
+
+impl StoredFailure {
+    fn valid(&self) -> bool {
+        !self.column.is_nil()
+            && !self.item.is_nil()
+            && self.revision >= 1
+            && !self.operation_id.is_nil()
+            && !self.label.is_empty()
+    }
+}
+
 async fn write_selection_status(
     binding: &session::Session,
     board: Uuid,
@@ -1422,7 +1596,73 @@ impl BulkStatus {
             batch: Uuid::new_v4(),
             pending: HashSet::new(),
             failures: Vec::new(),
+            journal_key: None,
+            journal_raw: None,
+            journal_loaded: false,
+            journal_pending: false,
+            journal_dirty: false,
+            journal_unavailable: false,
         }
+    }
+
+    fn stored_failures(&self) -> Vec<StoredFailure> {
+        let mut stored = self
+            .failures
+            .iter()
+            .map(|failure| StoredFailure {
+                column: failure.column,
+                item: failure.item,
+                revision: failure.revision,
+                operation_id: failure.operation_id,
+                name: failure.name.clone(),
+                value: failure.value.clone(),
+                label: failure.label.clone(),
+                conflict: failure.error == EditError::Conflict,
+            })
+            .collect::<Vec<_>>();
+        stored.sort_by_key(|failure| (failure.column, failure.item));
+        stored
+    }
+
+    fn journal_value(&self) -> Option<String> {
+        (!self.failures.is_empty())
+            .then(|| serde_json::to_string(&self.stored_failures()).ok())
+            .flatten()
+    }
+
+    fn restore_journal(&mut self, raw: &str) -> Result<(), ()> {
+        let stored: Vec<StoredFailure> = serde_json::from_str(raw).map_err(|_| ())?;
+        let mut seen = HashSet::new();
+        let mut restored = Vec::with_capacity(stored.len());
+        for failure in stored {
+            if !failure.valid() || !seen.insert((failure.column, failure.item)) {
+                return Err(());
+            }
+            if self
+                .failures
+                .iter()
+                .any(|current| (current.column, current.item) == (failure.column, failure.item))
+            {
+                continue;
+            }
+            restored.push(Failure {
+                column: failure.column,
+                item: failure.item,
+                revision: failure.revision,
+                operation_id: failure.operation_id,
+                name: failure.name,
+                value: failure.value,
+                label: failure.label,
+                error: if failure.conflict {
+                    EditError::Conflict
+                } else {
+                    EditError::Transport
+                },
+                reviewed: false,
+            });
+        }
+        self.failures.extend(restored);
+        Ok(())
     }
 
     pub(super) fn active(&self) -> bool {
@@ -1478,6 +1718,103 @@ impl Table {
         self.status.bulk.chosen = None;
         self.status.bulk.open.set(false);
         self.status.bulk.baseline.replace(None);
+    }
+
+    fn bulk_status_journal_key(&self) -> Option<String> {
+        let actor = self.columns.accepted.as_ref()?.actor_id;
+        (!actor.is_nil()).then(|| format!("bulk-status:{actor}:{}", self.board))
+    }
+
+    /// Read the retained bulk write before the board offers its Retry controls.
+    pub(in crate::groups) fn discover_bulk_status_journal(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.bulk_status_journal_key() else {
+            return;
+        };
+        if self.status.bulk.journal_key.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        self.status.bulk.journal_key = Some(key.clone());
+        self.status.bulk.journal_raw = None;
+        self.status.bulk.journal_loaded = false;
+        self.status.bulk.journal_pending = false;
+        self.status.bulk.journal_dirty = false;
+        self.status.bulk.journal_unavailable = false;
+        self.status.bulk.failures.clear();
+        self.status.notice = None;
+        let binding = self.binding.clone();
+        cx.spawn(async move |table, cx| {
+            let result = binding.read_cell_draft(key.clone()).await;
+            let _ = table.update(cx, |table, cx| {
+                if table.status.bulk.journal_key.as_deref() != Some(key.as_str()) {
+                    return;
+                }
+                table.status.bulk.journal_loaded = true;
+                match result {
+                    Ok(raw) => {
+                        if let Some(raw) = raw.as_deref()
+                            && table.status.bulk.restore_journal(raw).is_err()
+                        {
+                            table.status.bulk.journal_unavailable = true;
+                        }
+                        table.status.bulk.journal_raw = raw;
+                    }
+                    Err(()) => table.status.bulk.journal_unavailable = true,
+                }
+                table.status.notice = table.status.bulk.notice();
+                table.sync_bulk_status_journal(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A batch that fails after an accepted write stays on this device until it
+    /// has been reviewed, even when the client is closed and reopened.
+    pub(in crate::groups) fn sync_bulk_status_journal(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.bulk_status_journal_key() else {
+            return;
+        };
+        if self.status.bulk.journal_key.as_deref() != Some(key.as_str())
+            || !self.status.bulk.journal_loaded
+            || self.status.bulk.journal_unavailable
+        {
+            return;
+        }
+        if self.status.bulk.journal_pending {
+            self.status.bulk.journal_dirty = true;
+            return;
+        }
+        let wanted = self.status.bulk.journal_value();
+        if wanted == self.status.bulk.journal_raw {
+            return;
+        }
+        let expected = self.status.bulk.journal_raw.clone();
+        let binding = self.binding.clone();
+        self.status.bulk.journal_pending = true;
+        cx.spawn(async move |table, cx| {
+            let result = binding
+                .update_cell_draft(key.clone(), expected, wanted.clone())
+                .await;
+            let _ = table.update(cx, |table, cx| {
+                if table.status.bulk.journal_key.as_deref() != Some(key.as_str()) {
+                    return;
+                }
+                table.status.bulk.journal_pending = false;
+                match result {
+                    Ok(true) => {
+                        table.status.bulk.journal_raw = wanted;
+                        table.status.bulk.journal_unavailable = false;
+                    }
+                    _ => table.status.bulk.journal_unavailable = true,
+                }
+                if table.status.bulk.journal_dirty {
+                    table.status.bulk.journal_dirty = false;
+                    table.sync_bulk_status_journal(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn bulk_status_is_primary(&self, column: Uuid) -> bool {
@@ -1832,6 +2169,7 @@ impl Table {
             }
         }
         self.status.notice = self.status.bulk.notice();
+        self.sync_bulk_status_journal(cx);
         if changed.is_empty() {
             cx.notify();
             return None;
@@ -2286,6 +2624,8 @@ impl Table {
                 });
             }
         }
+        self.status.notice = self.status.bulk.notice();
+        self.sync_bulk_status_journal(cx);
         cx.notify();
     }
 
@@ -2314,6 +2654,7 @@ impl Table {
             _ => {}
         }
         self.status.notice = self.status.bulk.notice();
+        self.sync_bulk_status_journal(cx);
         cx.notify();
     }
 
@@ -2400,6 +2741,7 @@ impl Table {
                         }
                         table.review_cached_selection_status(target.column, &cell);
                         table.status.notice = table.status.bulk.notice();
+                        table.sync_bulk_status_journal(cx);
                         table.apply_reviewed_selection_status(target.column, target.item, w, cx);
                     }
                     Err(error @ (EditError::PermissionDenied | EditError::SessionRejected)) => {

@@ -35,4 +35,25 @@ impl super::EditClient {
         }
         Ok(entries)
     }
+
+    /// Fetch board-wide changes using the current session, newest first.
+    pub fn board_activity(
+        &self,
+        board: Uuid,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ActivityEntry>, super::EditError> {
+        let (entries, _): (Vec<ActivityEntry>, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/activity/{board}?offset={offset}&limit={limit}"),
+            None,
+        )?;
+        if entries
+            .iter()
+            .any(|entry| entry.id.is_nil() || entry.board_id != board || entry.item_id.is_nil())
+        {
+            return Err(super::EditError::HostFault);
+        }
+        Ok(entries)
+    }
 }

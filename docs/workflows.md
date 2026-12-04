@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-04 — Board Activity log
+
+The board tools menu now offers Activity log. It opens the same shared activity surface on the board-wide history instead of one item. Chrome on the persistent Review board showed 12 changes with actor, field, before/after values and UTC timestamps, including the two bulk Status writes from the recovery check; Back returned to the board. The store check reads newest-first across two items and pages with offset/limit while item history remains unchanged. The shared UI check opens the log from the tools menu and returns. Windows desktop and WebAssembly builds pass. Android was not packaged and no Windows/Android Activity screen was observed. Date sections, relative ages, item thumbnails, the source board-log composition and live cross-client refresh remain open. Foundation reaches 100% for its store workflows; Columns and UI keep their own open gaps.
+
+## 2026-12-04 — Cold restart bulk Status recovery
+
+A failed bulk Status write is now retained in the actor/board draft journal with its item, column, requested value and original operation id. Reopening the board restores the same failure notice and per-row Retry controls even though the original selection is gone.
+
+Chrome was signed into the persistent Review board on `127.0.0.1:5085`. The host was stopped, Review artwork and Sketch were selected, and bulk Status/Done failed with two `Status save not confirmed` notices and Retry change controls. The tab was closed. The host was restarted and a fresh tab signed in again: both failures were still listed without the selection, and each Retry read the current value before saving Done. PostgreSQL then showed Review artwork at item/cell revision 14 and Sketch at 5 with Status activity from `Working on it` to `Done`. No Retry repeated an automation.
+
+The new GPUI check closes and reopens the board against the retained journal, verifies the original operation id and clears the journal after a successful retry. The three existing interrupted-write checks (committed, rolled back, rewritten) still pass, as does the native draft-key check. Windows desktop and WebAssembly builds pass; Android and Windows live recovery were not observed. The full shared UI suite reports 384 passed and the unmodified long-text corner-grip geometry check fails; every new and related check passes. The remaining bulk Status concern is live Android/WinUI observation and a cold restart with an automation that replaces the requested label. Foundation reaches 100% for its store workflows.
+
 ## 2026-12-04 — Recover a Status rewritten by automation
 
 On Tuesday Demo Tasks, two selected rows were set to In Progress. Draft project brief showed In Progress and a rule set Collect vendor quotes to Done in the same group. The group summary showed all three colors. Run history showed one successful rule run and one condition that did not match. Tuesday mobile read both updated cells and restored their original To Do labels in the same bulk picker. Both source clients cleared their selections and the rule was disabled. The source failure screen was not exercised live.
