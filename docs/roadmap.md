@@ -6,7 +6,7 @@ Updated 2026-12-04. This file holds the one task to work on next. The delivery o
 
 ## Next task
 
-**Next — Foundation review and retry after an interrupted bulk Status save.** Interrupt a Status batch on a large board after some rows have saved. Verify that the selected rows and scroll stay in place, the retry reads the exact affected items, and accepted saves and automations run once. Check Windows, Chrome and Android, including reconnection from an unclear save. [Latest workflow checks](workflows.md#2026-12-04--bulk-status-with-an-automatic-group-move)
+**Next — Foundation recovery when automation replaces the saved Status.** Lose the reply to a Status save whose automation changes that same cell to a different label. Verify that Retry recognizes the accepted edit, shows the final label in place and avoids a second automation run. Check Windows, Chrome and Android on the same fixture. [Latest workflow checks](workflows.md#2026-12-04--retry-an-interrupted-bulk-status-save)
 
 **Current owner direction, 2026-12-02 — Mobile is Tuesday mobile's screens, not the desktop layout.** Verified against `../Tuesday/Mobile/Tuesday.Mobile`: native Home (Rise and shine), Chats (Sidekick), My Work, Notifications, the item screen and More, plus the board with a native top bar and dock; More is deprecated into App Settings. `Shell/ShellNavigation.cs` chooses `boardFind` or `writeUpdate`, and `Views/ShellTabBar.xaml` is the five-tab bar shown only on native pages. Each screen is built once in `crates/boardcraft-ui` and presented only on mobile; Windows and browser keep Tuesday's desktop layout from the same shared components, with the board's own mobile conditions inside that shared implementation.
 

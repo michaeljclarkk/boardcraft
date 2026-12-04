@@ -607,13 +607,13 @@ impl BoardTransport for Unavailable {
             .windowed_status
             .as_ref()
             .and_then(|test| {
-                if test.bulk_windows.is_empty() {
+                if test.bulk_windows.is_empty() || (test.exact_row.is_some() && limit == 1) {
                     return Some(test.current().2.clone());
                 }
                 test.bulk_windows
                     .iter()
                     .find(|window| {
-                        test.completed.get() == test.steps.len()
+                        (test.exact_row.is_some() || test.completed.get() == test.steps.len())
                             && window.offset == offset
                             && window.items.len() == limit
                     })
@@ -681,10 +681,15 @@ impl BoardTransport for Unavailable {
                     .as_ref()
                     .filter(|_| search.is_empty() && *filters == ViewFilters::default())
                     .and_then(|test| {
+                        if let Some(window) = &test.exact_row {
+                            return window
+                                .items
+                                .iter()
+                                .any(|row| row.id == item)
+                                .then(|| window.clone());
+                        }
                         if test.bulk_windows.is_empty() {
-                            return (test.current().0.1 == item)
-                                .then(|| test.exact_row.clone())
-                                .flatten();
+                            return None;
                         }
                         test.steps
                             .iter()
@@ -1292,6 +1297,33 @@ impl Session {
                 steps,
                 exact_row: None,
                 bulk_windows: windows,
+                bulk_groups: groups,
+            }),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_reconnected_status_for_tests(
+        table: MainTableRead,
+        exact_row: TableWindow,
+        cached_window: TableWindow,
+        groups: Vec<GroupSelection>,
+        next_write: WindowedStatusStep,
+        writes: Rc<Cell<usize>>,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            columns: Some(ColumnTable {
+                cells: Vec::new(),
+                ..cached_window.columns.clone()
+            }),
+            windowed_status: Some(WindowedStatusTest {
+                writes,
+                completed: Cell::new(0),
+                steps: vec![next_write],
+                exact_row: Some(exact_row),
+                bulk_windows: vec![cached_window],
                 bulk_groups: groups,
             }),
             ..Default::default()
