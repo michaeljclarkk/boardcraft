@@ -120,17 +120,14 @@ impl StatusColumn {
             && accepted.column_id == read.column_id
         {
             for cell in &mut read.cells {
-                if let Some(newer) = accepted
-                    .cells
-                    .iter()
-                    .find(|old| old.item_id == cell.item_id && old.revision > cell.revision)
+                if let Some(focus) = self.cells.get(&cell.item_id)
+                    && let Some(newer) = accepted.cells.get(focus.index)
+                    && newer.revision > cell.revision
                 {
                     *cell = newer.clone();
                 }
             }
         }
-        self.cells
-            .retain(|id, _| read.cells.iter().any(|cell| cell.item_id == *id));
         for (index, cell) in read.cells.iter().enumerate() {
             let focus = self.cells.entry(cell.item_id).or_insert_with(|| CellFocus {
                 index,
@@ -141,6 +138,11 @@ impl StatusColumn {
             });
             focus.index = index;
         }
+        self.cells.retain(|id, focus| {
+            read.cells
+                .get(focus.index)
+                .is_some_and(|cell| &cell.item_id == id)
+        });
         self.accepted = Some(read);
         self.loading = false;
         self.failed = false;

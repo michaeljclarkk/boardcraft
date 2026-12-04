@@ -1,5 +1,7 @@
 use super::*;
-use boardcraft_mobile_edit_client::{ColumnKind, ColumnTable, SavedItem, StatusTable, TableWindow};
+use boardcraft_mobile_edit_client::{
+    ColumnKind, ColumnTable, GroupSelection, SavedItem, StatusTable, TableWindow,
+};
 use futures::stream::{StreamExt, TryStreamExt};
 use std::collections::HashSet;
 use std::ops::Range;
@@ -14,6 +16,95 @@ pub(super) struct ReorderedRows {
     offset: usize,
     slots: Vec<Option<Uuid>>,
     affected: Range<usize>,
+}
+
+pub(super) struct BulkStatusProjectionQuery {
+    board_revision: i64,
+    view_revision: i64,
+    search: String,
+    filters: ViewFilters,
+    pages: Vec<usize>,
+    selected_groups: Vec<String>,
+}
+
+pub(super) struct BulkStatusProjection {
+    layout: MainTableRead,
+    columns: ColumnTable,
+    windows: Vec<TableWindow>,
+    groups: Vec<GroupSelection>,
+    search: String,
+    filters: ViewFilters,
+}
+
+impl BulkStatusProjectionQuery {
+    pub(super) async fn read(
+        &self,
+        binding: &session::Session,
+        board: Uuid,
+    ) -> Result<BulkStatusProjection, EditError> {
+        let (layout, columns) =
+            refresh_filtered_structure(binding, board, &self.search, &self.filters).await?;
+        let columns = columns.ok_or(EditError::PermissionDenied)?;
+        if !layout.is_structure()
+            || layout.revision() != self.board_revision
+            || layout.view_revision() != self.view_revision
+        {
+            return Err(EditError::Conflict);
+        }
+        let count = layout.groups().iter().map(|group| group.item_count()).sum();
+        let layout_ref = &layout;
+        let columns_ref = &columns;
+        let windows =
+            futures::stream::iter(self.pages.iter().copied().filter(|&page| page < count))
+                .map(|page| async move {
+                    let len = WINDOW_ROWS.min(count - page);
+                    let window = session::table_window_with_filters(
+                        binding,
+                        board,
+                        page,
+                        len,
+                        &self.search,
+                        &self.filters,
+                    )
+                    .await?;
+                    if window.offset != page
+                        || window.items.len() != len
+                        || !same_snapshot(layout_ref, columns_ref, &window)
+                    {
+                        return Err(EditError::Conflict);
+                    }
+                    Ok(window)
+                })
+                .buffered(4)
+                .try_collect();
+        let groups = futures::stream::iter(&self.selected_groups)
+            .map(|group| async move {
+                match session::group_selection(binding, board, group, &self.search).await {
+                    Ok(read)
+                        if read.board_revision == layout_ref.revision()
+                            && read.view_revision == layout_ref.view_revision()
+                            && read.search_revision == layout_ref.search_revision() =>
+                    {
+                        Ok(Some(read))
+                    }
+                    Ok(_) => Err(EditError::Conflict),
+                    Err(EditError::InvalidDraft) => Ok(None),
+                    Err(error) => Err(error),
+                }
+            })
+            .buffered(4)
+            .try_filter_map(|group| async { Ok(group) })
+            .try_collect();
+        let (windows, groups) = futures::try_join!(windows, groups)?;
+        Ok(BulkStatusProjection {
+            layout,
+            columns,
+            windows,
+            groups,
+            search: self.search.clone(),
+            filters: self.filters.clone(),
+        })
+    }
 }
 
 pub(super) enum StatusRowRead {
@@ -401,6 +492,190 @@ impl Table {
         }
         let ordinal = self.row_windows.item_ordinal(item)?;
         Some((ordinal, self.window_search().to_owned()))
+    }
+
+    pub(super) fn bulk_status_projection_query(&self) -> Option<BulkStatusProjectionQuery> {
+        if !self.read.is_structure() {
+            return None;
+        }
+        let mut pages: Vec<_> = self
+            .row_windows
+            .slots
+            .chunks(WINDOW_ROWS)
+            .enumerate()
+            .filter(|(_, rows)| rows.iter().any(Option::is_some))
+            .map(|(page, _)| page * WINDOW_ROWS)
+            .collect();
+        pages.extend(self.row_windows.requests.keys().copied());
+        if let Some((first, last)) = self.row_windows.visible {
+            pages.extend((first / WINDOW_ROWS * WINDOW_ROWS..=last).step_by(WINDOW_ROWS));
+        }
+        pages.sort_unstable();
+        pages.dedup();
+        Some(BulkStatusProjectionQuery {
+            board_revision: self.read.revision(),
+            view_revision: self.read.view_revision(),
+            search: self.window_search().to_owned(),
+            filters: self.view_filters.clone(),
+            pages,
+            selected_groups: if self.view_filters == ViewFilters::default() {
+                self.selection_groups.keys().cloned().collect()
+            } else {
+                Vec::new()
+            },
+        })
+    }
+
+    pub(super) fn accept_bulk_status_projection(
+        &mut self,
+        projection: BulkStatusProjection,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let BulkStatusProjection {
+            mut layout,
+            mut columns,
+            windows,
+            groups,
+            search,
+            filters,
+        } = projection;
+        if search != self.window_search()
+            || filters != self.view_filters
+            || layout.revision() != self.read.revision()
+            || layout.view_revision() != self.read.view_revision()
+            || layout.is_editable() != self.read.is_editable()
+            || layout.is_manageable() != self.read.is_manageable()
+            || layout.groups().len() != self.read.groups().len()
+            || layout
+                .groups()
+                .iter()
+                .zip(self.read.groups())
+                .any(|(new, old)| {
+                    new.id() != old.id()
+                        || new.revision() != old.revision()
+                        || new.is_collapsed() != old.is_collapsed()
+                        || new.name() != old.name()
+                        || new.colour() != old.colour()
+                })
+            || self.columns.accepted.as_ref().is_none_or(|current| {
+                current.actor_id != columns.actor_id
+                    || current.board_revision != columns.board_revision
+            })
+        {
+            return false;
+        }
+
+        let count = layout.groups().iter().map(|group| group.item_count()).sum();
+        let mut slots = vec![None; count];
+        let mut accepted = HashMap::new();
+        let mut status: Option<StatusTable> = None;
+        let revisions: HashMap<_, _> = self
+            .read
+            .groups()
+            .iter()
+            .flat_map(|group| group.items())
+            .map(|item| (item.id, item.revision))
+            .collect();
+        for window in windows {
+            let end = window.offset + window.items.len();
+            for (slot, item) in slots[window.offset..end].iter_mut().zip(window.items) {
+                *slot = Some(item.id);
+                if revisions
+                    .get(&item.id)
+                    .is_some_and(|&old| old > item.revision)
+                    || accepted.insert(item.id, item).is_some()
+                {
+                    return false;
+                }
+            }
+            columns.cells.extend(window.columns.cells);
+            if let Some(incoming) = window.status {
+                if let Some(current) = &mut status {
+                    if current.column_id != incoming.column_id
+                        || current.choices != incoming.choices
+                    {
+                        return false;
+                    }
+                    current.cells.extend(incoming.cells);
+                } else {
+                    status = Some(incoming);
+                }
+            }
+        }
+
+        let mut members = HashSet::new();
+        if groups.iter().flat_map(|group| &group.items).any(|item| {
+            !members.insert(item.id) || accepted.get(&item.id).is_some_and(|window| window != item)
+        }) {
+            return false;
+        }
+
+        let mut offset = 0;
+        let group_counts: Vec<_> = layout
+            .groups()
+            .iter()
+            .map(|group| (group.id().to_owned(), group.item_count()))
+            .collect();
+        for (group, count) in group_counts {
+            let end = offset + count;
+            let rows = slots[offset..end]
+                .iter()
+                .flatten()
+                .map(|id| accepted[id].clone())
+                .collect();
+            layout.replace_loaded_items(&group, rows);
+            offset = end;
+        }
+        self.read = layout;
+        self.row_windows.invalidate();
+        self.row_windows.slots = slots;
+
+        let selected: HashSet<_> = self.selection.iter().copied().collect();
+        self.selection_groups.clear();
+        for group in groups {
+            self.selection_groups.insert(
+                group.group_id,
+                group.items.iter().map(|item| item.id).collect(),
+            );
+            for item in group
+                .items
+                .into_iter()
+                .filter(|item| selected.contains(&item.id))
+            {
+                if self
+                    .selection_records
+                    .get(&item.id)
+                    .is_none_or(|old| old.revision <= item.revision)
+                {
+                    self.selection_records.insert(item.id, item);
+                }
+            }
+        }
+        for item in accepted.into_values() {
+            if selected.contains(&item.id)
+                && self
+                    .selection_records
+                    .get(&item.id)
+                    .is_none_or(|old| old.revision <= item.revision)
+            {
+                self.selection_records.insert(item.id, item.clone());
+            }
+            if let Some(existing) = self.rows.get(&item.id) {
+                existing.update(cx, |row, cx| row.sync(&item, self.read.is_editable(), cx));
+            } else {
+                self.retain_name_row(&item, w, cx);
+            }
+        }
+        for group in self.read.groups() {
+            if let Some(drag) = self.row_drags.get(group.id()) {
+                let mut drag = drag.borrow_mut();
+                drag.cancel();
+                drag.set_order(group.items().iter().map(|item| item.id.to_string().into()));
+            }
+        }
+        self.accept_window_cells(columns, status, w, cx);
+        true
     }
 
     pub(super) fn accept_changed_row(
