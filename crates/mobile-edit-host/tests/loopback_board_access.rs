@@ -8701,6 +8701,7 @@ fn typed_text_and_automation_routes_save_list_toggle_archive_and_record_runs() {
         history.runs[0].outcome,
         boardcraft_mobile_edit_client::AutomationOutcome::Succeeded
     );
+    boardcraft_mobile_edit_host::notification_delivery::deliver_due(&mut f.connect()).unwrap();
     let inbox = c.list_notifications(false).unwrap();
     assert_eq!(inbox.unread, 1);
     assert!(inbox.notifications[0].message.contains("Review renamed"));
@@ -8754,6 +8755,7 @@ fn typed_text_and_automation_routes_save_list_toggle_archive_and_record_runs() {
         ]
     );
     let runs = c.automation_history(f.board, None, 0).unwrap();
+    boardcraft_mobile_edit_host::notification_delivery::deliver_due(&mut f.connect()).unwrap();
     let notifications = c.list_notifications(false).unwrap();
     assert_eq!(runs.runs.len(), 2);
     assert_eq!(notifications.unread, 2);

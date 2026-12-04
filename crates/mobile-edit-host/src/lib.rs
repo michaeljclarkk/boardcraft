@@ -13,6 +13,7 @@ mod home;
 mod item_import;
 mod job_workers;
 mod my_work;
+pub mod notification_delivery;
 mod notifications;
 mod quick_search;
 mod realtime;

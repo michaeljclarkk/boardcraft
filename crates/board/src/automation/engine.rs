@@ -560,7 +560,16 @@ fn apply_rules(
             if outcome == Outcome::Succeeded {
                 for action in &definition.actions {
                     execute(
-                        db, board, item, &mut state, action, index, &event, rule, &catalog,
+                        db,
+                        board,
+                        item,
+                        &mut state,
+                        action,
+                        index,
+                        &event,
+                        rule,
+                        &catalog,
+                        &idempotency,
                     )?;
                     index += 1;
                 }
@@ -568,7 +577,16 @@ fn apply_rules(
                     for action in &group.actions {
                         if *branch {
                             execute(
-                                db, board, item, &mut state, action, index, &event, rule, &catalog,
+                                db,
+                                board,
+                                item,
+                                &mut state,
+                                action,
+                                index,
+                                &event,
+                                rule,
+                                &catalog,
+                                &idempotency,
                             )?;
                         }
                         index += 1;
@@ -745,6 +763,7 @@ fn execute(
     event: &Event,
     rule: &Rule,
     catalog: &Catalog,
+    idempotency: &str,
 ) -> Result<(), Error> {
     match action.kind {
         ActionKind::ChangeStatus => {
@@ -804,6 +823,7 @@ fn execute(
             };
             let title = action.title.as_deref().unwrap_or("Automation notification");
             let message = action.message.as_deref().unwrap_or("");
+            let automation_id = store_uuid(&rule.id)?;
             let mut seen = HashSet::new();
             for recipient in recipients {
                 if !seen.insert(recipient.clone()) {
@@ -819,22 +839,21 @@ fn execute(
                 if exists.is_none() {
                     continue;
                 }
-                db.execute(
-                    "INSERT INTO inbox_notifications(
-                        id,board_id,item_id,automation_id,recipient_id,kind,title,message)
-                     VALUES(gen_random_uuid(),$1,$2,$3,$4,'automation',$5,$6)
-                     ON CONFLICT DO NOTHING",
-                    &[
-                        &board.as_uuid(),
-                        &item.as_uuid(),
-                        &store_uuid(&rule.id)?,
-                        &recipient,
-                        &expand(title, state, event, catalog),
-                        &expand(message, state, event, catalog),
-                    ],
+                crate::notifications::enqueue_delivery(
+                    db,
+                    &crate::notifications::DeliveryIntent {
+                        board_id: board.as_uuid(),
+                        item_id: item.as_uuid(),
+                        automation_id: Some(automation_id),
+                        recipient_id: recipient,
+                        actor_id: Some(event.actor),
+                        kind: "automation",
+                        title: expand(title, state, event, catalog),
+                        message: expand(message, state, event, catalog),
+                        idempotency_key: format!("notify:{idempotency}:{index}:{recipient}"),
+                    },
                 )?;
             }
-            let _ = index;
         }
         ActionKind::SetDate | ActionKind::PushDate => {
             let column = action.column_id.as_deref().unwrap_or("");

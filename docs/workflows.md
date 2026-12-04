@@ -1,5 +1,13 @@
 # Workflow and gap register
 
+## 2026-12-04 — DeliverNotifications
+
+Automation `Notify` actions now queue a durable `notification_deliveries` intent in the same item transaction instead of inserting an inbox row immediately. The recurring `deliver-local-notifications` job claims due receipts with `FOR UPDATE SKIP LOCKED`, applies the recipient's category and email/push preferences plus current board and item access, and inserts one inbox row whose identity is the delivery id. The email request records `not_configured` because this build has no sender; in-app delivery still succeeds. A lost grant or opted-out category records `suppressed`. Failures retry after `1, 2, 4, 8` minutes and become terminal on the fifth automatic attempt.
+
+Live on Review `9556925d-ab54-4ad5-b093-a1356a437836`: renaming `Review artwork` through GraphQL `saveItem` created a pending `automation` receipt for the rule creator while the inbox stayed at 3 rows. The next scheduled sweep produced state `delivered`, attempts 1, and one inbox row with id and `delivery_id` equal to the receipt, `email_status=not_requested` and `push_eligible=true`; `notificationInbox` returned the new row first with the rule title. A second rule addressed a member with no workspace membership or board subscription: its receipt became `suppressed` and created no inbox row while the creator's receipt delivered. The fixture rules, receipts and inbox rows were removed and the item title restored.
+
+PostgreSQL checks: six delivery checks pass for allowed delivery and replay, lost grant, category opt-out, email-enabled in-app delivery, a failed inbox insert followed by a forced retry without a duplicate row, idempotency and the reference backoff. The board automation, button and date checks and the loopback automation route check pass after the producer change. Inspecting/cancelling a delivery from a product screen remains absent because the reference exposes no Jobs dashboard; cancellation remains the queue API.
+
 ## 2026-12-04 — Durable jobs engine and file purge
 
 The reference's Hangfire surface is now one Rust queue in `crates/jobs`: `job_queue` receipts, durable `job_recurring` registrations, a dedicated worker connection, `FOR UPDATE SKIP LOCKED` claims, ten-minute leases, bounded `1, 2, 4, 8` minute retries and an inspection/cancel API. The persistent host starts one worker; test hosts do not.

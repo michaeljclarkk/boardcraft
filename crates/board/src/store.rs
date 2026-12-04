@@ -658,6 +658,15 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         tx.batch_execute(include_str!("../migrations/0062_file_purge.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (62)", &[])?;
     }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=63", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!(
+            "../migrations/0063_notification_deliveries.sql"
+        ))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (63)", &[])?;
+    }
     tx.commit()
 }
 

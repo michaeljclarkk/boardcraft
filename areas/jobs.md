@@ -2,7 +2,7 @@
 id: jobs
 name: Durable jobs
 order: 11
-percent: 50
+percent: 60
 code: crates/jobs
 ---
 # Durable jobs
@@ -13,7 +13,7 @@ Background scheduling that survives restart: the Hangfire equivalent. Enqueue on
 
 - [x] Enqueue work with a committed change
 - [x] Run it after restart
-- [ ] Retry a failure without replaying the effect twice
+- [x] Retry a failure without replaying the effect twice
 - [ ] Inspect and cancel a queued job
 
 ## Notes
@@ -30,6 +30,14 @@ Live evidence, 2026-12-04, persistent Review board `9556925d-ab54-4ad5-b093-a135
 - The recurring `purge-deleted-files` row ran at startup and completed.
 - The server was stopped with queued work present (`purge-file`, state `queued`, attempts 0, file bytes 10). After restart the same row ran once: state `succeeded`, one attempt, bytes 0, purge receipt set.
 
-Focused checks: `cargo test -p boardcraft-jobs` ran 6 cron checks and 16 PostgreSQL queue/retry/restart/cancel checks, all passing. `cargo test -p boardcraft-mobile-edit-host --lib job_workers::` ran 3 file-purge checks, all passing. Retry and cancel are covered by those tests but were not induced in the live server; the reference exposes no Jobs screen or Hangfire dashboard, so no product UI was added.
+The `deliver-local-notifications` recurring sweep is also ported. Automation `Notify` actions now write a `notification_deliveries` intent inside the item transaction (board migration `0063_notification_deliveries.sql`) instead of inserting an inbox row directly. The job claims one due receipt with `FOR UPDATE SKIP LOCKED`, reads the recipient's category/master preferences and current board/item access, then inserts one inbox row whose id and `delivery_id` are the receipt id. A lost grant or an opted-out category records `suppressed`; an email request records `not_configured` and still delivers in-app because this build has no mail sender. Failures keep the reference's bounded `1, 2, 4, 8` minute retry and terminal fifth attempt. The inbox carries `delivery_id`, `email_status` and `push_eligible`; host migration `0010_notification_deliveries.sql` adds those columns and widens the kind check to the reference's seven kinds.
 
-Remaining reference job bodies are blocked on their own areas, not on this engine: `DeliverNotifications` (notification delivery model), `RunCsvImports`/`RunMondayCaptures`/`ResolveMondayImportSets` (imports and captures), `PublishScheduledPosts` (conversations and scheduled updates), `ProcessAircallReceipts` (Aircall integration) and `SidekickSweep` (Sidekick AI). Fire-and-forget producers `RunAccountExport` and `SidekickWorker` are blocked the same way.
+Live evidence for delivery, same date and board:
+
+- Renaming `Review artwork` through GraphQL `saveItem` created a pending `automation` delivery for the rule creator and left the inbox unchanged at 3 rows. At the next `deliver-local-notifications` minute the receipt became `delivered`, attempts 1, and the inbox gained one row whose id and `delivery_id` are the receipt id, `email_status=not_requested`, `push_eligible=true`; `notificationInbox` returned it first with the rule's title.
+- A second rule addressed a member with no workspace membership or board subscription. Its receipt became `suppressed` with no inbox row while the creator's receipt delivered. Both test rules and their fixture receipts were removed and the item title restored afterwards.
+- Retry is covered by PostgreSQL checks (one failed inbox insert, then a forced due time and a successful second attempt without a duplicate row), not induced in the live server.
+
+Focused checks: `cargo test -p boardcraft-jobs` ran 6 cron checks and 16 PostgreSQL queue/retry/restart/cancel checks. `cargo test -p boardcraft-mobile-edit-host --lib notification_delivery::` ran 6 delivery checks covering allowed delivery, replay, lost grant, category opt-out, email-enabled in-app delivery, failure recovery, idempotency and backoff. `cargo test -p boardcraft-mobile-edit-host --lib job_workers::` ran 3 file-purge checks. The board automation/button/date suite and the loopback automation route check pass after the producer change. The reference exposes no Jobs screen or Hangfire dashboard, so no product UI was added.
+
+Remaining reference job bodies are blocked on their own areas, not on this engine: `RunCsvImports`/`RunMondayCaptures`/`ResolveMondayImportSets` (imports and captures), `PublishScheduledPosts` (conversations and scheduled updates), `ProcessAircallReceipts` (Aircall integration) and `SidekickSweep` (Sidekick AI). Fire-and-forget producers `RunAccountExport` and `SidekickWorker` are blocked the same way.
