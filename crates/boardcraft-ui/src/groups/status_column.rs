@@ -1297,7 +1297,7 @@ mod tests {
         large_status_structure_with_counts(1, 1)
     }
 
-    fn large_status_structure_with_counts(first: usize, second: usize) -> MainTableRead {
+    pub(super) fn large_status_structure_with_counts(first: usize, second: usize) -> MainTableRead {
         let groups = serde_json::from_value(serde_json::json!([
             {"id":"g-a", "name":"Work", "colour":"#443322", "revision":1, "collapsed":false, "item_count":first, "items":[]},
             {"id":"g-b", "name":"Other", "colour":"#443322", "revision":1, "collapsed":false, "item_count":second, "items":[]},
@@ -1306,7 +1306,7 @@ mod tests {
         MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap()
     }
 
-    fn status_window(
+    pub(super) fn status_window(
         offset: usize,
         items: &[(u128, i64, &str)],
         primary: &str,
