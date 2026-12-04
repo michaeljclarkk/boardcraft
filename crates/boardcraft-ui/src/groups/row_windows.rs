@@ -1,7 +1,7 @@
 use super::*;
 use boardcraft_mobile_edit_client::{
-    ColumnKind, ColumnTable, GroupSelection, SavedItem, StatusLabelRevisions, StatusTable,
-    TableWindow,
+    ColumnKind, ColumnTable, GroupSelection, SavedItem, StatusCell, StatusLabelRevisions,
+    StatusTable, TableWindow,
 };
 use futures::stream::{StreamExt, TryStreamExt};
 use std::collections::HashSet;
@@ -25,7 +25,8 @@ pub(super) struct BulkStatusProjectionQuery {
     search: String,
     filters: ViewFilters,
     pages: Vec<usize>,
-    selected_groups: Vec<String>,
+    groups: HashMap<String, (usize, bool)>,
+    selected_count: usize,
 }
 
 pub(super) struct BulkStatusProjection {
@@ -33,6 +34,7 @@ pub(super) struct BulkStatusProjection {
     columns: ColumnTable,
     windows: Vec<TableWindow>,
     groups: Vec<GroupSelection>,
+    selected_rows: Vec<SavedItem>,
     search: String,
     filters: ViewFilters,
 }
@@ -42,6 +44,7 @@ impl BulkStatusProjectionQuery {
         &self,
         binding: &session::Session,
         board: Uuid,
+        saved: &[StatusCell],
     ) -> Result<BulkStatusProjection, EditError> {
         let (layout, columns) =
             refresh_filtered_structure(binding, board, &self.search, &self.filters).await?;
@@ -78,9 +81,20 @@ impl BulkStatusProjectionQuery {
                 })
                 .buffered(4)
                 .try_collect();
-        let groups = futures::stream::iter(&self.selected_groups)
+        let can_read_membership = self.filters == ViewFilters::default();
+        let groups = layout.groups().iter().filter(|group| {
+            let count = group.item_count();
+            can_read_membership
+                && self
+                    .groups
+                    .get(group.id())
+                    .is_some_and(|&(previous, tracked)| {
+                        tracked || (previous < count && count <= self.selected_count)
+                    })
+        });
+        let groups = futures::stream::iter(groups)
             .map(|group| async move {
-                match session::group_selection(binding, board, group, &self.search).await {
+                match session::group_selection(binding, board, group.id(), &self.search).await {
                     Ok(read)
                         if read.board_revision == layout_ref.revision()
                             && read.view_revision == layout_ref.view_revision()
@@ -96,12 +110,43 @@ impl BulkStatusProjectionQuery {
             .buffered(4)
             .try_filter_map(|group| async { Ok(group) })
             .try_collect();
-        let (windows, groups) = futures::try_join!(windows, groups)?;
+        let (windows, groups): (Vec<TableWindow>, Vec<GroupSelection>) =
+            futures::try_join!(windows, groups)?;
+        let loaded: HashMap<_, _> = windows
+            .iter()
+            .flat_map(|window| &window.items)
+            .chain(groups.iter().flat_map(|group| &group.items))
+            .map(|row| (row.id, row.revision))
+            .collect();
+        if saved.iter().any(|cell| {
+            loaded
+                .get(&cell.item_id)
+                .is_some_and(|&revision| revision < cell.revision)
+        }) {
+            return Err(EditError::Conflict);
+        }
+        // A move can take a selected row beyond the refreshed pages and its original group.
+        let selected_rows = futures::stream::iter(
+            saved
+                .iter()
+                .filter(|cell| !loaded.contains_key(&cell.item_id)),
+        )
+        .map(|cell| async move {
+            let row = session::table_item(binding, board, cell.item_id).await?;
+            if row.id != cell.item_id || row.revision < cell.revision {
+                return Err(EditError::Conflict);
+            }
+            Ok(row)
+        })
+        .buffer_unordered(4)
+        .try_collect()
+        .await?;
         Ok(BulkStatusProjection {
             layout,
             columns,
             windows,
             groups,
+            selected_rows,
             search: self.search.clone(),
             filters: self.filters.clone(),
         })
@@ -548,17 +593,28 @@ impl Table {
             search: self.window_search().to_owned(),
             filters: self.view_filters.clone(),
             pages,
-            selected_groups: if self.view_filters == ViewFilters::default() {
-                self.selection_groups.keys().cloned().collect()
-            } else {
-                Vec::new()
-            },
+            groups: self
+                .read
+                .groups()
+                .iter()
+                .map(|group| {
+                    (
+                        group.id().to_owned(),
+                        (
+                            group.item_count(),
+                            self.selection_groups.contains_key(group.id()),
+                        ),
+                    )
+                })
+                .collect(),
+            selected_count: self.selection.len(),
         })
     }
 
     pub(super) fn accept_bulk_status_projection(
         &mut self,
         projection: BulkStatusProjection,
+        checked_rows: Vec<SavedItem>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -567,6 +623,7 @@ impl Table {
             mut columns,
             windows,
             groups,
+            selected_rows,
             search,
             filters,
         } = projection;
@@ -662,24 +719,28 @@ impl Table {
         self.row_windows.slots = slots;
 
         let selected: HashSet<_> = self.selection.iter().copied().collect();
-        self.selection_groups.clear();
-        for group in groups {
-            self.selection_groups.insert(
-                group.group_id,
-                group.items.iter().map(|item| item.id).collect(),
-            );
-            for item in group
-                .items
-                .into_iter()
-                .filter(|item| selected.contains(&item.id))
-            {
-                if self
+        self.selection_groups = groups
+            .iter()
+            .map(|group| {
+                (
+                    group.group_id.clone(),
+                    group.items.iter().map(|item| item.id).collect(),
+                )
+            })
+            .collect();
+        for item in groups
+            .into_iter()
+            .flat_map(|group| group.items)
+            .chain(selected_rows)
+            .chain(checked_rows)
+        {
+            if selected.contains(&item.id)
+                && self
                     .selection_records
                     .get(&item.id)
                     .is_none_or(|old| old.revision <= item.revision)
-                {
-                    self.selection_records.insert(item.id, item);
-                }
+            {
+                self.selection_records.insert(item.id, item);
             }
         }
         for item in accepted.into_values() {

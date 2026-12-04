@@ -1906,9 +1906,9 @@ fn status_cell_known_revision_clear_history_and_recovery() {
 #[test]
 fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
     use boardcraft_mobile_edit_client::{
-        CellEdit, CellValue, ColumnKind, GroupSelection, NameEdit, SavedStatusLabel, StatusCell,
-        StatusChoice, StatusLabelEdit, StatusLabelRevisions, StatusLabels, TableWindow, TypedCell,
-        ViewFilters, gql,
+        AutomationOutcome, CellEdit, CellValue, ColumnKind, GroupSelection, NameEdit,
+        SavedStatusLabel, StatusCell, StatusChoice, StatusLabelEdit, StatusLabelRevisions,
+        StatusLabels, TableWindow, TypedCell, ViewFilters, gql,
     };
     use selection::SELECTED;
     use serde_json::json;
@@ -2228,11 +2228,11 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
         let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
         (request, body)
     };
-    let browser_save = |target| {
+    let browser_save = |target, revision, value: &str| {
         let (request, body) = browser_graphql(
             "PUT",
             &format!("/navigation/status/{SELECTED}/{primary}/{target}"),
-            Some(&json!({"revision":1,"value":"stuck"})),
+            Some(&json!({"revision":revision,"value":value})),
         );
         gql::decode::<StatusCell>(&request, &body).map(|(cell, _)| cell)
     };
@@ -2251,7 +2251,7 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
         let result = if target == first {
             native.set_status(SELECTED, primary, target, 1, Some("stuck".into()))
         } else {
-            browser_save(target)
+            browser_save(target, 1, "stuck")
         };
         let (revision, value) = if target == rejected {
             assert_eq!(result, Err(EditError::AccessUnavailable));
@@ -2326,18 +2326,18 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
 
     let search = "Review item";
     let search_query = ViewFilters::default().main_table_query(search);
-    let read_selected_group = |board_revision| {
+    let read_group = |group, board_revision| {
         let native_group = native
-            .read_group_selection(SELECTED, "g-90", search)
+            .read_group_selection(SELECTED, group, search)
             .unwrap();
         let path = format!(
-            "/navigation/boards/{SELECTED}/main-table/group-selection?group=g-90&{search_query}"
+            "/navigation/boards/{SELECTED}/main-table/group-selection?group={group}&{search_query}"
         );
         let (request, body) = browser_graphql("GET", &path, None);
         let browser_group = gql::decode::<GroupSelection>(&request, &body)
             .unwrap()
             .0
-            .checked("g-90", search)
+            .checked(group, search)
             .unwrap();
         for read in [&native_group, &browser_group] {
             assert_eq!(read.board_revision, board_revision);
@@ -2371,7 +2371,7 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
         native_page
     };
     let mut board_revision = initial.board_revision;
-    let selected = read_selected_group(board_revision);
+    let selected = read_group("g-90", board_revision);
     let cached = read_page(0, 48, board_revision);
     let adjacent = read_page(48, 48, board_revision);
     let cached_target = &selected.items[0];
@@ -2392,9 +2392,10 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
             Some("stuck".into()),
         )
         .unwrap();
-    let saved_unloaded = browser_save(unloaded_target.id).unwrap();
+    let saved_unloaded =
+        browser_save(unloaded_target.id, unloaded_target.revision, "stuck").unwrap();
 
-    let updated = read_selected_group(board_revision);
+    let updated = read_group("g-90", board_revision);
     let layout = native
         .read_main_table_structure_with_search(SELECTED, search)
         .unwrap();
@@ -2514,7 +2515,7 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
                 .unwrap(),
             browser_secondary(filler[496], &edit).unwrap(),
         ];
-        let selected_after = read_selected_group(board_revision);
+        let selected_after = read_group("g-90", board_revision);
         assert_ne!(selected_after.search_revision, search_revision);
         search_revision = selected_after.search_revision;
         for (saved, rank) in written.iter().zip([0, 496]) {
@@ -2610,7 +2611,7 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
                 assert_eq!(read_positions(), positions);
                 board_revision += delta;
                 expected_column_revision += delta;
-                let group = read_selected_group(board_revision);
+                let group = read_group("g-90", board_revision);
                 assert_eq!(group.items, expected);
                 assert_eq!(group.search_revision, search_revision);
                 for (start, saved_cell) in [0, 480].into_iter().zip(&written) {
@@ -2686,7 +2687,141 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
             ]
         );
     }
+
+    let source_before = read_group("g-90", board_revision);
+    let destination_before = read_group("g-20", board_revision);
+    let first_page = read_page(0, 48, board_revision);
+    let [cached, unloaded, distant] = [46, 97, 301].map(|rank| &source_before.items[rank]);
+    assert_eq!(
+        [cached.id, unloaded.id, distant.id],
+        [filler[46], filler[97], filler[301]]
+    );
+    assert_eq!(&first_page.items[46], cached);
+    assert!(destination_before.items.is_empty());
+    let targets = [cached.id, unloaded.id, distant.id];
+    // Arrival order must not determine where automatically moved rows land.
+    let saved_distant = browser_save(distant.id, distant.revision, "working").unwrap();
+    let saved_cached = native
+        .set_status(
+            SELECTED,
+            primary,
+            cached.id,
+            cached.revision,
+            Some("working".into()),
+        )
+        .unwrap();
+    let saved_unloaded = browser_save(unloaded.id, unloaded.revision, "working").unwrap();
+
+    let source = read_group("g-90", board_revision);
+    let destination = read_group("g-20", board_revision);
+    let layout = native
+        .read_main_table_structure_with_search(SELECTED, search)
+        .unwrap();
+    assert_eq!(
+        (layout.revision(), layout.view_revision()),
+        (board_revision, initial.view_revision)
+    );
+    assert_eq!(source.search_revision, layout.search_revision());
+    assert_eq!(destination.search_revision, layout.search_revision());
+    assert_ne!(source_before.search_revision, layout.search_revision());
+    assert_eq!(
+        layout
+            .groups()
+            .iter()
+            .map(|group| (group.id(), group.item_count()))
+            .collect::<Vec<_>>(),
+        [
+            ("g-90", source_before.items.len() - 3),
+            ("g-10", 0),
+            ("g-20", 3)
+        ]
+    );
+    assert_eq!(
+        source.items.iter().collect::<Vec<_>>(),
+        source_before
+            .items
+            .iter()
+            .filter(|row| !targets.contains(&row.id))
+            .collect::<Vec<_>>()
+    );
+    let later_page = read_page(480, 48, board_revision);
+    assert_eq!(later_page.search_revision, layout.search_revision());
+    assert!(later_page.items.ends_with(&destination.items));
+    assert_eq!(
+        later_page.items[..source.items.len() - 480],
+        source.items[480..]
+    );
+    let saved = [saved_cached, saved_unloaded, saved_distant];
+    let moves = db
+        .query(
+            "SELECT id,group_id,position,group_revision FROM board_items
+         WHERE board_id=$1 AND id=ANY($2) ORDER BY position",
+            &[&SELECTED, &&targets[..]],
+        )
+        .unwrap();
+    let runs = native.automation_history(SELECTED, None, 0).unwrap();
+    for (index, target) in targets.into_iter().enumerate() {
+        let moved = &destination.items[index];
+        let cell = &saved[index];
+        assert_eq!((moved.id, moved.revision), (target, 2));
+        assert_eq!(
+            (cell.item_id, cell.revision, cell.value.as_deref()),
+            (target, 2, Some("done"))
+        );
+        assert!(later_page.status.as_ref().unwrap().cells.contains(cell));
+        let placement = &moves[index];
+        assert_eq!(placement.get::<_, Uuid>(0), target);
+        assert_eq!(placement.get::<_, &str>(1), "g-20");
+        assert_eq!(placement.get::<_, i64>(2), [57, 108, 312][index]);
+        assert_eq!(placement.get::<_, i64>(3), 2);
+        let activity = native.item_activity(SELECTED, target).unwrap();
+        assert_eq!(activity.len(), 1);
+        let entry = &activity[0];
+        assert_eq!(
+            (
+                entry.field.as_str(),
+                entry.before.as_str(),
+                entry.after.as_str(),
+                entry.revision
+            ),
+            ("Status", "", "Done", 2)
+        );
+        let relevant_runs: Vec<_> = runs
+            .runs
+            .iter()
+            .filter(|run| run.item_id == target.to_string())
+            .collect();
+        assert_eq!(relevant_runs.len(), 1);
+        assert_eq!(
+            (relevant_runs[0].item_revision, relevant_runs[0].outcome),
+            (2, AutomationOutcome::Succeeded)
+        );
+    }
+    let page = read_page(0, 48, board_revision);
+    assert_eq!(page.items[..46], first_page.items[..46]);
+    assert_eq!(page.items, source.items[..48]);
+    let neighbor = first_page.items[45].id;
+    let other_cells = |page: &TableWindow| {
+        page.columns
+            .cells
+            .iter()
+            .filter(|cell| cell.item_id == neighbor)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(other_cells(&page), other_cells(&first_page));
+
     case.catalog.membership(&case.f, false);
+    assert_eq!(
+        native
+            .read_group_selection(SELECTED, "g-20", search)
+            .unwrap_err(),
+        EditError::PermissionDenied
+    );
+    assert_eq!(
+        browser_save(distant.id, 2, "stuck"),
+        Err(EditError::PermissionDenied)
+    );
     assert_eq!(
         native.read_status_labels(SELECTED, secondary),
         Err(EditError::PermissionDenied)

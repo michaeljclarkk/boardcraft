@@ -65,6 +65,7 @@ struct WindowedStatusTest {
     steps: Vec<WindowedStatusStep>,
     exact_row: Option<TableWindow>,
     bulk_windows: Vec<TableWindow>,
+    bulk_groups: Vec<GroupSelection>,
 }
 
 #[cfg(test)]
@@ -696,20 +697,36 @@ impl BoardTransport for Unavailable {
     }
     #[cfg(test)]
     fn table_item(&self, _: Uuid, item: Uuid) -> BoardFuture<SavedItem> {
-        let row = self
-            .projected_text_removal
-            .iter()
-            .map(|(_, target, _)| target)
-            .chain(&self.selected_rows)
-            .find(|row| row.id == item)
-            .cloned();
+        let row =
+            self.projected_text_removal
+                .iter()
+                .map(|(_, target, _)| target)
+                .chain(&self.selected_rows)
+                .find(|row| row.id == item)
+                .cloned()
+                .or_else(|| {
+                    self.windowed_status
+                        .as_ref()
+                        .filter(|test| !test.bulk_windows.is_empty())
+                        .and_then(|test| {
+                            test.steps.iter().take(test.completed.get()).find_map(
+                                |(_, _, window)| {
+                                    window.items.first().filter(|row| row.id == item).cloned()
+                                },
+                            )
+                        })
+                });
         Box::pin(async move { row.ok_or(EditError::Missing) })
     }
     #[cfg(test)]
     fn group_selection(&self, _: Uuid, group: &str, search: &str) -> BoardFuture<GroupSelection> {
         let result = self
-            .group_selection
-            .clone()
+            .windowed_status
+            .as_ref()
+            .and_then(|test| test.bulk_groups.iter().find(|read| read.group_id == group))
+            .cloned()
+            .map(Ok)
+            .or_else(|| self.group_selection.clone())
             .unwrap_or(Err(EditError::Transport))
             .and_then(|selection| selection.checked(group, search));
         Box::pin(async move { result })
@@ -1247,6 +1264,7 @@ impl Session {
                 steps,
                 exact_row,
                 bulk_windows: Vec::new(),
+                bulk_groups: Vec::new(),
             }),
             ..Default::default()
         }))
@@ -1256,9 +1274,10 @@ impl Session {
     pub(crate) fn with_group_bulk_status_for_tests(
         table: MainTableRead,
         steps: Vec<WindowedStatusStep>,
-        group_selection: GroupSelection,
+        groups: Vec<GroupSelection>,
         windows: Vec<TableWindow>,
         writes: Rc<Cell<usize>>,
+        search: &str,
     ) -> Self {
         Self::new(Rc::new(Unavailable {
             table: Some(table),
@@ -1266,13 +1285,14 @@ impl Session {
                 cells: Vec::new(),
                 ..windows[0].columns.clone()
             }),
-            group_selection: Some(Ok(group_selection)),
+            expected_search: (!search.is_empty()).then(|| search.into()),
             windowed_status: Some(WindowedStatusTest {
                 writes,
                 completed: Cell::new(0),
                 steps,
                 exact_row: None,
                 bulk_windows: windows,
+                bulk_groups: groups,
             }),
             ..Default::default()
         }))

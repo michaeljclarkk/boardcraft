@@ -76,10 +76,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Save the primary Status of a selection across unloaded rows and read the values on later pages
 - [x] Save and clear a secondary Status in bulk while preserving the primary values and selection
 - [x] Edit primary and secondary Status labels from the bulk palette and keep loading later rows after an imported label changes
+- [x] Move a selection with unloaded rows through Status automation while preserving order, selection and the destination group checkbox
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 — Windows and Android returned all 51 selected scratch rows through a Status-triggered move. Chrome moved them into a group with five untouched rows and kept the header partly selected. Android restored blank Category and archived the group. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--bulk-status-with-an-automatic-group-move)
 
 2026-12-04 — Windows and Chrome changed and restored Priority, Android changed and restored primary Status, and Windows kept paging after editing an imported Category label on the 6,582-item board. PostgreSQL preserved the item and cell records. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--edit-labels-from-the-bulk-status-palette)
 

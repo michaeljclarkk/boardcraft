@@ -394,6 +394,221 @@ mod tests {
         unloaded_bulk_chooser(cx, true);
     }
 
+    #[gpui_kit::test]
+    fn bulk_chooser_keeps_unloaded_rows_selected_after_an_automatic_group_move(
+        cx: &mut TestAppContext,
+    ) {
+        bulk_chooser_moves_unloaded_rows(cx, false);
+    }
+
+    #[gpui_kit::test]
+    fn bulk_chooser_checks_a_filtered_destination_before_its_later_rows_load(
+        cx: &mut TestAppContext,
+    ) {
+        bulk_chooser_moves_unloaded_rows(cx, true);
+    }
+
+    fn bulk_chooser_moves_unloaded_rows(cx: &mut TestAppContext, whole_group: bool) {
+        let [left, moved, column] = [59, 109, 500].map(Uuid::from_u128);
+        let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+        let search = if whole_group { "Source" } else { "" };
+        let before_search = whole_group.then(|| Uuid::from_u128(1000));
+        let after_search = whole_group.then(|| Uuid::from_u128(1001));
+        let source_retained = usize::from(!whole_group);
+        let destination_initial = 2 * source_retained;
+        let renamed = "Renamed Source item";
+        let before_rows: Vec<_> = (59..110).map(|id| (id, 1, "Source item")).collect();
+        let mut first_page = status_window(0, &before_rows[..48], "working", "working");
+        first_page.search_revision = before_search;
+        if !whole_group {
+            fixture_status(&mut first_page, left, "done");
+        }
+        let mut source = GroupSelection {
+            group_id: "g-a".into(),
+            board_revision: 7,
+            view_revision: 1,
+            search_revision: before_search,
+            items: status_window(0, &before_rows, "working", "working").items,
+        };
+        let selected: Vec<_> = source.items.iter().map(|row| row.id).collect();
+        cx.update_window(handle, |_, w, cx| {
+            cx.set_reduce_motion(true);
+            table.update(cx, |board, cx| {
+                board.read = large_status_structure_with_counts(51, destination_initial)
+                    .with_search_revision(before_search);
+                board.result_search = search.into();
+                board.mount_snapshot(
+                    Some((first_page.columns.clone(), None)),
+                    Some(first_page),
+                    w,
+                    cx,
+                );
+                board.binding =
+                    session::Session::with_group_selection_for_tests(Ok(source.clone()));
+                board.entries["g-b"]
+                    .input
+                    .update(cx, |input, cx| input.set_value("Draft stays", w, cx));
+            });
+            w.render_frame(cx);
+            w.click("check-group-g-a", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        source.items.truncate(source_retained);
+        source.search_revision = after_search;
+        let destination_first = (201, 1, "Destination first");
+        let destination_last = (202, 1, "Destination last");
+        let mut after_rows = Vec::new();
+        if !whole_group {
+            after_rows.extend([before_rows[0], destination_first]);
+        }
+        let moved_start = after_rows.len();
+        after_rows.extend((59 + source_retained as u128..109).map(|id| (id, 2, "Source item")));
+        let moved_last = after_rows.len();
+        after_rows.push((109, 3, renamed));
+        if !whole_group {
+            after_rows.push(destination_last);
+        }
+        let window = |offset, rows: &[(u128, i64, &str)]| {
+            let mut read = status_window(offset, rows, "done", "working");
+            read.search_revision = after_search;
+            read
+        };
+        let steps = after_rows[moved_start..=moved_last]
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let item_id = Uuid::from_u128(row.0);
+                (
+                    (
+                        column,
+                        item_id,
+                        StatusEdit {
+                            revision: 1,
+                            value: Some("done".into()),
+                        },
+                    ),
+                    Ok(StatusCell {
+                        item_id,
+                        revision: row.1,
+                        value: Some("done".into()),
+                    }),
+                    window(i + moved_start, &[*row]),
+                )
+            })
+            .collect();
+        let later_rows: Vec<_> = after_rows[48..]
+            .iter()
+            .copied()
+            .chain((300..).map(|id| (id, 1, "Later Source item")))
+            .take(48)
+            .collect();
+        let destination = GroupSelection {
+            group_id: "g-b".into(),
+            items: window(source_retained, &after_rows[source_retained..]).items,
+            ..source.clone()
+        };
+        let destination_count = destination.items.len();
+        let writes = Rc::new(Cell::new(0));
+        let before = cx
+            .update_window(handle, |_, w, cx| {
+                assert_eq!(table.read(cx).selection, selected);
+                assert_eq!(table.read(cx).loaded_item(moved_last), None);
+                table.update(cx, |board, _| {
+                    board.binding = session::Session::with_group_bulk_status_for_tests(
+                        large_status_structure_with_counts(source_retained, destination_count)
+                            .with_search_revision(after_search),
+                        steps,
+                        vec![source, destination],
+                        vec![window(0, &after_rows[..48]), window(48, &later_rows)],
+                        writes.clone(),
+                        search,
+                    );
+                    board.request = None;
+                });
+                w.render_frame(cx);
+                w.scroll(
+                    "content-scroll",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(0.),
+                        gpui_kit::px(-24.),
+                    )),
+                    cx,
+                );
+                let board = table.read(cx);
+                let before = (board.rows[&left].entity_id(), board.scroll.offset());
+                assert!(before.1.y < gpui_kit::px(0.));
+                w.click("bulk-status-column", cx);
+                let choose_column = w
+                    .within("popup-menu")
+                    .find_by_label("Status")
+                    .bounds()
+                    .center();
+                w.pointer_down(choose_column, MouseButton::Left, cx);
+                w.pointer_up(choose_column, MouseButton::Left, cx);
+                w.click("bulk-status-label", cx);
+                w.click("bulk-status-choice-done", cx);
+                assert!(table.read(cx).status.bulk.active());
+                before
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let board = table.read(cx);
+            assert!(!board.pending && !board.reconcile && !board.status.failed);
+            assert!(board.request.is_none());
+            assert_eq!(board.selection, selected);
+            assert_eq!(board.read.groups()[0].item_count(), source_retained);
+            assert_eq!(board.read.groups()[1].item_count(), destination_count);
+            assert_eq!(board.loaded_item(0), Some(left));
+            assert_eq!(board.loaded_item(1), Some(Uuid::from_u128(after_rows[1].0)));
+            assert_eq!(
+                board.loaded_item(47),
+                Some(Uuid::from_u128(after_rows[47].0))
+            );
+            assert_eq!(board.loaded_item(moved_last), None);
+            assert_eq!(board.rows[&left].entity_id(), before.0);
+            assert_eq!(board.scroll.offset(), before.1);
+            assert_eq!(board.entries["g-b"].input.read(cx).value(), "Draft stays");
+            assert_eq!(board.selection_records[&moved].revision, 3);
+            assert_eq!(board.selection_records[&moved].title, renamed);
+            assert_eq!(
+                board.status.cell(moved).unwrap().value.as_deref(),
+                Some("done")
+            );
+            let checkbox = w.find("check-group-g-b");
+            assert_eq!(checkbox.checked(), Some(whole_group));
+            assert_eq!(checkbox.indeterminate(), Some(!whole_group));
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(-1680.),
+                )),
+                cx,
+            );
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, _, cx| {
+            let board = table.read(cx);
+            assert_eq!(board.loaded_item(moved_last), Some(moved));
+            if !whole_group {
+                assert_eq!(
+                    board.loaded_item(moved_last + 1),
+                    Some(Uuid::from_u128(destination_last.0))
+                );
+            }
+            assert_eq!(board.selection, selected);
+        })
+        .unwrap();
+        assert_eq!(writes.get(), 51 - source_retained);
+    }
+
     fn fixture_status(window: &mut TableWindow, item: Uuid, label: &str) {
         let status = window.status.as_mut().unwrap();
         status
@@ -489,9 +704,10 @@ mod tests {
                     board.binding = session::Session::with_group_bulk_status_for_tests(
                         layout,
                         steps,
-                        group,
+                        vec![group],
                         vec![status_window(0, &rows[..48], "done", "working"), later],
                         writes.clone(),
+                        "",
                     );
                     board.request = None;
                 });
@@ -923,7 +1139,7 @@ async fn read_selection_status(
     binding: &session::Session,
     board: Uuid,
     target: Target,
-) -> Result<StatusCell, EditError> {
+) -> Result<(StatusCell, SavedItem), EditError> {
     let window =
         session::projected_table_item(binding, board, target.item, "", &ViewFilters::default())
             .await?;
@@ -942,10 +1158,14 @@ async fn read_selection_status(
                 .find(|cell| cell.column_id == target.column && cell.item_id == row.id)
                 .and_then(typed_status)
         });
-    cell.filter(|cell| {
-        row.id == target.item && cell.revision == row.revision && cell.revision >= target.revision
-    })
-    .ok_or(EditError::Conflict)
+    let cell = cell
+        .filter(|cell| {
+            row.id == target.item
+                && cell.revision == row.revision
+                && cell.revision >= target.revision
+        })
+        .ok_or(EditError::Conflict)?;
+    Ok((cell, row.clone()))
 }
 
 impl BulkStatus {
@@ -1382,6 +1602,7 @@ impl Table {
             .iter()
             .all(|target| self.status_row_query(target.item).is_some())
         {
+            self.row_windows.invalidate();
             self.save_windowed_selection_status(batch, target, changed, value, w, cx);
             return;
         }
@@ -1389,6 +1610,9 @@ impl Table {
         let board = self.board;
         let executor = cx.background_executor().clone();
         let projection = self.bulk_status_projection_query();
+        if projection.is_some() {
+            self.row_windows.invalidate();
+        }
         self.status.request = Some(cx.spawn_in(w, async move |table, cx| {
             let mut requests = futures::stream::iter(changed.into_iter().map(|target| {
                 let binding = binding.clone();
@@ -1439,19 +1663,21 @@ impl Table {
                 .collect::<Vec<_>>();
                 let read_projection = async {
                     if let Some(query) = projection {
-                        query.read(&binding, board).await.map(Some)
+                        query.read(&binding, board, &saved_cells).await.map(Some)
                     } else {
                         Ok(None)
                     }
                 };
                 let (projection, checked) = futures::join!(read_projection, review);
                 let mut reviewed = HashSet::new();
+                let mut checked_rows = Vec::new();
                 let mut access_error = None;
                 for result in checked {
                     match result {
-                        Ok(cell) => {
+                        Ok((cell, row)) => {
                             reviewed.insert(cell.item_id);
                             saved_cells.push(cell);
+                            checked_rows.push(row);
                         }
                         Err(error @ (EditError::PermissionDenied | EditError::SessionRejected)) => {
                             access_error = Some(error);
@@ -1488,7 +1714,8 @@ impl Table {
                     }
                     match projection {
                         Ok(Some(projection)) if access_error.is_none() => {
-                            if !table.accept_bulk_status_projection(projection, w, cx) {
+                            if !table.accept_bulk_status_projection(projection, checked_rows, w, cx)
+                            {
                                 table.reconcile = true;
                             }
                         }
@@ -1831,7 +2058,7 @@ impl Table {
                 }
                 table.pending = false;
                 match result {
-                    Ok(cell) => {
+                    Ok((cell, _)) => {
                         table.cache_secondary_selection_status(target.column, cell);
                         if let Some(failure) =
                             table.status.bulk.failures.iter_mut().find(|failure| {
