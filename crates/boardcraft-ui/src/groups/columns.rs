@@ -751,14 +751,21 @@ impl Table {
         let filters = self.view_filters.clone();
         self.saves.retain(|task| !task.is_ready());
         self.saves.push(cx.spawn_in(w, async move |table, cx| {
+            enum SavedRowRead {
+                Projected(row_windows::StatusRowRead),
+                Unfiltered(TableWindow),
+            }
+
             let result = if projection_revision.is_some() {
-                row_windows::read_changed_row(&binding, board, ordinal, &search, &filters)
-                    .await
-                    .map(|(layout, window)| (Some(layout), window))
+                row_windows::read_projected_saved_row(
+                    &binding, board, item, ordinal, &search, &filters,
+                )
+                .await
+                .map(SavedRowRead::Projected)
             } else {
                 session::table_window_with_filters(&binding, board, ordinal, 1, &search, &filters)
                     .await
-                    .map(|window| (None, window))
+                    .map(SavedRowRead::Unfiltered)
             };
             let _ = table.update_in(cx, |table, w, cx| {
                 if table.board != board
@@ -772,22 +779,24 @@ impl Table {
                 {
                     return;
                 }
-                match result {
-                    Ok((Some(layout), window)) => {
+                let accepted = match result {
+                    Ok(SavedRowRead::Projected(row)) => {
                         let current_revision = table.read.search_revision();
                         if current_revision != projection_revision
-                            && window.search_revision != current_revision
+                            && row.search_revision() != current_revision
                         {
                             table.refresh_item_derived(item, revision, with_progress, w, cx);
                             return;
                         }
-                        if !table.accept_changed_row(item, revision, layout, window, w, cx) {
-                            table.reconcile = true;
-                            table.message = "Saved. Reload the board to see the current results.";
+                        match row {
+                            row_windows::StatusRowRead::Present(layout, window) => {
+                                table.accept_changed_row(item, revision, layout, *window, w, cx)
+                            }
+                            row_windows::StatusRowRead::Removed(layout, columns, saved) => table
+                                .accept_status_removal(item, revision, layout, columns, saved, cx),
                         }
-                        cx.notify();
                     }
-                    Ok((None, window)) => {
+                    Ok(SavedRowRead::Unfiltered(window)) => {
                         table.accept_item_derived(
                             item,
                             revision,
@@ -796,16 +805,20 @@ impl Table {
                             window,
                             cx,
                         );
+                        return;
                     }
                     Err(error @ (EditError::PermissionDenied | EditError::SessionRejected)) => {
                         cx.emit(AccessLost(error));
+                        return;
                     }
-                    Err(_) if projection_revision.is_some() => {
+                    Err(_) => false,
+                };
+                if projection_revision.is_some() {
+                    if !accepted {
                         table.reconcile = true;
                         table.message = "Saved. Reload the board to see the current results.";
-                        cx.notify();
                     }
-                    Err(_) => {}
+                    cx.notify();
                 }
             });
         }));
@@ -6547,6 +6560,154 @@ pub(super) mod tests {
             assert_eq!(board.loaded_item(48), Some(Uuid::from_u128(146)));
             assert!(!board.row_windows.load_failed());
         });
+    }
+
+    fn check_projected_text_automation_removal(cx: &mut TestAppContext, remaining: usize) {
+        use boardcraft_mobile_edit_client::SavedItem;
+        use gpui_kit::{ScrollDelta, point, px};
+
+        let (handle, table) =
+            super::super::tests::visit_titles(cx, true, ["Selected sibling", "Edited row"]);
+        let [sibling, item, next, notes, old_stamp, new_stamp] =
+            [59, 61, 62, 501, 4010, 4011].map(Uuid::from_u128);
+        let layout = |count, stamp| {
+            let groups = serde_json::from_value(serde_json::json!([
+                {"id":"g-a","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":[],"item_count":1},
+                {"id":"g-b","name":"Later","colour":"#443322","revision":1,"collapsed":false,"items":[],"item_count":count}
+            ]))
+            .unwrap();
+            MainTableRead::from_structure_response(groups, 7, 1, true, true)
+                .unwrap()
+                .with_search_revision(Some(stamp))
+        };
+        let row = |id, title: &str| SavedItem {
+            id,
+            title: title.into(),
+            revision: 1,
+        };
+        let edited = row(item, "Edited row");
+        let following: Vec<_> = (remaining > 0)
+            .then(|| row(next, "Next row"))
+            .into_iter()
+            .collect();
+        let columns = snapshot(800);
+        let before = TableWindow {
+            offset: 0,
+            board_revision: 7,
+            view_revision: 1,
+            search_revision: Some(old_stamp),
+            items: [row(sibling, "Selected sibling"), edited.clone()]
+                .into_iter()
+                .chain(following.clone())
+                .collect(),
+            columns: columns.clone(),
+            status: None,
+        };
+        let shifted = TableWindow {
+            offset: 1,
+            search_revision: Some(new_stamp),
+            items: following,
+            columns: ColumnTable {
+                cells: Vec::new(),
+                ..columns.clone()
+            },
+            ..before.clone()
+        };
+        let absent = TableWindow {
+            offset: 0,
+            items: Vec::new(),
+            ..shifted.clone()
+        };
+        let saved = TypedCell {
+            column_id: notes,
+            item_id: item,
+            revision: 3,
+            value: CellValue::Text(Some("Run automation".into())),
+        };
+        let filters = ViewFilters {
+            status_values: vec!["stuck".into()],
+            ..ViewFilters::default()
+        };
+        let original = cx
+            .update_window(handle, |_, w, cx| {
+                w.activate_window();
+                table.update(cx, |board, cx| {
+                    board.read = layout(remaining + 1, old_stamp);
+                    board.result_search = "e".into();
+                    board.view_filters = filters.clone();
+                    board.binding = session::Session::with_projected_text_removal_for_tests(
+                        "e",
+                        filters,
+                        layout(remaining, new_stamp),
+                        shifted,
+                        absent,
+                        SavedItem {
+                            revision: saved.revision,
+                            ..edited
+                        },
+                        saved.clone(),
+                    );
+                    board.set_column_structure(
+                        ColumnTable {
+                            cells: Vec::new(),
+                            ..columns
+                        },
+                        None,
+                        w,
+                        cx,
+                    );
+                    board.complete_window_in_test(before, w, cx);
+                });
+                w.render_frame(cx);
+                w.click(format!("check-{sibling}"), cx);
+                w.click("add-input-g-a", cx);
+                w.input("Keep this draft", cx);
+                w.scroll(
+                    "content-scroll",
+                    ScrollDelta::Pixels(point(px(-24.), px(-20.))),
+                    cx,
+                );
+                w.render_frame(cx);
+                let board = table.read(cx);
+                let retained = (board.rows[&sibling].entity_id(), board.scroll.offset());
+                w.click(format!("text-cell-{notes}-{item}"), cx);
+                retained
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.input("Run automation", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let board = table.read(cx);
+            assert_eq!(board.accepted_value(notes, item), Some(&saved));
+            assert_eq!(board.read.search_revision(), Some(new_stamp));
+            assert_eq!(board.match_count(cx), remaining + 1);
+            assert_eq!(board.loaded_item(0), Some(sibling));
+            assert_eq!(board.loaded_item(1), (remaining > 0).then_some(next));
+            assert_eq!(board.rows[&sibling].entity_id(), original.0);
+            assert_eq!(board.scroll.offset(), original.1);
+            assert_eq!(board.selection, [sibling]);
+            assert_eq!(w.find("add-input-g-a").value(), Some("Keep this draft"));
+            assert!(w.try_find(format!("row-{item}")).is_none());
+            assert!(!board.reconcile);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn projected_text_automation_removes_one_row_and_leaves_its_sibling(cx: &mut TestAppContext) {
+        check_projected_text_automation_removal(cx, 504);
+    }
+
+    #[gpui_kit::test]
+    fn projected_text_automation_can_remove_the_last_match(cx: &mut TestAppContext) {
+        check_projected_text_automation_removal(cx, 0);
     }
 
     #[gpui_kit::test]

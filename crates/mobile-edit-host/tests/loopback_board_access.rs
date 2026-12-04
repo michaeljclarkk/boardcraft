@@ -5859,7 +5859,7 @@ fn web_and_native_read_only_the_edited_text_row_in_a_large_projection() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, MainTableGroup, TableWindow, TypedCell, ViewFilters, gql,
     };
-    use selection::SELECTED;
+    use selection::{HIDDEN, SELECTED};
     use serde_json::{Value, json};
     use uuid::Uuid;
 
@@ -5943,6 +5943,22 @@ fn web_and_native_read_only_the_edited_text_row_in_a_large_projection() {
             .checked(offset, 1)
             .unwrap()
     };
+    let item_path = |board, target| {
+        format!("/navigation/boards/{board}/main-table/window/0/1?{query}&item={target}")
+    };
+    let projected_item = |target| {
+        native
+            .read_projected_table_item(SELECTED, target, search, &filters)
+            .unwrap()
+    };
+    let projected_web_item = |target| {
+        let (call, body) = browser("GET", &item_path(SELECTED, target), None);
+        gql::decode::<TableWindow>(&call, &body)
+            .unwrap()
+            .0
+            .checked_projected_item(target)
+            .unwrap()
+    };
     let initial = window(500);
     assert_eq!(initial.items[0].id, item);
     assert_eq!(initial.items[0].revision, 1);
@@ -5950,6 +5966,35 @@ fn web_and_native_read_only_the_edited_text_row_in_a_large_projection() {
     assert_eq!(original_sibling.id, sibling);
     let mut stamp = initial.search_revision;
     assert!(stamp.is_some());
+    for exact in [projected_item(item), projected_web_item(item)] {
+        assert_eq!(exact.items, initial.items);
+        assert_eq!(exact.search_revision, stamp);
+        assert_eq!(exact.columns.actor_id, case.member);
+    }
+    let (call, body) = browser("GET", &item_path(HIDDEN, item), None);
+    assert!(matches!(
+        gql::decode::<TableWindow>(&call, &body),
+        Err(EditError::PermissionDenied)
+    ));
+    assert!(matches!(
+        native.read_projected_table_item(HIDDEN, item, search, &filters),
+        Err(EditError::PermissionDenied)
+    ));
+    let mut invalid_shape = gql::translate("GET", &item_path(SELECTED, item), None).unwrap();
+    invalid_shape.variables["offset"] = json!(500);
+    let invalid = case.request(
+        Some(&case.pair),
+        "POST",
+        "/web/api/graphql",
+        &json!({"query":invalid_shape.document,"variables":invalid_shape.variables}),
+    );
+    assert!(
+        gql::decode::<TableWindow>(
+            &invalid_shape,
+            &serde_json::from_str(&invalid.body).unwrap()
+        )
+        .is_err()
+    );
 
     let native_text = "  Native value & notes  ";
     let browser_text = "  Browser value %_ and notes  ";
@@ -6060,6 +6105,80 @@ fn web_and_native_read_only_the_edited_text_row_in_a_large_projection() {
         (stored.get::<_, String>(0).as_str(), stored.get::<_, i64>(1)),
         (browser_text, 3)
     );
+
+    let recipe = Uuid::new_v4();
+    let definition = json!({
+        "trigger": {"kind":"column_changed","column_id":notes},
+        "actions": [{"kind":"change_status","column_id":primary,"value":"working"}],
+    })
+    .to_string();
+    db.execute(
+        "INSERT INTO automations(id,board_id,name,trigger,action,enabled,created_by,definition)
+         VALUES($1,$2,'Mark revised Notes as working','When Notes changes','Change Status',true,$3,$4::text::jsonb)",
+        &[&recipe, &SELECTED, &case.member, &definition],
+    )
+    .unwrap();
+    let before_history = native.item_activity(SELECTED, item).unwrap();
+    let auto_text = "Notes after review";
+    let saved = native
+        .save_cell(
+            SELECTED,
+            notes,
+            item,
+            &CellEdit {
+                revision: 3,
+                value: CellValue::Text(Some(auto_text.into())),
+            },
+        )
+        .unwrap();
+    assert_eq!(saved.revision, 4);
+    let structure = native
+        .read_main_table_structure_with_filters(SELECTED, search, &filters)
+        .unwrap();
+    assert_ne!(structure.search_revision(), stamp);
+    assert_eq!(structure.groups()[0].item_count(), items.len() - 1);
+    for exact in [projected_item(item), projected_web_item(item)] {
+        assert_eq!(
+            (
+                exact.board_revision,
+                exact.view_revision,
+                exact.search_revision
+            ),
+            (
+                initial.board_revision,
+                initial.view_revision,
+                structure.search_revision()
+            )
+        );
+        assert!(exact.items.is_empty());
+        assert!(exact.columns.cells.is_empty());
+        assert_eq!(exact.columns.actor_id, case.member);
+    }
+    assert_eq!(window(500).items, [original_sibling.clone()]);
+    assert_eq!(projected_web_item(sibling).items, [original_sibling]);
+    let durable = native
+        .read_projected_table_item(SELECTED, item, search, &ViewFilters::default())
+        .unwrap();
+    assert_eq!((durable.items[0].id, durable.items[0].revision), (item, 4));
+    assert!(durable.columns.cells.contains(&saved));
+    assert!(durable.columns.cells.iter().any(|cell| {
+        cell.item_id == item
+            && cell.column_id == primary
+            && cell.revision == 4
+            && cell.value == CellValue::Status(Some("working".into()))
+    }));
+    assert_eq!(other_rows(&mut db), unchanged);
+    let history = native.item_activity(SELECTED, item).unwrap();
+    assert_eq!(history.len(), before_history.len() + 2);
+    assert!(history.iter().any(|entry| {
+        entry.revision == 4
+            && entry.field == "Notes"
+            && entry.before == browser_text
+            && entry.after == auto_text
+    }));
+    assert!(history.iter().any(|entry| {
+        entry.revision == 4 && entry.before == "Done" && entry.after == "Working on it"
+    }));
 }
 
 #[test]

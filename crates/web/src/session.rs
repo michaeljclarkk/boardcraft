@@ -1289,6 +1289,28 @@ pub(super) async fn table_window(
     window.checked(offset, limit)
 }
 
+pub(super) async fn projected_table_item(
+    binding: &str,
+    board: Uuid,
+    item: Uuid,
+    search: &str,
+    filters: &ViewFilters,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<TableWindow, EditError> {
+    let (window, _) = request::<TableWindow>(
+        binding,
+        "GET",
+        &format!(
+            "/navigation/boards/{board}/main-table/window/0/1?{}&item={item}",
+            filters.main_table_query(search),
+        ),
+        None,
+        executor,
+    )
+    .await?;
+    window.checked_projected_item(item)
+}
+
 pub(super) async fn group_selection(
     binding: &str,
     board: Uuid,

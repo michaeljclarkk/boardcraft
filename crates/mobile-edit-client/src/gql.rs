@@ -1222,10 +1222,23 @@ fn main_table_window_call(
     let status = selection_for("statusTable").expect("status selection");
     let mut variables = json!({"boardId": board, "offset": offset, "limit": limit});
     let (declarations, arguments, stamp) = main_table_projection(query, &mut variables)?;
+    let (item_declaration, item_argument) = if let Some(item) = query.get("item") {
+        if offset != 0 || limit != 1 {
+            return Err(EditError::Transport);
+        }
+        let item = Uuid::parse_str(&item).map_err(|_| EditError::Transport)?;
+        if item.is_nil() {
+            return Err(EditError::Transport);
+        }
+        variables["itemId"] = json!(item);
+        (",$itemId:UUID!", ",itemId:$itemId")
+    } else {
+        ("", "")
+    };
     Ok(Call {
         field: "mainTableWindow",
         document: format!(
-            "query($boardId:UUID!,$offset:Int!,$limit:Int!{declarations}){{mainTableWindow(boardId:$boardId,offset:$offset,limit:$limit{arguments}){{{stamp}offset boardRevision viewRevision items{{id title revision}} columns{columns} status{status}}}}}"
+            "query($boardId:UUID!,$offset:Int!,$limit:Int!{declarations}{item_declaration}){{mainTableWindow(boardId:$boardId,offset:$offset,limit:$limit{arguments}{item_argument}){{{stamp}offset boardRevision viewRevision items{{id title revision}} columns{columns} status{status}}}}}"
         ),
         variables,
     })

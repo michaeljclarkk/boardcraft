@@ -68,10 +68,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Save and clear Text in place on a filtered large board and continue paging with the accepted value
 - [x] Reopen a named view with search and Status on a large board, page its matches and return to Main table
 - [x] Retry a failed Text save against its loaded row on a filtered large board and retain other edits
+- [x] Remove only the saved row when its automation changes Category and it no longer matches the large-board filter
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 — Windows, Chrome and Android accepted Text and the resulting Category change at one item revision. The row left Blank in place, and Chrome kept paging beyond the first 48. PostgreSQL preserved the other records. The local test rule is disabled. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--automation-changes-a-filtered-row)
 
 2026-12-04 — Windows and Android kept the last accepted Text through a disconnect and recovered the edit in place. Chrome recovered the failed draft after signing back in. PostgreSQL recorded only accepted writes and the original empty value was restored. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--text-save-recovery-on-a-filtered-large-board)
 

@@ -401,6 +401,15 @@ pub struct TableWindow {
 impl TableWindow {
     pub const MAX_ROWS: usize = 128;
 
+    /// Validate the bounded response to an exact projected-row request.
+    pub fn checked_projected_item(self, item: Uuid) -> Result<Self, EditError> {
+        let window = self.checked(0, 1)?;
+        if item.is_nil() || window.items.first().is_some_and(|row| row.id != item) {
+            return Err(EditError::Transport);
+        }
+        Ok(window)
+    }
+
     pub fn checked(mut self, offset: usize, limit: usize) -> Result<Self, EditError> {
         let mut revisions = HashMap::with_capacity(self.items.len());
         if self.offset != offset
@@ -638,6 +647,24 @@ impl EditClient {
             None,
         )?;
         window.checked(offset, limit)
+    }
+
+    pub fn read_projected_table_item(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        search: &str,
+        filters: &ViewFilters,
+    ) -> Result<TableWindow, EditError> {
+        let (window, _): (TableWindow, _) = self.gql_as(
+            "GET",
+            &format!(
+                "/navigation/boards/{board}/main-table/window/0/1?{}&item={item}",
+                filters.main_table_query(search),
+            ),
+            None,
+        )?;
+        window.checked_projected_item(item)
     }
 
     pub fn read_group_selection(

@@ -295,6 +295,15 @@ pub trait BoardTransport: AutomationTransport {
             Box::pin(async { Err(EditError::Transport) })
         }
     }
+    fn projected_table_item(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: &str,
+        _: &ViewFilters,
+    ) -> BoardFuture<TableWindow> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn group_selection(&self, _: Uuid, _: &str, _: &str) -> BoardFuture<GroupSelection> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -989,6 +998,18 @@ pub(crate) async fn table_window_with_filters(
     binding
         .transport
         .table_window_with_filters(board, offset, limit, search, filters)
+        .await
+}
+pub(crate) async fn projected_table_item(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+    search: &str,
+    filters: &ViewFilters,
+) -> Result<TableWindow, EditError> {
+    binding
+        .transport
+        .projected_table_item(board, item, search, filters)
         .await
 }
 pub(crate) async fn table_item(

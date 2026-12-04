@@ -1,5 +1,13 @@
 # Workflow and gap register
 
+## 2026-12-04 — Automation changes a filtered row
+
+Tuesday Demo Tasks offered `a column changes`, Notes as the trigger column and `change status` as the action. The reference draft was discarded. On the local 6,582-item Boardcraft fixture, the test rule changed Category to Investigation only when the Text Venue changed to `foundation filter trigger`. The narrow Windows picker clipped the final Venue entry, so the test rule was configured in a maximized window and the window was restored. The previous build committed both fields and showed `Saved. Reload the board to see the current results.` The edited row still appeared under Blank.
+
+The final Windows build reopened a previously used Text editor after closing Quick filters. Saving dropped the combined search and Blank result from six matches to five. The selected sibling, unsent group entry, nonzero vertical scroll and horizontal pan survived. Chrome saved under Blank alone and went from 3,054 matches to 3,053, then loaded the tail of the 67-item Software Errors group beyond the original 48 rows. The selected sibling stayed checked. One intermediate Chrome edit missed the first character of the trigger text and did not run the automation. The exact replacement triggered it. Android used Quick find and its Blank filter sheet, and completed the edit when the field lost focus during a return from the launcher. The row left and the other selection, query and pan stayed in place. The Android item screen showed Investigation and Chrome read that value back.
+
+PostgreSQL recorded exactly four successful runs on the same fixture item, at revisions 19, 22, 26 and 29. Each run stored Text and Category activity under the same revision. The final accepted revision was 31 with both original values restored. The other items, 4,020 Category cells, 256 Text cells, eight presets, board revision 57 and view revision 4 were preserved. The rule is disabled at revision 2. The protected 502-row test checked exact native and browser reads, both field changes at one revision, an unaffected sibling and denied access. Seven focused GPUI checks passed for removal at a shifted or vacant position, continued paging, Status and cached Text controls after Quick filters. Live automation that moves a row or adds it to an already-open filter remains open. Foundation stays at 98%. UI agent `01a23e57-9e98-79b2-9986-79217359a07d`. Cross-platform agent `01a23e57-82bb-7c10-a60d-7d0be5983b37`.
+
 ## 2026-12-04 — Text save recovery on a filtered large board
 
 Tuesday Demo Tasks showed the original Notes on Collect vendor quotes. The normal inline edit and Escape were compared in the prior Text check. Reference disconnect and retry behavior remains unobserved.

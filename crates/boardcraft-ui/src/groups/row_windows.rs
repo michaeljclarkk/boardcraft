@@ -21,6 +21,14 @@ pub(super) enum StatusRowRead {
     Removed(MainTableRead, ColumnTable, SavedItem),
 }
 
+impl StatusRowRead {
+    pub(super) fn search_revision(&self) -> Option<Uuid> {
+        match self {
+            Self::Present(layout, _) | Self::Removed(layout, _, _) => layout.search_revision(),
+        }
+    }
+}
+
 impl ReorderedRows {
     pub(super) async fn read(
         &self,
@@ -141,22 +149,65 @@ pub(super) async fn read_changed_row(
     search: &str,
     filters: &ViewFilters,
 ) -> Result<(MainTableRead, TableWindow), EditError> {
+    let (layout, _, window) =
+        read_changed_row_window(binding, board, ordinal, search, filters).await?;
+    if window.items.is_empty() {
+        return Err(EditError::Conflict);
+    }
+    Ok((layout, window))
+}
+
+async fn read_changed_row_window(
+    binding: &session::Session,
+    board: Uuid,
+    ordinal: usize,
+    search: &str,
+    filters: &ViewFilters,
+) -> Result<(MainTableRead, ColumnTable, TableWindow), EditError> {
     let ((read, columns), row) = futures::try_join!(
         refresh_filtered_structure(binding, board, search, filters),
         session::table_window_with_filters(binding, board, ordinal, 1, search, filters),
     )?;
     let columns = columns.ok_or(EditError::Transport)?;
-    if row.offset != ordinal
-        || row.items.len() != 1
-        || row.board_revision != read.revision()
-        || row.view_revision != read.view_revision()
-        || row.search_revision != read.search_revision()
-        || row.columns.actor_id != columns.actor_id
-        || row.columns.board_revision != read.revision()
+    if row.offset != ordinal || row.items.len() > 1 || !same_snapshot(&read, &columns, &row) {
+        return Err(EditError::Conflict);
+    }
+    Ok((read, columns, row))
+}
+
+fn same_snapshot(layout: &MainTableRead, columns: &ColumnTable, window: &TableWindow) -> bool {
+    window.board_revision == layout.revision()
+        && window.view_revision == layout.view_revision()
+        && window.search_revision == layout.search_revision()
+        && window.columns.actor_id == columns.actor_id
+        && window.columns.board_revision == layout.revision()
+}
+
+pub(super) async fn read_projected_saved_row(
+    binding: &session::Session,
+    board: Uuid,
+    item: Uuid,
+    ordinal: usize,
+    search: &str,
+    filters: &ViewFilters,
+) -> Result<StatusRowRead, EditError> {
+    let (layout, columns, window) =
+        read_changed_row_window(binding, board, ordinal, search, filters).await?;
+    if matches!(window.items.as_slice(), [saved] if saved.id == item) {
+        return Ok(StatusRowRead::Present(layout, Box::new(window)));
+    }
+    let (membership, saved) = futures::try_join!(
+        session::projected_table_item(binding, board, item, search, filters),
+        session::table_item(binding, board, item),
+    )?;
+    // A different row at the old ordinal could also mean the edited row moved.
+    if membership.offset != 0
+        || !membership.items.is_empty()
+        || !same_snapshot(&layout, &columns, &membership)
     {
         return Err(EditError::Conflict);
     }
-    Ok((read, row))
+    Ok(StatusRowRead::Removed(layout, columns, saved))
 }
 
 pub(super) async fn read_status_row(

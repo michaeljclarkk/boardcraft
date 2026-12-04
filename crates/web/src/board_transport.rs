@@ -456,6 +456,21 @@ impl BoardTransport for BrowserSessionTransport {
             .await
         })
     }
+    fn projected_table_item(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        search: &str,
+        filters: &ViewFilters,
+    ) -> BoardFuture<TableWindow> {
+        let s = self.clone();
+        let search = search.to_owned();
+        let filters = filters.clone();
+        Box::pin(async move {
+            session::projected_table_item(&s.binding, board, item, &search, &filters, &s.executor)
+                .await
+        })
+    }
     fn group_selection(
         &self,
         board: Uuid,

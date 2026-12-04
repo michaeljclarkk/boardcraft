@@ -129,6 +129,7 @@ impl FilterDialog {
                 .is_some_and(|d| d.entity_id() == id)
             {
                 table.filter_dialog = None;
+                table.configure_text_cells(cx);
                 cx.notify();
             }
         });
@@ -1003,6 +1004,7 @@ impl Table {
             }
         });
         self.filter_dialog = Some(dialog.clone());
+        self.configure_text_cells(cx);
         if status.is_none() {
             dialog.update(cx, |dialog, cx| dialog.read_status_choices(w, cx));
         }
@@ -1232,13 +1234,18 @@ mod tests {
         let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
         cx.update(|cx| cx.set_reduce_motion(true));
         let sketch = Uuid::from_u128(61);
+        let ink_text = format!("text-cell-{}-{}", Uuid::from_u128(501), Uuid::from_u128(59));
         cx.update_window(handle, |_, w, cx| {
-            table.update(cx, |table, cx| table.status.accept(statuses(), cx));
+            table.update(cx, |table, cx| {
+                table.accept_columns(super::super::columns::tests::snapshot(160), w, cx);
+                table.status.accept(statuses(), cx);
+            });
             w.render_frame(cx);
             w.click(format!("check-{sketch}"), cx);
             w.click("add-input-g-b", cx);
             w.input("Unsubmitted item", cx);
             w.click("board-filter", cx);
+            assert_eq!(w.find(ink_text.clone()).disabled(), Some(true));
             assert_eq!(
                 w.find("filter-match-count").label(),
                 Some("Showing 2 items")
@@ -1258,6 +1265,7 @@ mod tests {
                 Some("Showing 1 items")
             );
             w.click("close-filters", cx);
+            assert_ne!(w.find(ink_text).disabled(), Some(true));
             assert_eq!(w.find("board-filter").focused(), Some(true));
             assert_eq!(w.find("board-filter").label(), Some("Filter / 1"));
             assert!(w.try_find(format!("item-{sketch}")).is_none());

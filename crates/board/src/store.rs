@@ -1067,6 +1067,7 @@ pub fn load_main_table_window(
         limit,
         search,
         &crate::views::ViewFilters::default(),
+        None,
     )
 }
 
@@ -1077,6 +1078,7 @@ pub fn load_main_table_window_with_filters(
     limit: i64,
     search: &str,
     filters: &crate::views::ViewFilters,
+    item: Option<uuid::Uuid>,
 ) -> Result<(i64, i64, Vec<StoredItem>), GroupReadError> {
     let version = client
         .query_opt(
@@ -1094,6 +1096,7 @@ pub fn load_main_table_window_with_filters(
              JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
              WHERE g.board_id=$1 AND g.active AND i.state=0
                AND {MAIN_TABLE_SEARCH_MATCH} AND {MAIN_TABLE_FILTER_MATCH}
+               AND ($8::uuid IS NULL OR i.id=$8)
              ORDER BY g.position,g.id,i.position,i.created_at NULLS FIRST,i.id OFFSET $6 LIMIT $7"
             )
             .as_str(),
@@ -1105,6 +1108,7 @@ pub fn load_main_table_window_with_filters(
                 &filters.group_ids,
                 &offset,
                 &limit,
+                &item,
             ],
         )
         .map_err(GroupReadError::Database)?
