@@ -124,7 +124,10 @@ enum GqlItemImportState {
     Uploaded,
     Invalid,
     Ready,
+    Queued,
+    Running,
     Completed,
+    Failed,
 }
 
 #[derive(Deserialize, GraphQLObject)]

@@ -759,7 +759,16 @@ impl ItemImport {
                 if accepted.state == ItemImportState::Completed {
                     view.accept_result(accepted, true, w, cx);
                 } else {
-                    view.error = accepted.error.clone();
+                    view.error = accepted.error.clone().or_else(|| {
+                        matches!(
+                            accepted.state,
+                            ItemImportState::Queued | ItemImportState::Running
+                        )
+                        .then(|| {
+                            "The import is still being processed. It will finish automatically."
+                                .into()
+                        })
+                    });
                     view.record = Some(accepted);
                     view.change_step(Step::Map);
                     view.retain(w, cx);
@@ -1138,7 +1147,10 @@ impl ItemImport {
                         ItemImportState::Uploaded => "uploaded",
                         ItemImportState::Invalid => "invalid",
                         ItemImportState::Ready => "ready",
+                        ItemImportState::Queued => "queued",
+                        ItemImportState::Running => "importing",
                         ItemImportState::Completed => "completed",
+                        ItemImportState::Failed => "failed",
                     };
                     Button::new(SharedString::from(format!("item-import-recent-{id}")))
                         .ghost()
