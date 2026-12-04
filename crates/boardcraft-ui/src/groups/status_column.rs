@@ -201,12 +201,7 @@ impl StatusColumn {
             } else {
                 "Saving…"
             })
-        } else if self
-            .accepted
-            .as_ref()
-            .is_some_and(|status| status.column_id == column)
-            && self.bulk.is_pending(item)
-        {
+        } else if self.bulk.is_pending(column, item) {
             Some("Saving…")
         } else {
             None
@@ -329,12 +324,13 @@ impl Table {
             return;
         };
         let actor = read.actor_id;
+        let primary = self.status.snapshot().map(|status| status.column_id);
         let columns = read
             .columns
             .iter()
             .filter(|column| column.kind == ColumnKind::Status)
-            .skip(1)
             .map(|column| column.id)
+            .filter(|column| primary != Some(*column))
             .filter(|column| !self.status.secondary_palettes.contains_key(column))
             .filter(|column| self.status.secondary_loading.insert(*column))
             .collect::<Vec<_>>();
@@ -1144,7 +1140,7 @@ impl Table {
         match accepted {
             Ok(()) => {
                 self.reconcile = false;
-                self.status.bulk.clear_failure(target.item);
+                self.status.bulk.clear_failure(target.column, target.item);
                 self.status.notice = if review.saved.is_ok() {
                     self.status.bulk.notice()
                 } else {
@@ -1196,7 +1192,7 @@ impl Table {
         self.status.pending = None;
         match result {
             Ok(saved) => {
-                self.status.bulk.clear_failure(target.item);
+                self.status.bulk.clear_failure(target.column, target.item);
                 if let Some(table) = &mut self.status.accepted
                     && let Some(cell) = table
                         .cells

@@ -1906,8 +1906,8 @@ fn status_cell_known_revision_clear_history_and_recovery() {
 #[test]
 fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
     use boardcraft_mobile_edit_client::{
-        CellEdit, CellValue, ColumnKind, GroupSelection, NameEdit, StatusCell, TableWindow,
-        TypedCell, ViewFilters, gql,
+        CellEdit, CellValue, ColumnKind, GroupSelection, NameEdit, StatusCell, StatusLabels,
+        TableWindow, TypedCell, ViewFilters, gql,
     };
     use selection::SELECTED;
     use serde_json::json;
@@ -2364,6 +2364,7 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
             assert_eq!(read.search_revision, native_page.search_revision);
             assert_eq!(read.items, native_page.items);
             assert_eq!(read.status, native_page.status);
+            assert_eq!(read.columns.cells, native_page.columns.cells);
         }
         native_page
     };
@@ -2419,6 +2420,138 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
         assert_eq!((saved.revision, saved.value.as_deref()), (2, Some("stuck")));
         assert!(page.status.unwrap().cells.contains(&saved));
     }
+
+    let review_key = format!("l-{}", Uuid::new_v4());
+    db.execute(
+        "INSERT INTO status_labels(column_id,key,label,color,position)
+         VALUES ($1,$2,'Requires approval','#123456',4)",
+        &[&secondary, &review_key],
+    )
+    .unwrap();
+    let palette = native.read_status_labels(SELECTED, secondary).unwrap();
+    let palette_path = format!("/navigation/status/{SELECTED}/{secondary}/labels");
+    let (request, body) = browser_graphql("GET", &palette_path, None);
+    assert_eq!(
+        gql::decode::<StatusLabels>(&request, &body).unwrap().0,
+        palette
+    );
+    assert_eq!(
+        palette
+            .choices
+            .iter()
+            .map(|choice| choice.key.as_str())
+            .collect::<Vec<_>>(),
+        ["working", "done", "stuck", "empty", review_key.as_str()]
+    );
+    assert_eq!(
+        palette.choices.last().map(|choice| choice.label.as_str()),
+        Some("Requires approval")
+    );
+    assert!(
+        native
+            .read_status_labels(SELECTED, primary)
+            .unwrap()
+            .choices
+            .iter()
+            .all(|choice| choice.key != review_key)
+    );
+
+    let browser_secondary = |target, edit: &CellEdit| {
+        let (request, body) = browser_graphql(
+            "PUT",
+            &format!("/navigation/columns/{SELECTED}/{secondary}/{target}"),
+            Some(&serde_json::to_value(edit).unwrap()),
+        );
+        gql::decode::<TypedCell>(&request, &body).map(|(cell, _)| cell)
+    };
+    let mut expected = updated.items;
+    let mut search_revision = updated.search_revision;
+    for (revision, value) in [(3, Some(review_key)), (4, None)] {
+        let edit = CellEdit {
+            revision: revision - 1,
+            value: CellValue::Status(value),
+        };
+        let written = [
+            native
+                .save_cell(SELECTED, secondary, filler[0], &edit)
+                .unwrap(),
+            browser_secondary(filler[496], &edit).unwrap(),
+        ];
+        let selected_after = read_selected_group();
+        assert_ne!(selected_after.search_revision, search_revision);
+        search_revision = selected_after.search_revision;
+        for (saved, rank) in written.into_iter().zip([0, 496]) {
+            expected[rank].revision = revision;
+            let item = &expected[rank];
+            assert_eq!(saved.item_id, item.id);
+            assert_eq!(saved.column_id, secondary);
+            assert_eq!(saved.revision, revision);
+            assert_eq!(saved.value, edit.value);
+            for row in [
+                native
+                    .read_projected_table_item(SELECTED, item.id, search, &ViewFilters::default())
+                    .unwrap(),
+                browser_row(item.id, &search_query),
+            ] {
+                assert_eq!(row.offset, rank);
+                assert_eq!(row.items.as_slice(), std::slice::from_ref(item));
+                assert_eq!(row.search_revision, search_revision);
+                assert!(row.columns.cells.contains(&saved));
+                let status = row.status.unwrap();
+                assert_eq!(status.column_id, primary);
+                assert_eq!(status.cells[0].value.as_deref(), Some("stuck"));
+            }
+            let start = rank / 48 * 48;
+            let page = read_page(start, 48);
+            assert_eq!(
+                page.items,
+                selected_after.items[start..start + page.items.len()]
+            );
+            assert!(page.columns.cells.contains(&saved));
+        }
+        assert_eq!(selected_after.items, expected);
+        assert_eq!(read_page(48, 48).columns.cells, adjacent.columns.cells);
+    }
+    for target in [filler[0], filler[496]] {
+        assert_eq!(
+            native
+                .item_activity(SELECTED, target)
+                .unwrap()
+                .iter()
+                .map(|entry| (
+                    entry.field.as_str(),
+                    entry.before.as_str(),
+                    entry.after.as_str(),
+                    entry.revision
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("Review status", "Requires approval", "", 4),
+                ("Review status", "", "Requires approval", 3),
+                ("Status", "", "Stuck", 2),
+            ]
+        );
+    }
+    case.catalog.membership(&case.f, false);
+    assert_eq!(
+        native.read_status_labels(SELECTED, secondary),
+        Err(EditError::PermissionDenied)
+    );
+    let (request, body) = browser_graphql("GET", &palette_path, None);
+    assert_eq!(
+        gql::decode::<StatusLabels>(&request, &body).map(|(labels, _)| labels),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(
+        browser_secondary(
+            filler[496],
+            &CellEdit {
+                revision: 4,
+                value: CellValue::Status(Some("stuck".into())),
+            }
+        ),
+        Err(EditError::PermissionDenied)
+    );
 }
 
 #[path = "fixture/caller.rs"]

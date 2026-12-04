@@ -449,6 +449,21 @@ impl Table {
         self.columns.accepted.as_ref()?.cells.get(index)
     }
 
+    pub(super) fn cache_bulk_status_cell(&mut self, cell: TypedCell) {
+        let Some(columns) = &mut self.columns.accepted else {
+            return;
+        };
+        let key = (cell.column_id, cell.item_id);
+        if let Some(&index) = self.columns.cell_index.get(&key) {
+            if columns.cells[index].revision < cell.revision {
+                columns.cells[index] = cell;
+            }
+        } else {
+            self.columns.cell_index.insert(key, columns.cells.len());
+            columns.cells.push(cell);
+        }
+    }
+
     fn summary_value<'a>(&'a self, column: Uuid, item: Uuid, cx: &'a App) -> Option<&'a TypedCell> {
         self.columns
             .text

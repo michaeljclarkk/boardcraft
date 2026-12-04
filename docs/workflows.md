@@ -1,5 +1,13 @@
 # Workflow and gap register
 
+## 2026-12-04 — Bulk secondary Status
+
+Tuesday's Demo Tasks offered Change label…, Status and Priority. Choosing Priority opened its High, Medium, Low and Empty labels, Edit labels and Clear value. In desktop Chrome, Kickoff meeting with stakeholders and Build landing page wireframe kept their selection and primary To Do and In Progress values through Medium, Clear value and restore to High. Tuesday mobile showed those column choices in a centered radio list. A phone tap during the restoration landed on Low. A fresh desktop read caught it and the original High values and cleared selection were verified after correction. The old Boardcraft toolbar on the same board and Chrome window offered only Status.
+
+Windows desktop chose Medium and kept the two checkboxes, group order, primary values, updated Priority summaries and an unsent To do draft. Chrome changed both Priority values to blank through Clear value and kept the neighboring cells and selection. On Android, Change label opened the centered radio chooser and High restored the original values. Its two selections stayed in place. A fresh item read on Android showed High and the original To Do. The test draft and selections were cleared. Boardcraft's Demo Tasks had one prior import check in In progress. The phone chooser has shorter rows and a leading indicator, and the palette opens lower than Tuesday's. The bulk palette still needs Edit labels.
+
+PostgreSQL recorded two Priority changes at each item revision from 2 through 4. It confirmed both original High values, group positions, board revision 49, effective view revision 1 and the other six item records and 38 cell records. Thirty focused GPUI tests passed, including the desktop menu and touch radio chooser, typed writes, Clear value, primary isolation and retained selection. The protected 501-row test checked ordered secondary labels, typed native and browser writes on a cached and an unloaded row, exact page reads, primary isolation and denial after revocation. All three client builds passed. Foundation stays at 98%. UI agent `01a23ec6-fa2d-73a3-9005-9bcec0327510`. Cross-platform agent `01a23ec7-1501-7d02-923f-4b5fb3486740`.
+
 ## 2026-12-04 — Bulk Status across unloaded rows
 
 Tuesday's Demo Tasks group header selected three items and exposed Choose label, with Status and Priority available in the toolbar. The reference check used the smaller Demo Tasks group. A Windows CSV Add on the persistent Boardcraft board created one temporary Imported items group with 51 scratch rows and zero updates. Searching for the scratch names limited the result to that group. The previous Windows build selected all 51 but disabled Choose label before page two loaded.

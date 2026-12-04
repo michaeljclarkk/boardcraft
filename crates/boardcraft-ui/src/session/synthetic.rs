@@ -420,6 +420,13 @@ impl BoardTransport for Unavailable {
             let CellValue::Status(value) = &_edit.value else {
                 return unavailable();
             };
+            assert!(
+                test.steps[0]
+                    .2
+                    .status
+                    .as_ref()
+                    .is_none_or(|status| status.column_id != _column)
+            );
             let result = test.write(
                 _column,
                 _item,
@@ -871,6 +878,13 @@ impl BoardTransport for Unavailable {
     ) -> BoardFuture<StatusCell> {
         #[cfg(test)]
         if let Some(test) = &self.windowed_status {
+            assert!(
+                test.steps[0]
+                    .2
+                    .status
+                    .as_ref()
+                    .is_none_or(|status| status.column_id == _column)
+            );
             let result = test.write(_column, _item, &_edit);
             return Box::pin(async move { result });
         }

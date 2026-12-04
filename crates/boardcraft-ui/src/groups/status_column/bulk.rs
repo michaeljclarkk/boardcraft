@@ -1,15 +1,17 @@
 //! Selection Status keeps each captured item baseline and independent failures.
 use super::*;
+use boardcraft_mobile_edit_client::TypedCell;
 use futures::StreamExt;
 use gpui_kit::BackgroundExecutor;
+use gpui_kit::component::radio::{Radio, RadioGroup};
 
 pub(super) struct BulkStatus {
-    chosen: bool,
+    chosen: Option<Uuid>,
     chooser: FocusHandle,
     trigger: FocusHandle,
     initial: FocusHandle,
     baseline: Rc<RefCell<Option<SelectionTarget>>>,
-    active: bool,
+    active: Option<Uuid>,
     batch: Uuid,
     pending: HashSet<Uuid>,
     failures: Vec<Failure>,
@@ -69,7 +71,7 @@ mod tests {
             let status = w.find_by_label("Status").bounds().center();
             w.pointer_down(status, MouseButton::Left, cx);
             w.pointer_up(status, MouseButton::Left, cx);
-            assert!(table.read(cx).status.bulk.chosen);
+            assert!(table.read(cx).status.bulk.chosen.is_some());
             assert_eq!(w.find("bulk-status-label").label(), Some("Choose label"));
             w.click("bulk-status-label", cx);
             assert_eq!(w.find("bulk-status-choice-working").focused(), Some(true));
@@ -91,7 +93,7 @@ mod tests {
             );
             assert_eq!(table.read(cx).selection, [Uuid::from_u128(59)]);
             w.click("clear-selected", cx);
-            assert!(!table.read(cx).status.bulk.chosen);
+            assert!(table.read(cx).status.bulk.chosen.is_none());
         })
         .unwrap();
         let (handle, table) = visit_titles(cx, false, ["Ink", "Sketch"]);
@@ -114,6 +116,131 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         windowed_bulk_chooser(cx, true);
+    }
+
+    #[gpui_kit::test]
+    fn bulk_chooser_saves_and_clears_secondary_status_without_changing_primary(
+        cx: &mut TestAppContext,
+    ) {
+        secondary_bulk_chooser(cx, false);
+    }
+
+    #[gpui_kit::test]
+    fn touch_bulk_chooser_uses_the_radio_list_for_secondary_status(cx: &mut TestAppContext) {
+        secondary_bulk_chooser(cx, true);
+    }
+
+    fn secondary_bulk_chooser(cx: &mut TestAppContext, touch: bool) {
+        let [first, second, priority] = [59, 61, 503].map(Uuid::from_u128);
+        let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+        let layout = large_status_structure_with_counts(2, 0);
+        let writes = Rc::new(Cell::new(0));
+        let steps = [(1, Some("high")), (2, None)]
+            .into_iter()
+            .flat_map(|(revision, value)| {
+                [(59, "Ink"), (61, "Sketch")].into_iter().enumerate().map(
+                    move |(offset, (id, title))| {
+                        let item = Uuid::from_u128(id);
+                        let value = value.map(str::to_owned);
+                        let mut window =
+                            status_window(offset, &[(id, revision + 1, title)], "working", "high");
+                        window
+                            .columns
+                            .cells
+                            .iter_mut()
+                            .find(|cell| cell.column_id == priority)
+                            .unwrap()
+                            .value = CellValue::Status(value.clone());
+                        let result = Ok(StatusCell {
+                            item_id: item,
+                            revision: revision + 1,
+                            value: value.clone(),
+                        });
+                        (
+                            (priority, item, StatusEdit { revision, value }),
+                            result,
+                            window,
+                        )
+                    },
+                )
+            })
+            .collect();
+        cx.update_window(handle, |_, w, cx| {
+            cx.set_reduce_motion(true);
+            table.update(cx, |board, cx| {
+                let initial =
+                    status_window(0, &[(59, 1, "Ink"), (61, 1, "Sketch")], "working", "low");
+                board.read = layout.clone();
+                board.mount_snapshot(Some((initial.columns.clone(), None)), Some(initial), w, cx);
+                if touch {
+                    board.set_presentation(crate::UiPresentation::Mobile, cx);
+                }
+                board.status.secondary_palettes.insert(
+                    priority,
+                    vec![StatusChoice {
+                        key: "high".into(),
+                        label: "High".into(),
+                        color: "#e2445c".into(),
+                    }],
+                );
+                board.binding = session::Session::with_windowed_status_steps_for_tests(
+                    layout,
+                    steps,
+                    None,
+                    writes.clone(),
+                );
+            });
+            w.render_frame(cx);
+            w.click(format!("check-{first}"), cx);
+            w.click(format!("check-{second}"), cx);
+            w.click("bulk-status-column", cx);
+            if touch {
+                let list = w.within("bulk-status-column-choices");
+                assert_eq!(list.find_by_label("Change label…").checked(), Some(true));
+                let choice = list.find_by_label("Priority").bounds().center();
+                w.pointer_down(choice, MouseButton::Left, cx);
+                w.pointer_up(choice, MouseButton::Left, cx);
+            } else {
+                let menu = w.within("popup-menu");
+                let primary = menu.find_by_label("Status").bounds();
+                let secondary = menu.find_by_label("Priority").bounds();
+                assert!(primary.top() < secondary.top());
+                w.pointer_down(secondary.center(), MouseButton::Left, cx);
+                w.pointer_up(secondary.center(), MouseButton::Left, cx);
+            }
+            w.click("bulk-status-label", cx);
+            assert!(w.try_find("bulk-status-choice-working").is_none());
+            w.click("bulk-status-choice-high", cx);
+            let board = table.read(cx);
+            assert!(board.status.bulk.is_pending(priority, first));
+            assert!(!board.status.bulk.is_pending(Uuid::from_u128(500), first));
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        for (revision, value) in [(2, Some("high")), (3, None)] {
+            cx.update_window(handle, |_, w, cx| {
+                w.render_frame(cx);
+                let board = table.read(cx);
+                assert!(!board.pending && !board.reconcile && board.request.is_none());
+                assert_eq!(board.selection, [first, second]);
+                for item in [first, second] {
+                    assert_eq!(
+                        board.status.cell(item).unwrap().value.as_deref(),
+                        Some("working")
+                    );
+                    let saved = board.selection_status_cell(priority, item).unwrap();
+                    assert_eq!((saved.revision, saved.value.as_deref()), (revision, value));
+                }
+                if value.is_some() {
+                    w.click("bulk-status-label", cx);
+                    w.click("bulk-status-clear", cx);
+                }
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        assert_eq!(writes.get(), 4);
     }
 
     fn windowed_bulk_chooser(cx: &mut TestAppContext, uncertain: bool) {
@@ -458,13 +585,15 @@ mod tests {
             table.update(cx, |table, cx| {
                 table.status.accept(accepted(None, 1), cx);
                 table.selection = vec![Uuid::from_u128(59), Uuid::from_u128(61)];
-                table.status.bulk.chosen = true;
+                table.status.bulk.chosen = Some(Uuid::from_u128(500));
             });
             w.render_frame(cx);
             let scroll = w.find("content-scroll").bounds();
             let row = w.find(format!("row-{}", Uuid::from_u128(59))).bounds();
             let (batch, targets, generation) = table.update(cx, |table, cx| {
-                let capture = table.capture_selection_status().unwrap();
+                let capture = table
+                    .capture_selection_status(Uuid::from_u128(500))
+                    .unwrap();
                 let (batch, targets) = table
                     .begin_selection_status(&capture, &Some("done".into()), cx)
                     .unwrap();
@@ -545,7 +674,9 @@ mod tests {
             table.update(cx, |table, cx| {
                 table.result_search = "ink".into();
                 table.view_filters.status_values = vec!["working".into()];
-                let captured = table.capture_selection_status().unwrap();
+                let captured = table
+                    .capture_selection_status(Uuid::from_u128(500))
+                    .unwrap();
                 assert_eq!(captured.cells.len(), 2);
                 table.status.accept(accepted(Some("working"), 2), cx);
                 let (batch, changed) = table
@@ -569,8 +700,18 @@ mod tests {
                     }),
                     cx,
                 );
-                assert!(!table.status.bulk.is_pending(changed[0].item));
-                assert!(table.status.bulk.is_pending(changed[1].item));
+                assert!(
+                    !table
+                        .status
+                        .bulk
+                        .is_pending(changed[0].column, changed[0].item)
+                );
+                assert!(
+                    table
+                        .status
+                        .bulk
+                        .is_pending(changed[1].column, changed[1].item)
+                );
                 table.finish_selection_status_item(
                     batch,
                     changed[1],
@@ -635,7 +776,9 @@ mod tests {
             table.update(cx, |table, cx| {
                 table.status.accept(accepted(None, 1), cx);
                 table.selection = vec![item];
-                let captured = table.capture_selection_status().unwrap();
+                let captured = table
+                    .capture_selection_status(Uuid::from_u128(500))
+                    .unwrap();
                 let (batch, changed) = table
                     .begin_selection_status(&captured, &Some("done".into()), cx)
                     .unwrap();
@@ -681,7 +824,9 @@ mod tests {
                 );
                 assert!(table.status.bulk.failures[0].reviewed);
                 assert!(table.status.request.is_none());
-                let mut stale = table.capture_selection_status().unwrap();
+                let mut stale = table
+                    .capture_selection_status(Uuid::from_u128(500))
+                    .unwrap();
                 stale.generation = Uuid::new_v4();
                 assert!(table.begin_selection_status(&stale, &None, cx).is_none());
             });
@@ -709,7 +854,9 @@ enum SelectionCell {
 }
 
 struct Failure {
+    column: Uuid,
     item: Uuid,
+    revision: i64,
     name: String,
     value: Option<String>,
     label: String,
@@ -722,8 +869,26 @@ async fn write_selection_status(
     board: Uuid,
     target: Target,
     value: Option<String>,
+    primary: bool,
     executor: &BackgroundExecutor,
 ) -> Result<StatusCell, EditError> {
+    if !primary {
+        let cell = session::save_cell(
+            binding,
+            board,
+            target.column,
+            target.item,
+            &CellEdit {
+                revision: target.revision,
+                value: CellValue::Status(value),
+            },
+            executor,
+        )
+        .await?;
+        return typed_status(&cell)
+            .filter(|_| cell.column_id == target.column && cell.item_id == target.item)
+            .ok_or(EditError::Conflict);
+    }
     session::set_status(
         binding,
         board,
@@ -738,6 +903,17 @@ async fn write_selection_status(
     .await
 }
 
+fn typed_status(cell: &TypedCell) -> Option<StatusCell> {
+    let CellValue::Status(value) = &cell.value else {
+        return None;
+    };
+    Some(StatusCell {
+        item_id: cell.item_id,
+        revision: cell.revision,
+        value: value.clone(),
+    })
+}
+
 async fn read_selection_status(
     binding: &session::Session,
     board: Uuid,
@@ -749,29 +925,33 @@ async fn read_selection_status(
     let [row] = window.items.as_slice() else {
         return Err(EditError::Missing);
     };
-    window
+    let cell = window
         .status
         .filter(|status| status.column_id == target.column)
-        .and_then(|status| {
-            status.cells.into_iter().find(|cell| {
-                row.id == target.item
-                    && cell.item_id == row.id
-                    && cell.revision == row.revision
-                    && cell.revision >= target.revision
-            })
-        })
-        .ok_or(EditError::Conflict)
+        .and_then(|status| status.cells.into_iter().find(|cell| cell.item_id == row.id))
+        .or_else(|| {
+            window
+                .columns
+                .cells
+                .iter()
+                .find(|cell| cell.column_id == target.column && cell.item_id == row.id)
+                .and_then(typed_status)
+        });
+    cell.filter(|cell| {
+        row.id == target.item && cell.revision == row.revision && cell.revision >= target.revision
+    })
+    .ok_or(EditError::Conflict)
 }
 
 impl BulkStatus {
     pub(super) fn new(cx: &mut App) -> Self {
         Self {
-            chosen: false,
+            chosen: None,
             chooser: cx.focus_handle().tab_stop(true),
             trigger: cx.focus_handle().tab_stop(true),
             initial: cx.focus_handle().tab_stop(true),
             baseline: Rc::new(RefCell::new(None)),
-            active: false,
+            active: None,
             batch: Uuid::new_v4(),
             pending: HashSet::new(),
             failures: Vec::new(),
@@ -779,10 +959,10 @@ impl BulkStatus {
     }
 
     pub(super) fn active(&self) -> bool {
-        self.active
+        self.active.is_some()
     }
-    pub(super) fn is_pending(&self, item: Uuid) -> bool {
-        self.pending.contains(&item)
+    pub(super) fn is_pending(&self, column: Uuid, item: Uuid) -> bool {
+        self.active == Some(column) && self.pending.contains(&item)
     }
     pub(super) fn notice(&self) -> Option<String> {
         (!self.failures.is_empty()).then(|| {
@@ -793,33 +973,63 @@ impl BulkStatus {
         })
     }
     pub(super) fn review(&mut self, read: &StatusTable) {
-        for failure in &mut self.failures {
-            failure.reviewed = read.cells.iter().any(|cell| cell.item_id == failure.item);
+        for failure in self
+            .failures
+            .iter_mut()
+            .filter(|failure| failure.column == read.column_id)
+        {
+            failure.reviewed = read
+                .cells
+                .iter()
+                .any(|cell| cell.item_id == failure.item && cell.revision >= failure.revision);
         }
     }
-    pub(super) fn clear_failure(&mut self, item: Uuid) {
-        self.failures.retain(|failure| failure.item != item);
+    pub(super) fn clear_failure(&mut self, column: Uuid, item: Uuid) {
+        self.failures
+            .retain(|failure| (failure.column, failure.item) != (column, item));
     }
 }
 
 impl Table {
     pub(in crate::groups) fn reset_bulk_status_choice(&mut self) {
-        self.status.bulk.chosen = false;
+        self.status.bulk.chosen = None;
         self.status.bulk.baseline.replace(None);
     }
 
-    fn capture_selection_status(&self) -> Option<SelectionTarget> {
-        let accepted = self.status.accepted.as_ref()?;
+    fn bulk_status_is_primary(&self, column: Uuid) -> bool {
+        self.status
+            .snapshot()
+            .is_some_and(|status| status.column_id == column)
+    }
+
+    fn bulk_status_column(&self, column: Uuid) -> bool {
+        self.columns.accepted.as_ref().map_or_else(
+            || self.bulk_status_is_primary(column),
+            |read| {
+                read.columns
+                    .iter()
+                    .any(|entry| entry.id == column && entry.kind == ColumnKind::Status)
+            },
+        )
+    }
+
+    fn selection_status_cell(&self, column: Uuid, item: Uuid) -> Option<StatusCell> {
+        if self.bulk_status_is_primary(column) {
+            self.status.cell(item).cloned()
+        } else {
+            self.accepted_value(column, item).and_then(typed_status)
+        }
+    }
+
+    fn capture_selection_status(&self, column: Uuid) -> Option<SelectionTarget> {
         let windowed = self.read.is_structure();
         let cells: Option<Vec<_>> = self
             .selection
             .iter()
             .map(|id| {
                 let recorded = self.selection_records.get(id).filter(|_| windowed);
-                self.status
-                    .cell(*id)
+                self.selection_status_cell(column, *id)
                     .filter(|cell| recorded.is_none_or(|row| cell.revision >= row.revision))
-                    .cloned()
                     .map(SelectionCell::Known)
                     .or_else(|| {
                         recorded.map(|row| SelectionCell::Uncached {
@@ -831,37 +1041,116 @@ impl Table {
             .collect();
         Some(SelectionTarget {
             generation: self.status.generation,
-            column: accepted.column_id,
+            column,
             cells: cells?,
         })
     }
 
+    fn choose_bulk_status_column(
+        &mut self,
+        column: Option<Uuid>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy()
+            || !self.read.is_editable()
+            || column.is_some_and(|id| !self.bulk_status_column(id))
+        {
+            return;
+        }
+        self.status.bulk.chosen = column;
+        self.status.bulk.baseline.replace(None);
+        if let Some(column) = column {
+            if self.status.choices(column).is_none() {
+                self.load_secondary_status_palettes(w, cx);
+            }
+            self.status.bulk.trigger.focus(w, cx);
+        } else {
+            self.status.bulk.chooser.focus(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn open_bulk_status_columns(
+        &mut self,
+        columns: Vec<(Uuid, String)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let chosen = self.status.bulk.chosen;
+        let owner = cx.weak_entity();
+        w.open_dialog(cx, move |dialog, _, _| {
+            let owner = owner.clone();
+            let column_ids = columns.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+            let selected = column_ids
+                .iter()
+                .position(|id| Some(*id) == chosen)
+                .map_or(0, |index| index + 1);
+            let choices = RadioGroup::new("bulk-status-column-choices")
+                .child(Radio::new("bulk-status-column-default").label("Change label…"))
+                .children(columns.iter().map(|(id, title)| {
+                    Radio::new(key(format!("bulk-status-column-{id}"))).label(title.clone())
+                }))
+                .selected_index(Some(selected))
+                .on_change(move |index, w, cx| {
+                    let column = index
+                        .checked_sub(1)
+                        .and_then(|index| column_ids.get(index))
+                        .copied();
+                    w.close_dialog(cx);
+                    _ = owner.update(cx, |table, cx| {
+                        table.choose_bulk_status_column(column, w, cx)
+                    });
+                });
+            dialog
+                .centered()
+                .w(gpui_kit::px(288.))
+                .close_button(false)
+                .overlay_closable(true)
+                .child(
+                    div()
+                        .id("bulk-status-column-list")
+                        .max_h(rems(19.))
+                        .overflow_y_scroll()
+                        .child(choices),
+                )
+        });
+    }
+
     pub(in crate::groups) fn bulk_status_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        let columns: Vec<_> = self.columns.accepted.as_ref().map_or_else(
+            || {
+                self.status
+                    .snapshot()
+                    .into_iter()
+                    .map(|status| (status.column_id, status.title.clone()))
+                    .collect()
+            },
+            |read| {
+                read.columns
+                    .iter()
+                    .filter(|column| column.kind == ColumnKind::Status)
+                    .map(|column| (column.id, column.title.clone()))
+                    .collect()
+            },
+        );
+        let selected = columns
+            .iter()
+            .find(|(id, _)| self.status.bulk.chosen == Some(*id));
+        let chosen = selected.map(|(id, _)| *id);
+        let title = selected
+            .map_or("Change label…", |(_, title)| title.as_str())
+            .to_owned();
         let disabled = self.busy()
             || !self.read.is_editable()
             || self.status.loading
             || self.status.failed
-            || self.status.accepted.is_none();
+            || columns.is_empty();
         let view = cx.weak_entity();
-        let title = self
-            .status
-            .accepted
-            .as_ref()
-            .map_or("Status", |table| table.title.as_str())
-            .to_owned();
-        let choose = view.clone();
-        let reset = view.clone();
         let chooser = Button::new("bulk-status-column")
-            .label(if self.status.bulk.chosen {
-                title.clone()
-            } else {
-                "Change label…".into()
-            })
+            .label(title)
             .accessibility_label("Bulk edit status column")
             .track_focus(&self.status.bulk.chooser)
-            .when(!cfg!(target_os = "android"), |button| {
-                button.icon(IconName::ChevronDown)
-            })
             .small()
             .w(rems(9.5))
             // DropdownMenu's Popover wrapper is intrinsically sized; a percent
@@ -869,41 +1158,46 @@ impl Table {
             // shared 70px bar's inner height explicitly (one border pixel each side).
             .h(rems(4.25))
             .rounded_none()
-            .disabled(disabled)
-            .dropdown_menu(move |menu, _, _| {
-                let reset = reset.clone();
-                let choose = choose.clone();
-                menu.item(
-                    PopupMenuItem::new("Change label…").on_click(move |_, _, cx| {
-                        let _ = reset.update(cx, |table, cx| {
-                            table.reset_bulk_status_choice();
-                            cx.notify();
-                        });
-                    }),
-                )
-                .item(PopupMenuItem::new(title.clone()).on_click(move |_, w, cx| {
-                    let _ = choose.update(cx, |table, cx| {
-                        if table.busy() || !table.read.is_editable() {
-                            return;
-                        }
-                        table.status.bulk.chosen = true;
-                        table.status.bulk.trigger.focus(w, cx);
-                        cx.notify();
-                    });
+            .disabled(disabled);
+        let chooser = if self.presentation.is_touch() {
+            chooser
+                .on_click(cx.listener(move |table, _, w, cx| {
+                    table.open_bulk_status_columns(columns.clone(), w, cx);
                 }))
-            });
+                .into_any_element()
+        } else {
+            let owner = view.clone();
+            chooser
+                .icon(IconName::ChevronDown)
+                .dropdown_menu(move |mut menu, _, _| {
+                    let options = std::iter::once((None, "Change label…".to_owned()))
+                        .chain(columns.iter().map(|(id, title)| (Some(*id), title.clone())));
+                    for (column, title) in options {
+                        let owner = owner.clone();
+                        menu = menu.item(PopupMenuItem::new(title).on_click(move |_, w, cx| {
+                            _ = owner.update(cx, |table, cx| {
+                                table.choose_bulk_status_column(column, w, cx)
+                            });
+                        }));
+                    }
+                    menu
+                })
+                .into_any_element()
+        };
         let mut controls = div()
             .flex()
             .items_start()
             .h_full()
             .flex_shrink_0()
             .child(chooser);
-        if !self.status.bulk.chosen {
+        let Some(column) = chosen else {
             return controls.into_any_element();
-        }
+        };
         let prompt = Button::new("bulk-status-label")
-            .label(if self.status.bulk.active {
+            .label(if self.status.bulk.active() {
                 "Saving…"
+            } else if self.status.secondary_loading.contains(&column) {
+                "Loading labels…"
             } else {
                 "Choose label"
             })
@@ -921,10 +1215,16 @@ impl Table {
         if disabled {
             return controls.child(prompt.disabled(true)).into_any_element();
         }
-        let Some(target) = self.capture_selection_status() else {
+        let Some(choices) = self.status.choices(column).map(<[StatusChoice]>::to_vec) else {
+            return controls
+                .child(prompt.on_click(cx.listener(|table, _, w, cx| {
+                    table.load_secondary_status_palettes(w, cx);
+                })))
+                .into_any_element();
+        };
+        let Some(target) = self.capture_selection_status(column) else {
             return controls.child(prompt.disabled(true)).into_any_element();
         };
-        let choices = self.status.accepted.as_ref().unwrap().choices.clone();
         let baseline = self.status.bulk.baseline.clone();
         let capture = baseline.clone();
         let initial = self.status.bulk.initial.clone();
@@ -976,11 +1276,11 @@ impl Table {
         {
             return None;
         }
-        let accepted = self.status.accepted.as_ref()?;
-        if accepted.column_id != target.column
+        let choices = self.status.choices(target.column)?;
+        if !self.bulk_status_column(target.column)
             || value
                 .as_ref()
-                .is_some_and(|key| !accepted.choices.iter().any(|choice| &choice.key == key))
+                .is_some_and(|key| !choices.iter().any(|choice| &choice.key == key))
         {
             return None;
         }
@@ -991,7 +1291,7 @@ impl Table {
                 // The selected row supplies the revision. The store skips a same-value write.
                 SelectionCell::Uncached { item, revision } => (*item, *revision, true),
             };
-            self.status.bulk.clear_failure(item);
+            self.status.bulk.clear_failure(target.column, item);
             if needs_write {
                 changed.push(Target {
                     generation: target.generation,
@@ -1006,7 +1306,7 @@ impl Table {
             cx.notify();
             return None;
         }
-        self.status.bulk.active = true;
+        self.status.bulk.active = Some(target.column);
         self.status.bulk.batch = Uuid::new_v4();
         self.status.bulk.pending = changed.iter().map(|target| target.item).collect();
         self.pending = true;
@@ -1025,11 +1325,12 @@ impl Table {
         let Some((batch, changed)) = self.begin_selection_status(&target, &value, cx) else {
             return;
         };
+        let primary = self.bulk_status_is_primary(target.column);
         if changed
             .iter()
             .all(|target| self.status_row_query(target.item).is_some())
         {
-            self.save_windowed_selection_status(batch, target.generation, changed, value, w, cx);
+            self.save_windowed_selection_status(batch, target, changed, value, w, cx);
             return;
         }
         let binding = self.binding.clone();
@@ -1043,7 +1344,8 @@ impl Table {
                 let value = value.clone();
                 async move {
                     let result =
-                        write_selection_status(&binding, board, target, value, &executor).await;
+                        write_selection_status(&binding, board, target, value, primary, &executor)
+                            .await;
                     (target, result)
                 }
             }))
@@ -1064,12 +1366,12 @@ impl Table {
                 let _ = table.update(cx, |table, cx| {
                     table.finish_selection_status_item(batch, item, value.clone(), result, cx)
                 });
-                if denied && projection.is_some() {
+                if denied && (projection.is_some() || !primary) {
                     break;
                 }
             }
             drop(requests);
-            if let Some(query) = projection {
+            if projection.is_some() || !primary {
                 if denied {
                     let _ = table.update(cx, |table, cx| {
                         table.finish_selection_status(batch, target.generation, None, cx);
@@ -1083,7 +1385,14 @@ impl Table {
                 )
                 .buffer_unordered(4)
                 .collect::<Vec<_>>();
-                let (projection, checked) = futures::join!(query.read(&binding, board), review);
+                let read_projection = async {
+                    if let Some(query) = projection {
+                        query.read(&binding, board).await.map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                };
+                let (projection, checked) = futures::join!(read_projection, review);
                 let mut reviewed = HashSet::new();
                 let mut access_error = None;
                 for result in checked {
@@ -1102,7 +1411,8 @@ impl Table {
                     if !table.selection_status_is_current(batch, target.generation) {
                         return;
                     }
-                    if let Some(accepted) = table.status.accepted.as_ref()
+                    if primary
+                        && let Some(accepted) = table.status.accepted.as_ref()
                         && !saved_cells.is_empty()
                     {
                         table.status.extend(
@@ -1114,16 +1424,23 @@ impl Table {
                             },
                             cx,
                         );
+                    } else if !primary {
+                        for cell in saved_cells {
+                            table.cache_secondary_selection_status(target.column, cell);
+                        }
                     }
                     for failure in &mut table.status.bulk.failures {
-                        failure.reviewed |= reviewed.contains(&failure.item);
+                        if failure.column == target.column {
+                            failure.reviewed |= reviewed.contains(&failure.item);
+                        }
                     }
                     match projection {
-                        Ok(projection) if access_error.is_none() => {
+                        Ok(Some(projection)) if access_error.is_none() => {
                             if !table.accept_bulk_status_projection(projection, w, cx) {
                                 table.reconcile = true;
                             }
                         }
+                        Ok(None) => {}
                         Err(error @ (EditError::PermissionDenied | EditError::SessionRejected)) => {
                             access_error = Some(error);
                         }
@@ -1158,7 +1475,7 @@ impl Table {
     fn save_windowed_selection_status(
         &mut self,
         batch: Uuid,
-        generation: Uuid,
+        selection: SelectionTarget,
         changed: Vec<Target>,
         value: Option<String>,
         w: &mut Window,
@@ -1168,6 +1485,8 @@ impl Table {
         let board = self.board;
         let filters = self.view_filters.clone();
         let executor = cx.background_executor().clone();
+        let generation = selection.generation;
+        let primary = self.bulk_status_is_primary(selection.column);
         self.status.request = Some(cx.spawn_in(w, async move |table, cx| {
             let mut reload = false;
             let mut denied = false;
@@ -1186,8 +1505,15 @@ impl Table {
                 }) else {
                     return;
                 };
-                let saved =
-                    write_selection_status(&binding, board, target, value.clone(), &executor).await;
+                let saved = write_selection_status(
+                    &binding,
+                    board,
+                    target,
+                    value.clone(),
+                    primary,
+                    &executor,
+                )
+                .await;
                 denied = matches!(
                     saved,
                     Err(EditError::SessionRejected | EditError::PermissionDenied)
@@ -1247,12 +1573,10 @@ impl Table {
                     };
                     table.finish_selection_status_item(batch, target, value.clone(), saved, cx);
                     if accepted
-                        && let Some(failure) = table
-                            .status
-                            .bulk
-                            .failures
-                            .iter_mut()
-                            .find(|failure| failure.item == target.item)
+                        && let Some(failure) =
+                            table.status.bulk.failures.iter_mut().find(|failure| {
+                                (failure.column, failure.item) == (target.column, target.item)
+                            })
                     {
                         failure.reviewed = true;
                     }
@@ -1265,7 +1589,7 @@ impl Table {
                     break;
                 }
             }
-            let reread = if reload && failed && !denied {
+            let reread = if primary && reload && failed && !denied {
                 Some(session::read_status(&binding, board, &executor).await)
             } else {
                 None
@@ -1274,7 +1598,14 @@ impl Table {
                 if table.selection_status_is_current(batch, generation) {
                     table.finish_selection_status(batch, generation, reread, cx);
                     if reload && !denied {
-                        table.refresh_after_status(w, cx);
+                        if primary {
+                            table.refresh_after_status(w, cx);
+                        } else {
+                            table.reconcile = true;
+                            table.message =
+                                "Reload the board to review the current Status changes.";
+                            cx.notify();
+                        }
                     }
                 }
             });
@@ -1284,7 +1615,16 @@ impl Table {
     fn selection_status_is_current(&self, batch: Uuid, generation: Uuid) -> bool {
         self.status.generation == generation
             && self.status.bulk.batch == batch
-            && self.status.bulk.active
+            && self.status.bulk.active()
+    }
+
+    fn cache_secondary_selection_status(&mut self, column: Uuid, cell: StatusCell) {
+        self.cache_bulk_status_cell(TypedCell {
+            column_id: column,
+            item_id: cell.item_id,
+            revision: cell.revision,
+            value: CellValue::Status(cell.value),
+        });
     }
 
     fn finish_selection_status_item(
@@ -1301,7 +1641,9 @@ impl Table {
         self.status.bulk.pending.remove(&target.item);
         match result {
             Ok(saved) => {
-                if let Some(focus) = self.status.cells.get(&target.item)
+                if !self.bulk_status_is_primary(target.column) && saved.item_id == target.item {
+                    self.cache_secondary_selection_status(target.column, saved);
+                } else if let Some(focus) = self.status.cells.get(&target.item)
                     && let Some(accepted) = &mut self.status.accepted
                     && let Some(cell) = accepted.cells.get_mut(focus.index)
                     && saved.item_id == target.item
@@ -1328,18 +1670,18 @@ impl Table {
                 );
                 let label = self
                     .status
-                    .accepted
-                    .as_ref()
-                    .and_then(|table| {
-                        table
-                            .choices
+                    .choices(target.column)
+                    .and_then(|choices| {
+                        choices
                             .iter()
                             .find(|choice| Some(&choice.key) == value.as_ref())
                     })
                     .map_or("Empty", |choice| choice.label.as_str())
                     .to_owned();
                 self.status.bulk.failures.push(Failure {
+                    column: target.column,
                     item: target.item,
+                    revision: target.revision,
                     name,
                     value,
                     label,
@@ -1362,7 +1704,7 @@ impl Table {
             return;
         }
         self.pending = false;
-        self.status.bulk.active = false;
+        self.status.bulk.active = None;
         self.status.bulk.pending.clear();
         match reread {
             Some(Ok(read)) => {
@@ -1378,12 +1720,9 @@ impl Table {
                     cx.emit(AccessLost(error.clone()));
                 }
             }
-            None if self
-                .status
-                .bulk
-                .failures
-                .iter()
-                .any(|failure| !failure.reviewed) =>
+            None if self.status.bulk.failures.iter().any(|failure| {
+                self.bulk_status_is_primary(failure.column) && !failure.reviewed
+            }) =>
             {
                 self.status.failed = true;
             }
@@ -1393,34 +1732,76 @@ impl Table {
         cx.notify();
     }
 
-    fn retry_selection_status(&mut self, item: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+    fn retry_selection_status(
+        &mut self,
+        column: Uuid,
+        item: Uuid,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(value) = self
             .status
             .bulk
             .failures
             .iter()
-            .find(|failure| failure.item == item && failure.reviewed)
+            .find(|failure| (failure.column, failure.item) == (column, item) && failure.reviewed)
             .map(|failure| failure.value.clone())
         else {
             return;
         };
-        let Some(accepted) = &self.status.accepted else {
-            return;
-        };
-        let Some(cell) = accepted
-            .cells
-            .iter()
-            .find(|cell| cell.item_id == item)
-            .cloned()
-        else {
+        let Some(cell) = self.selection_status_cell(column, item) else {
             return;
         };
         let target = SelectionTarget {
             generation: self.status.generation,
-            column: accepted.column_id,
+            column,
             cells: vec![SelectionCell::Known(cell)],
         };
         self.set_selection_status(target, value, w, cx);
+    }
+
+    fn review_secondary_selection_status(
+        &mut self,
+        target: Target,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy() || !self.read.is_editable() || !self.bulk_status_column(target.column) {
+            return;
+        }
+        self.pending = true;
+        let (binding, board) = (self.binding.clone(), self.board);
+        self.status.request = Some(cx.spawn_in(w, async move |table, cx| {
+            let result = read_selection_status(&binding, board, target).await;
+            let _ = table.update(cx, |table, cx| {
+                if table.status.generation != target.generation {
+                    return;
+                }
+                table.pending = false;
+                match result {
+                    Ok(cell) => {
+                        table.cache_secondary_selection_status(target.column, cell);
+                        if let Some(failure) =
+                            table.status.bulk.failures.iter_mut().find(|failure| {
+                                (failure.column, failure.item) == (target.column, target.item)
+                            })
+                        {
+                            failure.reviewed = true;
+                        }
+                        table.status.notice = table.status.bulk.notice();
+                    }
+                    Err(error @ (EditError::PermissionDenied | EditError::SessionRejected)) => {
+                        cx.emit(AccessLost(error));
+                    }
+                    Err(_) => {
+                        table.status.notice =
+                            Some("Could not review the current Status. Try again.".into());
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     pub(super) fn bulk_status_failures(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1430,13 +1811,26 @@ impl Table {
             .iter()
             .map(|failure| {
                 let item = failure.item;
+                let column = failure.column;
+                let primary = self.bulk_status_is_primary(column);
+                let reviewed = failure.reviewed;
+                let target = Target {
+                    generation: self.status.generation,
+                    column,
+                    item,
+                    revision: failure.revision,
+                };
+                let column_title = self.columns.accepted.as_ref().and_then(|read| {
+                    read.columns.iter().find(|entry| entry.id == column)
+                }).map_or("Status", |entry| entry.title.as_str());
+                let identity = if primary { item.to_string() } else { format!("{column}-{item}") };
                 let reason = if failure.error == EditError::Conflict {
                     "Status changed elsewhere"
                 } else {
                     "Status save not confirmed"
                 };
                 div()
-                    .id(key(format!("bulk-status-failure-{item}")))
+                    .id(key(format!("bulk-status-failure-{identity}")))
                     .role(Role::Status)
                     .test_support()
                     .w_full()
@@ -1445,22 +1839,31 @@ impl Table {
                     .items_center()
                     .gap_2()
                     .child(format!(
-                        "{}: {reason}. Review the current value before retrying {}.",
-                        failure.name, failure.label
+                        "{} · {column_title}: {reason}. Review the current value before retrying {}.",
+                        failure.name, failure.label,
                     ))
                     .child(
-                        Button::new(key(format!("bulk-status-retry-{item}")))
+                        Button::new(key(format!("bulk-status-retry-{identity}")))
                             .small()
-                            .label(format!("Retry {} for {}", failure.label, failure.name))
+                            .label(if reviewed || primary {
+                                format!("Retry {} for {}", failure.label, failure.name)
+                            } else {
+                                format!("Review {column_title} for {}", failure.name)
+                            })
                             .disabled(
                                 self.busy()
                                     || !self.read.is_editable()
                                     || self.status.loading
                                     || self.status.failed
-                                    || !failure.reviewed,
+                                    || !self.bulk_status_column(column)
+                                    || (primary && !reviewed),
                             )
                             .on_click(cx.listener(move |table, _, w, cx| {
-                                table.retry_selection_status(item, w, cx)
+                                if reviewed {
+                                    table.retry_selection_status(column, item, w, cx);
+                                } else if !primary {
+                                    table.review_secondary_selection_status(target, w, cx);
+                                }
                             })),
                     )
                     .into_any_element()

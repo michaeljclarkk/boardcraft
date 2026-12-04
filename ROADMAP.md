@@ -16,13 +16,15 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
-**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Status, Text, bulk primary Status and one-row spreadsheet Update save in place on the 6,582-item board. A failed Text save can retry in place. Text and Status automations can move the saved row, and a change that stops matching a filter removes that row. Named views reopen and page beyond the initial rows. [Next task](docs/roadmap.md#next-task)
+**Foundation and Database, 2026-12-04.** Michael resumed work toward verified 100%. Foundation is at 98%. Status, Text, bulk primary Status and one-row spreadsheet Update save in place on the 6,582-item board. Demo Tasks verified independent bulk Priority saves on all three clients. A failed Text save can retry in place. Text and Status automations can move the saved row, and a change that stops matching a filter removes that row. Named views reopen and page beyond the initial rows. [Next task](docs/roadmap.md#next-task)
 
 **Runtime direction, 2026-12-02:** Michael requested the full boardcraft app on a separate Pixel from now on, not a fixture on the old regular emulator. Boardcraft now uses Pixel10 AVD `Tuesday_Test_Pixel_16G`/`emulator-5556` (historical name), alongside Tuesday on `Tuesday_Test_Pixel_10_API_36_1`/`emulator-5554`. The persistent application remains at5085. The runbook records this as the default Android target; this runtime/documentation request does not resume port implementation.
 
 **Owner acceptance and stop, 2026-12-02.** Michael personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: Tuesday mobile does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+**2026-12-04 — Foundation bulk secondary Status.** Windows chose Medium Priority, Chrome cleared it and Android used the centered column chooser to restore High on the same two Demo Tasks items. The selected rows, primary Status values and group order stayed in place. Windows kept an unsent draft. PostgreSQL recorded six Priority changes and preserved the other cells. Foundation is 98%. UI agent `01a23ec6-fa2d-73a3-9005-9bcec0327510`. Cross-platform agent `01a23ec7-1501-7d02-923f-4b5fb3486740`. [Workflow checks](docs/workflows.md#2026-12-04--bulk-secondary-status)
 
 **2026-12-04 — Foundation bulk Status across unloaded rows.** Windows, Chrome and Android each saved the whole 51-row scratch group while its second page was still unloaded and kept all 51 selected. Windows and Chrome paged to the accepted values. Android restored blank Category, opened row 51 and archived the scratch group. PostgreSQL recorded three changes per scratch row and preserved the original 6,582 active items. Foundation is 98%. UI agent `01a23eb6-4279-70a3-843b-c519f73ef2c2`. Cross-platform agent `01a23eb6-5905-7153-912c-22d9cf72482a`. [Workflow checks](docs/workflows.md#2026-12-04--bulk-status-across-unloaded-rows)
 
