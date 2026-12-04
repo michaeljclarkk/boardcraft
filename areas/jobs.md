@@ -18,6 +18,8 @@ Background scheduling that survives restart: the Hangfire equivalent. Enqueue on
 
 ## Notes
 
+The engine is deliberately in-repo rather than `apalis`/`apalis-postgres`: the host is a synchronous `postgres`/`tiny_http` server, so apalis would add a second async runtime, SQLx and a separate migration/monitoring surface while still leaving the Hangfire recurring registry and after-commit enqueue to write. The queue is instead one PostgreSQL schema used by the existing connection style.
+
 `crates/jobs` now owns the durable queue, recurring registry, worker, leases, bounded exponential retry and inspection API. Migration `crates/jobs/migrations/0001_jobs.sql` creates `job_queue` and `job_recurring`; board migration `0062_file_purge.sql` lets a hidden file keep its accepted metadata while its bytes are emptied. The persistent application starts one worker on its own PostgreSQL connection in `Host::start_application`.
 
 The ported reference work is the `purge-deleted-files` recurring sweep plus the `purge-file` fire-and-forget receipt. A Files-column removal inserts the purge receipt inside the accepted delete transaction; the recurring sweep also discovers deleted files whose enqueue was lost with a stopped process. Both paths only clear an already-hidden body and record `content_purged_at`, so replay is safe.
