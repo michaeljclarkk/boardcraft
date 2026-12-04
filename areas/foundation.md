@@ -77,10 +77,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Save and clear a secondary Status in bulk while preserving the primary values and selection
 - [x] Edit primary and secondary Status labels from the bulk palette and keep loading later rows after an imported label changes
 - [x] Move a selection with unloaded rows through Status automation while preserving order, selection and the destination group checkbox
+- [x] Review an interrupted bulk Status save in place and retry only a row whose requested change did not save
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 — Chrome recovered two delayed save replies without another write. Windows and Android retried individual unsaved Category rows while keeping the selection in place. PostgreSQL confirmed one run per row for each test rule. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--retry-an-interrupted-bulk-status-save)
 
 2026-12-04 — Windows and Android returned all 51 selected scratch rows through a Status-triggered move. Chrome moved them into a group with five untouched rows and kept the header partly selected. Android restored blank Category and archived the group. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--bulk-status-with-an-automatic-group-move)
 

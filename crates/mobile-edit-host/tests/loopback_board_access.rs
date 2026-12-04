@@ -2701,16 +2701,87 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
     let targets = [cached.id, unloaded.id, distant.id];
     // Arrival order must not determine where automatically moved rows land.
     let saved_distant = browser_save(distant.id, distant.revision, "working").unwrap();
-    let saved_cached = native
-        .set_status(
-            SELECTED,
-            primary,
-            cached.id,
-            cached.revision,
-            Some("working".into()),
-        )
+    // Review a committed save without its reply and a save that rolled back.
+    let _ = native.set_status(
+        SELECTED,
+        primary,
+        cached.id,
+        cached.revision,
+        Some("working".into()),
+    );
+    db.batch_execute(&format!(
+        "ALTER TABLE item_activity ADD CONSTRAINT bulk_status_interrupted
+         CHECK (item_id <> '{}'::uuid OR field <> 'Status')",
+        unloaded.id
+    ))
+    .unwrap();
+    assert_eq!(
+        browser_save(unloaded.id, unloaded.revision, "working"),
+        Err(EditError::AccessUnavailable)
+    );
+    let reviewed_source = read_group("g-90", board_revision);
+    let reviewed_destination = read_group("g-20", board_revision);
+    let accepted = &reviewed_destination.items[0];
+    assert_eq!((accepted.id, accepted.revision), (cached.id, 2));
+    assert_eq!(reviewed_destination.items.len(), 2);
+    assert_eq!(reviewed_destination.items[1].id, distant.id);
+    assert_eq!(reviewed_source.items.len(), source_before.items.len() - 2);
+    assert_eq!(&reviewed_source.items[96], unloaded);
+    assert_eq!(
+        reviewed_source.search_revision,
+        reviewed_destination.search_revision
+    );
+    assert_ne!(
+        reviewed_source.search_revision,
+        source_before.search_revision
+    );
+
+    let runs_before_review = native.automation_history(SELECTED, None, 0).unwrap();
+    let accepted_activity = native.item_activity(SELECTED, cached.id).unwrap();
+    let review_status = |expected: &boardcraft_mobile_edit_client::SavedItem, rank| {
+        let row = native
+            .read_projected_table_item(SELECTED, expected.id, search, &ViewFilters::default())
+            .unwrap();
+        let browser = browser_row(expected.id, &search_query);
+        for exact in [&row, &browser] {
+            assert_eq!(exact.offset, rank);
+            assert_eq!(exact.items.as_slice(), std::slice::from_ref(expected));
+            assert_eq!(exact.board_revision, board_revision);
+            assert_eq!(exact.view_revision, initial.view_revision);
+            assert_eq!(exact.search_revision, reviewed_source.search_revision);
+        }
+        assert_eq!(row.columns.cells, browser.columns.cells);
+        assert_eq!(row.status, browser.status);
+        let mut status = row.status.unwrap();
+        assert_eq!(status.column_id, primary);
+        assert_eq!(status.cells.len(), 1);
+        status.cells.remove(0)
+    };
+    let saved_cached = review_status(accepted, reviewed_source.items.len());
+    let unsaved = review_status(unloaded, 96);
+    assert_eq!(
+        (saved_cached.revision, saved_cached.value.as_deref()),
+        (2, Some("done"))
+    );
+    assert_eq!((unsaved.revision, unsaved.value), (unloaded.revision, None));
+    assert_eq!(
+        native.item_activity(SELECTED, cached.id).unwrap(),
+        accepted_activity
+    );
+    assert!(
+        native
+            .item_activity(SELECTED, unloaded.id)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        native.automation_history(SELECTED, None, 0).unwrap(),
+        runs_before_review
+    );
+
+    db.batch_execute("ALTER TABLE item_activity DROP CONSTRAINT bulk_status_interrupted")
         .unwrap();
-    let saved_unloaded = browser_save(unloaded.id, unloaded.revision, "working").unwrap();
+    let saved_unloaded = browser_save(unloaded.id, unsaved.revision, "working").unwrap();
 
     let source = read_group("g-90", board_revision);
     let destination = read_group("g-20", board_revision);
