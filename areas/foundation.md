@@ -69,10 +69,13 @@ Schema, migrations, board/group/item persistence, transactions and failure recov
 - [x] Reopen a named view with search and Status on a large board, page its matches and return to Main table
 - [x] Retry a failed Text save against its loaded row on a filtered large board and retain other edits
 - [x] Remove only the saved row when its automation changes Category and it no longer matches the large-board filter
+- [x] Update one loaded row from a spreadsheet on a large board and reopen its receipt without reapplying the import
 - [ ] Column values, cells and their validation
 - [ ] Import, history and derived data storage
 
 ## Notes
+
+2026-12-04 — Windows and Android imported TSV and Chrome updated the same row from CSV text. The shared board kept its selection and position, and Chrome reopened the Windows receipt. PostgreSQL preserved the original neighboring data and the original Venue Text was restored. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--spreadsheet-update-on-a-large-board)
 
 2026-12-04 — Windows, Chrome and Android accepted Text and the resulting Category change at one item revision. The row left Blank in place, and Chrome kept paging beyond the first 48. PostgreSQL preserved the other records. The local test rule is disabled. Foundation stays at 98%. [Workflow register](../docs/workflows.md#2026-12-04--automation-changes-a-filtered-row)
 

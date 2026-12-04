@@ -95,7 +95,8 @@ fn item_import_keeps_reviews_and_replays_a_duplicate_only_receipt() {
         Some(ItemImportReceipt {
             added: 0,
             updated: 0,
-            skipped: 2
+            skipped: 2,
+            updated_item: None,
         })
     );
     tx.commit().unwrap();
@@ -244,7 +245,8 @@ fn item_import_validates_exact_cells_and_commits_one_batch_with_durable_identity
         Some(ItemImportReceipt {
             added: 2,
             updated: 0,
-            skipped: 0
+            skipped: 0,
+            updated_item: None,
         })
     );
     tx.commit().unwrap();
@@ -326,7 +328,8 @@ fn item_import_validates_exact_cells_and_commits_one_batch_with_durable_identity
         b"Item,Estimate,Notes\nReviewed survey,1234.56,Updated through exact match",
     )
     .unwrap();
-    let ready = item_import::validate(&mut tx, board, actor, update, 1, update_settings).unwrap();
+    let ready =
+        item_import::validate(&mut tx, board, actor, update, 1, update_settings.clone()).unwrap();
     let accepted =
         item_import::apply(&mut tx, board, actor, "Owner", update, ready.revision).unwrap();
     assert_eq!(
@@ -334,14 +337,17 @@ fn item_import_validates_exact_cells_and_commits_one_batch_with_durable_identity
         Some(ItemImportReceipt {
             added: 0,
             updated: 1,
-            skipped: 0
+            skipped: 0,
+            updated_item: Some(survey.id.as_uuid()),
         })
     );
+    let saved_item = store::current_item(&mut tx, board, survey.id).unwrap();
+    assert_eq!(saved_item.title, "Reviewed survey");
     assert_eq!(
-        store::current_item(&mut tx, board, survey.id)
+        store::read_column_structure(&mut tx, board)
             .unwrap()
-            .title,
-        "Reviewed survey"
+            .board_revision,
+        table.board_revision
     );
     assert_eq!(
         store::current_cell(&mut tx, board, notes.id, survey.id)
@@ -351,6 +357,91 @@ fn item_import_validates_exact_cells_and_commits_one_batch_with_durable_identity
         Some("Updated through exact match")
     );
     assert_eq!(store::load_items(&mut tx, board).unwrap().unwrap().len(), 2);
+    let activity_count = |db: &mut Client| -> i64 {
+        db.query_one(
+            "SELECT count(*) FROM item_activity WHERE board_id=$1 AND item_id=$2",
+            &[&board.as_uuid(), &survey.id.as_uuid()],
+        )
+        .unwrap()
+        .get(0)
+    };
+    tx.commit().unwrap();
+    let count = activity_count(&mut db);
+
+    let mut reopened = reconnect(&config, &schema);
+    let mut tx = reopened.transaction().unwrap();
+    let reviewed = item_import::read(&mut tx, board, actor, update, 1).unwrap();
+    assert_eq!(reviewed.receipt, accepted.receipt);
+    let replayed =
+        item_import::apply(&mut tx, board, actor, "Owner", update, ready.revision).unwrap();
+    assert_eq!(replayed.revision, reviewed.revision);
+    assert_eq!(replayed.receipt, reviewed.receipt);
+    assert_eq!(
+        store::current_item(&mut tx, board, survey.id)
+            .unwrap()
+            .revision,
+        saved_item.revision
+    );
+    tx.commit().unwrap();
+    assert_eq!(activity_count(&mut reopened), count);
+
+    db.batch_execute(
+        "CREATE TABLE accounts(id uuid PRIMARY KEY, username text NOT NULL,
+         email text NOT NULL, role text NOT NULL, active boolean NOT NULL)",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_groups(board_id,id,name,position,active) VALUES($1,'reviewed','Reviewed',10,true)",
+        &[&board.as_uuid()],
+    )
+    .unwrap();
+    automation::save(
+        &mut db,
+        board.as_uuid(),
+        &automation::SaveInput {
+            id: format!("custom-{}", Uuid::new_v4().simple()),
+            expected_revision: 0,
+            name: "Move reviewed survey".into(),
+            enabled: true,
+            definition: serde_json::from_value(serde_json::json!({
+                "trigger": {"kind": "column_changed", "column_id": "Name"},
+                "actions": [{"kind": "move_to_group", "value": "reviewed"}]
+            }))
+            .unwrap(),
+        },
+        actor,
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    let moved = Uuid::new_v4();
+    item_import::upload(
+        &mut tx,
+        board,
+        actor,
+        moved,
+        "move.csv",
+        b"Item,Estimate,Notes\nFinal survey,1234.56,Updated through exact match",
+    )
+    .unwrap();
+    let ready = item_import::validate(&mut tx, board, actor, moved, 1, update_settings).unwrap();
+    let completed =
+        item_import::apply(&mut tx, board, actor, "Owner", moved, ready.revision).unwrap();
+    assert_eq!(completed.receipt.unwrap().updated_item, None);
+    assert_eq!(
+        tx.query_one(
+            "SELECT group_id FROM board_items WHERE board_id=$1 AND id=$2",
+            &[&board.as_uuid(), &survey.id.as_uuid()]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        "reviewed"
+    );
+    assert_eq!(
+        store::read_column_structure(&mut tx, board)
+            .unwrap()
+            .board_revision,
+        table.board_revision + 1
+    );
     tx.commit().unwrap();
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();

@@ -1126,7 +1126,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "{id fileName revision state preview{headers rows distinctValues totalRows headerRow} ",
         "configuration{boardRevision groupId headerRow itemNameIndex duplicates matchColumnId ",
         "columns{sourceIndex columnId createColumn dateFormat numberFormat people{source personIds}}} ",
-        "issues{row column value message} error receipt{added updated skipped}}",
+        "issues{row column value message} error receipt{added updated skipped updatedItem}}",
     );
     match field {
         "navigation" => Some(NAVIGATION),

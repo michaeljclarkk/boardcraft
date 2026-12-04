@@ -355,6 +355,76 @@ impl RowWindows {
 }
 
 impl Table {
+    pub(crate) fn refresh_imported_item(
+        &mut self,
+        item: Uuid,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.read.is_structure() {
+            self.reload(w, cx);
+            return;
+        }
+        let Some(ordinal) = self.row_windows.item_ordinal(item) else {
+            if self.read.search_revision().is_some() {
+                self.reload(w, cx);
+            } else {
+                self.row_windows.invalidate();
+                cx.notify();
+            }
+            return;
+        };
+        let (binding, board) = (self.binding.clone(), self.board);
+        let search = self.window_search().to_owned();
+        let filters = self.view_filters.clone();
+        let projection = self.read.search_revision();
+        self.saves.retain(|task| !task.is_ready());
+        self.saves.push(cx.spawn_in(w, async move |table, cx| {
+            let result =
+                read_projected_saved_row(&binding, board, item, ordinal, &search, &filters).await;
+            let _ = table.update_in(cx, |table, w, cx| {
+                if table.board != board
+                    || table.window_search() != search
+                    || table.view_filters != filters
+                {
+                    return;
+                }
+                let accepted = match result {
+                    Ok(row) => {
+                        let current = table.read.search_revision();
+                        if current != projection && row.search_revision() != current {
+                            return;
+                        }
+                        match row {
+                            StatusRowRead::Present(layout, window) => {
+                                table.accept_changed_row(item, 1, layout, *window, w, cx)
+                            }
+                            StatusRowRead::Removed(layout, columns, saved) => table
+                                .accept_status_removal(
+                                    item,
+                                    saved.revision,
+                                    layout,
+                                    columns,
+                                    saved,
+                                    cx,
+                                ),
+                        }
+                    }
+                    Err(error @ (EditError::PermissionDenied | EditError::SessionRejected)) => {
+                        cx.emit(AccessLost(error));
+                        return;
+                    }
+                    Err(_) => false,
+                };
+                if !accepted {
+                    table.reconcile = true;
+                    table.message = "Imported. Reload the board to see the current results.";
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     pub(super) fn status_row_query(&self, item: Uuid) -> Option<(usize, String)> {
         if !self.read.is_structure() {
             return None;
@@ -933,5 +1003,99 @@ impl Table {
         assert!(self.window_matches(&window, window.items.len()));
         self.accept_row_window(window, w, cx);
         cx.notify();
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+    use boardcraft_mobile_edit_client::{CellValue, TypedCell};
+    use gpui_kit::{TestAppContext, test::TestWindowExt};
+
+    #[gpui_kit::test]
+    fn import_update_refreshes_one_row_and_keeps_other_edits(cx: &mut TestAppContext) {
+        let (handle, table) = super::super::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        let [sibling, item, notes] = [59, 61, 501].map(Uuid::from_u128);
+        let groups = serde_json::from_value(serde_json::json!([
+            {"id":"g-a","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":[],"item_count":1},
+            {"id":"g-b","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":[],"item_count":1}
+        ]))
+        .unwrap();
+        let layout = MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
+        let columns = super::super::columns::tests::snapshot(160);
+        let rows = [(sibling, "Ink"), (item, "Sketch")].map(|(id, title)| SavedItem {
+            id,
+            title: title.into(),
+            revision: 1,
+        });
+        let initial = TableWindow {
+            offset: 0,
+            board_revision: 7,
+            view_revision: 1,
+            search_revision: None,
+            items: rows.to_vec(),
+            columns: columns.clone(),
+            status: None,
+        };
+        let imported = TypedCell {
+            column_id: notes,
+            item_id: item,
+            revision: 2,
+            value: CellValue::Text(Some("Imported notes".into())),
+        };
+        let update = TableWindow {
+            offset: 1,
+            items: vec![SavedItem {
+                revision: 2,
+                ..rows[1].clone()
+            }],
+            columns: ColumnTable {
+                cells: vec![imported.clone()],
+                ..columns.clone()
+            },
+            ..initial.clone()
+        };
+        let sibling_entity = cx
+            .update_window(handle, |_, w, cx| {
+                table.update(cx, |table, cx| {
+                    table.read = layout.clone();
+                    table.binding = session::Session::with_search_window_for_tests(
+                        "",
+                        layout,
+                        update.columns.clone(),
+                        update,
+                    );
+                    table.set_column_structure(
+                        ColumnTable {
+                            cells: Vec::new(),
+                            ..columns
+                        },
+                        None,
+                        w,
+                        cx,
+                    );
+                    table.complete_window_in_test(initial, w, cx);
+                });
+                w.render_frame(cx);
+                w.click(format!("check-{sibling}"), cx);
+                w.click("add-input-g-a", cx);
+                w.input("Unsent title", cx);
+                let entity = table.read(cx).rows[&sibling].entity_id();
+                table.update(cx, |table, cx| table.refresh_imported_item(item, w, cx));
+                entity
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let table = table.read(cx);
+            assert_eq!(table.accepted_value(notes, item), Some(&imported));
+            assert_eq!(table.rows[&sibling].entity_id(), sibling_entity);
+            assert_eq!(table.selection, [sibling]);
+            assert_eq!(table.loaded_item(1), Some(item));
+            assert_eq!(w.find("add-input-g-a").value(), Some("Unsent title"));
+            assert!(!table.reconcile);
+        })
+        .unwrap();
     }
 }

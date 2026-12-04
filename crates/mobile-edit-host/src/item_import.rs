@@ -152,6 +152,7 @@ struct GqlItemImportReceipt {
     added: i32,
     updated: i32,
     skipped: i32,
+    updated_item: Option<Uuid>,
 }
 
 #[derive(Deserialize, GraphQLObject)]
