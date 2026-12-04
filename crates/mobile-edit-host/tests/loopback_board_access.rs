@@ -1905,7 +1905,9 @@ fn status_cell_known_revision_clear_history_and_recovery() {
 
 #[test]
 fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
-    use boardcraft_mobile_edit_client::{CellValue, ColumnKind, StatusCell, TableWindow, gql};
+    use boardcraft_mobile_edit_client::{
+        CellEdit, CellValue, ColumnKind, TableWindow, TypedCell, ViewFilters, gql,
+    };
     use selection::SELECTED;
     use serde_json::json;
     use uuid::Uuid;
@@ -1944,11 +1946,14 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
         &[&progress, &SELECTED, &primary],
     )
     .unwrap();
-    for (column, final_value) in [(primary, "done"), (secondary, "stuck")] {
+    for (column, final_value, group) in [(primary, "done", "g-20"), (secondary, "stuck", "g-90")] {
         let definition = json!({
             "trigger":{"kind":"column_changed","column_id":column,"value":"working"},
             "conditions":[],
-            "actions":[{"kind":"change_status","column_id":column,"value":final_value}],
+            "actions":[
+                {"kind":"change_status","column_id":column,"value":final_value},
+                {"kind":"move_to_group","value":group},
+            ],
         })
         .to_string();
         db.execute(
@@ -1971,6 +1976,91 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
     let offset = count - 2;
     let item = filler[500];
     let initial = native.read_main_table_window(SELECTED, offset, 2).unwrap();
+    let filters = ViewFilters {
+        group_ids: vec!["g-90".into(), "g-20".into()],
+        ..ViewFilters::default()
+    };
+    let query = filters.main_table_query("");
+    let browser = |method, path: &str, body: &serde_json::Value| {
+        case.request(Some(&case.pair), method, path, body)
+    };
+    let projected_before = native
+        .read_projected_table_item(SELECTED, item, "", &filters)
+        .unwrap();
+    assert_eq!(projected_before.offset, offset + 1);
+    let review = |rank, revision, group, counts, column, value: &str| {
+        let history = native.item_activity(SELECTED, item).unwrap();
+        let runs = native.automation_history(SELECTED, None, 0).unwrap();
+        let layout = native
+            .read_main_table_structure_with_filters(SELECTED, "", &filters)
+            .unwrap();
+        assert_eq!(
+            layout
+                .groups()
+                .iter()
+                .map(|group| (group.id(), group.item_count()))
+                .collect::<Vec<_>>(),
+            counts
+        );
+        let placement = case
+            .f
+            .connect()
+            .query_one(
+                "SELECT group_id,group_revision FROM board_items WHERE board_id=$1 AND id=$2",
+                &[&SELECTED, &item],
+            )
+            .unwrap();
+        assert_eq!(
+            (placement.get::<_, &str>(0), placement.get::<_, i64>(1)),
+            (group, revision)
+        );
+        let request = gql::translate(
+            "GET",
+            &format!("/navigation/boards/{SELECTED}/main-table/window/0/1?{query}&item={item}"),
+            None,
+        )
+        .unwrap();
+        let reply = browser(
+            "POST",
+            "/web/api/graphql",
+            &json!({"query":request.document,"variables":request.variables}),
+        );
+        assert_eq!(reply.status, 200);
+        let browser_row =
+            gql::decode::<TableWindow>(&request, &serde_json::from_str(&reply.body).unwrap())
+                .unwrap()
+                .0
+                .checked_projected_item(item)
+                .unwrap();
+        let native_row = native
+            .read_projected_table_item(SELECTED, item, "", &filters)
+            .unwrap();
+        for exact in [native_row, browser_row] {
+            assert_eq!(exact.offset, rank);
+            assert_eq!(exact.items.len(), 1);
+            assert_eq!(
+                (exact.items[0].id, exact.items[0].revision),
+                (item, revision)
+            );
+            assert_eq!(exact.board_revision, initial.board_revision);
+            assert_eq!(exact.view_revision, initial.view_revision);
+            assert_eq!(exact.search_revision, layout.search_revision());
+            assert_ne!(exact.search_revision, projected_before.search_revision);
+            assert!(exact.columns.cells.iter().any(|cell| cell.item_id == item
+                && cell.column_id == column
+                && cell.revision == revision
+                && cell.value == CellValue::Status(Some(value.into()))));
+        }
+        assert_eq!(
+            native
+                .read_main_table_window(SELECTED, offset, 1)
+                .unwrap()
+                .items,
+            [initial.items[0].clone()]
+        );
+        assert_eq!(native.item_activity(SELECTED, item).unwrap(), history);
+        assert_eq!(native.automation_history(SELECTED, None, 0).unwrap(), runs);
+    };
     let saved = native
         .set_status(SELECTED, primary, item, 1, Some("working".into()))
         .unwrap();
@@ -1978,21 +2068,47 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
         (saved.item_id, saved.revision, saved.value.as_deref()),
         (item, 2, Some("done"))
     );
+    review(
+        count,
+        2,
+        "g-20",
+        [("g-90", count - 1), ("g-10", 0), ("g-20", 2)],
+        primary,
+        "done",
+    );
 
     let secondary_path = format!("/web/api/navigation/status/{SELECTED}/{secondary}/{item}");
-    let browser = |method, path: &str, body: &serde_json::Value| {
-        case.request(Some(&case.pair), method, path, body)
-    };
-    let reply = browser(
+    let draft = serde_json::to_value(CellEdit {
+        revision: 2,
+        value: CellValue::Status(Some("working".into())),
+    })
+    .unwrap();
+    let write = gql::translate(
         "PUT",
-        &secondary_path,
-        &json!({"revision":2,"value":"working"}),
+        &format!("/navigation/columns/{SELECTED}/{secondary}/{item}"),
+        Some(&draft),
+    )
+    .unwrap();
+    let reply = browser(
+        "POST",
+        "/web/api/graphql",
+        &json!({"query":write.document,"variables":write.variables}),
     );
     assert_eq!(reply.status, 200);
-    let saved: StatusCell = serde_json::from_str(&reply.body).unwrap();
+    let saved = gql::decode::<TypedCell>(&write, &serde_json::from_str(&reply.body).unwrap())
+        .unwrap()
+        .0;
     assert_eq!(
-        (saved.item_id, saved.revision, saved.value.as_deref()),
-        (item, 3, Some("stuck"))
+        (saved.item_id, saved.revision, saved.value),
+        (item, 3, CellValue::Status(Some("stuck".into())))
+    );
+    review(
+        offset + 1,
+        3,
+        "g-90",
+        [("g-90", count), ("g-10", 0), ("g-20", 1)],
+        secondary,
+        "stuck",
     );
 
     let window = native.read_main_table_window(SELECTED, offset, 2).unwrap();

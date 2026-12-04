@@ -210,36 +210,6 @@ pub(super) async fn read_projected_saved_row(
     }
 }
 
-pub(super) async fn read_status_row(
-    binding: &session::Session,
-    board: Uuid,
-    ordinal: usize,
-    search: &str,
-    filters: &ViewFilters,
-) -> Result<StatusRowRead, EditError> {
-    read_changed_row(binding, board, ordinal, search, filters)
-        .await
-        .map(|(layout, row)| StatusRowRead::Present(layout, Box::new(row)))
-}
-
-pub(super) async fn read_status_removal(
-    binding: &session::Session,
-    board: Uuid,
-    item: Uuid,
-    search: &str,
-    filters: &ViewFilters,
-) -> Result<StatusRowRead, EditError> {
-    let ((read, columns), item) = futures::try_join!(
-        refresh_filtered_structure(binding, board, search, filters),
-        session::table_item(binding, board, item),
-    )?;
-    Ok(StatusRowRead::Removed(
-        read,
-        columns.ok_or(EditError::Transport)?,
-        item,
-    ))
-}
-
 pub(super) async fn filtered_snapshot(
     binding: &session::Session,
     board: Uuid,
@@ -569,7 +539,7 @@ impl Table {
     pub(super) fn accept_status_removal(
         &mut self,
         item: Uuid,
-        saved_revision: i64,
+        minimum_revision: i64,
         layout: MainTableRead,
         columns: ColumnTable,
         saved: SavedItem,
@@ -578,17 +548,17 @@ impl Table {
         let Some(ordinal) = self.row_windows.item_ordinal(item) else {
             return false;
         };
-        let Some(group) = self
-            .read
-            .groups()
-            .iter()
-            .find(|group| group.items().iter().any(|row| row.id == item))
-        else {
+        let Some((group, cached_revision)) = self.read.groups().iter().find_map(|group| {
+            group
+                .items()
+                .iter()
+                .find(|row| row.id == item)
+                .map(|row| (group.id().to_owned(), row.revision))
+        }) else {
             return false;
         };
-        let group = group.id().to_owned();
         if saved.id != item
-            || saved.revision != saved_revision
+            || saved.revision < minimum_revision.max(cached_revision)
             || self.columns.accepted.as_ref().is_none_or(|current| {
                 current.actor_id != columns.actor_id
                     || current.board_revision != columns.board_revision
