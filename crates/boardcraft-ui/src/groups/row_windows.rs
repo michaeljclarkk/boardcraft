@@ -196,18 +196,18 @@ pub(super) async fn read_projected_saved_row(
     if matches!(window.items.as_slice(), [saved] if saved.id == item) {
         return Ok(StatusRowRead::Present(layout, Box::new(window)));
     }
-    let (membership, saved) = futures::try_join!(
-        session::projected_table_item(binding, board, item, search, filters),
-        session::table_item(binding, board, item),
-    )?;
-    // A different row at the old ordinal could also mean the edited row moved.
-    if membership.offset != 0
-        || !membership.items.is_empty()
-        || !same_snapshot(&layout, &columns, &membership)
-    {
+    let exact = session::projected_table_item(binding, board, item, search, filters).await?;
+    if !same_snapshot(&layout, &columns, &exact) {
         return Err(EditError::Conflict);
     }
-    Ok(StatusRowRead::Removed(layout, columns, saved))
+    match exact.items.as_slice() {
+        [saved] if saved.id == item => Ok(StatusRowRead::Present(layout, Box::new(exact))),
+        [] if exact.offset == 0 => {
+            let saved = session::table_item(binding, board, item).await?;
+            Ok(StatusRowRead::Removed(layout, columns, saved))
+        }
+        _ => Err(EditError::Conflict),
+    }
 }
 
 pub(super) async fn read_status_row(
@@ -453,7 +453,6 @@ impl Table {
             .find(|row| row.id == item);
         if current.is_none_or(|row| saved.revision < row.revision.max(minimum_revision))
             || saved.id != item
-            || self.loaded_item(window.offset) != Some(item)
             || window.board_revision != self.read.revision()
             || window.view_revision != self.read.view_revision()
             || window.search_revision != layout.search_revision()
@@ -465,13 +464,14 @@ impl Table {
             return false;
         }
         let previous_search_revision = self.read.search_revision();
-        if !self.read.accept_item_update(&layout) {
+        if self.loaded_item(window.offset) == Some(item) && self.read.accept_item_update(&layout) {
+            if previous_search_revision != self.read.search_revision() {
+                self.row_windows.invalidate();
+            }
+            self.read.accept_item_name(saved);
+        } else if !self.accept_row_move(&layout, saved, window.offset) {
             return false;
         }
-        if previous_search_revision != self.read.search_revision() {
-            self.row_windows.invalidate();
-        }
-        self.read.accept_item_name(saved);
         if let Some(selected) = self.selection_records.get_mut(&item) {
             selected.clone_from(saved);
         }
@@ -481,6 +481,88 @@ impl Table {
             });
         }
         self.accept_window_cells(window.columns, window.status, w, cx);
+        true
+    }
+
+    fn accept_row_move(
+        &mut self,
+        layout: &MainTableRead,
+        saved: &SavedItem,
+        offset: usize,
+    ) -> bool {
+        let Some(previous_offset) = self.row_windows.item_ordinal(saved.id) else {
+            return false;
+        };
+        let Some(source) = self
+            .read
+            .groups()
+            .iter()
+            .find(|group| group.items().iter().any(|row| row.id == saved.id))
+            .map(|group| group.id().to_owned())
+        else {
+            return false;
+        };
+        if offset >= self.row_windows.slots.len() {
+            return false;
+        }
+        let mut end = 0;
+        let Some((destination, extent)) = layout.groups().iter().find_map(|group| {
+            let start = end;
+            end += group.item_count();
+            (start..end)
+                .contains(&offset)
+                .then(|| (group.id(), start..end))
+        }) else {
+            return false;
+        };
+        if !self
+            .read
+            .accept_projected_item_move(layout, &source, destination, saved)
+        {
+            return false;
+        }
+
+        self.row_windows.slots.remove(previous_offset);
+        self.row_windows.slots.insert(offset, Some(saved.id));
+        self.row_windows.invalidate();
+        let mut destination_rows: HashMap<_, _> = self
+            .read
+            .groups()
+            .iter()
+            .filter(|group| group.id() == destination)
+            .flat_map(|group| group.items())
+            .map(|row| (row.id, row.clone()))
+            .collect();
+        let ordered = self.row_windows.slots[extent]
+            .iter()
+            .flatten()
+            .filter_map(|id| destination_rows.remove(id))
+            .collect();
+        self.read.replace_loaded_items(destination, ordered);
+
+        let was_group_member = self
+            .selection_groups
+            .get_mut(&source)
+            .map(|members| members.remove(&saved.id));
+        if was_group_member.is_none() {
+            self.selection_groups.remove(destination);
+        } else if was_group_member == Some(true)
+            && let Some(members) = self.selection_groups.get_mut(destination)
+        {
+            members.insert(saved.id);
+        }
+        for group in self
+            .read
+            .groups()
+            .iter()
+            .filter(|group| [source.as_str(), destination].contains(&group.id()))
+        {
+            if let Some(drag) = self.row_drags.get(group.id()) {
+                let mut drag = drag.borrow_mut();
+                drag.cancel();
+                drag.set_order(group.items().iter().map(|item| item.id.to_string().into()));
+            }
+        }
         true
     }
 
@@ -1011,6 +1093,128 @@ mod tests {
     use super::*;
     use boardcraft_mobile_edit_client::{CellValue, TypedCell};
     use gpui_kit::{TestAppContext, test::TestWindowExt};
+
+    #[gpui_kit::test]
+    fn save_moves_only_the_matching_row_between_loaded_groups(cx: &mut TestAppContext) {
+        let (handle, table) = super::super::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        let [sibling, moved, middle, last] = [59, 61, 62, 63].map(Uuid::from_u128);
+        let layout = |counts: [usize; 2]| {
+            let groups = ["g-a", "g-b"].into_iter().zip(counts).map(|(id, count)| {
+                serde_json::json!({
+                    "id": id, "name": "Work", "colour": "#443322", "revision": 1,
+                    "collapsed": false, "items": [], "item_count": count,
+                })
+            });
+            MainTableRead::from_structure_response(
+                serde_json::from_value(serde_json::Value::Array(groups.collect())).unwrap(),
+                7,
+                1,
+                true,
+                true,
+            )
+            .unwrap()
+        };
+        let rows = [
+            (sibling, "Ink"),
+            (moved, "Sketch"),
+            (middle, "Paint"),
+            (last, "Clay"),
+        ]
+        .map(|(id, title)| SavedItem {
+            id,
+            title: title.into(),
+            revision: 1,
+        });
+        let columns = super::super::columns::tests::snapshot(160);
+        let initial = TableWindow {
+            offset: 0,
+            board_revision: 7,
+            view_revision: 1,
+            search_revision: None,
+            items: rows.to_vec(),
+            columns: columns.clone(),
+            status: None,
+        };
+        let moved_window = |offset, revision| TableWindow {
+            offset,
+            items: vec![SavedItem {
+                revision,
+                ..rows[1].clone()
+            }],
+            ..initial.clone()
+        };
+        cx.update_window(handle, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.read = layout([2, 2]);
+                table.set_column_structure(columns, None, w, cx);
+                table.complete_window_in_test(initial.clone(), w, cx);
+                table
+                    .selection_groups
+                    .insert("g-a".into(), HashSet::from([sibling, moved]));
+                table
+                    .selection_groups
+                    .insert("g-b".into(), HashSet::from([middle, last]));
+            });
+            w.render_frame(cx);
+            w.click(format!("check-{sibling}"), cx);
+            w.click("add-input-g-a", cx);
+            w.input("Unsent title", cx);
+            table.update(cx, |table, cx| {
+                let generation = table.row_windows.generation;
+                let entities = [sibling, moved, middle, last].map(|id| table.rows[&id].entity_id());
+                assert!(table.accept_changed_row(
+                    moved,
+                    2,
+                    layout([1, 3]),
+                    moved_window(1, 2),
+                    w,
+                    cx
+                ));
+                assert_eq!(
+                    table.row_windows.slots,
+                    [sibling, moved, middle, last].map(Some)
+                );
+                assert_eq!(table.read.groups()[1].items()[0].id, moved);
+                assert_eq!(table.selection_groups["g-a"], HashSet::from([sibling]));
+                assert_eq!(
+                    table.selection_groups["g-b"],
+                    HashSet::from([moved, middle, last])
+                );
+
+                assert!(!table.accept_changed_row(
+                    moved,
+                    2,
+                    layout([2, 2]),
+                    moved_window(0, 1),
+                    w,
+                    cx
+                ));
+                assert!(table.accept_changed_row(
+                    moved,
+                    3,
+                    layout([2, 2]),
+                    moved_window(0, 3),
+                    w,
+                    cx
+                ));
+                assert_eq!(
+                    table.row_windows.slots,
+                    [moved, sibling, middle, last].map(Some)
+                );
+                assert_eq!(table.read.groups()[0].items()[0].id, moved);
+                assert_eq!(table.read.groups()[0].items()[0].revision, 3);
+                assert_eq!(table.row_windows.generation, generation + 2);
+                assert_eq!(table.selection, [sibling]);
+                assert_eq!(
+                    [sibling, moved, middle, last].map(|id| table.rows[&id].entity_id()),
+                    entities
+                );
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find("add-input-g-a").value(), Some("Unsent title"));
+        })
+        .unwrap();
+    }
 
     #[gpui_kit::test]
     fn import_update_refreshes_one_row_and_keeps_other_edits(cx: &mut TestAppContext) {

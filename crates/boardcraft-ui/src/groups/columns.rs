@@ -661,7 +661,7 @@ impl Table {
             return;
         }
         columns.cells[index] = saved.clone();
-        let with_progress = saved.value.kind() == ColumnKind::Status;
+        let kind = saved.value.kind();
         let Some(mut row) = self
             .read
             .groups()
@@ -674,10 +674,12 @@ impl Table {
         };
         if row.revision.checked_add(1) != Some(saved.revision) {
             if saved.revision > row.revision {
-                if self.read.search_revision().is_none() {
+                if self.read.search_revision().is_none()
+                    && !(kind == ColumnKind::Text && self.read.is_structure())
+                {
                     self.columns.refresh_needed = true;
                 }
-                self.refresh_item_derived(saved.item_id, saved.revision, with_progress, w, cx);
+                self.refresh_item_derived(saved.item_id, saved.revision, Some(kind), w, cx);
             }
             return;
         }
@@ -709,25 +711,28 @@ impl Table {
                 editor.sync(&row, self.read.is_editable(), cx)
             });
         }
-        self.refresh_item_derived(saved.item_id, saved.revision, with_progress, w, cx);
+        self.refresh_item_derived(saved.item_id, saved.revision, Some(kind), w, cx);
     }
 
     pub(super) fn refresh_item_derived(
         &mut self,
         item: Uuid,
         revision: i64,
-        with_progress: bool,
+        kind: Option<ColumnKind>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(columns) = &self.columns.accepted else {
             return;
         };
+        let with_progress = kind == Some(ColumnKind::Status);
         let projection_revision = self.read.search_revision();
+        let check_placement = projection_revision.is_some()
+            || (kind == Some(ColumnKind::Text) && self.read.is_structure());
         if revision < 2
             || columns.actor_id.is_nil()
             || columns.board_revision != self.read.revision()
-            || (projection_revision.is_none()
+            || (!check_placement
                 && !columns.columns.iter().any(|column| {
                     derived_kind(column.kind, with_progress)
                         && self
@@ -756,7 +761,7 @@ impl Table {
                 Unfiltered(TableWindow),
             }
 
-            let result = if projection_revision.is_some() {
+            let result = if check_placement {
                 row_windows::read_projected_saved_row(
                     &binding, board, item, ordinal, &search, &filters,
                 )
@@ -785,7 +790,7 @@ impl Table {
                         if current_revision != projection_revision
                             && row.search_revision() != current_revision
                         {
-                            table.refresh_item_derived(item, revision, with_progress, w, cx);
+                            table.refresh_item_derived(item, revision, kind, w, cx);
                             return;
                         }
                         match row {
@@ -813,7 +818,7 @@ impl Table {
                     }
                     Err(_) => false,
                 };
-                if projection_revision.is_some() {
+                if check_placement {
                     if !accepted {
                         table.reconcile = true;
                         table.message = "Saved. Reload the board to see the current results.";

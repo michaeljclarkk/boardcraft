@@ -945,6 +945,8 @@ const MAIN_TABLE_FILTER_MATCH: &str = "(cardinality($5::text[]) = 0 OR g.id = AN
         WHERE CASE WHEN $4 THEN c.value IS NULL ELSE c.value = ANY($3) END
     ))";
 
+const MAIN_TABLE_ROW_ORDER: &str = "g.position,g.id,i.position,i.created_at NULLS FIRST,i.id";
+
 /// Cell edits can change the matching rows without a board revision change.
 /// Read this with the structure or window in the same snapshot.
 pub fn main_table_search_revision(
@@ -968,14 +970,20 @@ pub fn main_table_filter_revision(
         format!(
             "{PRIMARY_MAIN_TABLE_STATUS}
              SELECT md5(coalesce(string_agg(jsonb_build_array(g.id,i.id,i.revision)::text, ''
-                        ORDER BY g.position,g.id,i.position,i.created_at NULLS FIRST,i.id), ''))::uuid
+                        ORDER BY {MAIN_TABLE_ROW_ORDER}), ''))::uuid
              FROM board_groups g
              JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
              WHERE g.board_id=$1 AND g.active AND i.state=0
                AND {MAIN_TABLE_SEARCH_MATCH} AND {MAIN_TABLE_FILTER_MATCH}"
         )
         .as_str(),
-        &[&board.0, &search, &filters.status_values, &filters.include_empty_status, &filters.group_ids],
+        &[
+            &board.0,
+            &search,
+            &filters.status_values,
+            &filters.include_empty_status,
+            &filters.group_ids,
+        ],
     )?;
     row.try_get(0).map(Some)
 }
@@ -1060,7 +1068,7 @@ pub fn load_main_table_window(
     limit: i64,
     search: &str,
 ) -> Result<(i64, i64, Vec<StoredItem>), GroupReadError> {
-    load_main_table_window_with_filters(
+    let (board_revision, view_revision, _, items) = load_main_table_window_with_filters(
         client,
         board,
         offset,
@@ -1068,7 +1076,8 @@ pub fn load_main_table_window(
         search,
         &crate::views::ViewFilters::default(),
         None,
-    )
+    )?;
+    Ok((board_revision, view_revision, items))
 }
 
 pub fn load_main_table_window_with_filters(
@@ -1079,7 +1088,7 @@ pub fn load_main_table_window_with_filters(
     search: &str,
     filters: &crate::views::ViewFilters,
     item: Option<uuid::Uuid>,
-) -> Result<(i64, i64, Vec<StoredItem>), GroupReadError> {
+) -> Result<(i64, i64, i64, Vec<StoredItem>), GroupReadError> {
     let version = client
         .query_opt(
             "SELECT b.revision,coalesce(v.revision,1) FROM boards b
@@ -1088,30 +1097,47 @@ pub fn load_main_table_window_with_filters(
         )
         .map_err(GroupReadError::Database)?
         .ok_or(GroupReadError::Missing)?;
-    let items = client
-        .query(
-            format!(
-                "{PRIMARY_MAIN_TABLE_STATUS}
-             SELECT i.id,i.title,i.revision FROM board_groups g
+    let matching = format!(
+        "FROM board_groups g
              JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
              WHERE g.board_id=$1 AND g.active AND i.state=0
-               AND {MAIN_TABLE_SEARCH_MATCH} AND {MAIN_TABLE_FILTER_MATCH}
-               AND ($8::uuid IS NULL OR i.id=$8)
-             ORDER BY g.position,g.id,i.position,i.created_at NULLS FIRST,i.id OFFSET $6 LIMIT $7"
-            )
-            .as_str(),
-            &[
-                &board.0,
-                &search,
-                &filters.status_values,
-                &filters.include_empty_status,
-                &filters.group_ids,
-                &offset,
-                &limit,
-                &item,
-            ],
+               AND {MAIN_TABLE_SEARCH_MATCH} AND {MAIN_TABLE_FILTER_MATCH}"
+    );
+    let mut parameters: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![
+        &board.0,
+        &search,
+        &filters.status_values,
+        &filters.include_empty_status,
+        &filters.group_ids,
+    ];
+    let query = if let Some(item) = &item {
+        parameters.push(item);
+        format!(
+            "{PRIMARY_MAIN_TABLE_STATUS}, ranked AS (
+                SELECT i.id,i.title,i.revision,
+                       row_number() OVER (ORDER BY {MAIN_TABLE_ROW_ORDER}) - 1 AS ordinal
+                {matching}
+             )
+             SELECT id,title,revision,ordinal FROM ranked WHERE id=$6"
         )
-        .map_err(GroupReadError::Database)?
+    } else {
+        parameters.push(&offset);
+        parameters.push(&limit);
+        format!(
+            "{PRIMARY_MAIN_TABLE_STATUS}
+             SELECT i.id,i.title,i.revision {matching}
+             ORDER BY {MAIN_TABLE_ROW_ORDER} OFFSET $6 LIMIT $7"
+        )
+    };
+    let rows = client
+        .query(query.as_str(), &parameters)
+        .map_err(GroupReadError::Database)?;
+    let offset = if item.is_some() {
+        rows.first().map_or(0, |row| row.get(3))
+    } else {
+        offset
+    };
+    let items = rows
         .into_iter()
         .map(|row| StoredItem {
             id: ItemId(row.get(0)),
@@ -1119,7 +1145,7 @@ pub fn load_main_table_window_with_filters(
             revision: row.get(2),
         })
         .collect();
-    Ok((version.get(0), version.get(1), items))
+    Ok((version.get(0), version.get(1), offset, items))
 }
 
 /// Read the ordered root records the Main-table group checkbox selects.

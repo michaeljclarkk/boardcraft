@@ -5879,6 +5879,13 @@ fn web_and_native_read_only_the_edited_text_row_in_a_large_projection() {
     let items: Vec<_> = (1000..1502).map(Uuid::from_u128).collect();
     let [item, sibling] = [items[500], items[501]];
     let mut db = case.f.connect();
+    let destination = "exact-move-destination";
+    db.execute(
+        "INSERT INTO board_groups(board_id,id,name,position,active)
+         VALUES($1,$2,'Moved',1000000,true)",
+        &[&SELECTED, &destination],
+    )
+    .unwrap();
     db.execute(
         "INSERT INTO board_columns(id,board_id,title,kind,position) VALUES
          ($1,$3,'Notes','text',20),($2,$3,'Last updated','last_updated',21)",
@@ -5967,6 +5974,7 @@ fn web_and_native_read_only_the_edited_text_row_in_a_large_projection() {
     let mut stamp = initial.search_revision;
     assert!(stamp.is_some());
     for exact in [projected_item(item), projected_web_item(item)] {
+        assert_eq!(exact.offset, 500);
         assert_eq!(exact.items, initial.items);
         assert_eq!(exact.search_revision, stamp);
         assert_eq!(exact.columns.actor_id, case.member);
@@ -6150,12 +6158,16 @@ fn web_and_native_read_only_the_edited_text_row_in_a_large_projection() {
                 structure.search_revision()
             )
         );
+        assert_eq!(exact.offset, 0);
         assert!(exact.items.is_empty());
         assert!(exact.columns.cells.is_empty());
         assert_eq!(exact.columns.actor_id, case.member);
     }
     assert_eq!(window(500).items, [original_sibling.clone()]);
-    assert_eq!(projected_web_item(sibling).items, [original_sibling]);
+    assert_eq!(
+        projected_web_item(sibling).items,
+        [original_sibling.clone()]
+    );
     let durable = native
         .read_projected_table_item(SELECTED, item, search, &ViewFilters::default())
         .unwrap();
@@ -6179,6 +6191,57 @@ fn web_and_native_read_only_the_edited_text_row_in_a_large_projection() {
     assert!(history.iter().any(|entry| {
         entry.revision == 4 && entry.before == "Done" && entry.after == "Working on it"
     }));
+
+    db.execute(
+        "UPDATE automations SET definition=$2::text::jsonb WHERE id=$1",
+        &[
+            &recipe,
+            &json!({
+                "trigger": {"kind":"column_changed","column_id":notes},
+                "actions": [
+                    {"kind":"change_status","column_id":primary,"value":"done"},
+                    {"kind":"move_to_group","value":destination}
+                ],
+            })
+            .to_string(),
+        ],
+    )
+    .unwrap();
+    let moved = native
+        .save_cell(
+            SELECTED,
+            notes,
+            item,
+            &CellEdit {
+                revision: 4,
+                value: CellValue::Text(Some("Notes moved to the next group".into())),
+            },
+        )
+        .unwrap();
+    assert_eq!(moved.revision, 5);
+    let moved_structure = native
+        .read_main_table_structure_with_filters(SELECTED, search, &filters)
+        .unwrap();
+    assert_eq!(moved_structure.groups()[0].item_count(), 501);
+    let destination_group = moved_structure.groups().last().unwrap();
+    assert_eq!(destination_group.id(), destination);
+    assert_eq!(destination_group.item_count(), 1);
+    assert_ne!(moved_structure.search_revision(), stamp);
+    assert_eq!(window(500).items, [original_sibling]);
+    let new_position = window(501);
+    assert_eq!(
+        (new_position.items[0].id, new_position.items[0].revision),
+        (item, 5)
+    );
+    for exact in [projected_item(item), projected_web_item(item)] {
+        assert_eq!(exact.offset, 501);
+        assert_eq!(exact.items, new_position.items);
+        assert_eq!(exact.board_revision, initial.board_revision);
+        assert_eq!(exact.view_revision, initial.view_revision);
+        assert_eq!(exact.search_revision, moved_structure.search_revision());
+        assert!(exact.columns.cells.contains(&moved));
+    }
+    assert_eq!(other_rows(&mut db), unchanged);
 }
 
 #[test]
