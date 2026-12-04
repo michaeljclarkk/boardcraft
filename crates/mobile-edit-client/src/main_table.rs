@@ -181,6 +181,15 @@ impl MainTableRead {
         true
     }
 
+    /// A confirmed Status label edit advances board metadata without changing its rows or layout.
+    pub fn accept_status_label_revisions(&mut self, revisions: &StatusLabelRevisions) -> bool {
+        if !revisions.is_valid() || self.revision != revisions.previous_board_revision {
+            return false;
+        }
+        self.revision = revisions.board_revision;
+        true
+    }
+
     /// Refresh a changed item's search version while its surrounding layout is still valid.
     pub fn accept_item_update(&mut self, next: &Self) -> bool {
         if self.revision != next.revision

@@ -975,9 +975,9 @@ mod tests {
         ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardColumn,
         ButtonOutcome, CellEdit, ColumnTable, CreateColumn, DirectoryUser, FileEntry, FilePage,
         LinkValue, MainTableRead, NameEdit, RecoveryRequest, RemoveColumnFile, ReorderColumns,
-        SaveAutomationRule, SaveBoardConnections, SaveDropdownOptions, SavedItem, SavedView,
-        SetColumnState, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels,
-        StatusTable, UploadColumnFile, UserPresentation, ViewFilters,
+        SaveAutomationRule, SaveBoardConnections, SaveDropdownOptions, SavedItem, SavedStatusLabel,
+        SavedView, SetColumnState, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit,
+        StatusLabels, StatusTable, UploadColumnFile, UserPresentation, ViewFilters,
     };
     use gpui_kit::{
         AnyWindowHandle, AppContext, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
@@ -1093,7 +1093,7 @@ mod tests {
             _: Uuid,
             _: String,
             _: StatusLabelEdit,
-        ) -> BoardFuture<StatusChoice> {
+        ) -> BoardFuture<SavedStatusLabel> {
             unavailable()
         }
         fn list_views(&self, _: Uuid) -> BoardFuture<Vec<SavedView>> {

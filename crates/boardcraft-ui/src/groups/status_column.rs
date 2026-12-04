@@ -19,6 +19,7 @@ use gpui_kit::{
 use std::{cell::Cell, collections::HashSet};
 mod bulk;
 mod labels;
+use labels::LabelPicker;
 
 pub(super) struct StatusColumn {
     generation: Uuid,
@@ -72,7 +73,9 @@ struct StatusRowReview {
 
 impl StatusColumn {
     pub(super) fn picker_open(&self) -> bool {
-        self.secondary_open.is_some() || self.cells.values().any(|cell| cell.open.get())
+        self.bulk.open.get()
+            || self.secondary_open.is_some()
+            || self.cells.values().any(|cell| cell.open.get())
     }
     pub(super) fn editing_items(&self) -> impl Iterator<Item = Uuid> + '_ {
         self.cells
@@ -251,7 +254,11 @@ impl StatusColumn {
     }
 
     pub(super) fn labels_active(&self) -> bool {
-        self.labels.item.is_some()
+        self.labels.picker.is_some()
+    }
+
+    pub(super) fn bulk_labels_active(&self) -> bool {
+        self.labels.picker == Some(LabelPicker::Bulk)
     }
 }
 
@@ -683,7 +690,8 @@ impl Table {
         let caption =
             progress.unwrap_or_else(|| selected.map_or(" ", |choice| choice.label.as_str()));
         let accessible = format!("{} for {name}: {label}", table.title);
-        let editing_here = self.status.labels.item == Some(item);
+        let label_picker = LabelPicker::Item(item);
+        let editing_here = self.status.labels.picker == Some(label_picker);
         let disabled = (self.busy() && !editing_here)
             || !self.read.is_editable()
             || self.status.loading
@@ -728,18 +736,8 @@ impl Table {
                     open_baseline.set(Some(target));
                 }
                 let _ = opening_view.update(cx, |table, cx| {
-                    let blocked = !*is_open
-                        && table.status.labels.item == Some(item)
-                        && table.status.labels.blocked(cx);
-                    open_change.set(*is_open || blocked);
-                    if blocked {
-                        table.status.labels.close_requested = true;
-                    } else if !*is_open && table.status.labels.item == Some(item) {
-                        table.status.labels.item = None;
-                    }
-                    if blocked {
-                        table.status.labels.focus(w, cx);
-                    }
+                    open_change
+                        .set(*is_open || table.keep_status_label_picker_open(label_picker, w, cx));
                     cx.notify();
                 });
             })
@@ -749,7 +747,7 @@ impl Table {
             .content(move |_, w, cx| {
                 let popup = cx.weak_entity();
                 if let Ok(Some(editor)) = view.update(cx, |table, cx| {
-                    table.status_labels_content(item, popup.clone(), w, cx)
+                    table.status_labels_content(label_picker, popup.clone(), w, cx)
                 }) {
                     return editor;
                 }
@@ -784,7 +782,7 @@ impl Table {
                     palette = palette.edit_labels(Button::new("status-edit-labels").on_click(
                         move |_, w, cx| {
                             _ = view.update(cx, |table, cx| {
-                                table.open_status_labels(item, target.column, w, cx)
+                                table.open_status_labels(label_picker, target.column, w, cx)
                             });
                         },
                     ));

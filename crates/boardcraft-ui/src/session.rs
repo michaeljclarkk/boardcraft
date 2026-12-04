@@ -6,9 +6,9 @@ use boardcraft_mobile_edit_client::{
     CellValue, ChangeTimeSession, ColumnTable, CreateColumn, DirectoryUser, EditError, FileEntry,
     FilePage, GroupSelection, MainTableRead, NameEdit, RangeSelection, RecoveryRequest,
     RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SavedItem,
-    SavedView, SetColumnState, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels,
-    StatusTable, TableCommand, TableWindow, TimeSessionOutcome, TrackedHistory, TypedCell,
-    UploadColumnFile, UserPresentation, UserTimeFormat, ViewFilters,
+    SavedStatusLabel, SavedView, SetColumnState, StatusCell, StatusEdit, StatusLabelEdit,
+    StatusLabels, StatusTable, TableCommand, TableWindow, TimeSessionOutcome, TrackedHistory,
+    TypedCell, UploadColumnFile, UserPresentation, UserTimeFormat, ViewFilters,
 };
 pub use boardcraft_mobile_edit_client::{ColumnSaveError, ExtractionError};
 use boardcraft_mobile_edit_client::{
@@ -332,7 +332,7 @@ pub trait BoardTransport: AutomationTransport {
         column: Uuid,
         key: String,
         edit: StatusLabelEdit,
-    ) -> BoardFuture<StatusChoice>;
+    ) -> BoardFuture<SavedStatusLabel>;
     fn list_views(&self, board: Uuid) -> BoardFuture<Vec<SavedView>>;
     fn save_view(
         &self,
@@ -1262,7 +1262,7 @@ pub(crate) async fn save_status_label(
     key: &str,
     edit: &StatusLabelEdit,
     _: &BackgroundExecutor,
-) -> Result<StatusChoice, EditError> {
+) -> Result<SavedStatusLabel, EditError> {
     binding
         .transport
         .save_status_label(board, column, key.into(), edit.clone())
@@ -1406,7 +1406,7 @@ impl BoardTransport for FileFixtureTransport {
         c: Uuid,
         k: String,
         e: StatusLabelEdit,
-    ) -> BoardFuture<StatusChoice> {
+    ) -> BoardFuture<SavedStatusLabel> {
         self.fallback.save_status_label(b, c, k, e)
     }
     fn list_views(&self, b: Uuid) -> BoardFuture<Vec<SavedView>> {

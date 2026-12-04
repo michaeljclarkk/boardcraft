@@ -9,7 +9,8 @@ pub(super) struct BulkStatus {
     chosen: Option<Uuid>,
     chooser: FocusHandle,
     trigger: FocusHandle,
-    initial: FocusHandle,
+    pub(super) initial: FocusHandle,
+    pub(super) open: Rc<Cell<bool>>,
     baseline: Rc<RefCell<Option<SelectionTarget>>>,
     active: Option<Uuid>,
     batch: Uuid,
@@ -196,8 +197,12 @@ mod tests {
             w.click("bulk-status-column", cx);
             if touch {
                 let list = w.within("bulk-status-column-choices");
-                assert_eq!(list.find_by_label("Change label…").checked(), Some(true));
-                let choice = list.find_by_label("Priority").bounds().center();
+                let default = list.find_by_label("Change label…");
+                assert_eq!(default.checked(), Some(true));
+                let priority = list.find_by_label("Priority").bounds();
+                assert!(priority.size.height >= gpui_kit::px(44.));
+                assert_eq!(priority.size.height, default.bounds().size.height);
+                let choice = priority.center();
                 w.pointer_down(choice, MouseButton::Left, cx);
                 w.pointer_up(choice, MouseButton::Left, cx);
             } else {
@@ -950,6 +955,7 @@ impl BulkStatus {
             chooser: cx.focus_handle().tab_stop(true),
             trigger: cx.focus_handle().tab_stop(true),
             initial: cx.focus_handle().tab_stop(true),
+            open: Rc::new(Cell::new(false)),
             baseline: Rc::new(RefCell::new(None)),
             active: None,
             batch: Uuid::new_v4(),
@@ -993,6 +999,7 @@ impl BulkStatus {
 impl Table {
     pub(in crate::groups) fn reset_bulk_status_choice(&mut self) {
         self.status.bulk.chosen = None;
+        self.status.bulk.open.set(false);
         self.status.bulk.baseline.replace(None);
     }
 
@@ -1059,6 +1066,7 @@ impl Table {
             return;
         }
         self.status.bulk.chosen = column;
+        self.status.bulk.open.set(false);
         self.status.bulk.baseline.replace(None);
         if let Some(column) = column {
             if self.status.choices(column).is_none() {
@@ -1086,10 +1094,20 @@ impl Table {
                 .iter()
                 .position(|id| Some(*id) == chosen)
                 .map_or(0, |index| index + 1);
+            let options =
+                std::iter::once((key("bulk-status-column-default"), "Change label…".into())).chain(
+                    columns.iter().map(|(id, title)| {
+                        (key(format!("bulk-status-column-{id}")), title.clone())
+                    }),
+                );
             let choices = RadioGroup::new("bulk-status-column-choices")
-                .child(Radio::new("bulk-status-column-default").label("Change label…"))
-                .children(columns.iter().map(|(id, title)| {
-                    Radio::new(key(format!("bulk-status-column-{id}"))).label(title.clone())
+                .children(options.map(|(id, title)| {
+                    Radio::new(id)
+                        .label(title)
+                        .w_full()
+                        .min_h(rems(2.875))
+                        .flex_row_reverse()
+                        .items_center()
                 }))
                 .selected_index(Some(selected))
                 .on_change(move |index, w, cx| {
@@ -1104,7 +1122,7 @@ impl Table {
                 });
             dialog
                 .centered()
-                .w(gpui_kit::px(288.))
+                .w(gpui_kit::px(320.))
                 .close_button(false)
                 .overlay_closable(true)
                 .child(
@@ -1212,10 +1230,10 @@ impl Table {
             .custom(tile_style(gpui_kit::rgb(0x757575).into(), cx))
             .bg(gpui_kit::rgb(0x757575))
             .text_color(gpui_kit::white());
-        if disabled {
+        if disabled && !self.status.bulk_labels_active() {
             return controls.child(prompt.disabled(true)).into_any_element();
         }
-        let Some(choices) = self.status.choices(column).map(<[StatusChoice]>::to_vec) else {
+        if self.status.choices(column).is_none() {
             return controls
                 .child(prompt.on_click(cx.listener(|table, _, w, cx| {
                     table.load_secondary_status_palettes(w, cx);
@@ -1227,36 +1245,70 @@ impl Table {
         };
         let baseline = self.status.bulk.baseline.clone();
         let capture = baseline.clone();
+        let open = self.status.bulk.open.clone();
+        let opening_view = view.clone();
         let initial = self.status.bulk.initial.clone();
         let trigger = self.status.bulk.trigger.clone();
+        let manageable = self.read.is_manageable();
         let presentation = self.presentation;
         controls = controls.child(
             Popover::new("bulk-status-popup")
+                .open(open.get())
                 .track_focus(&initial)
-                .on_open_change(move |open, _, _| {
-                    if *open {
+                .on_open_change(move |is_open, w, cx| {
+                    if *is_open {
                         capture.replace(Some(target.clone()));
                     }
+                    _ = opening_view.update(cx, |table, cx| {
+                        open.set(
+                            *is_open
+                                || table.keep_status_label_picker_open(LabelPicker::Bulk, w, cx),
+                        );
+                        cx.notify();
+                    });
                 })
                 .trigger(
                     prompt.on_mouse_down(MouseButton::Left, move |_, w, cx| trigger.focus(w, cx)),
                 )
-                .content(move |_, _w, cx| {
-                    let baseline = baseline.clone();
-                    let view = view.clone();
+                .content(move |_, w, cx| {
                     let popup = cx.weak_entity();
-                    crate::StatusPalette::new(choices.to_vec(), &initial)
+                    if let Ok(Some(editor)) = view.update(cx, |table, cx| {
+                        table.status_labels_content(LabelPicker::Bulk, popup.clone(), w, cx)
+                    }) {
+                        return editor;
+                    }
+                    let choices = view
+                        .read_with(cx, |table, _| {
+                            table.status.choices(column).unwrap_or_default().to_vec()
+                        })
+                        .unwrap_or_default();
+                    let baseline = baseline.clone();
+                    let choose_view = view.clone();
+                    let mut palette = crate::StatusPalette::new(choices, &initial)
                         .presentation(presentation)
                         .namespace("bulk-status")
                         .on_change(move |value, w, cx| {
                             let target = baseline.borrow().clone();
                             _ = popup.update(cx, |p: &mut PopoverState, cx| p.dismiss(w, cx));
                             if let Some(target) = target {
-                                _ = view.update(cx, |table, cx| {
+                                _ = choose_view.update(cx, |table, cx| {
                                     table.set_selection_status(target, value, w, cx)
                                 });
                             }
-                        })
+                        });
+                    if manageable {
+                        let view = view.clone();
+                        palette = palette.edit_labels(
+                            Button::new("bulk-status-edit-labels").on_click(move |_, w, cx| {
+                                _ = view.update(cx, |table, cx| {
+                                    if table.status.bulk.chosen == Some(column) {
+                                        table.open_status_labels(LabelPicker::Bulk, column, w, cx);
+                                    }
+                                });
+                            }),
+                        );
+                    }
+                    palette.into_any_element()
                 }),
         );
         controls.into_any_element()

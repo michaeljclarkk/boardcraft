@@ -41,6 +41,7 @@ fn status_labels_scoped_patch_reopen_identity_and_permissions() {
     assert_eq!(
         c.save_status_label(SELECTED, col, "done", &patch)
             .unwrap()
+            .choice
             .label,
         "  Reviewed  "
     );
@@ -50,12 +51,14 @@ fn status_labels_scoped_patch_reopen_identity_and_permissions() {
     };
     let recolored = c.save_status_label(SELECTED, col, "done", &color).unwrap();
     assert_eq!(
-        (&*recolored.label, &*recolored.color),
+        (&*recolored.choice.label, &*recolored.choice.color),
         ("  Reviewed  ", "#123aBc")
     );
     assert_eq!(
-        c.save_status_label(SELECTED, col, "done", &color).unwrap(),
-        recolored
+        c.save_status_label(SELECTED, col, "done", &color)
+            .unwrap()
+            .choice,
+        recolored.choice
     );
     assert_eq!(
         c.read_status(SELECTED)
@@ -86,6 +89,7 @@ fn status_labels_scoped_patch_reopen_identity_and_permissions() {
     assert_eq!(
         c.save_status_label(SELECTED, col, "empty", &default)
             .unwrap()
+            .choice
             .value(),
         None
     );
@@ -108,9 +112,14 @@ fn status_labels_scoped_patch_reopen_identity_and_permissions() {
         label: Some("New label".into()),
         color: Some("#ff158a".into()),
     };
-    let added = c.save_status_label(SELECTED, col, &key, &new).unwrap();
+    let added = c
+        .save_status_label(SELECTED, col, &key, &new)
+        .unwrap()
+        .choice;
     assert_eq!(
-        c.save_status_label(SELECTED, col, &key, &new).unwrap(),
+        c.save_status_label(SELECTED, col, &key, &new)
+            .unwrap()
+            .choice,
         added
     );
     let t = c.read_status(SELECTED).unwrap();

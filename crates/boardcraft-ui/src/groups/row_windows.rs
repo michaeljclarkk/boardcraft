@@ -1,6 +1,7 @@
 use super::*;
 use boardcraft_mobile_edit_client::{
-    ColumnKind, ColumnTable, GroupSelection, SavedItem, StatusTable, TableWindow,
+    ColumnKind, ColumnTable, GroupSelection, SavedItem, StatusLabelRevisions, StatusTable,
+    TableWindow,
 };
 use futures::stream::{StreamExt, TryStreamExt};
 use std::collections::HashSet;
@@ -416,6 +417,35 @@ impl RowWindows {
 }
 
 impl Table {
+    pub(super) fn accept_status_label_revisions(
+        &mut self,
+        column: Uuid,
+        revisions: StatusLabelRevisions,
+    ) {
+        let Some(columns) = &mut self.columns.accepted else {
+            return;
+        };
+        let Some(definition) = columns
+            .columns
+            .iter_mut()
+            .find(|current| current.id == column && current.kind == ColumnKind::Status)
+        else {
+            return;
+        };
+        if columns.board_revision != revisions.previous_board_revision
+            || definition.revision != revisions.previous_column_revision
+            || !self.read.accept_status_label_revisions(&revisions)
+        {
+            return;
+        }
+        definition.revision = revisions.column_revision;
+        columns.board_revision = revisions.board_revision;
+        if revisions.board_revision != revisions.previous_board_revision {
+            // Keep cached rows and their scroll positions. Pending pages used the old revision.
+            self.row_windows.invalidate();
+        }
+    }
+
     pub(crate) fn refresh_imported_item(
         &mut self,
         item: Uuid,
