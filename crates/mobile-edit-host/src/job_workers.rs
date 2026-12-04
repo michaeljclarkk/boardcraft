@@ -10,14 +10,29 @@ use uuid::Uuid;
 /// or notification delivery, which their own areas still own.
 const PURGE_DELETED_FILES: &str = "purge-deleted-files";
 const PURGE_FILE: &str = "purge-file";
+const DELIVER_LOCAL_NOTIFICATIONS: &str = "deliver-local-notifications";
 
 pub(super) fn start(client: Client) -> Result<Runner, &'static str> {
     let worker = Worker::new(client)
         .register(PURGE_FILE, purge_file)
         .register(PURGE_DELETED_FILES, purge_file)
+        .register(DELIVER_LOCAL_NOTIFICATIONS, deliver_local_notifications)
         .register_recurring(PURGE_DELETED_FILES, "* * * * *")
+        .map_err(|_| "cannot register the recurring durable jobs")?
+        .register_recurring(DELIVER_LOCAL_NOTIFICATIONS, "* * * * *")
         .map_err(|_| "cannot register the recurring durable jobs")?;
     Ok(worker.spawn())
+}
+
+fn deliver_local_notifications(context: &mut Context<'_>) -> Result<(), JobError> {
+    crate::notification_delivery::deliver_due(context.db).map_err(|error| {
+        log::error!(
+            "notification delivery sweep failed sqlstate={:?}",
+            error.code()
+        );
+        JobError::retry("The notification delivery sweep could not finish.")
+    })?;
+    Ok(())
 }
 
 /// The queue payload carries one file, while the recurring sweep carries none

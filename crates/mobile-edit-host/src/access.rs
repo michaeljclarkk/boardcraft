@@ -35,6 +35,9 @@ pub(super) fn migrate(db: &mut Client) -> Result<(), postgres::Error> {
     tx.batch_execute(include_str!("../migrations/0007_my_work.sql"))?;
     tx.batch_execute(include_str!("../migrations/0008_workspace_details.sql"))?;
     tx.batch_execute(include_str!("../migrations/0009_global_search.sql"))?;
+    tx.batch_execute(include_str!(
+        "../migrations/0010_notification_deliveries.sql"
+    ))?;
     tx.commit()
 }
 
@@ -244,6 +247,31 @@ pub(super) fn connection_board_page(
     Ok(boardcraft_mobile_edit_client::ConnectionBoardPage::new(
         items, has_more,
     ))
+}
+
+/// Current board visibility for a recipient named by a durable notification.
+/// This is the same Main/private rule as navigation and `authorize`, returned as
+/// a boolean so a lost grant suppresses the notification instead of failing.
+pub(super) fn can_read_board(
+    tx: &mut Transaction<'_>,
+    account_id: uuid::Uuid,
+    board: BoardId,
+) -> Result<bool, postgres::Error> {
+    Ok(tx
+        .query_opt(
+            "SELECT 1 FROM board_policies b
+             LEFT JOIN workspaces w ON w.id=b.workspace_id
+             WHERE b.board_id=$2 AND b.active
+               AND (b.workspace_id IS NULL OR (w.active AND (
+                    w.is_open OR w.creator_id=$1 OR EXISTS (
+                        SELECT 1 FROM workspace_members m
+                        WHERE m.workspace_id=w.id AND m.account_id=$1))))
+               AND (b.kind='main' OR b.creator_id=$1 OR EXISTS (
+                    SELECT 1 FROM board_subscribers s
+                    WHERE s.board_id=b.board_id AND s.account_id=$1))",
+            &[&account_id, &board.as_uuid()],
+        )?
+        .is_some())
 }
 
 pub(super) fn authorize(

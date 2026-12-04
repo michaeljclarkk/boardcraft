@@ -4866,7 +4866,7 @@ fn date_automation_cascades_persist_only_final_values_and_rollback_together() {
         0
     );
     assert_eq!(
-        db.query_one("SELECT count(*) FROM inbox_notifications", &[])
+        db.query_one("SELECT count(*) FROM notification_deliveries", &[])
             .unwrap()
             .get::<_, i64>(0),
         0
@@ -4902,7 +4902,7 @@ fn date_automation_cascades_persist_only_final_values_and_rollback_together() {
     assert_eq!(entries.iter().filter(|e| e.field == "Date").count(), 3);
     assert!(entries.iter().all(|e| e.after != "2023-06-16"));
     assert_eq!(
-        db.query_one("SELECT count(*) FROM inbox_notifications", &[])
+        db.query_one("SELECT count(*) FROM notification_deliveries", &[])
             .unwrap()
             .get::<_, i64>(0),
         1
@@ -7008,7 +7008,7 @@ fn automation_rule_selection_and_run_are_transactional() {
     assert_eq!(runs.runs.len(), 1);
     assert_eq!(runs.runs[0].outcome, Outcome::Succeeded);
     let inbox: i64 = db
-        .query_one("SELECT count(*) FROM inbox_notifications", &[])
+        .query_one("SELECT count(*) FROM notification_deliveries", &[])
         .unwrap()
         .get(0);
     assert_eq!(inbox, 1);
@@ -7037,7 +7037,7 @@ fn automation_rule_selection_and_run_are_transactional() {
     let runs = automation::history(&mut db, board.as_uuid(), None, 0).unwrap();
     assert_eq!(runs.runs[0].outcome, Outcome::ConditionNotMet);
     let inbox: i64 = db
-        .query_one("SELECT count(*) FROM inbox_notifications", &[])
+        .query_one("SELECT count(*) FROM notification_deliveries", &[])
         .unwrap()
         .get(0);
     assert_eq!(inbox, 1);
@@ -7169,7 +7169,7 @@ fn button_click_receipts_replay_without_repeating_effects_or_revisions() {
             .query_one(
                 "SELECT (SELECT revision FROM board_items WHERE id=$1),
                     (SELECT count(*) FROM automation_runs),
-                    (SELECT count(*) FROM inbox_notifications)",
+                    (SELECT count(*) FROM notification_deliveries)",
                 &[&item.as_uuid()],
             )
             .unwrap();
@@ -7207,7 +7207,7 @@ fn button_click_receipts_replay_without_repeating_effects_or_revisions() {
     assert_eq!(press(&mut db, unmet).unwrap(), Outcome::ConditionNotMet);
     assert_eq!(counts(&mut db), (4, 3, 2));
     db.batch_execute(
-        "ALTER TABLE inbox_notifications ADD CONSTRAINT reject_button CHECK (title <> 'Clicked') NOT VALID",
+        "ALTER TABLE notification_deliveries ADD CONSTRAINT reject_button CHECK (title <> 'Clicked') NOT VALID",
     ).unwrap();
     let rejected = Uuid::new_v4();
     assert!(matches!(
@@ -7215,7 +7215,7 @@ fn button_click_receipts_replay_without_repeating_effects_or_revisions() {
         Err(ButtonError::Engine(_))
     ));
     assert_eq!(counts(&mut db), (4, 3, 2));
-    db.batch_execute("ALTER TABLE inbox_notifications DROP CONSTRAINT reject_button")
+    db.batch_execute("ALTER TABLE notification_deliveries DROP CONSTRAINT reject_button")
         .unwrap();
     assert_eq!(press(&mut db, rejected).unwrap(), Outcome::Succeeded);
     assert_eq!(counts(&mut db), (5, 4, 3));
