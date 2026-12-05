@@ -1331,7 +1331,7 @@ pub fn create_column(
         if let Some(done) = &input.done_status_labels {
             let valid: i64 = db
                 .query_one(
-                    "SELECT count(*) FROM status_labels WHERE column_id=$1 AND key<>'empty' AND key=ANY($2)",
+                    "SELECT count(*) FROM status_labels WHERE column_id=$1 AND key=ANY($2)",
                     &[&input.id, done],
                 )?
                 .get(0);
@@ -1339,7 +1339,7 @@ pub fn create_column(
                 return Err(ColumnError::Invalid);
             }
             db.execute(
-                "UPDATE status_labels SET is_done=(key=ANY($2)) WHERE column_id=$1 AND key<>'empty'
+                "UPDATE status_labels SET is_done=(key=ANY($2)) WHERE column_id=$1
                  AND is_done IS DISTINCT FROM (key=ANY($2))",
                 &[&input.id, done],
             )?;
@@ -1734,7 +1734,7 @@ fn read_column_definitions(
             let mut choices = HashMap::<Uuid, Vec<StatusCompletionLabel>>::new();
             for row in db.query(
                 "SELECT column_id,key,label,is_done FROM status_labels
-                 WHERE column_id=ANY($1) AND key<>'empty' ORDER BY column_id,position",
+                 WHERE column_id=ANY($1) ORDER BY column_id,position",
                 &[&status_ids],
             )? {
                 choices
