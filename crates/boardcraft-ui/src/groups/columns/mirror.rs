@@ -941,11 +941,7 @@ impl Render for Cell {
                         .child(
                             Button::new("mirror-edit-save")
                                 .primary()
-                                .label(if self.saving {
-                                    "Saving…"
-                                } else {
-                                    "Save to linked item"
-                                })
+                                .label("Save to linked item")
                                 .disabled(
                                     self.saving
                                         || !edit.can_edit

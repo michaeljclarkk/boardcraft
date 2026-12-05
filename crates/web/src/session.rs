@@ -363,9 +363,13 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// Read session-scoped accepted changes using the same browser binding as GraphQL.
+/// Read session-scoped accepted changes using the same browser binding as
+/// GraphQL. `after` is the last applied sequence, so a reconnect resumes from
+/// the host's retained history instead of losing changes.
 pub(super) async fn listen_changes(
     binding: &str,
+    after: Option<u64>,
+    executor: &gpui_kit::BackgroundExecutor,
     mut accept: impl FnMut(ChangeEvent),
 ) -> Result<(), EditError> {
     let controller = web_sys::AbortController::new().map_err(|_| EditError::Transport)?;
@@ -385,12 +389,29 @@ pub(super) async fn listen_changes(
         .headers()
         .set("Accept", "text/event-stream")
         .map_err(|_| EditError::Transport)?;
+    if let Some(after) = after {
+        request
+            .headers()
+            .set("Last-Event-ID", &after.to_string())
+            .map_err(|_| EditError::Transport)?;
+    }
     let window = web_sys::window().ok_or(EditError::Transport)?;
-    let response: Response = JsFuture::from(window.fetch_with_request(&request))
-        .await
-        .map_err(|_| EditError::Transport)?
-        .dyn_into()
-        .map_err(|_| EditError::Transport)?;
+    // A hung connect or a silently stalled stream must become a transport
+    // failure so the shell reconnects with Last-Event-ID instead of waiting
+    // forever. The host sends a keep-alive every 10 seconds.
+    let response: Response = match futures::future::select(
+        JsFuture::from(window.fetch_with_request(&request)).boxed_local(),
+        executor
+            .timer(std::time::Duration::from_secs(12))
+            .boxed_local(),
+    )
+    .await
+    {
+        Either::Left((response, _)) => response.map_err(|_| EditError::Transport)?,
+        Either::Right(_) => return Err(EditError::Transport),
+    }
+    .dyn_into()
+    .map_err(|_| EditError::Transport)?;
     if response.status() == 401 {
         return Err(EditError::SessionRejected);
     }
@@ -410,10 +431,21 @@ pub(super) async fn listen_changes(
         web_sys::ReadableStreamDefaultReader::new(&stream).map_err(|_| EditError::Transport)?;
     let mut decoder = ChangeDecoder::default();
     loop {
-        let result: web_sys::ReadableStreamReadResult = JsFuture::from(reader.read())
-            .await
-            .map_err(|_| EditError::Transport)?
-            .unchecked_into();
+        let result: web_sys::ReadableStreamReadResult = match futures::future::select(
+            JsFuture::from(reader.read()).boxed_local(),
+            // The host's keep-alive interval is 10 seconds; two missed
+            // intervals mean the stream is dead.
+            executor
+                .timer(std::time::Duration::from_secs(22))
+                .boxed_local(),
+        )
+        .await
+        {
+            Either::Left((result, _)) => result.map_err(|_| EditError::Transport)?,
+            // No event and no keep-alive arrived; the stream is dead.
+            Either::Right(_) => return Err(EditError::Transport),
+        }
+        .unchecked_into();
         if result.get_done() == Some(true) {
             return Err(EditError::Transport);
         }

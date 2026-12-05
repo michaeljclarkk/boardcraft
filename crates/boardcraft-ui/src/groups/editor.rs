@@ -140,7 +140,7 @@ impl Editor {
             return;
         };
         self.phase = Phase::Saving;
-        self.message = "Saving…".into();
+        self.message = "".into();
         cx.notify();
         let weak = cx.weak_entity();
         let _ = self
@@ -759,7 +759,6 @@ impl Render for Editor {
             );
         }
         let label = match self.kind {
-            Kind::Group(_) | Kind::MoveSelection if self.phase == Phase::Saving => "Saving…",
             Kind::Group(_) => "Save group",
             Kind::MoveSelection => "Confirm",
             Kind::Move(_) => "Confirm move",

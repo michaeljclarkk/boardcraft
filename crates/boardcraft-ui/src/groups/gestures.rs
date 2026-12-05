@@ -573,7 +573,7 @@ impl Table {
                         board.focused.push(board.bands.len());
                     }
                     board.push(Band::Add(group), row_height);
-                    if !entry.notice.is_empty() && entry.notice != "Saving item…" {
+                    if !entry.notice.is_empty() {
                         board.push(Band::Notice(group), row_height);
                     }
                 }
@@ -1127,18 +1127,6 @@ impl Table {
                                     .aria_label(format!("Add item to {name}"))
                                     .disabled(self.busy() || !self.read.is_editable()),
                             )
-                            .when(entry.notice == "Saving item…", |cell| {
-                                cell.child(
-                                    div()
-                                        .id("add-saving")
-                                        .test_support()
-                                        .role(Role::Status)
-                                        .aria_label("Saving…")
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .child("Saving…"),
-                                )
-                            })
                             .when(!entry.input.read(cx).value().is_empty(), |cell| {
                                 cell.child(
                                     Button::new(key(format!("create-{id}")))

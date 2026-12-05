@@ -2222,9 +2222,7 @@ impl AutomationPanel {
                     .child(
                         Button::new(ui_key(format!("automation-toggle-{}", rule.id)))
                             .with_size(control_size(self.layout))
-                            .label(if busy {
-                                "Saving…".to_owned()
-                            } else if rule.enabled {
+                            .label(if rule.enabled {
                                 "On".to_owned()
                             } else {
                                 "Off".to_owned()
@@ -3001,9 +2999,7 @@ impl AutomationPanel {
             .child(
                 Button::new("save-automation")
                     .with_size(control_size(self.layout))
-                    .label(if saving {
-                        "Saving…"
-                    } else if draft.expected_revision > 0 {
+                    .label(if draft.expected_revision > 0 {
                         "Update automation"
                     } else {
                         "Create automation"

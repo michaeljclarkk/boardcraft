@@ -1217,9 +1217,15 @@ mod tests {
             w.render_frame(cx);
             assert_eq!(w.find("content-scroll").bounds(), scroll);
             assert_eq!(w.find(format!("row-{}", Uuid::from_u128(59))).bounds(), row);
-            assert_eq!(w.find("bulk-status-label").label(), Some("Saving…"));
+            assert_eq!(w.find("bulk-status-label").label(), Some("Choose label"));
             assert!(w.try_find("status-notice").is_none());
             assert!(table.read(cx).status.is_saving());
+            assert!(
+                !w.find(format!("status-{}", targets[0].item))
+                    .label()
+                    .unwrap()
+                    .contains("Saving")
+            );
             table.update(cx, |table, cx| {
                 table.finish_selection_status_item(
                     batch,
@@ -1242,7 +1248,7 @@ mod tests {
                     .contains("Saving")
             );
             assert!(
-                w.find(format!("status-{}", targets[1].item))
+                !w.find(format!("status-{}", targets[1].item))
                     .label()
                     .unwrap()
                     .contains("Saving")
@@ -1668,6 +1674,7 @@ impl BulkStatus {
     pub(super) fn active(&self) -> bool {
         self.active.is_some()
     }
+    #[cfg(test)]
     pub(super) fn is_pending(&self, column: Uuid, item: Uuid) -> bool {
         self.active == Some(column) && self.pending.contains(&item)
     }
@@ -2027,9 +2034,7 @@ impl Table {
             return controls.into_any_element();
         };
         let prompt = Button::new("bulk-status-label")
-            .label(if self.status.bulk.active() {
-                "Saving…"
-            } else if self.status.secondary_loading.contains(&column) {
+            .label(if self.status.secondary_loading.contains(&column) {
                 "Loading labels…"
             } else {
                 "Choose label"

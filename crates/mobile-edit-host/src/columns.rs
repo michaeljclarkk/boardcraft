@@ -13,10 +13,11 @@ pub(super) fn route(
     req: &mut dyn crate::wire::WireRequest,
     path: &str,
     actor: Result<access::Actor, u16>,
+    hub: &crate::realtime::Hub,
 ) -> ApiResult {
     let actor = actor?;
     if path.contains("/labels") {
-        return labels_route(db, req, path, actor);
+        return labels_route(db, req, path, actor, hub);
     }
     let mut path = path.trim_start_matches("/navigation/status/").split('/');
     let board = path
@@ -41,6 +42,7 @@ pub(super) fn route(
         access::Operation::SelectedRead
     };
     access::authorize(&mut tx, &account, board, op)?;
+    let changed_item = write.as_ref().map(|(_, item, _)| item.as_uuid());
     let body = if let Some((col, item, draft)) = write {
         let actor_name: String = tx
             .query_one("SELECT username FROM accounts WHERE id=$1", &[&account.id])
@@ -115,6 +117,14 @@ pub(super) fn route(
     }
     .map_err(|_| 503u16)?;
     tx.commit().map_err(|_| 503u16)?;
+    if let Some(item) = changed_item {
+        hub.publish_board(
+            db,
+            boardcraft_mobile_edit_client::ChangeKind::BoardChanged,
+            board.as_uuid(),
+            item,
+        );
+    }
     Ok((body, None))
 }
 
@@ -140,6 +150,7 @@ fn labels_route(
     req: &mut dyn crate::wire::WireRequest,
     path: &str,
     actor: access::Actor,
+    hub: &crate::realtime::Hub,
 ) -> ApiResult {
     let parts: Vec<_> = path
         .trim_start_matches("/navigation/status/")
@@ -167,6 +178,7 @@ fn labels_route(
             access::Operation::SelectedRead
         },
     )?;
+    let wrote = write.is_some();
     let bytes = if let Some((key, patch)) = write {
         let saved = columns::save_status_label(
             &mut tx,
@@ -209,6 +221,14 @@ fn labels_route(
     }
     .map_err(|_| 503u16)?;
     tx.commit().map_err(|_| 503u16)?;
+    if wrote {
+        hub.publish_board(
+            db,
+            boardcraft_mobile_edit_client::ChangeKind::BoardChanged,
+            board.as_uuid(),
+            Uuid::nil(),
+        );
+    }
     Ok((bytes, None))
 }
 fn cell(c: columns::Cell) -> StatusCell {

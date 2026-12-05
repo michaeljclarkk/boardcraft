@@ -870,7 +870,7 @@ impl SettingsContent {
                     "desktop-notification-save",
                     SettingsEvent::SaveNotifications,
                 )
-                .label(if settings.saving { "Saving…" } else { "SAVE" })
+                .label("SAVE")
                 .primary()
                 .disabled(disabled),
             )
@@ -2465,7 +2465,10 @@ mod tests {
                 Some(at_limit.as_str())
             );
             window.click("desktop-profile-personal-info", cx);
-            assert!(window.find("desktop-profile-title-saving").visible());
+            assert!(
+                window.try_find("desktop-profile-title-saving").is_none(),
+                "a routine save shows no status copy"
+            );
             assert_eq!(
                 modal.read(cx).title_requests,
                 [ProfileTitleRequest::Save(

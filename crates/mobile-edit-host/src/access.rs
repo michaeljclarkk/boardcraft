@@ -276,6 +276,54 @@ pub(super) fn can_read_board(
         .is_some())
 }
 
+/// Every active account that may read this board right now. A live board event
+/// is delivered only to this set, so a reader that lost board access stops
+/// receiving hints without waiting for a reconnect.
+pub(super) fn board_audience(
+    db: &mut Client,
+    board: uuid::Uuid,
+) -> Result<std::collections::HashSet<uuid::Uuid>, postgres::Error> {
+    Ok(db
+        .query(
+            "SELECT a.id FROM accounts a
+             JOIN board_policies b ON b.board_id=$1 AND b.active
+             LEFT JOIN workspaces w ON w.id=b.workspace_id
+             WHERE a.active
+               AND (b.workspace_id IS NULL OR (w.active AND (
+                    w.is_open OR w.creator_id=a.id OR EXISTS (
+                        SELECT 1 FROM workspace_members m
+                        WHERE m.workspace_id=w.id AND m.account_id=a.id))))
+               AND (b.kind='main' OR b.creator_id=a.id OR EXISTS (
+                    SELECT 1 FROM board_subscribers s
+                    WHERE s.board_id=b.board_id AND s.account_id=a.id))",
+            &[&board],
+        )?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect())
+}
+
+/// Which of these opaque session keys still belong to an active account.
+/// Bounded by the number of open feeds.
+pub(super) fn live_session_digests(
+    db: &mut Client,
+    digests: &[Vec<u8>],
+) -> Result<std::collections::HashSet<Vec<u8>>, postgres::Error> {
+    if digests.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    Ok(db
+        .query(
+            "SELECT s.token_digest FROM account_sessions s
+             JOIN accounts a ON a.id=s.account_id
+             WHERE a.active AND s.token_digest=ANY($1)",
+            &[&digests],
+        )?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect())
+}
+
 pub(super) fn authorize(
     tx: &mut Transaction<'_>,
     account: &Account,

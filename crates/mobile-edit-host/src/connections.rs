@@ -80,6 +80,7 @@ pub(super) fn route(
     req: &mut dyn crate::wire::WireRequest,
     path: &str,
     actor: Result<access::Actor, u16>,
+    hub: &crate::realtime::Hub,
 ) -> ApiResult<ApiError> {
     let actor = actor?;
     let (path, raw) = path.split_once('?').unwrap_or((path, ""));
@@ -126,6 +127,10 @@ pub(super) fn route(
             read_json(req)?,
         ),
         _ => return Err(404.into()),
+    };
+    let changed_item = match &action {
+        Action::Save(_, item, _) => Some(item.as_uuid()),
+        _ => None,
     };
     let mut tx = db.transaction().map_err(|_| 503u16)?;
     let account = actor.resolve(&mut tx)?;
@@ -214,6 +219,14 @@ pub(super) fn route(
         }
     }.map_err(|_| 503u16)?;
     tx.commit().map_err(|_| 503u16)?;
+    if let Some(item) = changed_item {
+        hub.publish_board(
+            db,
+            boardcraft_mobile_edit_client::ChangeKind::BoardChanged,
+            board.as_uuid(),
+            item,
+        );
+    }
     Ok((body, None))
 }
 

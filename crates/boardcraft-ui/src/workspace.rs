@@ -1813,7 +1813,7 @@ impl Workspace {
         };
         let edit = self.settings.draft.save(&accepted);
         self.settings.saving = true;
-        self.settings.notifications_message = "Saving preferences…".into();
+        self.settings.notifications_message.clear();
         let generation = self.settings_generation;
         let services = self.services.clone();
         cx.spawn(async move |view, cx| {
@@ -2262,6 +2262,7 @@ impl Workspace {
                 ChangeKind::MyWorkPreferences
                     | ChangeKind::ItemCreated
                     | ChangeKind::ItemRenamed
+                    | ChangeKind::BoardChanged
                     | ChangeKind::ProfileTitleChanged
             )
         {

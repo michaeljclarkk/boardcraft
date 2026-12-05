@@ -390,7 +390,7 @@ impl GraphqlContext {
             .get(0);
         tx.commit().map_err(|_| internal())?;
         if changed {
-            self.hub.publish_rename(requested, item.as_uuid());
+            self.hub.publish_rename(&mut db, requested, item.as_uuid());
         }
         Ok(GqlSavedItem {
             id: saved.id.as_uuid(),
@@ -1614,10 +1614,17 @@ impl Mutation {
         // The queue is accepted and committed. Nudge the same claim/process path;
         // a failed nudge leaves the queued receipt for the recurring worker and
         // must not reject the accepted import.
-        if let Ok(mut db) = context.db.lock()
-            && let Err(error) = store::item_import::process_one(&mut db, id)
-        {
-            log::error!("board import nudge failed: {error:?}");
+        if let Ok(mut db) = context.db.lock() {
+            match store::item_import::process_one(&mut db, id) {
+                Ok(true) => context.hub.publish_board(
+                    &mut db,
+                    boardcraft_mobile_edit_client::ChangeKind::BoardChanged,
+                    board_id,
+                    Uuid::nil(),
+                ),
+                Ok(false) => (),
+                Err(error) => log::error!("board import nudge failed: {error:?}"),
+            }
         }
         context.item_import(board_id, |tx, board, actor| {
             store::item_import::read(tx, board, actor, id, 1).map_err(item_import::import_error)

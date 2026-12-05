@@ -272,9 +272,7 @@ impl ItemScreen {
                     .gap_2()
                     .child(
                         Button::new("mobile-extraction-save")
-                            .label(if saving {
-                                "Saving…"
-                            } else if field.replacement {
+                            .label(if field.replacement {
                                 "Save replacement"
                             } else {
                                 "Save"
