@@ -43,6 +43,7 @@ mod connections;
 mod editor;
 mod files;
 mod gestures;
+mod labels;
 mod progress_tracking;
 mod recovery;
 mod rename;

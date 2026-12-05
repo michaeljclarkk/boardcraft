@@ -1,8 +1,8 @@
 //! Retained controls for the Status label editor. The client owns all writes.
 use gpui_kit::{
-    AppContext, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, TestSupportExt, Window,
+    AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, TestSupportExt, Window,
     base::Disableable,
     component::{
         ActiveTheme, Colorize, Icon, Sizable,
@@ -67,6 +67,11 @@ pub struct StatusLabelEditor {
     pending: bool,
     recovery_blocked: bool,
     timer: Option<Task<()>>,
+    /// Source auto-fit columns: two in the cell popover, three in the wider
+    /// Column settings dialog.
+    columns: usize,
+    /// The cell popover bounds its own height; Column settings scrolls its body.
+    scrollable: bool,
     _custom_events: Subscription,
 }
 
@@ -90,12 +95,27 @@ impl StatusLabelEditor {
             pending: false,
             recovery_blocked: false,
             timer: None,
+            columns: 2,
+            scrollable: true,
             _custom_events: events,
         };
         for entry in entries {
             this.add_field(entry, w, cx);
         }
         this
+    }
+
+    /// The wider Column settings dialog fits three fields, like the source's
+    /// `repeat(auto-fit, minmax(145px, 1fr))`; the cell popover keeps two.
+    pub fn with_columns(mut self, columns: usize) -> Self {
+        self.columns = columns.clamp(1, 6);
+        self
+    }
+
+    /// Column settings already scrolls its body; only the popover bounds the editor.
+    pub fn scrollable(mut self, scrollable: bool) -> Self {
+        self.scrollable = scrollable;
+        self
     }
 
     fn add_field(&mut self, entry: LabelEntry, w: &mut Window, cx: &mut Context<Self>) {
@@ -322,14 +342,15 @@ impl Render for StatusLabelEditor {
                     .on_click(cx.listener(|_,_,_,cx|cx.emit(StatusLabelEvent::Discard))))
                 .into_any_element();
         }
-        let mut grid = div().flex().flex_col().gap_2().w_full();
-        let mut row = div().flex().gap_2().w_full();
-        for (ix, field) in self.fields.iter().enumerate() {
+        // The source uses repeat(auto-fit, minmax(145px, 1fr)): three fields per
+        // row in Column settings and two in the narrower cell popover.
+        let mut items: Vec<AnyElement> = Vec::with_capacity(self.fields.len() + 1);
+        for field in &self.fields {
             let key = field.entry.key.clone();
             let name = field.label.as_deref().unwrap_or(&field.entry.label);
             let color = field.color.as_deref().unwrap_or(&field.entry.color);
             let bg = Hsla::parse_hex(color).unwrap_or(cx.theme().muted_foreground);
-            row = row.child(
+            items.push(
                 div()
                     .id(SharedString::from(format!(
                         "label-field-{}",
@@ -414,35 +435,51 @@ impl Render for StatusLabelEditor {
                                         if name.is_empty() { "Empty" } else { name }
                                     )),
                             ),
-                    ),
+                    )
+                    .into_any_element(),
             );
-            if ix % 2 == 1 {
-                grid = grid.child(row);
-                row = div().flex().gap_2().w_full();
-            }
         }
-        row = row.child(
-            div().flex_1().flex_basis(rems(0.)).min_w_0().child(
-                Button::new("status-new-label")
-                    .h(rems(2.125))
-                    .w_full()
-                    .min_w_0()
-                    .when(!cfg!(target_os = "android"), |button| {
-                        button.icon(Icon::default().data(PLUS_ICON))
-                    })
-                    .label(if cfg!(target_os = "android") {
-                        "+ New label"
-                    } else {
-                        "New label"
-                    })
-                    .disabled(self.fields.len() >= 250)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusLabelEvent::New))),
-            ),
+        items.push(
+            div()
+                .flex_1()
+                .flex_basis(rems(0.))
+                .min_w_0()
+                .child(
+                    Button::new("status-new-label")
+                        .h(rems(2.125))
+                        .w_full()
+                        .min_w_0()
+                        .when(!cfg!(target_os = "android"), |button| {
+                            button.icon(Icon::default().data(PLUS_ICON))
+                        })
+                        .label(if cfg!(target_os = "android") {
+                            "+ New label"
+                        } else {
+                            "New label"
+                        })
+                        .disabled(self.fields.len() >= 250)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusLabelEvent::New))),
+                )
+                .into_any_element(),
         );
-        if self.fields.len() % 2 == 0 {
-            row = row.child(div().flex_1().flex_basis(rems(0.)).min_w_0());
+        let columns = self.columns.max(1);
+        let mut grid = div().flex().flex_col().gap_2().w_full();
+        let mut remaining = items.into_iter();
+        loop {
+            let mut row = div().flex().gap_2().w_full();
+            let mut count = 0;
+            for item in remaining.by_ref().take(columns) {
+                row = row.child(item);
+                count += 1;
+            }
+            if count == 0 {
+                break;
+            }
+            for _ in count..columns {
+                row = row.child(div().flex_1().flex_basis(rems(0.)).min_w_0());
+            }
+            grid = grid.child(row);
         }
-        grid = grid.child(row);
         let mut panel = div()
             .id("status-label-editor")
             .test_support()
@@ -450,9 +487,10 @@ impl Render for StatusLabelEditor {
             .flex_col()
             .gap_3()
             .w_full()
-            .max_h(rems(28.))
-            .overflow_y_scroll()
             .child(grid);
+        if self.scrollable {
+            panel = panel.max_h(rems(28.)).overflow_y_scroll();
+        }
         if let Some(key) = self.palette.clone() {
             let selected = self
                 .fields
@@ -561,40 +599,78 @@ mod tests {
     };
 
     fn editor(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<StatusLabelEditor>) {
+        editor_with(
+            cx,
+            vec![
+                LabelEntry {
+                    key: "working".into(),
+                    label: "Working on it".into(),
+                    color: "#579bfc".into(),
+                },
+                LabelEntry {
+                    key: "empty".into(),
+                    label: "".into(),
+                    color: "#c4c4c4".into(),
+                },
+            ],
+            2,
+            px(360.),
+        )
+    }
+
+    fn editor_with(
+        cx: &mut TestAppContext,
+        entries: Vec<LabelEntry>,
+        columns: usize,
+        width: gpui_kit::Pixels,
+    ) -> (AnyWindowHandle, Entity<StatusLabelEditor>) {
         cx.update(gpui_kit::init);
         cx.update(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                         Default::default(),
-                        size(px(360.), px(600.)),
+                        size(width, px(600.)),
                     ))),
                     ..Default::default()
                 },
                 cx,
-                |w, cx| {
-                    cx.new(|cx| {
-                        StatusLabelEditor::new(
-                            vec![
-                                LabelEntry {
-                                    key: "working".into(),
-                                    label: "Working on it".into(),
-                                    color: "#579bfc".into(),
-                                },
-                                LabelEntry {
-                                    key: "empty".into(),
-                                    label: "".into(),
-                                    color: "#c4c4c4".into(),
-                                },
-                            ],
-                            w,
-                            cx,
-                        )
-                    })
-                },
+                |w, cx| cx.new(|cx| StatusLabelEditor::new(entries, w, cx).with_columns(columns)),
             )
             .unwrap()
         })
+    }
+
+    #[gpui_kit::test]
+    fn three_column_layout_matches_the_wide_settings_dialog(cx: &mut TestAppContext) {
+        let labels = ["to-do", "in-progress", "stuck", "done"]
+            .into_iter()
+            .map(|key| LabelEntry {
+                key: key.into(),
+                label: key.into(),
+                color: "#579bfc".into(),
+            })
+            .collect();
+        let (w, _) = editor_with(cx, labels, 3, px(512.));
+        cx.update_window(w, |_, w, cx| {
+            w.render_frame(cx);
+            let first = w.find("label-field-to-do").bounds();
+            let second = w.find("label-field-in-progress").bounds();
+            let third = w.find("label-field-stuck").bounds();
+            let fourth = w.find("label-field-done").bounds();
+            let new = w.find("status-new-label").bounds();
+            assert_eq!(first.origin.y, second.origin.y);
+            assert_eq!(second.origin.y, third.origin.y);
+            assert!(second.origin.x > first.origin.x);
+            assert!(third.origin.x > second.origin.x);
+            // A partial last row keeps the column width instead of stretching.
+            assert!(fourth.origin.y > third.origin.y);
+            assert!((fourth.size.width - first.size.width).abs() <= px(1.));
+            assert_eq!(new.origin.y, fourth.origin.y);
+            assert!(new.origin.x > fourth.origin.x);
+            assert!((new.size.width - first.size.width).abs() <= px(1.));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

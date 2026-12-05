@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 63
+percent: 64
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/board/src/store/files.rs, crates/board/src/store/connections.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/files.rs, crates/mobile-edit-host/src/connections.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/mobile-edit-client/src/files.rs, crates/mobile-edit-client/src/connections.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs, crates/boardcraft-ui/src/groups/files.rs, crates/boardcraft-ui/src/groups/connections.rs, crates/boardcraft-ui/src/groups/connections
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-12-06: Column settings on an existing Status column now shows the full label editor (name, colour palette, New label, retained drafts, Retry) using the same shared workflow as the cell's Edit labels dialog. Three fields per row on desktop, two in the popover/touch; only the popover bounds its height. Accepted saves update the open board in place instead of reloading, which fixes the table going blank under the dialog. Windows, Chrome and the dedicated Pixel renamed and restored a label; the cell dialog still works. Still open: the completion list omits the Empty label, labels cannot be archived/restored/deleted, default label configuration, and the phone palette sits below the fold. Columns63→64%.
 
 2026-12-02: Michael personally tested Windows Luna Button and explicitly closed the Button gap, then stopped work. Current settings/text/color, handoff, identified-click execution, retry and outcome changes are preserved; exact checks/build/observation limits are recorded in the workflow register. Sharing the UI must preserve reference-platform visibility: Tuesday mobile has no automation-management view, so boardcraft exposing it there remains a separate mismatch. No automatic continuation or additional parity percentage is claimed; Columns remains63%.
 

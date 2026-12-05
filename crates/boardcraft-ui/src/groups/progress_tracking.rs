@@ -264,7 +264,7 @@ impl ProgressDraft {
                             .min_w_0()
                             .when(touch, |checkbox| checkbox.min_h(rems(2.75)))
                             .on_change(cx.listener(move |editor, checked, w, cx| {
-                                if editor.interaction_busy() {
+                                if editor.interaction_busy(cx) {
                                     return;
                                 }
                                 let Some(progress) = &mut editor.progress else {
@@ -307,7 +307,7 @@ impl ProgressDraft {
                                 .label("Distribute weight equally")
                                 .disabled(disabled)
                                 .on_click(cx.listener(|editor, _, w, cx| {
-                                    if editor.interaction_busy() {
+                                    if editor.interaction_busy(cx) {
                                         return;
                                     }
                                     if let Some(progress) = &mut editor.progress {

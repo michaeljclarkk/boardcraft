@@ -253,6 +253,29 @@ impl StatusColumn {
         }
     }
 
+    /// An accepted label patch repaints cells, palettes and summaries in place,
+    /// so an editor that is still open does not have to reload the board.
+    pub(super) fn apply_external_label(&mut self, column: Uuid, choice: &StatusChoice) {
+        let choices = match self
+            .accepted
+            .as_mut()
+            .filter(|table| table.column_id == column)
+        {
+            Some(table) => &mut table.choices,
+            None => self.secondary_palettes.entry(column).or_default(),
+        };
+        match choices
+            .iter_mut()
+            .find(|candidate| candidate.key == choice.key)
+        {
+            Some(current) => {
+                current.label.clone_from(&choice.label);
+                current.color.clone_from(&choice.color);
+            }
+            None => choices.push(choice.clone()),
+        }
+    }
+
     pub(super) fn labels_active(&self) -> bool {
         self.labels.picker.is_some()
     }

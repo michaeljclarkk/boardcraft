@@ -2,10 +2,12 @@
 pub(crate) mod extraction;
 mod formula;
 mod mirror;
+mod status_labels;
 pub(super) mod time_tracking;
 
 use super::connections::{ConnectionPicker, ConnectionSettings};
 use super::files::FilesCell;
+use super::labels::Host as _;
 use super::progress_tracking::{self, ProgressDraft};
 use super::text_cell::{TextCell, TextEvent};
 use super::*;
@@ -3448,7 +3450,7 @@ impl Table {
                 };
                 input.update(cx, |input, cx| input.focus(w, cx));
             }
-            let busy = editor.read(cx).interaction_busy();
+            let busy = editor.read(cx).interaction_busy(cx);
             let compact = editor.read(cx).presentation.is_touch()
                 || w.viewport_size().width <= gpui_kit::px(700.);
             let owner = owner.clone();
@@ -3497,7 +3499,7 @@ impl Table {
             .columns
             .editor
             .as_ref()
-            .is_some_and(|editor| editor.read(cx).interaction_busy())
+            .is_some_and(|editor| editor.read(cx).interaction_busy(cx))
         {
             return true;
         }
@@ -4051,6 +4053,8 @@ pub(super) struct ColumnEditor {
     extraction: Option<extraction::SettingsDraft>,
     mirror: Option<mirror::settings::Draft>,
     status_completion_edits: HashMap<String, bool>,
+    labels: Option<super::labels::Workflow>,
+    labels_generation: Uuid,
     pub(super) progress: Option<ProgressDraft>,
     button_text: Entity<InputState>,
     button_color: Entity<ColorPickerState>,
@@ -4069,8 +4073,13 @@ pub(super) struct ColumnEditor {
     _inputs: Vec<Subscription>,
 }
 impl ColumnEditor {
-    pub(super) fn interaction_busy(&self) -> bool {
-        self.busy || self.automation_busy
+    pub(super) fn interaction_busy(&self, cx: &App) -> bool {
+        self.busy
+            || self.automation_busy
+            || self
+                .labels
+                .as_ref()
+                .is_some_and(|labels| labels.blocked(cx))
     }
 
     fn new(
@@ -4155,6 +4164,8 @@ impl ColumnEditor {
             extraction: None,
             mirror: None,
             status_completion_edits: HashMap::new(),
+            labels: None,
+            labels_generation: Uuid::new_v4(),
             progress: None,
             button_text,
             button_color,
@@ -4174,14 +4185,14 @@ impl ColumnEditor {
         }
     }
     fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.busy && !self.automation_busy {
+        if !self.interaction_busy(cx) {
             let _ = self
                 .owner
                 .update(cx, |table, cx| table.finish_column_form(w, cx));
         }
     }
     fn open_button_automation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.interaction_busy() || self.kind != ColumnKind::Button || !self.editing {
+        if self.interaction_busy(cx) || self.kind != ColumnKind::Button || !self.editing {
             return;
         }
         self.automation_busy = true;
@@ -4233,10 +4244,16 @@ impl ColumnEditor {
         let width = accepted.width.to_string();
         let button = accepted.button.clone().unwrap_or_default();
         self.snapshot = snapshot.clone();
+        self.labels = None;
         self.name
             .update(cx, |input, cx| input.set_value(name, w, cx));
         self.width
             .update(cx, |input, cx| input.set_value(width, w, cx));
+        if accepted.kind == ColumnKind::Status {
+            self.labels_generation = Uuid::new_v4();
+            self.labels = Some(super::labels::Workflow::new());
+            self.open_labels(accepted.id, w, cx);
+        }
         if accepted.kind == ColumnKind::ProgressTracking {
             self.progress
                 .get_or_insert_with(ProgressDraft::default)
@@ -4297,7 +4314,7 @@ impl ColumnEditor {
         cx.notify();
     }
     fn choose_kind(&mut self, kind: ColumnKind, w: &mut Window, cx: &mut Context<Self>) {
-        if self.interaction_busy()
+        if self.interaction_busy(cx)
             || (self.editing
                 && !(self.original_kind == Some(ColumnKind::Text)
                     && kind == ColumnKind::ConnectBoards))
@@ -4395,7 +4412,9 @@ impl ColumnEditor {
     }
 
     pub(super) fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.interaction_busy() || self.uncertain || self.name.read(cx).value().trim().is_empty()
+        if self.interaction_busy(cx)
+            || self.uncertain
+            || self.name.read(cx).value().trim().is_empty()
         {
             return;
         }
@@ -4583,7 +4602,7 @@ impl ColumnEditor {
                 && kind == ColumnKind::Text)
     }
     fn review(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.interaction_busy() {
+        if self.interaction_busy(cx) {
             return;
         }
         self.busy = true;
@@ -5410,11 +5429,12 @@ impl Render for ColumnEditor {
                     |picker| picker.child("No matching column types"),
                 );
         }
+        let busy = self.interaction_busy(cx);
         let input = |input: &Entity<InputState>, id, label| {
             Input::new(input)
                 .id(id)
                 .aria_label(label)
-                .disabled(self.interaction_busy())
+                .disabled(busy)
                 .min_h(rems(2.625))
                 .when(self.presentation.is_touch(), |input| input.large())
         };
@@ -5448,7 +5468,7 @@ impl Render for ColumnEditor {
                     Button::new("column-change-type")
                         .label(format!("{} · Change type", kind_name(self.kind)))
                         .self_start()
-                        .disabled(self.interaction_busy())
+                        .disabled(busy)
                         .on_click(cx.listener(|editor, _, w, cx| {
                             editor.choosing = true;
                             editor.search.update(cx, |input, cx| {
@@ -5490,7 +5510,7 @@ impl Render for ColumnEditor {
                         Some(ColumnKind::Location) => IconName::Map,
                         Some(ColumnKind::ColorPicker) => IconName::Palette,
                         _ => IconName::FileText,
-                    }).child(div().flex_1().min_w_0().whitespace_normal().child(label)).selected(kind == Some(self.kind)).toggled(kind == Some(self.kind)).disabled(self.interaction_busy() || !enabled).min_w_0().w_full().min_h(rems(3.)).px_3().text_sm().justify_start().on_click(cx.listener(move |editor, _, w, cx| {
+                    }).child(div().flex_1().min_w_0().whitespace_normal().child(label)).selected(kind == Some(self.kind)).toggled(kind == Some(self.kind)).disabled(busy || !enabled).min_w_0().w_full().min_h(rems(3.)).px_3().text_sm().justify_start().on_click(cx.listener(move |editor, _, w, cx| {
                         if let Some(kind) = kind { editor.choose_kind(kind,w,cx); }
                     })));
                 }
@@ -5516,35 +5536,23 @@ impl Render for ColumnEditor {
         if self.kind == ColumnKind::ProgressTracking
             && let Some(progress) = &self.progress
         {
-            body = body.child(progress.render(
-                &self.snapshot,
-                self.interaction_busy(),
-                self.presentation.is_touch(),
-                cx,
-            ));
+            body =
+                body.child(progress.render(&self.snapshot, busy, self.presentation.is_touch(), cx));
         }
         if self.kind == ColumnKind::Formula {
-            body = body.child(self.formula.render(
-                self.interaction_busy(),
-                self.presentation.is_touch(),
-                cx,
-            ));
+            body = body.child(self.formula.render(busy, self.presentation.is_touch(), cx));
         }
         if self.kind == ColumnKind::ExtractInfo
             && let Some(extraction) = &self.extraction
         {
-            body = body.child(extraction.render(
-                self.interaction_busy(),
-                self.presentation.is_touch(),
-                cx,
-            ));
+            body = body.child(extraction.render(busy, self.presentation.is_touch(), cx));
         }
         if self.kind == ColumnKind::Mirror
             && let Some(mirror) = &self.mirror
         {
             body = body.child(mirror.render(
                 mirror::settings::has_connections(&self.snapshot),
-                self.interaction_busy(),
+                busy,
                 self.presentation.is_touch(),
                 cx,
             ));
@@ -5563,7 +5571,7 @@ impl Render for ColumnEditor {
                         Select::new(state)
                             .id(id)
                             .accessibility_label(label)
-                            .disabled(self.interaction_busy())
+                            .disabled(busy)
                             .h_full()
                             .when(self.presentation.is_touch(), |select| select.large()),
                     ),
@@ -5578,7 +5586,7 @@ impl Render for ColumnEditor {
         if self.kind == ColumnKind::Button {
             let button_color = Hsla::parse_hex(&self.button_color_value)
                 .unwrap_or_else(|_| Hsla::parse_hex("#0073ea").unwrap());
-            let color_control = if self.interaction_busy() {
+            let color_control = if busy {
                 Button::new("column-button-color-disabled")
                     .disabled(true)
                     .w(rems(3.5))
@@ -5617,7 +5625,7 @@ impl Render for ColumnEditor {
                 body = body.child(
                     Button::new("column-button-automation")
                         .label("Configure button automation")
-                        .disabled(self.interaction_busy())
+                        .disabled(busy)
                         .on_click(
                             cx.listener(|editor, _, w, cx| editor.open_button_automation(w, cx)),
                         ),
@@ -5627,7 +5635,7 @@ impl Render for ColumnEditor {
         if self.kind == ColumnKind::ConnectBoards {
             body = body.child(self.connections.clone());
             if self.original_kind == Some(ColumnKind::Text) {
-                body = body.child(Checkbox::new("connection-preserve-text").label("Keep original text and link unique matching item names on the selected boards").checked(self.preserve_text_on_connect).disabled(self.interaction_busy()).when(self.presentation.is_touch(), |checkbox| checkbox.min_h(rems(2.75))).on_click(cx.listener(|editor, checked, _, cx| { editor.preserve_text_on_connect = *checked; cx.notify(); })));
+                body = body.child(Checkbox::new("connection-preserve-text").label("Keep original text and link unique matching item names on the selected boards").checked(self.preserve_text_on_connect).disabled(busy).when(self.presentation.is_touch(), |checkbox| checkbox.min_h(rems(2.75))).on_click(cx.listener(|editor, checked, _, cx| { editor.preserve_text_on_connect = *checked; cx.notify(); })));
             }
         }
         if self.kind == ColumnKind::Dependency {
@@ -5675,12 +5683,12 @@ impl Render for ColumnEditor {
                                         .copied()
                                         .unwrap_or(baseline),
                                 )
-                                .disabled(self.interaction_busy())
+                                .disabled(busy)
                                 .when(self.presentation.is_touch(), |checkbox| {
                                     checkbox.min_h(rems(2.75))
                                 })
                                 .on_change(cx.listener(move |editor, checked, _, cx| {
-                                    if editor.interaction_busy() {
+                                    if editor.interaction_busy(cx) {
                                         return;
                                     }
                                     if *checked == baseline {
@@ -5695,6 +5703,10 @@ impl Render for ColumnEditor {
                         }),
                     )),
             );
+        }
+        if self.kind == ColumnKind::Status && self.labels.is_some() {
+            let labels = self.labels_content(w, cx);
+            body = body.child(labels);
         }
         let feedback = self.error.as_ref().map(|error| {
             div()
@@ -5722,7 +5734,7 @@ impl Render for ColumnEditor {
                         feedback.child(
                             Button::new("column-review")
                                 .label("Review latest board")
-                                .disabled(self.interaction_busy())
+                                .disabled(busy)
                                 .on_click(cx.listener(|editor, _, w, cx| editor.review(w, cx))),
                         )
                     },
@@ -5757,7 +5769,7 @@ impl Render for ColumnEditor {
                     }
                     accepted
                 }))
-                .child(Button::new("column-use-revision").label("Keep my draft and use this revision").disabled(self.interaction_busy() || incompatible).on_click(cx.listener(|editor,_,w,cx|{if editor.latest.as_ref().is_some_and(|read|read.columns.iter().any(|column|column.id==editor.id && !editor.review_kind_compatible(column.kind))){return;}if let Some(read)=editor.latest.take(){editor.column_revision=read.columns.iter().find(|column|column.id==editor.id).map_or(0,|column|column.revision);if editor.kind==ColumnKind::Formula{editor.formula.refresh_references(&read,editor.id,w,cx);}if editor.kind==ColumnKind::Mirror && let Some(draft)=&mut editor.mirror{draft.refresh_connections(&read,w,cx);draft.load(editor.binding.clone(),editor.board,w,cx);}editor.snapshot=read;editor.uncertain=false;editor.error=None;cx.notify();}}))));
+                .child(Button::new("column-use-revision").label("Keep my draft and use this revision").disabled(busy || incompatible).on_click(cx.listener(|editor,_,w,cx|{if editor.latest.as_ref().is_some_and(|read|read.columns.iter().any(|column|column.id==editor.id && !editor.review_kind_compatible(column.kind))){return;}if let Some(read)=editor.latest.take(){editor.column_revision=read.columns.iter().find(|column|column.id==editor.id).map_or(0,|column|column.revision);if editor.kind==ColumnKind::Formula{editor.formula.refresh_references(&read,editor.id,w,cx);}if editor.kind==ColumnKind::Mirror && let Some(draft)=&mut editor.mirror{draft.refresh_connections(&read,w,cx);draft.load(editor.binding.clone(),editor.board,w,cx);}editor.snapshot=read;editor.uncertain=false;editor.error=None;cx.notify();}}))));
         }
         div()
             .id("column-form-content")
@@ -5788,7 +5800,7 @@ impl Render for ColumnEditor {
                     .child(
                         Button::new("column-cancel")
                             .label("Cancel")
-                            .disabled(self.interaction_busy())
+                            .disabled(busy)
                             .on_click(cx.listener(|editor, _, w, cx| editor.cancel(w, cx))),
                     )
                     .child(
@@ -5800,8 +5812,7 @@ impl Render for ColumnEditor {
                             })
                             .primary()
                             .disabled(
-                                self.interaction_busy()
-                                    || self.uncertain
+                                busy || self.uncertain
                                     || self.name.read(cx).value().trim().is_empty(),
                             )
                             .on_click(cx.listener(|editor, _, w, cx| editor.save(w, cx))),
@@ -7742,7 +7753,7 @@ pub(super) mod tests {
             // snapshot does not expose the disabled bit; its presence proves
             // the busy branch selected the non-interactive control.
             assert!(w.try_find("column-button-color-disabled").is_some());
-            assert!(editor.read(cx).interaction_busy());
+            assert!(editor.read(cx).interaction_busy(cx));
             w.scroll(
                 "column-form-content",
                 gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
@@ -8127,6 +8138,12 @@ pub(super) mod tests {
                 table.open_column_settings(status, w, cx);
             });
             w.render_frame(cx);
+        })
+        .unwrap();
+        // The settings dialog opens its label read for a Status column.
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
             let editor = table.read(cx).columns.editor.clone().unwrap();
             w.scroll(
                 "column-form-content",
@@ -8184,6 +8201,295 @@ pub(super) mod tests {
         })
         .unwrap();
     }
+    fn status_labels_session(can_edit: bool) -> session::Session {
+        use boardcraft_mobile_edit_client::{StatusChoice, StatusLabelRevisions, StatusLabels};
+        let labels = StatusLabels {
+            actor_id: Uuid::from_u128(700),
+            column_id: Uuid::from_u128(500),
+            choices: [
+                ("working", "Working on it", "#579bfc"),
+                ("done", "Done", "#00c875"),
+                ("stuck", "Stuck", "#fdab3d"),
+                ("empty", "Unassigned", "#a25ddc"),
+            ]
+            .into_iter()
+            .map(|(key, label, color)| StatusChoice {
+                key: key.into(),
+                label: label.into(),
+                color: color.into(),
+            })
+            .collect(),
+            can_edit,
+        };
+        session::Session::with_status_labels_for_tests(
+            vec![labels],
+            StatusLabelRevisions {
+                previous_board_revision: 7,
+                board_revision: 8,
+                previous_column_revision: 1,
+                column_revision: 2,
+            },
+            TableWindow {
+                offset: 0,
+                board_revision: 7,
+                view_revision: 1,
+                search_revision: None,
+                items: Vec::new(),
+                columns: snapshot(160),
+                status: None,
+            },
+        )
+    }
+
+    fn visit_status_labels(
+        cx: &mut TestAppContext,
+        can_edit: bool,
+    ) -> (gpui_kit::AnyWindowHandle, Entity<Table>) {
+        let (window, table) = super::super::tests::visit_session_titles(
+            cx,
+            true,
+            ["Ink", "Sketch"],
+            status_labels_session(can_edit),
+        );
+        cx.update_window(window, |_, w, cx| {
+            let mut read = snapshot(240);
+            read.columns[0].status_completion = [
+                ("empty", "Unassigned", false),
+                ("working", "Working on it", false),
+                ("done", "Done", true),
+            ]
+            .into_iter()
+            .map(|(key, label, is_done)| StatusCompletionLabel {
+                key: key.into(),
+                label: label.into(),
+                is_done,
+            })
+            .collect();
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        (window, table)
+    }
+
+    fn open_status_column_settings(table: &Entity<Table>, w: &mut Window, cx: &mut App) {
+        table.update(cx, |table, cx| {
+            table.open_column_settings(Uuid::from_u128(500), w, cx)
+        });
+    }
+
+    fn scroll_to_status_labels(w: &mut Window, cx: &mut App) {
+        w.scroll(
+            "column-form-content",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                gpui_kit::Pixels::ZERO,
+                -w.viewport_size().height * 4.,
+            )),
+            cx,
+        );
+    }
+
+    #[gpui_kit::test]
+    fn column_settings_status_label_editor_shows_accepted_names(cx: &mut TestAppContext) {
+        let (window, table) = visit_status_labels(cx, true);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            open_status_column_settings(&table, w, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            scroll_to_status_labels(w, cx);
+            w.render_frame(cx);
+            assert!(w.find("status-label-editor").visible());
+            assert_eq!(w.find("label-name-working").value(), Some("Working on it"));
+            assert_eq!(w.find("label-name-empty").value(), Some("Unassigned"));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn column_settings_status_label_edit_saves_key_and_name(cx: &mut TestAppContext) {
+        let (window, table) = visit_status_labels(cx, true);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            open_status_column_settings(&table, w, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            scroll_to_status_labels(w, cx);
+            w.render_frame(cx);
+            w.click("label-name-working", cx);
+            w.press("ctrl-a", cx);
+            w.input("In review", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            scroll_to_status_labels(w, cx);
+            w.render_frame(cx);
+            assert_eq!(w.find("label-name-working").value(), Some("In review"));
+            assert!(w.try_find("status-label-error").is_none());
+            w.click("column-cancel", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            open_status_column_settings(&table, w, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("label-name-working").value(), Some("In review"));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn column_settings_status_label_save_updates_revisions_and_settings(cx: &mut TestAppContext) {
+        let (window, table) = visit_status_labels(cx, true);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            open_status_column_settings(&table, w, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            scroll_to_status_labels(w, cx);
+            w.render_frame(cx);
+            w.click("label-name-working", cx);
+            w.press("ctrl-a", cx);
+            w.input("In review", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            scroll_to_status_labels(w, cx);
+            w.render_frame(cx);
+            let editor = table.read(cx).columns.editor.clone().unwrap();
+            assert_eq!(editor.read(cx).snapshot.board_revision, 8);
+            assert_eq!(editor.read(cx).column_revision, 2);
+            assert_eq!(
+                editor
+                    .read(cx)
+                    .snapshot
+                    .columns
+                    .iter()
+                    .find(|column| column.id == Uuid::from_u128(500))
+                    .unwrap()
+                    .revision,
+                2
+            );
+            assert_eq!(
+                w.find("status-completion-working").label(),
+                Some("In review")
+            );
+            assert_eq!(w.find("label-name-working").value(), Some("In review"));
+            // The accepted patch updates the open table in place: revisions and the
+            // visible label change without rebuilding the rows under the dialog.
+            assert_eq!(
+                table
+                    .read(cx)
+                    .columns
+                    .accepted
+                    .as_ref()
+                    .unwrap()
+                    .board_revision,
+                8
+            );
+            assert_eq!(
+                table
+                    .read(cx)
+                    .status
+                    .choices(Uuid::from_u128(500))
+                    .and_then(|choices| {
+                        choices
+                            .iter()
+                            .find(|choice| choice.key == "working")
+                            .map(|choice| choice.label.as_str())
+                    }),
+                Some("In review")
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn column_settings_pending_status_label_edit_makes_the_dialog_busy(cx: &mut TestAppContext) {
+        let (window, table) = visit_status_labels(cx, true);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            open_status_column_settings(&table, w, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            scroll_to_status_labels(w, cx);
+            w.render_frame(cx);
+            w.click("label-name-working", cx);
+            assert_eq!(w.find("label-name-working").focused(), Some(true));
+            w.press("ctrl-a", cx);
+            w.input("Drafting", cx);
+        })
+        .unwrap();
+        // The input's change event settles before the debounce timer runs.
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let editor = table.read(cx).columns.editor.clone().unwrap();
+            assert!(
+                editor
+                    .read(cx)
+                    .labels
+                    .as_ref()
+                    .unwrap()
+                    .editor
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .has_drafts()
+            );
+            assert!(editor.read(cx).interaction_busy(cx));
+            assert_eq!(w.find("column-cancel").disabled(), Some(true));
+            assert_eq!(w.find("column-create").disabled(), Some(true));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn column_settings_status_labels_non_owner_sees_only_the_message(cx: &mut TestAppContext) {
+        let (window, table) = visit_status_labels(cx, false);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            open_status_column_settings(&table, w, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            scroll_to_status_labels(w, cx);
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("status-label-error").label(),
+                Some("Only an Owner can edit labels. Your draft is kept.")
+            );
+            assert!(w.try_find("label-name-working").is_none());
+            assert_ne!(w.find("column-cancel").disabled(), Some(true));
+        })
+        .unwrap();
+    }
+
     #[gpui_kit::test]
     fn dropdown_options_editor_lists_and_adds_options(cx: &mut TestAppContext) {
         let (window, table) = visit(cx);
