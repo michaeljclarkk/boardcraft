@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-06 — Files cell preview
+
+The reference's file manager opens a wide preview dialog titled with the file name. Its toolbar shows `N of M · size` and, for images, `− / percentage / +` (25% steps, 50–300%, the percentage resets to 100%), plus Previous/Next. Content is chosen from the content type and then the extension: the six preview images, UTF-8 text, PDF, audio/video and the interactive LiteDB view. It applies a 20 MiB file limit and a 1 MiB text limit, and shows exact notes for the database, an unavailable type, oversize files, non-UTF-8 text and a failed image. Sizes are `B`, one-decimal `KB`, one-decimal `MB`.
+
+Boardcraft now has one preview state machine in `groups/files.rs` — `Loading`, `Image`, `Text`, `Note` — with the same policy ported from `filePreviewPolicy.ts`. Content type wins, and the extension fallback covers `application/octet-stream`, which is how ordinary text actually arrives on the wire. Both limits are applied from metadata before any bytes are read, and the copy and size format match the reference. Images decode through `gpui_kit::Image`; the zoomed view is a container-relative box in both axes with `flex_shrink_0`, so it grows and scrolls instead of being clamped, while 100% stays intrinsic like the reference.
+
+Live on Review `9556925d-ab54-4ad5-b093-a1356a437836`, item `Review` (`…2a`), Files column `584baec8-…`, files `fixture-image.png` (484 B), `fixture-notes.txt` (159 B) and `fixture-sample.bin` (256 B): Windows showed the 64 px image at 100%, a visibly larger and scrollable image at 125–150%, all four text lines, the exact unavailable-type note for the binary, Previous/Next and Back. Chrome and the dedicated Pixel repeated the same three kinds on the rebuilt bundles, with 100% intrinsic, 50–75% shrinking and 125–175% growing. The reference comparison used its own Software Development board with a Files column and the same PNG and text.
+
+Checks: `cargo test -p boardcraft-ui groups::files` 15 passed (7 new: kind selection and extension fallback, both pre-read limits, no read for an oversize file, size format, zoom clamp/reset, UTF-8/bad-image/AVIF results and a live PNG render). Desktop, WebAssembly and signed Android builds pass. UI agent `ses_db8e78ac7ffefBOAG1brF967s1`; cross-platform agent `ses_db8e78ac4ffe2mBR6YI7cTipjw`.
+
+Open: there is no Download on any shell because no save-path adapter exists; PDF, audio, video and LiteDB show the reference's unsupported note because the Rust UI has no renderer or player for them; the preview stays inside the manager dialog (the reference opens a 1050 px dialog and closes with X, though both title with the file name) and keeps `Reload preview` and `Back to files`; text is proportional with padding rather than 13 px monospace flush-left; AVIF is classified but has no decoder. Columns 64→65%.
+
 ## 2026-12-06 — Status labels in Column settings
 
 The reference's Column settings for an existing Status column renders the full label editor inline beneath "Labels that count as done": swatch and name fields in `repeat(auto-fit, minmax(145px, 1fr))` (three per row at the 560px dialog), a `New label` cell, the 6 × 26 colour palette with `Custom`, 450 ms debounce saves, retained drafts and Retry. Its dialog body scrolls; the editor itself has no scroll region. `Empty` appears in the completion list.

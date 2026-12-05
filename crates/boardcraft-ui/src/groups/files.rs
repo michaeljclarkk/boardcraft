@@ -5,11 +5,12 @@ use boardcraft_mobile_edit_client::{
     UploadColumnFile,
 };
 use gpui_kit::{
-    AnyElement, ScrollHandle,
+    AnyElement, Image, ImageFormat, ObjectFit, ScrollHandle, StyledImage, SvgRenderer,
     component::{Icon, button::ButtonVariants},
-    rems,
+    img, rems,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 const PAGE_SIZE: u32 = 50;
 const MAX_PENDING: usize = 50;
@@ -67,10 +68,235 @@ enum Work {
     Preview,
 }
 
+/// The browser previews inert content only. This mirrors
+/// `filePreviewPolicy.ts`: the content type wins, and because the wire keeps
+/// most files as `application/octet-stream` the filename extension is the
+/// normal fallback for text, databases and media.
+const MAX_PREVIEW_BYTES: u64 = 20 * 1024 * 1024;
+const TEXT_PREVIEW_BYTES: u64 = 1024 * 1024;
+const MIN_ZOOM: f32 = 0.5;
+const MAX_ZOOM: f32 = 3.;
+const ZOOM_STEP: f32 = 0.25;
+const DATABASE_NOTE: &str = "Interactive database preview is available for board attachments. Download this private file to open it.";
+const UNAVAILABLE_NOTE: &str =
+    "Preview is unavailable for this file type. Download the original to open it.";
+const TOO_LARGE_NOTE: &str =
+    "This file is larger than the 20 MiB preview limit. Download the original to open it.";
+const TEXT_LIMIT_NOTE: &str =
+    "Text preview is limited to 1 MiB. Download the original to read the complete file.";
+const NOT_UTF8_NOTE: &str = "This file is not UTF-8 text. Download the original to open it.";
+const IMAGE_FAILED_NOTE: &str =
+    "This image could not be displayed. Download the original to open it in another app.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreviewKind {
+    Image,
+    Pdf,
+    Audio,
+    Video,
+    Database,
+    Text,
+    None,
+}
+
+/// What the preview needs before it can read bytes. Notes short-circuit the
+/// read entirely; only text and images fetch the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadPlan {
+    Note(&'static str),
+    Read(PreviewKind),
+}
+
+/// One small preview body. The retained fetch/transport error stays on the
+/// cell so an empty note is the only body while an error banner is shown.
+#[derive(Clone, Debug, PartialEq)]
+enum PreviewState {
+    Loading,
+    Image(Arc<Image>),
+    Text(String),
+    Note(String),
+}
+
 struct Preview {
     file: FileEntry,
-    text: Option<String>,
-    note: Option<String>,
+    state: PreviewState,
+}
+
+fn normalize_content_type(value: &str) -> String {
+    value
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn is_preview_image(content_type: &str) -> bool {
+    matches!(
+        content_type,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" | "image/avif"
+    )
+}
+
+fn is_preview_media(value: &str) -> Option<PreviewKind> {
+    let kind = if value.starts_with("audio/") {
+        PreviewKind::Audio
+    } else if value.starts_with("video/") {
+        PreviewKind::Video
+    } else {
+        return None;
+    };
+    let rest = value
+        .split_once('/')
+        .map(|(_, rest)| rest)
+        .unwrap_or_default();
+    (!rest.is_empty()
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '+' | '-')))
+    .then_some(kind)
+}
+
+fn extension(name: &str) -> String {
+    name.rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn preview_kind(content_type: &str, name: &str) -> PreviewKind {
+    let kind = normalize_content_type(content_type);
+    if is_preview_image(&kind) {
+        return PreviewKind::Image;
+    }
+    if kind == "application/pdf" {
+        return PreviewKind::Pdf;
+    }
+    if let Some(media) = is_preview_media(&kind) {
+        return media;
+    }
+    let extension = extension(name);
+    if matches!(
+        kind.as_str(),
+        "application/x-litedb" | "application/vnd.litedb"
+    ) {
+        return PreviewKind::Database;
+    }
+    if matches!(
+        kind.as_str(),
+        "text/plain"
+            | "text/csv"
+            | "text/tab-separated-values"
+            | "text/markdown"
+            | "text/x-markdown"
+            | "application/json"
+            | "application/xml"
+            | "text/xml"
+    ) {
+        return PreviewKind::Text;
+    }
+    if !kind.is_empty() && kind != "application/octet-stream" {
+        return PreviewKind::None;
+    }
+    if matches!(extension.as_str(), "db" | "litedb" | "lite" | "db3") {
+        return PreviewKind::Database;
+    }
+    if matches!(
+        extension.as_str(),
+        "txt" | "csv" | "tsv" | "json" | "log" | "md" | "markdown" | "xml"
+    ) {
+        return PreviewKind::Text;
+    }
+    match extension.as_str() {
+        "mp3" | "wav" | "ogg" | "m4a" => PreviewKind::Audio,
+        "mp4" | "webm" | "mov" => PreviewKind::Video,
+        "pdf" => PreviewKind::Pdf,
+        _ => PreviewKind::None,
+    }
+}
+
+/// Apply the size limits from metadata before any bytes are read.
+fn preview_plan(content_type: &str, name: &str, size: u64) -> LoadPlan {
+    if size > MAX_PREVIEW_BYTES {
+        return LoadPlan::Note(TOO_LARGE_NOTE);
+    }
+    match preview_kind(content_type, name) {
+        PreviewKind::Database => LoadPlan::Note(DATABASE_NOTE),
+        PreviewKind::Pdf | PreviewKind::Audio | PreviewKind::Video | PreviewKind::None => {
+            LoadPlan::Note(UNAVAILABLE_NOTE)
+        }
+        PreviewKind::Text if size > TEXT_PREVIEW_BYTES => LoadPlan::Note(TEXT_LIMIT_NOTE),
+        kind @ (PreviewKind::Image | PreviewKind::Text) => LoadPlan::Read(kind),
+    }
+}
+
+/// Only the gated image types with a local decoder are constructed.
+fn image_format(content_type: &str) -> Option<ImageFormat> {
+    match content_type {
+        "image/png" => Some(ImageFormat::Png),
+        "image/jpeg" => Some(ImageFormat::Jpeg),
+        "image/gif" => Some(ImageFormat::Gif),
+        "image/webp" => Some(ImageFormat::Webp),
+        "image/bmp" => Some(ImageFormat::Bmp),
+        // `ImageFormat` has no AVIF decoder; the image failure note is shown.
+        _ => None,
+    }
+}
+
+fn loaded_preview(
+    kind: PreviewKind,
+    content_type: &str,
+    bytes: Vec<u8>,
+    svg: SvgRenderer,
+) -> PreviewState {
+    match kind {
+        PreviewKind::Text => {
+            if bytes.len() as u64 > TEXT_PREVIEW_BYTES {
+                return PreviewState::Note(TEXT_LIMIT_NOTE.into());
+            }
+            match String::from_utf8(bytes) {
+                Ok(text) => PreviewState::Text(text),
+                Err(_) => PreviewState::Note(NOT_UTF8_NOTE.into()),
+            }
+        }
+        PreviewKind::Image => {
+            if bytes.len() as u64 > MAX_PREVIEW_BYTES {
+                return PreviewState::Note(TOO_LARGE_NOTE.into());
+            }
+            let Some(format) = image_format(content_type) else {
+                return PreviewState::Note(IMAGE_FAILED_NOTE.into());
+            };
+            let image = Image::from_bytes(format, bytes);
+            if image.to_image_data(svg).is_ok() {
+                PreviewState::Image(Arc::new(image))
+            } else {
+                PreviewState::Note(IMAGE_FAILED_NOTE.into())
+            }
+        }
+        _ => PreviewState::Note(UNAVAILABLE_NOTE.into()),
+    }
+}
+
+fn format_file_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024. * 1024.))
+    }
+}
+
+fn zoom_out(zoom: f32) -> f32 {
+    (zoom - ZOOM_STEP).max(MIN_ZOOM)
+}
+
+fn zoom_in(zoom: f32) -> f32 {
+    (zoom + ZOOM_STEP).min(MAX_ZOOM)
+}
+
+fn format_zoom(zoom: f32) -> String {
+    format!("{}%", (zoom * 100.).round() as u32)
 }
 
 pub(super) enum FilesEvent {
@@ -99,6 +325,7 @@ pub(super) struct FilesCell {
     offset: u32,
     page: Option<FilePage>,
     preview: Option<Preview>,
+    zoom: f32,
     error: Option<String>,
     pending_files: Vec<PendingFile>,
     key: String,
@@ -161,6 +388,7 @@ impl FilesCell {
             offset: 0,
             page: None,
             preview: None,
+            zoom: 1.,
             error: None,
             pending_files: Vec::new(),
             key: format!(
@@ -305,6 +533,7 @@ impl FilesCell {
                     let _ = close.update(cx, |cell, cx| {
                         cell.open = false;
                         cell.preview = None;
+                        cell.zoom = 1.;
                         cell.focus.focus(w, cx);
                         cx.notify();
                     });
@@ -589,13 +818,27 @@ impl FilesCell {
         else {
             return;
         };
+        self.error = None;
+        self.zoom = 1.;
+        let kind = match preview_plan(&file.content_type, &file.name, file.size) {
+            LoadPlan::Note(note) => {
+                self.preview = Some(Preview {
+                    file,
+                    state: PreviewState::Note(note.into()),
+                });
+                self.work = Work::Idle;
+                cx.notify();
+                return;
+            }
+            LoadPlan::Read(kind) => kind,
+        };
+        let content_type = normalize_content_type(&file.content_type);
         self.preview = Some(Preview {
-            file: file.clone(),
-            text: None,
-            note: None,
+            file,
+            state: PreviewState::Loading,
         });
         self.work = Work::Preview;
-        self.error = None;
+        let svg = cx.svg_renderer();
         let (binding, board, column, item, executor) = (
             self.binding.clone(),
             self.board,
@@ -607,33 +850,29 @@ impl FilesCell {
             let bytes = session::read_file(&binding, board, column, item, id, &executor).await;
             let _ = cell.update_in(cx, |cell, _, cx| {
                 cell.work = Work::Idle;
+                if !cell
+                    .preview
+                    .as_ref()
+                    .is_some_and(|preview| preview.file.id == id)
+                {
+                    cx.notify();
+                    return;
+                }
                 match bytes {
                     Ok(bytes) => {
-                        if let Some(preview) = &mut cell.preview {
-                            let is_text = file.content_type.starts_with("text/")
-                                || [".txt", ".md", ".csv", ".json", ".log", ".rs"]
-                                    .iter()
-                                    .any(|extension| file.name.to_lowercase().ends_with(extension));
-                            if is_text && bytes.len() <= 1024 * 1024 {
-                                match String::from_utf8(bytes) {
-                                    Ok(text) => preview.text = Some(text),
-                                    Err(_) => {
-                                        preview.note = Some("This file is not UTF-8 text.".into())
-                                    }
-                                }
-                            } else {
-                                preview.note = Some(
-                                    if is_text {
-                                        "Text preview is limited to 1 MiB."
-                                    } else {
-                                        "Preview is unavailable for this file type."
-                                    }
-                                    .into(),
-                                );
-                            }
+                        let state = loaded_preview(kind, &content_type, bytes, svg);
+                        if let Some(preview) = cell.preview.as_mut() {
+                            preview.state = state;
                         }
                     }
-                    Err(error) => cell.fail(error, cx),
+                    Err(error) => {
+                        // The reference clears the loaded body and keeps the
+                        // error banner plus Retry; an empty note is no body.
+                        if let Some(preview) = cell.preview.as_mut() {
+                            preview.state = PreviewState::Note(String::new());
+                        }
+                        cell.fail(error, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -682,39 +921,68 @@ impl FilesCell {
                 .and_then(|ix| files.get(ix))
                 .map(|file| file.id);
             let next = files.get(ix + 1).map(|file| file.id);
-            let size = if preview.file.size < 1024 {
-                format!("{} B", preview.file.size)
-            } else {
-                format!("{} KiB", (preview.file.size as f64 / 1024.).round() as u64)
-            };
-            body = body.child(
-                div()
-                    .id("column-file-preview-position")
-                    .role(Role::Status)
-                    .test_support()
-                    .child(format!("{} of {} · {size}", ix + 1, files.len())),
-            );
+            let image = matches!(preview.state, PreviewState::Image(_));
+            let text = matches!(preview.state, PreviewState::Text(_));
             body = body.child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap_2()
+                    .items_center()
+                    .gap_3()
                     .child(
-                        Button::new("column-files-back")
-                            .label("Back to files")
-                            .disabled(busy)
-                            .on_click(cx.listener(|cell, _, _, cx| {
-                                cell.preview = None;
-                                cell.error = None;
-                                cx.notify();
-                            })),
+                        div()
+                            .id("column-file-preview-position")
+                            .role(Role::Status)
+                            .aria_label(format!(
+                                "{} of {} · {}",
+                                ix + 1,
+                                files.len(),
+                                format_file_size(preview.file.size)
+                            ))
+                            .test_support()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{} of {} · {}",
+                                ix + 1,
+                                files.len(),
+                                format_file_size(preview.file.size)
+                            )),
                     )
-                    .child(
-                        Button::new("column-file-preview-retry")
-                            .label("Reload preview")
-                            .disabled(busy)
-                            .on_click(cx.listener(move |cell, _, w, cx| cell.preview(id, w, cx))),
-                    )
+                    .when(image, |toolbar| {
+                        toolbar
+                            .child(
+                                Button::new("column-file-preview-zoom-out")
+                                    .label("−")
+                                    .accessibility_label("Zoom out")
+                                    .disabled(busy || self.zoom <= MIN_ZOOM)
+                                    .on_click(cx.listener(|cell, _, _, cx| {
+                                        cell.zoom = zoom_out(cell.zoom);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("column-file-preview-zoom-reset")
+                                    .label(format_zoom(self.zoom))
+                                    .accessibility_label("Reset image zoom")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|cell, _, _, cx| {
+                                        cell.zoom = 1.;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("column-file-preview-zoom-in")
+                                    .label("+")
+                                    .accessibility_label("Zoom in")
+                                    .disabled(busy || self.zoom >= MAX_ZOOM)
+                                    .on_click(cx.listener(|cell, _, _, cx| {
+                                        cell.zoom = zoom_in(cell.zoom);
+                                        cx.notify();
+                                    })),
+                            )
+                    })
                     .when(files.len() > 1, |toolbar| {
                         toolbar
                             .child(
@@ -737,33 +1005,89 @@ impl FilesCell {
                                         }
                                     })),
                             )
-                    }),
+                    })
+                    .child(
+                        Button::new("column-file-preview-retry")
+                            .label("Reload preview")
+                            .disabled(busy)
+                            .on_click(cx.listener(move |cell, _, w, cx| cell.preview(id, w, cx))),
+                    )
+                    .child(
+                        Button::new("column-files-back")
+                            .label("Back to files")
+                            .disabled(busy)
+                            .on_click(cx.listener(|cell, _, _, cx| {
+                                cell.preview = None;
+                                cell.error = None;
+                                cell.zoom = 1.;
+                                cx.notify();
+                            })),
+                    ),
             );
-            if self.work == Work::Preview {
-                body = body.child(
-                    div()
-                        .id("column-file-preview-loading")
-                        .role(Role::Status)
-                        .child("Loading file preview…"),
-                );
-            }
-            if let Some(text) = &preview.text {
-                body = body.child(
-                    div()
-                        .id("column-file-preview-text")
+            let content = match &preview.state {
+                PreviewState::Loading => div()
+                    .id("column-file-preview-loading")
+                    .role(Role::Status)
+                    .test_support()
+                    .child("Loading file preview…")
+                    .into_any_element(),
+                PreviewState::Text(text) => div()
+                    .id("column-file-preview-text")
+                    .test_support()
+                    .w_full()
+                    .whitespace_normal()
+                    .child(text.clone())
+                    .into_any_element(),
+                // An empty note is the reference's cleared body next to an
+                // error banner, so it renders no extra element.
+                PreviewState::Note(note) if note.is_empty() => div().into_any_element(),
+                PreviewState::Note(note) => div()
+                    .id("column-file-preview-note")
+                    .role(Role::Status)
+                    .aria_label(note.clone())
+                    .test_support()
+                    .child(note.clone())
+                    .into_any_element(),
+                PreviewState::Image(image) => {
+                    let zoom = self.zoom;
+                    let image = img(image.clone()).object_fit(ObjectFit::Contain);
+                    let image = if (zoom - 1.).abs() < f32::EPSILON {
+                        image.max_w_full().max_h_full()
+                    } else {
+                        // A container-relative box in both axes: `Contain` then
+                        // scales the picture and the dialog scrolls, like the
+                        // reference's `width: <zoom>%` with no max size.
+                        image
+                            .w(gpui_kit::relative(zoom))
+                            .h(gpui_kit::relative(zoom))
+                    };
+                    image
+                        .id("column-file-preview-image")
                         .test_support()
-                        .whitespace_normal()
-                        .child(text.clone()),
-                );
-            }
-            if let Some(note) = &preview.note {
-                body = body.child(
-                    div()
-                        .id("column-file-preview-note")
-                        .role(Role::Status)
-                        .child(note.clone()),
-                );
-            }
+                        // A column flex item shrinks to the content height by
+                        // default, which clamped 150%+ back to 125% on desktop.
+                        .flex_shrink_0()
+                        .into_any_element()
+                }
+            };
+            body = body.child(
+                div()
+                    .id("column-file-preview-content")
+                    .test_support()
+                    .w_full()
+                    .h((w.viewport_size().height * 0.65)
+                        .min(gpui_kit::px(620.))
+                        .max(gpui_kit::px(220.)))
+                    .p_4()
+                    .overflow_y_scroll()
+                    .overflow_x_scroll()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .when(text, |content| content.items_stretch().justify_start())
+                    .child(content),
+            );
             return body.into_any_element();
         }
         if self.loading {
@@ -1003,6 +1327,36 @@ mod tests {
             0,
         )
     }
+    fn page_of(name: &str, size: u64, content_type: &str) -> FilePage {
+        FilePage::new(
+            Uuid::from_u128(201),
+            ids().0,
+            ids().1,
+            1,
+            1,
+            1,
+            vec![FileEntry::new(
+                Uuid::from_u128(901),
+                name.into(),
+                size,
+                content_type.into(),
+                Uuid::from_u128(700),
+                "2026-11-30T00:00:00Z".into(),
+                None,
+                true,
+            )],
+            false,
+            0,
+        )
+    }
+
+    const PNG_1X1: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x64,
+        0x60, 0xf8, 0x5f, 0x0f, 0x00, 0x02, 0x87, 0x01, 0x80, 0xeb, 0x47, 0xba, 0x92, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
 
     #[test]
     fn files_selection_reuses_each_metadata_id_once_and_never_journals_bytes() {
@@ -1418,6 +1772,257 @@ mod tests {
             w.render_frame(cx);
             w.click("column-files-previous", cx);
             assert_eq!(cell.read(cx).offset, 0);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn files_preview_kind_uses_content_type_then_the_reference_extension_fallback() {
+        assert_eq!(preview_kind("image/png", "photo"), PreviewKind::Image);
+        assert_eq!(
+            preview_kind("IMAGE/PNG; charset=binary", "photo"),
+            PreviewKind::Image
+        );
+        assert_eq!(preview_kind("image/avif", "photo"), PreviewKind::Image);
+        assert_eq!(preview_kind("image/svg+xml", "logo.svg"), PreviewKind::None);
+        assert_eq!(preview_kind("text/csv", "data"), PreviewKind::Text);
+        assert_eq!(preview_kind("text/html", "page.html"), PreviewKind::None);
+        assert_eq!(
+            preview_kind("application/octet-stream", "notes.md"),
+            PreviewKind::Text
+        );
+        assert_eq!(
+            preview_kind("application/octet-stream", "readme"),
+            PreviewKind::None
+        );
+        assert_eq!(
+            preview_kind("application/octet-stream", "store.db"),
+            PreviewKind::Database
+        );
+        assert_eq!(
+            preview_kind("application/x-litedb", "store"),
+            PreviewKind::Database
+        );
+        assert_eq!(
+            preview_kind("application/octet-stream", "clip.mp3"),
+            PreviewKind::Audio
+        );
+        assert_eq!(preview_kind("video/mp4", "clip"), PreviewKind::Video);
+        assert_eq!(
+            preview_kind("application/octet-stream", "sheet.pdf"),
+            PreviewKind::Pdf
+        );
+        assert_eq!(
+            preview_kind("application/octet-stream", "archive.zip"),
+            PreviewKind::None
+        );
+    }
+
+    #[test]
+    fn files_preview_limits_rule_out_reading_oversize_and_text_over_one_mib() {
+        assert_eq!(
+            preview_plan("image/png", "photo.png", MAX_PREVIEW_BYTES),
+            LoadPlan::Read(PreviewKind::Image)
+        );
+        assert_eq!(
+            preview_plan("image/png", "photo.png", MAX_PREVIEW_BYTES + 1),
+            LoadPlan::Note(TOO_LARGE_NOTE)
+        );
+        assert_eq!(
+            preview_plan("application/octet-stream", "notes.txt", TEXT_PREVIEW_BYTES),
+            LoadPlan::Read(PreviewKind::Text)
+        );
+        assert_eq!(
+            preview_plan(
+                "application/octet-stream",
+                "notes.txt",
+                TEXT_PREVIEW_BYTES + 1
+            ),
+            LoadPlan::Note(TEXT_LIMIT_NOTE)
+        );
+        assert_eq!(
+            preview_plan("application/octet-stream", "store.db", 5),
+            LoadPlan::Note(DATABASE_NOTE)
+        );
+        assert_eq!(
+            preview_plan("application/octet-stream", "archive.zip", 5),
+            LoadPlan::Note(UNAVAILABLE_NOTE)
+        );
+    }
+
+    #[test]
+    fn files_preview_size_format_matches_reference_b_kb_mb() {
+        assert_eq!(format_file_size(0), "0 B");
+        assert_eq!(format_file_size(999), "999 B");
+        assert_eq!(format_file_size(1024), "1.0 KB");
+        assert_eq!(format_file_size(1536), "1.5 KB");
+        assert_eq!(format_file_size(1024 * 1024), "1.0 MB");
+        assert_eq!(format_file_size(MAX_PREVIEW_BYTES), "20.0 MB");
+    }
+
+    #[test]
+    fn files_preview_zoom_steps_clamp_and_reset() {
+        assert_eq!(zoom_out(1.), 0.75);
+        assert_eq!(zoom_out(0.75), 0.5);
+        assert_eq!(zoom_out(0.5), 0.5);
+        assert_eq!(zoom_in(1.), 1.25);
+        assert_eq!(zoom_in(2.75), 3.0);
+        assert_eq!(zoom_in(3.), 3.0);
+        assert_eq!(format_zoom(1.), "100%");
+        assert_eq!(format_zoom(0.5), "50%");
+        assert_eq!(format_zoom(1.25), "125%");
+    }
+
+    #[test]
+    fn files_preview_decodes_text_and_reports_non_utf8_and_failed_images() {
+        let svg = || SvgRenderer::new(Arc::new(()));
+        assert_eq!(
+            loaded_preview(PreviewKind::Text, "text/plain", b"hello".to_vec(), svg()),
+            PreviewState::Text("hello".into())
+        );
+        assert_eq!(
+            loaded_preview(PreviewKind::Text, "text/plain", vec![0xff, 0xfe], svg()),
+            PreviewState::Note(NOT_UTF8_NOTE.into())
+        );
+        assert_eq!(
+            loaded_preview(
+                PreviewKind::Text,
+                "text/plain",
+                vec![b'a'; TEXT_PREVIEW_BYTES as usize + 1],
+                svg()
+            ),
+            PreviewState::Note(TEXT_LIMIT_NOTE.into())
+        );
+        assert!(matches!(
+            loaded_preview(PreviewKind::Image, "image/png", PNG_1X1.to_vec(), svg()),
+            PreviewState::Image(_)
+        ));
+        assert_eq!(
+            loaded_preview(PreviewKind::Image, "image/png", vec![0, 1, 2], svg()),
+            PreviewState::Note(IMAGE_FAILED_NOTE.into())
+        );
+        assert_eq!(
+            loaded_preview(PreviewKind::Image, "image/avif", PNG_1X1.to_vec(), svg()),
+            PreviewState::Note(IMAGE_FAILED_NOTE.into())
+        );
+        assert_eq!(
+            loaded_preview(
+                PreviewKind::Image,
+                "image/png",
+                vec![0u8; MAX_PREVIEW_BYTES as usize + 1],
+                svg()
+            ),
+            PreviewState::Note(TOO_LARGE_NOTE.into())
+        );
+    }
+
+    #[gpui_kit::test]
+    fn files_preview_shows_the_oversize_note_without_reading(cx: &mut TestAppContext) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(window, |_, w, cx| {
+            let mut read = snapshot();
+            read.cells[0].value = CellValue::Files(1);
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.click(trigger(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            cell.update(cx, |cell, cx| {
+                cell.page = Some(page_of("huge.png", MAX_PREVIEW_BYTES + 1, "image/png"));
+                cell.loading = false;
+                cell.error = None;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            let preview = format!("column-file-preview-{}", Uuid::from_u128(901));
+            w.click(preview, cx);
+            w.render_frame(cx);
+            let cell = cell.read(cx);
+            assert_eq!(cell.work, Work::Idle, "no read starts for an oversize file");
+            assert!(cell.request.is_none());
+            let preview = cell
+                .preview
+                .as_ref()
+                .expect("the selected file is retained");
+            match &preview.state {
+                PreviewState::Note(note) => assert_eq!(note, TOO_LARGE_NOTE),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(
+                w.find("column-file-preview-note").label(),
+                Some(TOO_LARGE_NOTE)
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn files_preview_renders_a_png_with_zoom_controls(cx: &mut TestAppContext) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let image = Arc::new(Image::from_bytes(ImageFormat::Png, PNG_1X1.to_vec()));
+        cx.update_window(window, |_, w, cx| {
+            let mut read = snapshot();
+            read.cells[0].value = CellValue::Files(1);
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.click(trigger(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            cell.update(cx, |cell, cx| {
+                let page = page_of("photo.png", PNG_1X1.len() as u64, "image/png");
+                let file = page.files[0].clone();
+                cell.page = Some(page);
+                cell.preview = Some(Preview {
+                    file,
+                    state: PreviewState::Image(image.clone()),
+                });
+                cell.loading = false;
+                cell.error = None;
+                cell.work = Work::Idle;
+                cell.zoom = 1.;
+                cx.notify();
+            });
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            w.render_frame(cx);
+            assert!(w.find("column-file-preview-image").visible());
+            assert_eq!(
+                w.find("column-file-preview-position").label(),
+                Some("1 of 1 · 70 B")
+            );
+            assert_ne!(
+                w.find("column-file-preview-zoom-out").disabled(),
+                Some(true)
+            );
+            w.click("column-file-preview-zoom-in", cx);
+            w.click("column-file-preview-zoom-in", cx);
+            w.render_frame(cx);
+            assert_eq!(cell.read(cx).zoom, 1.5);
+            w.click("column-file-preview-zoom-reset", cx);
+            w.render_frame(cx);
+            assert_eq!(cell.read(cx).zoom, 1.0);
+            for _ in 0..4 {
+                w.click("column-file-preview-zoom-out", cx);
+            }
+            w.render_frame(cx);
+            assert_eq!(cell.read(cx).zoom, MIN_ZOOM);
+            assert_eq!(format_zoom(cell.read(cx).zoom), "50%");
+            assert_eq!(
+                w.find("column-file-preview-zoom-out").disabled(),
+                Some(true)
+            );
         })
         .unwrap();
     }
