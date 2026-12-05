@@ -16,6 +16,7 @@ mod monday_capture;
 mod my_work;
 pub mod notification_delivery;
 mod notifications;
+mod pal;
 mod quick_search;
 mod realtime;
 mod scheduled_updates;

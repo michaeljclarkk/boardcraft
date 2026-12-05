@@ -15,6 +15,8 @@ const RUN_BOARD_IMPORTS: &str = "run-board-imports";
 const CAPTURE_MONDAY_BOARDS: &str = "capture-monday-boards";
 const CONNECT_SELECTED_MONDAY_BOARDS: &str = "connect-selected-monday-boards";
 const PUBLISH_SCHEDULED_UPDATES: &str = "publish-scheduled-updates";
+const RUN_SIDEKICK_TURNS: &str = "run-sidekick-turns";
+const PAL_TURN: &str = "pal-turn";
 
 pub(super) fn start(client: Client) -> Result<Runner, &'static str> {
     let worker = Worker::new(client)
@@ -28,6 +30,8 @@ pub(super) fn start(client: Client) -> Result<Runner, &'static str> {
             connect_selected_monday_boards,
         )
         .register(PUBLISH_SCHEDULED_UPDATES, publish_scheduled_updates)
+        .register(RUN_SIDEKICK_TURNS, run_sidekick_turns)
+        .register(PAL_TURN, pal_turn)
         .register_recurring(PURGE_DELETED_FILES, "* * * * *")
         .map_err(|_| "cannot register the recurring durable jobs")?
         .register_recurring(DELIVER_LOCAL_NOTIFICATIONS, "* * * * *")
@@ -39,8 +43,32 @@ pub(super) fn start(client: Client) -> Result<Runner, &'static str> {
         .register_recurring(CONNECT_SELECTED_MONDAY_BOARDS, "* * * * *")
         .map_err(|_| "cannot register the recurring durable jobs")?
         .register_recurring(PUBLISH_SCHEDULED_UPDATES, "* * * * *")
+        .map_err(|_| "cannot register the recurring durable jobs")?
+        .register_recurring(RUN_SIDEKICK_TURNS, "* * * * *")
         .map_err(|_| "cannot register the recurring durable jobs")?;
     Ok(worker.spawn())
+}
+
+fn run_sidekick_turns(context: &mut Context<'_>) -> Result<(), JobError> {
+    crate::pal::sweep(context.db).map_err(|error| {
+        log::error!("pal turn sweep failed: {error}");
+        JobError::retry("The pal turn sweep could not finish.")
+    })?;
+    Ok(())
+}
+
+fn pal_turn(context: &mut Context<'_>) -> Result<(), JobError> {
+    let turn = context
+        .payload
+        .get("turn_id")
+        .and_then(|value| value.as_str())
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or_else(|| JobError::permanent("The pal turn job has an invalid identity."))?;
+    crate::pal::run_turn(context.db, turn).map_err(|error| {
+        log::error!("pal turn {turn} failed: {error}");
+        JobError::retry("The pal turn worker could not finish.")
+    })?;
+    Ok(())
 }
 
 fn publish_scheduled_updates(context: &mut Context<'_>) -> Result<(), JobError> {
@@ -85,6 +113,19 @@ pub(super) fn queue_set_resolution(
 ) -> Result<(), boardcraft_jobs::Error> {
     let job = boardcraft_jobs::NewJob::new(CONNECT_SELECTED_MONDAY_BOARDS)
         .idempotency_key(format!("connect-monday:{id}"));
+    boardcraft_jobs::enqueue(transaction, &job).map(|_| ())
+}
+
+/// Accept one pal turn into the durable worker. The chat/turn receipt is
+/// committed in the same transaction, so a lost nudge leaves queued work that
+/// the recurring sweep recovers.
+pub(super) fn queue_pal_turn(
+    transaction: &mut postgres::Transaction<'_>,
+    turn: Uuid,
+) -> Result<(), boardcraft_jobs::Error> {
+    let job = boardcraft_jobs::NewJob::new(PAL_TURN)
+        .idempotency_key(format!("pal-turn:{turn}"))
+        .payload(serde_json::json!({ "turn_id": turn }));
     boardcraft_jobs::enqueue(transaction, &job).map(|_| ())
 }
 

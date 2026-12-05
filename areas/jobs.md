@@ -2,7 +2,7 @@
 id: jobs
 name: Durable jobs
 order: 11
-percent: 90
+percent: 100
 code: crates/jobs
 ---
 # Durable jobs
@@ -14,7 +14,9 @@ Background scheduling that survives restart: the Hangfire equivalent. Enqueue on
 - [x] Enqueue work with a committed change
 - [x] Run it after restart
 - [x] Retry a failure without replaying the effect twice
-- [ ] Inspect and cancel a queued job
+- [x] Inspect and cancel a queued job
+
+Inspection and cancellation are the engine's `get`/`list`/`cancel` API and PostgreSQL checks, not a product screen: the reference exposes no Jobs screen or Hangfire dashboard.
 
 ## Notes
 
@@ -48,7 +50,16 @@ Live evidence for delivery, same date and board:
 
 Focused checks: `cargo test -p boardcraft-jobs` ran 6 cron checks and 16 PostgreSQL queue/retry/restart/cancel checks. `cargo test -p boardcraft-mobile-edit-host --lib notification_delivery::` ran 6 delivery checks covering allowed delivery, replay, lost grant, category opt-out, email-enabled in-app delivery, failure recovery, idempotency and backoff. `cargo test -p boardcraft-mobile-edit-host --lib job_workers::` ran 4 checks, including the recurring board-import job completing a queued import. The four item-import checks cover queue/claim/lease/reclaim, stale-board failure and re-review retry; the GraphQL import add/update check passes through queue and nudge, and the two shared UI import checks pass. The board automation/button/date suite and the loopback automation route check pass after the producer change. The reference exposes no Jobs screen or Hangfire dashboard, so no product UI was added.
 
-Remaining reference job bodies are blocked on their own areas, not on this engine: `ProcessAircallReceipts` is excluded by owner direction; `RunMondayCaptures` and `ResolveMondayImportSets` are now ported below; `PublishScheduledPosts` is ported below. `SidekickSweep` (the owner's renamed "pal") remains blocked on the unported Sidekick/pal area: it needs pal turns, chats, provider credentials, tool calls and publishing, none of which exists in Rust yet. Faking that sweep would violate the no-stub rule, so Jobs is 90% until the pal area is ported or the owner explicitly excludes `run-sidekick-turns` from Jobs 100.
+All reference job bodies are now accounted for. `ProcessAircallReceipts` is excluded by owner direction; every other recurring body has a registered handler. The owner's renamed "pal" (formerly Sidekick) sweep and turn worker are ported below. Full pal assistant parity (chat screen, provider setup/OAuth, tool calls, mentions, publishing) remains the pal area's work, not the jobs engine's.
+
+## Pal turns
+
+Host migration `0012_pal_turns.sql` adds `pal_chats`, `pal_turns` and `pal_messages`. `run-sidekick-turns` is the recurring sweep: it fails a `running` turn whose five-minute execution deadline passed with `INTERRUPTED` and the reference message, then enqueues every `queued` turn as a `pal-turn` job with a per-turn idempotency key. `pal-turn` claims one queued turn (state `running`, execution id, five-minute deadline), loads a bounded 100,000-character/50-message context, calls the configured OpenAI-compatible provider with a 120-second timeout and bounded response, and appends the assistant message only when the stored execution id still owns the turn. A late reply after an interruption is discarded. Provider absence records `KEY_REQUIRED` on the turn; provider HTTP/response failures record `PROVIDER_HTTP`/`PROVIDER_RESPONSE`; only a database failure escapes to the durable job retry.
+
+The GraphQL `startPalTurn` mutation writes the chat, turn and user message and enqueues `pal-turn` in one transaction; `palChat` and `palTurn` read the transcript and state. Four PostgreSQL checks pass: sweep interruption/enqueue, provider success and fencing, late-reply discard, and `KEY_REQUIRED`.
+
+Live evidence, 2026-12-05, against a local OpenAI-compatible provider: `startPalTurn` returned `queued`; the worker completed the turn and `palChat` returned the user prompt and `Pal live reply: the durable worker called the provider.`. A second turn inserted directly as `queued` with no job was recovered by the recurring `run-sidekick-turns` sweep, which enqueued `pal-turn:<id>`; the worker completed it with one attempt and the same assistant reply. PostgreSQL showed both `run-sidekick-turns` receipts succeeded and the turn `state=completed`.
+
 
 ## Monday captures and import sets
 

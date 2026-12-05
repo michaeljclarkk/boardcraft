@@ -29,6 +29,7 @@ use crate::item_import::{
     self, GqlBeginMondaySet, GqlItemImportRecord, GqlMondayImportRecord, GqlStartMondayCapture,
     GqlValidateItemImport,
 };
+use crate::pal;
 use crate::wire::{BufferedRequest, WireRequest};
 use crate::{ApiError, ApiResult, Mode, ReadMetadata, access, column_cells, columns, realtime};
 
@@ -1113,6 +1114,18 @@ impl Query {
         Ok(records.iter().map(GqlMondayImportRecord::from).collect())
     }
 
+    fn pal_chat(context: &GraphqlContext, chat_id: Uuid) -> FieldResult<GqlPalChat> {
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        let chat = pal::read_chat(&mut *db, context.account.id, chat_id).map_err(pal_error)?;
+        Ok(GqlPalChat::from(chat))
+    }
+
+    fn pal_turn(context: &GraphqlContext, turn_id: Uuid) -> FieldResult<GqlPalTurn> {
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        let turn = pal::read_turn(&mut *db, context.account.id, turn_id).map_err(pal_error)?;
+        Ok(GqlPalTurn::from(turn))
+    }
+
     fn connection_items(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -1611,6 +1624,23 @@ impl Mutation {
         })
     }
 
+    fn start_pal_turn(context: &GraphqlContext, input: GqlStartPalTurn) -> FieldResult<GqlPalTurn> {
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        let mut tx = db.transaction().map_err(|_| internal())?;
+        let turn = pal::start_turn(
+            &mut tx,
+            context.account.id,
+            input.chat_id,
+            input.turn_id,
+            &input.title,
+            &input.prompt,
+        )
+        .map_err(pal_error)?;
+        crate::job_workers::queue_pal_turn(&mut tx, turn.id).map_err(|_| internal())?;
+        tx.commit().map_err(|_| internal())?;
+        Ok(GqlPalTurn::from(turn))
+    }
+
     fn schedule_item_update(
         context: &GraphqlContext,
         input: GqlScheduleItemUpdate,
@@ -2049,6 +2079,90 @@ struct GqlScheduleItemUpdate {
 struct GqlScheduledUpdate {
     id: Uuid,
     state: String,
+}
+
+#[derive(serde::Serialize, juniper::GraphQLInputObject)]
+#[graphql(name = "StartPalTurnInput")]
+struct GqlStartPalTurn {
+    chat_id: Uuid,
+    turn_id: Uuid,
+    title: String,
+    prompt: String,
+}
+
+#[derive(juniper::GraphQLObject)]
+struct GqlPalTurn {
+    id: Uuid,
+    chat_id: Uuid,
+    state: String,
+    error_code: Option<String>,
+    error_message: Option<String>,
+}
+
+impl From<pal::PalTurn> for GqlPalTurn {
+    fn from(turn: pal::PalTurn) -> Self {
+        Self {
+            id: turn.id,
+            chat_id: turn.chat_id,
+            state: turn.state,
+            error_code: turn.error_code,
+            error_message: turn.error_message,
+        }
+    }
+}
+
+#[derive(juniper::GraphQLObject)]
+struct GqlPalMessage {
+    id: Uuid,
+    role: String,
+    body: String,
+}
+
+#[derive(juniper::GraphQLObject)]
+struct GqlPalChat {
+    id: Uuid,
+    title: String,
+    messages: Vec<GqlPalMessage>,
+    turns: Vec<GqlPalTurn>,
+}
+
+impl From<pal::PalChat> for GqlPalChat {
+    fn from(chat: pal::PalChat) -> Self {
+        Self {
+            id: chat.id,
+            title: chat.title,
+            messages: chat
+                .messages
+                .into_iter()
+                .map(|message| GqlPalMessage {
+                    id: message.id,
+                    role: message.role,
+                    body: message.body,
+                })
+                .collect(),
+            turns: chat.turns.into_iter().map(GqlPalTurn::from).collect(),
+        }
+    }
+}
+
+fn pal_error(error: pal::PalError) -> FieldError<DefaultScalarValue> {
+    match error {
+        pal::PalError::Database(error) => {
+            log::error!("pal store failed sqlstate={:?}", error.code());
+            internal()
+        }
+        pal::PalError::Jobs(error) => {
+            log::error!("pal job queue failed: {error}");
+            internal()
+        }
+        pal::PalError::Rejected(message) => {
+            FieldError::new(message, graphql_value!({ "http": 422 }))
+        }
+        pal::PalError::Provider(code, message) => FieldError::new(
+            format!("{code}: {message}"),
+            graphql_value!({ "http": 502 }),
+        ),
+    }
 }
 
 fn payload<T: DeserializeOwned>(text: String) -> FieldResult<T> {
