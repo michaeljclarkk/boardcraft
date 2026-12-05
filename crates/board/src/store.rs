@@ -40,6 +40,8 @@ pub use group_fields::{create_group, edit_group};
 mod group_lifecycle;
 mod group_order;
 pub mod item_import;
+pub mod monday;
+pub use item_import::ItemImportError;
 mod main_table;
 pub use group_order::reorder_groups;
 pub use main_table::set_main_table_fold;
@@ -673,6 +675,13 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
     {
         tx.batch_execute(include_str!("../migrations/0064_item_import_leases.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (64)", &[])?;
+    }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=65", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0065_monday_imports.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (65)", &[])?;
     }
     tx.commit()
 }

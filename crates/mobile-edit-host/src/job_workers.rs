@@ -12,6 +12,9 @@ const PURGE_DELETED_FILES: &str = "purge-deleted-files";
 const PURGE_FILE: &str = "purge-file";
 const DELIVER_LOCAL_NOTIFICATIONS: &str = "deliver-local-notifications";
 const RUN_BOARD_IMPORTS: &str = "run-board-imports";
+const CAPTURE_MONDAY_BOARDS: &str = "capture-monday-boards";
+const CONNECT_SELECTED_MONDAY_BOARDS: &str = "connect-selected-monday-boards";
+const PUBLISH_SCHEDULED_UPDATES: &str = "publish-scheduled-updates";
 
 pub(super) fn start(client: Client) -> Result<Runner, &'static str> {
     let worker = Worker::new(client)
@@ -19,13 +22,70 @@ pub(super) fn start(client: Client) -> Result<Runner, &'static str> {
         .register(PURGE_DELETED_FILES, purge_file)
         .register(DELIVER_LOCAL_NOTIFICATIONS, deliver_local_notifications)
         .register(RUN_BOARD_IMPORTS, run_board_imports)
+        .register(CAPTURE_MONDAY_BOARDS, capture_monday_boards)
+        .register(
+            CONNECT_SELECTED_MONDAY_BOARDS,
+            connect_selected_monday_boards,
+        )
+        .register(PUBLISH_SCHEDULED_UPDATES, publish_scheduled_updates)
         .register_recurring(PURGE_DELETED_FILES, "* * * * *")
         .map_err(|_| "cannot register the recurring durable jobs")?
         .register_recurring(DELIVER_LOCAL_NOTIFICATIONS, "* * * * *")
         .map_err(|_| "cannot register the recurring durable jobs")?
         .register_recurring(RUN_BOARD_IMPORTS, "* * * * *")
+        .map_err(|_| "cannot register the recurring durable jobs")?
+        .register_recurring(CAPTURE_MONDAY_BOARDS, "* * * * *")
+        .map_err(|_| "cannot register the recurring durable jobs")?
+        .register_recurring(CONNECT_SELECTED_MONDAY_BOARDS, "* * * * *")
+        .map_err(|_| "cannot register the recurring durable jobs")?
+        .register_recurring(PUBLISH_SCHEDULED_UPDATES, "* * * * *")
         .map_err(|_| "cannot register the recurring durable jobs")?;
     Ok(worker.spawn())
+}
+
+fn publish_scheduled_updates(context: &mut Context<'_>) -> Result<(), JobError> {
+    crate::scheduled_updates::publish_due(context.db).map_err(|error| {
+        log::error!("scheduled update sweep failed sqlstate={:?}", error.code());
+        JobError::retry("The scheduled update sweep could not finish.")
+    })?;
+    Ok(())
+}
+
+fn capture_monday_boards(context: &mut Context<'_>) -> Result<(), JobError> {
+    crate::monday_capture::process_due(context.db, 1).map_err(|error| {
+        log::error!("Monday capture sweep failed: {error}");
+        JobError::retry("The Monday capture worker could not finish.")
+    })?;
+    Ok(())
+}
+
+fn connect_selected_monday_boards(context: &mut Context<'_>) -> Result<(), JobError> {
+    boardcraft_board::store::monday::resolve_sets(context.db, 20).map_err(|error| {
+        log::error!("Monday import-set resolution failed: {error:?}");
+        JobError::retry("The Monday import-set worker could not finish.")
+    })?;
+    Ok(())
+}
+
+/// Nudge the capture worker from the owning transaction so an accepted capture
+/// starts immediately; the recurring sweep still recovers a lost nudge.
+pub(super) fn queue_capture(
+    transaction: &mut postgres::Transaction<'_>,
+    id: Uuid,
+    revision: i64,
+) -> Result<(), boardcraft_jobs::Error> {
+    let job = boardcraft_jobs::NewJob::new(CAPTURE_MONDAY_BOARDS)
+        .idempotency_key(format!("capture-monday:{id}:{revision}"));
+    boardcraft_jobs::enqueue(transaction, &job).map(|_| ())
+}
+
+pub(super) fn queue_set_resolution(
+    transaction: &mut postgres::Transaction<'_>,
+    id: Uuid,
+) -> Result<(), boardcraft_jobs::Error> {
+    let job = boardcraft_jobs::NewJob::new(CONNECT_SELECTED_MONDAY_BOARDS)
+        .idempotency_key(format!("connect-monday:{id}"));
+    boardcraft_jobs::enqueue(transaction, &job).map(|_| ())
 }
 
 fn run_board_imports(context: &mut Context<'_>) -> Result<(), JobError> {

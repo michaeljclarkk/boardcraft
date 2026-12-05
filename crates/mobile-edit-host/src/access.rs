@@ -38,6 +38,7 @@ pub(super) fn migrate(db: &mut Client) -> Result<(), postgres::Error> {
     tx.batch_execute(include_str!(
         "../migrations/0010_notification_deliveries.sql"
     ))?;
+    tx.batch_execute(include_str!("../migrations/0011_scheduled_updates.sql"))?;
     tx.commit()
 }
 

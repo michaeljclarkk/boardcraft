@@ -1150,7 +1150,12 @@ impl ItemImport {
                         ItemImportState::Queued => "queued",
                         ItemImportState::Running => "importing",
                         ItemImportState::Completed => "completed",
+                        ItemImportState::Cancelled => "cancelled",
                         ItemImportState::Failed => "failed",
+                        ItemImportState::CaptureQueued => "capture queued",
+                        ItemImportState::Capturing => "capturing",
+                        ItemImportState::CapturePausing => "pausing capture",
+                        ItemImportState::CapturePaused => "capture paused",
                     };
                     Button::new(SharedString::from(format!("item-import-recent-{id}")))
                         .ghost()

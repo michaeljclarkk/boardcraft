@@ -44,8 +44,18 @@ pub enum ItemImportState {
     Running,
     #[serde(alias = "COMPLETED")]
     Completed,
+    #[serde(alias = "CANCELLED")]
+    Cancelled,
     #[serde(alias = "FAILED")]
     Failed,
+    #[serde(alias = "CAPTURE_QUEUED")]
+    CaptureQueued,
+    #[serde(alias = "CAPTURING")]
+    Capturing,
+    #[serde(alias = "CAPTURE_PAUSING")]
+    CapturePausing,
+    #[serde(alias = "CAPTURE_PAUSED")]
+    CapturePaused,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

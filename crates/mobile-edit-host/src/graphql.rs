@@ -25,7 +25,10 @@ use serde_json::Value;
 use tiny_http::Method;
 use uuid::Uuid;
 
-use crate::item_import::{self, GqlItemImportRecord, GqlValidateItemImport};
+use crate::item_import::{
+    self, GqlBeginMondaySet, GqlItemImportRecord, GqlMondayImportRecord, GqlStartMondayCapture,
+    GqlValidateItemImport,
+};
 use crate::wire::{BufferedRequest, WireRequest};
 use crate::{ApiError, ApiResult, Mode, ReadMetadata, access, column_cells, columns, realtime};
 
@@ -1088,6 +1091,28 @@ impl Query {
         })
     }
 
+    fn monday_imports(
+        context: &GraphqlContext,
+        workspace_id: Option<Uuid>,
+    ) -> FieldResult<Vec<GqlMondayImportRecord>> {
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        let records = store::monday::recent_captures(&mut *db, context.account.id, workspace_id)
+            .map_err(item_import::import_error)
+            .map_err(status_error)?;
+        Ok(records.iter().map(GqlMondayImportRecord::from).collect())
+    }
+
+    fn monday_import_set(
+        context: &GraphqlContext,
+        id: Uuid,
+    ) -> FieldResult<Vec<GqlMondayImportRecord>> {
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        let records = store::monday::set_members(&mut *db, id)
+            .map_err(item_import::import_error)
+            .map_err(status_error)?;
+        Ok(records.iter().map(GqlMondayImportRecord::from).collect())
+    }
+
     fn connection_items(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -1586,6 +1611,163 @@ impl Mutation {
         })
     }
 
+    fn schedule_item_update(
+        context: &GraphqlContext,
+        input: GqlScheduleItemUpdate,
+    ) -> FieldResult<GqlScheduledUpdate> {
+        let board = BoardId::new(input.board_id).ok_or_else(bad_input)?;
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        let mut tx = db.transaction().map_err(|_| internal())?;
+        access::authorize(
+            &mut tx,
+            &context.account,
+            board,
+            access::Operation::SelectedWrite,
+        )
+        .map_err(|status| status_error(ApiError::from(status)))?;
+        let active: bool = tx
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM board_items
+                 WHERE board_id=$1 AND id=$2 AND state=0)",
+                &[&input.board_id, &input.item_id],
+            )
+            .map_err(|_| internal())?
+            .get(0);
+        if !active {
+            return Err(bad_input());
+        }
+        crate::scheduled_updates::schedule(
+            &mut tx,
+            input.id,
+            input.board_id,
+            input.item_id,
+            context.account.id,
+            &input.body,
+            input.delay_seconds.unwrap_or(0),
+        )
+        .map_err(|_| internal())?;
+        tx.commit().map_err(|_| internal())?;
+        Ok(GqlScheduledUpdate {
+            id: input.id,
+            state: "pending".into(),
+        })
+    }
+
+    fn start_monday_capture(
+        context: &GraphqlContext,
+        input: GqlStartMondayCapture,
+    ) -> FieldResult<GqlMondayImportRecord> {
+        let (source_id, url) = crate::monday_capture::parse_board_url(&input.source_board_url)
+            .map_err(|message| FieldError::new(message, graphql_value!({ "http": 422 })))?;
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        let mut tx = db.transaction().map_err(|_| internal())?;
+        let record = store::monday::start_capture(
+            &mut tx,
+            input.id,
+            context.account.id,
+            input.workspace_id,
+            &url,
+            &source_id,
+            &input.board_name,
+        )
+        .map_err(item_import::import_error)
+        .map_err(status_error)?;
+        crate::job_workers::queue_capture(&mut tx, record.id, record.revision)
+            .map_err(|_| internal())?;
+        tx.commit().map_err(|_| internal())?;
+        Ok((&record).into())
+    }
+
+    fn begin_monday_set(
+        context: &GraphqlContext,
+        input: GqlBeginMondaySet,
+    ) -> FieldResult<Vec<GqlMondayImportRecord>> {
+        let (source_id, url) = crate::monday_capture::parse_board_url(&input.source_board_url)
+            .map_err(|message| FieldError::new(message, graphql_value!({ "http": 422 })))?;
+        let mut related = Vec::new();
+        for member in &input.related {
+            let (id, url) = crate::monday_capture::parse_board_url(&member.source_board_url)
+                .map_err(|message| FieldError::new(message, graphql_value!({ "http": 422 })))?;
+            if id != member.source_board_id || id == source_id {
+                return Err(FieldError::new(
+                    "A related board must declare its exact numeric identity and differ from the main board.",
+                    graphql_value!({ "http": 422 }),
+                ));
+            }
+            related.push((id, url, member.board_name.clone()));
+        }
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        let mut tx = db.transaction().map_err(|_| internal())?;
+        let records = store::monday::begin_set(
+            &mut tx,
+            context.account.id,
+            input.id,
+            input.workspace_id,
+            &url,
+            &source_id,
+            &input.board_name,
+            &related,
+        )
+        .map_err(item_import::import_error)
+        .map_err(status_error)?;
+        for record in &records {
+            crate::job_workers::queue_capture(&mut tx, record.id, record.revision)
+                .map_err(|_| internal())?;
+        }
+        crate::job_workers::queue_set_resolution(&mut tx, input.id).map_err(|_| internal())?;
+        tx.commit().map_err(|_| internal())?;
+        Ok(records.iter().map(GqlMondayImportRecord::from).collect())
+    }
+
+    fn pause_monday_capture(
+        context: &GraphqlContext,
+        id: Uuid,
+    ) -> FieldResult<GqlMondayImportRecord> {
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        let mut tx = db.transaction().map_err(|_| internal())?;
+        let record = store::monday::request_pause(&mut tx, context.account.id, id)
+            .map_err(item_import::import_error)
+            .map_err(status_error)?;
+        tx.commit().map_err(|_| internal())?;
+        Ok((&record).into())
+    }
+
+    fn resume_monday_capture(
+        context: &GraphqlContext,
+        id: Uuid,
+    ) -> FieldResult<GqlMondayImportRecord> {
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        let mut tx = db.transaction().map_err(|_| internal())?;
+        let record = store::monday::resume_capture(&mut tx, context.account.id, id)
+            .map_err(item_import::import_error)
+            .map_err(status_error)?;
+        crate::job_workers::queue_capture(&mut tx, record.id, record.revision)
+            .map_err(|_| internal())?;
+        tx.commit().map_err(|_| internal())?;
+        Ok((&record).into())
+    }
+
+    fn import_monday_snapshot(
+        context: &GraphqlContext,
+        id: Uuid,
+        revision: i32,
+    ) -> FieldResult<GqlMondayImportRecord> {
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        let mut tx = db.transaction().map_err(|_| internal())?;
+        let _record =
+            store::monday::queue_snapshot(&mut tx, context.account.id, id, i64::from(revision))
+                .map_err(item_import::import_error)
+                .map_err(status_error)?;
+        tx.commit().map_err(|_| internal())?;
+        if let Err(error) = store::item_import::process_one(&mut db, id) {
+            log::error!("Monday snapshot import nudge failed: {error:?}");
+        }
+        let record = store::monday::read_capture(&mut *db, context.account.id, id)
+            .map_err(item_import::import_error)
+            .map_err(status_error)?;
+        Ok(GqlMondayImportRecord::from(&record))
+    }
+
     fn save_extracted_value(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -1851,6 +2033,22 @@ impl Mutation {
             None,
         )?)
     }
+}
+
+#[derive(serde::Serialize, juniper::GraphQLInputObject)]
+#[graphql(name = "ScheduleItemUpdateInput")]
+struct GqlScheduleItemUpdate {
+    id: Uuid,
+    board_id: Uuid,
+    item_id: Uuid,
+    body: String,
+    delay_seconds: Option<i32>,
+}
+
+#[derive(juniper::GraphQLObject)]
+struct GqlScheduledUpdate {
+    id: Uuid,
+    state: String,
 }
 
 fn payload<T: DeserializeOwned>(text: String) -> FieldResult<T> {
