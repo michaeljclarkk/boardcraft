@@ -27,7 +27,7 @@ impl From<postgres::Error> for ItemImportError {
     }
 }
 
-fn rejected(message: impl Into<String>) -> ItemImportError {
+pub(super) fn rejected(message: impl Into<String>) -> ItemImportError {
     ItemImportError::Rejected(message.into())
 }
 
@@ -41,7 +41,12 @@ pub enum ItemImportState {
     Queued,
     Running,
     Completed,
+    Cancelled,
     Failed,
+    CaptureQueued,
+    Capturing,
+    CapturePausing,
+    CapturePaused,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -133,7 +138,12 @@ fn record(row: &Row) -> Result<ItemImportRecord, ItemImportError> {
         3 => ItemImportState::Queued,
         4 => ItemImportState::Running,
         5 => ItemImportState::Completed,
-        6 => ItemImportState::Failed,
+        6 => ItemImportState::Cancelled,
+        7 => ItemImportState::Failed,
+        8 => ItemImportState::CaptureQueued,
+        9 => ItemImportState::Capturing,
+        10 => ItemImportState::CapturePausing,
+        11 => ItemImportState::CapturePaused,
         _ => return Err(rejected("Could not read the saved import.")),
     };
     Ok(ItemImportRecord {
@@ -399,6 +409,7 @@ pub struct ImportClaim {
     pub id: Uuid,
     pub lease_id: Uuid,
     pub revision: i64,
+    pub format: i16,
 }
 
 /// Claim one queued import, or an expired running import, with
@@ -423,7 +434,7 @@ pub fn claim_one(
              revision=i.revision+1, error_text=NULL, progress_stage='Importing items',
              processed_rows=0, updated_at=clock_timestamp()
          FROM due WHERE i.id=due.id
-         RETURNING i.id, i.lease_id, i.revision",
+         RETURNING i.id, i.lease_id, i.revision, i.format",
         &[&id, &lease],
     )?;
     tx.commit()?;
@@ -431,6 +442,7 @@ pub fn claim_one(
         id: row.get(0),
         lease_id: row.get(1),
         revision: row.get(2),
+        format: row.get(3),
     }))
 }
 
@@ -454,6 +466,9 @@ pub fn process_claimed(db: &mut Client, claim: ImportClaim) -> Result<(), ItemIm
 }
 
 fn process_claim_transaction(db: &mut Client, claim: ImportClaim) -> Result<(), ItemImportError> {
+    if claim.format == 1 {
+        return process_snapshot_claim(db, claim);
+    }
     let mut tx = db.transaction()?;
     let row = tx.query_opt(
         "SELECT board_id,owner_id,revision FROM board_item_imports
@@ -485,11 +500,106 @@ fn process_claim_transaction(db: &mut Client, claim: ImportClaim) -> Result<(), 
     Ok(())
 }
 
+/// Snapshot publication uses the same claim and failure receipt as CSV. The
+/// archive is verified by its captured digest before any board row is created.
+fn process_snapshot_claim(db: &mut Client, claim: ImportClaim) -> Result<(), ItemImportError> {
+    let mut tx = db.transaction()?;
+    let row = tx.query_opt(
+        "SELECT owner_id,revision,source_archive_path,content_hash,workspace_id,board_name
+         FROM board_item_imports
+         WHERE id=$1 AND state=4 AND lease_id=$2 AND lease_until > now()
+         FOR UPDATE",
+        &[&claim.id, &claim.lease_id],
+    )?;
+    let Some(row) = row else {
+        tx.rollback()?;
+        return Ok(());
+    };
+    let owner: Uuid = row.get(0);
+    let revision: i64 = row.get(1);
+    if revision != claim.revision {
+        tx.rollback()?;
+        return Ok(());
+    }
+    let path: String = row.get(2);
+    let hash: Option<String> = row.get(3);
+    let workspace: Option<Uuid> = row.get(4);
+    let board_name: String = row.get(5);
+    let archive = super::monday::SnapshotArchive::open(std::path::Path::new(&path))?;
+    if let Some(hash) = hash
+        && !hash.eq_ignore_ascii_case(&super::monday::sha256_file(std::path::Path::new(&path))?)
+    {
+        return Err(rejected(
+            "The preserved snapshot ZIP digest changed. Restore the original archive; altered source bytes cannot be imported.",
+        ));
+    }
+    let has_accounts: bool = tx
+        .query_one("SELECT to_regclass('accounts') IS NOT NULL", &[])?
+        .get(0);
+    let actor_name: String = if has_accounts {
+        tx.query_opt("SELECT username FROM accounts WHERE id=$1", &[&owner])?
+            .map_or_else(|| "Owner".into(), |row| row.get(0))
+    } else {
+        "Owner".into()
+    };
+    let receipt = super::monday::apply_snapshot(&mut tx, claim.id, owner, &archive)?;
+    // The board schema is host-owned; attach the published board to its
+    // destination workspace when that catalog exists. A board-only schema test
+    // still publishes the board itself.
+    let has_policies: bool = tx
+        .query_one("SELECT to_regclass('board_policies') IS NOT NULL", &[])?
+        .get(0);
+    if has_policies && let Some(workspace) = workspace {
+        tx.execute(
+            "INSERT INTO board_policies(
+                board_id,workspace_id,name,position,kind,creator_id,active)
+             SELECT $1,$2,$3,
+                    COALESCE((SELECT MAX(position)+1 FROM board_policies WHERE workspace_id=$2),0),
+                    'private',$4,true
+             WHERE EXISTS(SELECT 1 FROM workspaces WHERE id=$2 AND active)
+             ON CONFLICT(board_id) DO NOTHING",
+            &[
+                &receipt.board_id,
+                &workspace,
+                &board_name.chars().take(160).collect::<String>(),
+                &owner,
+            ],
+        )?;
+    }
+    let stored = ItemImportReceipt {
+        added: receipt.items,
+        updated: 0,
+        skipped: 0,
+        updated_item: None,
+    };
+    let stored = serde_json::to_string(&stored)
+        .map_err(|_| rejected("Could not save the import receipt."))?;
+    tx.execute(
+        "UPDATE board_item_imports SET state=5,board_id=$2,revision=revision+1,
+         receipt=$3::text::jsonb,lease_id=NULL,lease_until=NULL,error_text=NULL,
+         progress_stage='Complete',processed_rows=$4,processed_posts=$5,
+         processed_files=$6,updated_at=clock_timestamp()
+         WHERE id=$1 AND state=4 AND lease_id=$7",
+        &[
+            &claim.id,
+            &receipt.board_id,
+            &stored,
+            &(receipt.items as i32),
+            &(receipt.posts as i32),
+            &(receipt.files as i32),
+            &claim.lease_id,
+        ],
+    )?;
+    let _ = actor_name;
+    tx.commit()?;
+    Ok(())
+}
+
 fn fail_claim(db: &mut Client, claim: ImportClaim, message: &str) -> Result<(), ItemImportError> {
     let mut tx = db.transaction()?;
     tx.execute(
         "UPDATE board_item_imports
-         SET state=6, revision=revision+1, error_text=$3, lease_id=NULL, lease_until=NULL,
+         SET state=7, revision=revision+1, error_text=$3, lease_id=NULL, lease_until=NULL,
              progress_stage='Failed', updated_at=clock_timestamp()
          WHERE id=$1 AND state=4 AND lease_id=$2",
         &[&claim.id, &claim.lease_id, &message],

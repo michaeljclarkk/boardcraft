@@ -10532,3 +10532,258 @@ fn board_activity_reads_every_item_newest_first_and_pages() {
     assert_eq!(history::entries(&mut tx, board, sketch).unwrap().len(), 2);
     tx.rollback().unwrap();
 }
+
+#[test]
+fn monday_capture_lease_pause_and_snapshot_publication_are_durable() {
+    use boardcraft_board::store::monday::{self, CaptureOutcome};
+
+    let config = test_config();
+    let schema = format!("monday_import_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let owner = Uuid::new_v4();
+    let source = "18436699108";
+    let url = format!("https://ai-menu.monday.com/boards/{source}");
+    let capture = Uuid::new_v4();
+    let mut tx = db.transaction().unwrap();
+    let started = monday::start_capture(
+        &mut tx,
+        capture,
+        owner,
+        None,
+        &url,
+        source,
+        "Imported board",
+    )
+    .unwrap();
+    assert_eq!(started.state, 8);
+    tx.commit().unwrap();
+
+    // Pause and resume are durable transitions, not client-only state.
+    let claim = monday::claim_capture(&mut db).unwrap().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let pausing = monday::request_pause(&mut tx, owner, capture).unwrap();
+    assert_eq!(pausing.state, 10);
+    tx.commit().unwrap();
+    monday::acknowledge_pause(&mut db, claim, &Default::default()).unwrap();
+    let paused = monday::read_capture(&mut db, owner, capture).unwrap();
+    assert_eq!(paused.state, 11);
+    let mut tx = db.transaction().unwrap();
+    let resumed = monday::resume_capture(&mut tx, owner, capture).unwrap();
+    assert_eq!(resumed.state, 8);
+    tx.commit().unwrap();
+
+    // Re-claim the resumed capture, then publish an immutable snapshot archive.
+    let claim = monday::claim_capture(&mut db).unwrap().unwrap();
+    let manifest = serde_json::json!({
+        "format": "tuesday.monday-board.v1",
+        "sourceBoardId": source,
+        "sourceBoardUrl": url,
+        "captureId": capture.simple().to_string(),
+        "capturedAt": "2026-12-05T00:00:00Z",
+        "complete": true,
+        "coverage": [{"area": "items-and-subitems", "status": "complete", "details": "1/1"}],
+        "board": {
+            "id": source,
+            "name": "Imported board",
+            "groups": [{"id": "topics", "title": "Topics", "color": "#579bfc"}],
+            "columns": [
+                {"id": "status", "title": "Status", "type": "status",
+                 "settings": "{\"labels\":{\"0\":\"Done\"}}"},
+                {"id": "notes", "title": "Notes", "type": "text", "settings": "{}"}
+            ]
+        },
+        "items": [
+            {"id": "1", "name": "Captured item", "group": {"id": "topics"},
+             "column_values": [
+                 {"id": "status", "type": "status", "text": "Done",
+                  "value": "{\"index\":0,\"label\":\"Done\"}"},
+                 {"id": "notes", "type": "text", "text": "preserved", "value": "\"preserved\""}
+             ]}
+        ],
+        "boardUpdates": [],
+        "assets": [],
+        "people": [],
+        "teams": [],
+        "counts": {"parents": 1, "subitems": 0, "updates": 0, "assets": 0}
+    });
+    let directory =
+        std::env::temp_dir().join(format!("boardcraft-monday-{}", Uuid::new_v4().simple()));
+    let destination = directory.join("source.zip");
+    let (hash, path) = monday::write_archive(&destination, &manifest, &[]).unwrap();
+    monday::complete_capture(
+        &mut db,
+        claim,
+        CaptureOutcome {
+            archive_path: path,
+            content_hash: hash,
+            items: 1,
+            posts: 0,
+            files: 0,
+            warnings: vec![],
+            complete: true,
+            error: None,
+        },
+    )
+    .unwrap();
+    let captured = monday::read_capture(&mut db, owner, capture).unwrap();
+    assert_eq!(captured.state, 0);
+    assert!(captured.source_archive_path.is_some());
+
+    let mut tx = db.transaction().unwrap();
+    monday::queue_snapshot(&mut tx, owner, capture, captured.revision).unwrap();
+    tx.commit().unwrap();
+    let import = store::item_import::claim_one(&mut db, Some(capture))
+        .unwrap()
+        .unwrap();
+    assert_eq!(import.format, 1);
+    store::item_import::process_claimed(&mut db, import).unwrap();
+
+    let completed = monday::read_capture(&mut db, owner, capture).unwrap();
+    assert_eq!(completed.state, 5);
+    let board: Uuid = db
+        .query_one(
+            "SELECT board_id FROM board_item_imports WHERE id=$1",
+            &[&capture],
+        )
+        .unwrap()
+        .get(0);
+    let item_count: i64 = db
+        .query_one(
+            "SELECT count(*) FROM board_items WHERE board_id=$1",
+            &[&board],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(item_count, 1);
+    let group: String = db
+        .query_one(
+            "SELECT name FROM board_groups WHERE board_id=$1 AND id='topics'",
+            &[&board],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(group, "Topics");
+    let title: String = db
+        .query_one("SELECT title FROM board_items WHERE board_id=$1", &[&board])
+        .unwrap()
+        .get(0);
+    assert_eq!(title, "Captured item");
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn monday_import_set_resolution_waits_for_every_member_and_records_attention() {
+    use boardcraft_board::store::monday;
+
+    let config = test_config();
+    let schema = format!("monday_set_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let owner = Uuid::new_v4();
+    let root = Uuid::new_v4();
+    let mut tx = db.transaction().unwrap();
+    let members = monday::begin_set(
+        &mut tx,
+        owner,
+        root,
+        None,
+        "https://ai-menu.monday.com/boards/18436699108",
+        "18436699108",
+        "Main board",
+        &[(
+            "3963433067".into(),
+            "https://ai-menu.monday.com/boards/3963433067".into(),
+            "Venue".into(),
+        )],
+    )
+    .unwrap();
+    assert_eq!(members.len(), 2);
+    tx.commit().unwrap();
+
+    // One member is still capturing, so the set is not resolved.
+    db.execute(
+        "UPDATE board_item_imports SET state=5,receipt='{\"added\":1}'::jsonb
+         WHERE id=$1",
+        &[&root],
+    )
+    .unwrap();
+    assert_eq!(monday::resolve_sets(&mut db, 20).unwrap(), 0);
+
+    let related: Uuid = db
+        .query_one(
+            "SELECT id FROM board_item_imports WHERE monday_import_set_id=$1 AND id<>$1",
+            &[&root],
+        )
+        .unwrap()
+        .get(0);
+    db.execute(
+        "UPDATE board_item_imports SET state=5,receipt='{\"added\":1}'::jsonb WHERE id=$1",
+        &[&related],
+    )
+    .unwrap();
+    assert_eq!(monday::resolve_sets(&mut db, 20).unwrap(), 1);
+    let resolved: bool = db
+        .query_one(
+            "SELECT monday_import_set_resolved FROM board_item_imports WHERE id=$1",
+            &[&root],
+        )
+        .unwrap()
+        .get(0);
+    assert!(resolved);
+
+    // A failed member leaves a durable attention reason instead of claiming success.
+    let failed_root = Uuid::new_v4();
+    let mut tx = db.transaction().unwrap();
+    monday::begin_set(
+        &mut tx,
+        owner,
+        failed_root,
+        None,
+        "https://ai-menu.monday.com/boards/18436699108",
+        "18436699108",
+        "Second main board",
+        &[(
+            "3963433067".into(),
+            "https://ai-menu.monday.com/boards/3963433067".into(),
+            "Venue".into(),
+        )],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    db.execute(
+        "UPDATE board_item_imports SET state=5,receipt='{\"added\":1}'::jsonb
+         WHERE id=$1",
+        &[&failed_root],
+    )
+    .unwrap();
+    let failed_related: Uuid = db
+        .query_one(
+            "SELECT id FROM board_item_imports WHERE monday_import_set_id=$1 AND id<>$1",
+            &[&failed_root],
+        )
+        .unwrap()
+        .get(0);
+    db.execute(
+        "UPDATE board_item_imports SET state=7 WHERE id=$1",
+        &[&failed_related],
+    )
+    .unwrap();
+    assert_eq!(monday::resolve_sets(&mut db, 20).unwrap(), 0);
+    let reason: Option<String> = db
+        .query_one(
+            "SELECT monday_import_set_error FROM board_item_imports WHERE id=$1",
+            &[&failed_root],
+        )
+        .unwrap()
+        .get(0);
+    assert!(reason.is_some());
+}

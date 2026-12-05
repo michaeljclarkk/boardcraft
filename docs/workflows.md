@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+## 2026-12-05 - Monday captures, snapshot import, import sets and scheduled updates
+
+`capture-monday-boards` and `connect-selected-monday-boards` are registered in the durable worker. Migration 65 adds the capture states, archive identity, counts, warnings and import-set membership to `board_item_imports`. The GraphQL mutations `startMondayCapture`, `beginMondaySet`, `pauseMondayCapture`, `resumeMondayCapture` and `importMondaySnapshot` are the product entry points; `mondayImports`/`mondayImportSet` read progress.
+
+Live: a capture of the owner-authorised board produced 6,069 items, 9,270 board updates and a verified archive. A second run reused all 127 private checkpoints and reached `uploaded` with no new source request; the API's declared `items_count` was stale, so the capture records a limited-count warning instead of dropping the captured content. Snapshot publication created a board with 17 groups, 36 columns, 6,069 items and 24,775 typed cells; a second publication into a workspace created the `board_policies` row. PostgreSQL checks pass for claim/lease, pause/resume, archive verification/publication and set resolution/attention.
+
+Host migration 11 adds `scheduled_updates` and `item_updates`. `publish-scheduled-updates` claims due intents, verifies the item/reply ownership, writes the update with the intent identity and records `published`; removed items fail permanently and transient failures use `1, 2, 4, 8` minute retries. `scheduleItemUpdate` creates the intent. Two PostgreSQL checks cover due/future publication, replay without a duplicate update and permanent failure.
+
+Gaps: the reference's full historical-item reconciliation, typed file fragments and asset bytes, source people/teams as local identities, item updates/replies and files in the snapshot, relationship edge resolution, delta sync, the shared capture/import wizard and the conversations read screen are not ported. Mobile must not present these import screens. `run-sidekick-turns` (pal) is not registered because the Sidekick/pal AI area does not exist in Rust; Jobs is 90%, not 100.
+
 ## 2026-12-04 — RunCsvImports
 
 Existing-board spreadsheet imports now run through the durable queue. The GraphQL apply commits `Queued` in the owner transaction and then nudges the claim/process path; a failed nudge leaves the row for the recurring worker. `claim_one` takes `Queued` or an expired `Running` row with `FOR UPDATE SKIP LOCKED`, commits a two-minute lease, and the worker applies the existing atomic mapping, recording `Completed` or a terminal `Failed` message. Re-review can queue a failed import again. Existing completed rows moved from state 3 to state 5 in migration 64; `lease_id`, `lease_until`, `progress_stage` and `processed_rows` are new.

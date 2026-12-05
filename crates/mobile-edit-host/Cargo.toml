@@ -17,6 +17,8 @@ serde = { version = "1", features = ["derive"] }
 tiny_http = "0.12"
 uuid = { version = "1", features = ["v4"] }
 juniper = { version = "0.18.0", features = ["uuid"] }
+ureq = { version = "3", features = ["json"] }
+sha2 = "0.10"
 
 [dev-dependencies]
 ring = "0.17"

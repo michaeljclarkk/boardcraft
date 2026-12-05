@@ -1,6 +1,6 @@
 //! Protected transport for existing-board spreadsheet imports.
 use crate::{ApiError, ApiResult, access, web_session};
-use boardcraft_board::{BoardId, store::item_import as store};
+use boardcraft_board::{BoardId, store::item_import as store, store::monday};
 use boardcraft_mobile_edit_client::{ITEM_IMPORT_SIZE_MESSAGE, MAXIMUM_ITEM_IMPORT_BYTES};
 use juniper::{GraphQLEnum, GraphQLInputObject, GraphQLObject};
 use postgres::{Client, Transaction};
@@ -234,4 +234,95 @@ struct GqlItemImportColumnInput {
 struct GqlItemImportPersonInput {
     source: String,
     person_ids: Vec<Uuid>,
+}
+
+#[derive(Deserialize, GraphQLObject)]
+#[graphql(name = "MondayImportRecord")]
+pub(crate) struct GqlMondayImportRecord {
+    id: Uuid,
+    file_name: String,
+    revision: i32,
+    state: String,
+    board_name: String,
+    source_board_url: String,
+    source_board_id: String,
+    progress_stage: String,
+    capture_items: i32,
+    capture_posts: i32,
+    capture_files: i32,
+    warnings: Vec<String>,
+    error: Option<String>,
+    source_archive_path: Option<String>,
+    content_hash: Option<String>,
+    monday_import_set_id: Option<Uuid>,
+    monday_import_set_resolved: bool,
+    monday_import_set_error: Option<String>,
+}
+
+impl From<&monday::CaptureRecord> for GqlMondayImportRecord {
+    fn from(record: &monday::CaptureRecord) -> Self {
+        let state = match record.state {
+            0 => "uploaded",
+            1 => "invalid",
+            2 => "ready",
+            3 => "queued",
+            4 => "running",
+            5 => "completed",
+            6 => "cancelled",
+            7 => "failed",
+            8 => "capture_queued",
+            9 => "capturing",
+            10 => "capture_pausing",
+            11 => "capture_paused",
+            _ => "unknown",
+        };
+        Self {
+            id: record.id,
+            file_name: record.file_name.clone(),
+            revision: record.revision as i32,
+            state: state.into(),
+            board_name: record.board_name.clone(),
+            source_board_url: record.source_board_url.clone(),
+            source_board_id: record.source_board_id.clone(),
+            progress_stage: record.progress_stage.clone(),
+            capture_items: record.capture_items as i32,
+            capture_posts: record.capture_posts as i32,
+            capture_files: record.capture_files as i32,
+            warnings: record.warnings.clone(),
+            error: record.error.clone(),
+            source_archive_path: record.source_archive_path.clone(),
+            content_hash: record.content_hash.clone(),
+            monday_import_set_id: record.monday_import_set_id,
+            monday_import_set_resolved: record.monday_import_set_resolved,
+            monday_import_set_error: record.monday_import_set_error.clone(),
+        }
+    }
+}
+
+#[derive(Serialize, GraphQLInputObject)]
+#[graphql(name = "StartMondayCaptureInput")]
+pub(crate) struct GqlStartMondayCapture {
+    pub id: Uuid,
+    pub workspace_id: Option<Uuid>,
+    pub source_board_url: String,
+    pub board_name: String,
+}
+
+#[derive(Serialize, GraphQLInputObject)]
+#[graphql(name = "MondaySetMemberInput")]
+pub(crate) struct GqlMondaySetMember {
+    pub source_board_id: String,
+    pub source_board_url: String,
+    pub board_name: String,
+}
+
+#[derive(Serialize, GraphQLInputObject)]
+#[graphql(name = "BeginMondaySetInput")]
+pub(crate) struct GqlBeginMondaySet {
+    pub id: Uuid,
+    pub workspace_id: Option<Uuid>,
+    pub source_board_url: String,
+    pub board_name: String,
+    #[graphql(default)]
+    pub related: Vec<GqlMondaySetMember>,
 }
