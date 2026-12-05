@@ -2262,6 +2262,7 @@ impl Workspace {
                 ChangeKind::MyWorkPreferences
                     | ChangeKind::ItemCreated
                     | ChangeKind::ItemRenamed
+                    | ChangeKind::CellChanged
                     | ChangeKind::BoardChanged
                     | ChangeKind::ProfileTitleChanged
             )

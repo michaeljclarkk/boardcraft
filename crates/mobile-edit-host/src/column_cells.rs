@@ -166,16 +166,21 @@ pub(super) fn route(
         ),
         _ => return Err(404.into()),
     };
-    // Accepted writes publish one board freshness hint after commit. Reads and
-    // history keep the feed quiet.
-    let board_write = !matches!(
-        action,
-        Action::Read
-            | Action::ReadStructure
-            | Action::MirrorChoices(_)
-            | Action::TimeHistory(..)
-            | Action::RunExtraction(..)
-    );
+    // Accepted value writes name one item so peers update only that item;
+    // structural column writes refresh the board. Reads and extraction
+    // previews keep the feed quiet.
+    let change_kind = match &action {
+        Action::Save(..)
+        | Action::Run(..)
+        | Action::ChangeTime(..)
+        | Action::SaveExtraction(..) => {
+            Some(boardcraft_mobile_edit_client::ChangeKind::CellChanged)
+        }
+        Action::Create(_) | Action::Reorder(_) | Action::State(..) | Action::Options(..) => {
+            Some(boardcraft_mobile_edit_client::ChangeKind::BoardChanged)
+        }
+        _ => None,
+    };
     let changed_item = match &action {
         Action::Save(_, item, _)
         | Action::Run(_, item, _)
@@ -464,13 +469,8 @@ pub(super) fn route(
         }
     }?;
     tx.commit().map_err(|_| 503u16)?;
-    if board_write {
-        hub.publish_board(
-            db,
-            boardcraft_mobile_edit_client::ChangeKind::BoardChanged,
-            board.as_uuid(),
-            changed_item.unwrap_or_default(),
-        );
+    if let Some(kind) = change_kind {
+        hub.publish_board(db, kind, board.as_uuid(), changed_item.unwrap_or_default());
     }
     Ok((body, None))
 }

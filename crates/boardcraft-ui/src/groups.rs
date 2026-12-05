@@ -503,9 +503,11 @@ impl Table {
         }
         match event.kind {
             ChangeKind::ItemRenamed => self.external_name_change(event.item_id, w, cx),
-            // Any other accepted board write is a freshness hint: re-read the
-            // board and columns, then apply what changed. This is the SignalR
-            // equivalent — the event itself carries no board data.
+            // A value edit changes one item's cells; do not remount the board.
+            ChangeKind::CellChanged => self.external_cell_change(event.item_id, w, cx),
+            // A structural write is a freshness hint: re-read the board and
+            // columns. This is the SignalR equivalent — no board data is in
+            // the event.
             ChangeKind::BoardChanged | ChangeKind::ItemCreated => self.external_board_change(w, cx),
             ChangeKind::ProfileTitleChanged | ChangeKind::MyWorkPreferences => {}
         }
@@ -520,6 +522,92 @@ impl Table {
             let read = session::table(&binding, board, &executor).await;
             let _ = table.update(cx, |table, cx| table.finish_external_change(item, read, cx));
         }));
+    }
+
+    /// A peer's accepted value edit. Read that row and the message's cell
+    /// snapshot, then update only this item's cells; rows, scroll, folds and
+    /// every other item stay untouched.
+    fn external_cell_change(&mut self, item: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+        let (binding, board, executor) = (
+            self.binding.clone(),
+            self.board,
+            cx.background_executor().clone(),
+        );
+        self.saves.retain(|request| !request.is_ready());
+        self.saves.push(cx.spawn_in(w, async move |table, cx| {
+            let (saved, columns) = futures::join!(
+                session::table_item(&binding, board, item),
+                session::read_columns(&binding, board, &executor),
+            );
+            let status = match &columns {
+                Ok(columns)
+                    if columns.columns.iter().any(|column| {
+                        column.kind == boardcraft_mobile_edit_client::ColumnKind::Status
+                    }) =>
+                {
+                    session::read_status(&binding, board, &executor).await.ok()
+                }
+                _ => None,
+            };
+            let _ = table.update_in(cx, |table, w, cx| match (saved, columns) {
+                (Ok(saved), Ok(columns)) => {
+                    table.finish_external_cell(item, saved, columns, status, w, cx)
+                }
+                (Err(error), _) | (_, Err(error)) => {
+                    table.report(&error, cx);
+                    if matches!(error, EditError::PermissionDenied | EditError::Missing) {
+                        cx.emit(AccessLost(error));
+                    }
+                }
+            });
+        }));
+    }
+
+    fn finish_external_cell(
+        &mut self,
+        item: Uuid,
+        saved: SavedItem,
+        columns: ColumnTable,
+        status: Option<StatusTable>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if columns.board_revision != self.read.revision() {
+            // A structural write slipped in between the row and cell reads;
+            // fall back to the in-place structural refresh.
+            self.external_board_change(w, cx);
+            return;
+        }
+        self.apply_external_row(item, &saved, cx);
+        self.merge_external_item(item, columns, w, cx);
+        if let Some(status) = status {
+            // Status cells render from this snapshot, not from the column
+            // cells; merge only its newer accepted values.
+            self.status.accept(status, cx);
+        }
+        cx.notify();
+    }
+
+    /// Adopt a peer's newer title/revision for one row, without disturbing a
+    /// row that is being edited locally.
+    fn apply_external_row(&mut self, item: Uuid, saved: &SavedItem, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(&item) else {
+            return;
+        };
+        if self.pending
+            || self.host_busy
+            || row.read(cx).is_editing()
+            || row.read(cx).has_request()
+            || self
+                .failed_renames
+                .iter()
+                .any(|failure| failure.item() == item)
+        {
+            return;
+        }
+        if self.read.accept_item_name(saved) {
+            row.update(cx, |row, cx| row.sync(saved, self.read.is_editable(), cx));
+        }
     }
 
     /// Re-read the whole visible board after a peer's accepted write. The read

@@ -1729,6 +1729,106 @@ fn board_freshness_applies_a_peers_cell_and_title_without_touching_local_drafts(
 }
 
 #[gpui_kit::test]
+fn a_peer_cell_edit_updates_only_that_item(cx: &mut TestAppContext) {
+    let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+    let ink = Uuid::from_u128(59);
+    let sketch = Uuid::from_u128(61);
+    let identities = cx
+        .update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            table.update(cx, |table, cx| {
+                let mut columns = super::columns::tests::snapshot(560);
+                for cell in &mut columns.cells {
+                    cell.value =
+                        boardcraft_mobile_edit_client::CellValue::Text(Some("Before".into()));
+                }
+                table.accept_columns(columns, w, cx);
+                table.folds.insert("g-a".into(), true);
+                table.selection = vec![ink];
+                (
+                    table.rows[&ink].entity_id(),
+                    table.rows[&sketch].entity_id(),
+                    table.scroll.offset(),
+                )
+            })
+        })
+        .unwrap();
+    cx.update_window(handle, |_, w, cx| {
+        let mut columns = super::columns::tests::snapshot(560);
+        columns.cells = vec![
+            boardcraft_mobile_edit_client::TypedCell {
+                column_id: Uuid::from_u128(501),
+                item_id: ink,
+                revision: 2,
+                value: boardcraft_mobile_edit_client::CellValue::Text(Some("Peer note".into())),
+            },
+            boardcraft_mobile_edit_client::TypedCell {
+                column_id: Uuid::from_u128(501),
+                item_id: sketch,
+                revision: 1,
+                value: boardcraft_mobile_edit_client::CellValue::Text(Some("Before".into())),
+            },
+        ];
+        table.update(cx, |table, cx| {
+            table.finish_external_cell(
+                ink,
+                boardcraft_mobile_edit_client::SavedItem {
+                    id: ink,
+                    revision: 2,
+                    title: "Ink".into(),
+                },
+                columns,
+                Some(boardcraft_mobile_edit_client::StatusTable {
+                    column_id: Uuid::from_u128(500),
+                    title: "Status".into(),
+                    choices: Vec::new(),
+                    cells: vec![
+                        boardcraft_mobile_edit_client::StatusCell {
+                            item_id: ink,
+                            revision: 2,
+                            value: Some("done".into()),
+                        },
+                        boardcraft_mobile_edit_client::StatusCell {
+                            item_id: sketch,
+                            revision: 1,
+                            value: None,
+                        },
+                    ],
+                }),
+                w,
+                cx,
+            );
+            // Nothing across the board is remounted or re-read structurally.
+            assert_eq!(
+                table.status.snapshot().unwrap().cells[0].value.as_deref(),
+                Some("done")
+            );
+            assert_eq!(table.rows[&ink].entity_id(), identities.0);
+            assert_eq!(table.rows[&sketch].entity_id(), identities.1);
+            assert_eq!(table.folds.get("g-a"), Some(&true));
+            assert_eq!(table.selection, [ink]);
+            assert_eq!(table.scroll.offset(), identities.2);
+            assert_eq!(table.read.revision(), 7);
+            assert_eq!(
+                table
+                    .accepted_value(Uuid::from_u128(501), ink)
+                    .unwrap()
+                    .value,
+                boardcraft_mobile_edit_client::CellValue::Text(Some("Peer note".into()))
+            );
+            let sibling = table.accepted_value(Uuid::from_u128(501), sketch).unwrap();
+            assert_eq!(sibling.revision, 1);
+            assert_eq!(
+                sibling.value,
+                boardcraft_mobile_edit_client::CellValue::Text(Some("Before".into()))
+            );
+        });
+        w.render_frame(cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn scoped_name_only_snapshot_uses_shared_editor_without_unsupported_controls(
     cx: &mut TestAppContext,
 ) {
