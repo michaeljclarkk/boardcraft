@@ -159,7 +159,7 @@ impl Draft {
                 return;
             };
             select.update(cx, |select, cx| select.set_selected_index(None, w, cx));
-            if editor.interaction_busy() || editor.kind != ColumnKind::Formula {
+            if editor.interaction_busy(cx) || editor.kind != ColumnKind::Formula {
                 return;
             }
             let selection = editor.formula.selection.take();

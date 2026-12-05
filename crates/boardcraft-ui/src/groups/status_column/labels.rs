@@ -1,7 +1,9 @@
-//! Label configuration keeps drafts in the board visit and submits once.
+//! The Status cell dialog's label picker around the shared retained label workflow.
 use super::*;
-use crate::{LabelEntry, STATUS_LABEL_COLORS, StatusLabelEditor, StatusLabelEvent};
-use boardcraft_mobile_edit_client::{SavedStatusLabel, StatusLabelEdit, StatusLabels};
+use crate::groups::labels::{Host as _, Workflow};
+#[cfg(all(test, not(target_family = "wasm")))]
+use boardcraft_mobile_edit_client::{SavedStatusLabel, StatusLabelEdit};
+use boardcraft_mobile_edit_client::{StatusChoice, StatusLabelRevisions, StatusLabels};
 use gpui_kit::base::actions::Cancel;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -13,25 +15,22 @@ pub(super) enum LabelPicker {
 pub(super) struct LabelManagement {
     pub(super) picker: Option<LabelPicker>,
     pub(super) close_requested: bool,
-    column: Uuid,
-    opening: bool,
-    saving: bool,
-    can_edit: bool,
-    blocked_save: bool,
-    error: Option<String>,
-    editor: Option<Entity<StatusLabelEditor>>,
-    queued: Vec<(String, StatusLabelEdit)>,
-    popup: Option<WeakEntity<PopoverState>>,
-    request: Option<Task<()>>,
-    events: Option<Subscription>,
-    observer: Option<Subscription>,
-    draft_key: Option<String>,
-    retained: Option<String>,
-    recovered: Vec<(String, StatusLabelEdit)>,
-    unreadable: bool,
-    storage_failed: bool,
-    draft_writing: bool,
-    draft_write: Option<Task<()>>,
+    pub(super) popup: Option<WeakEntity<PopoverState>>,
+    pub(super) workflow: Workflow,
+}
+
+impl std::ops::Deref for LabelManagement {
+    type Target = Workflow;
+
+    fn deref(&self) -> &Workflow {
+        &self.workflow
+    }
+}
+
+impl std::ops::DerefMut for LabelManagement {
+    fn deref_mut(&mut self) -> &mut Workflow {
+        &mut self.workflow
+    }
 }
 
 impl LabelManagement {
@@ -39,118 +38,9 @@ impl LabelManagement {
         Self {
             picker: None,
             close_requested: false,
-            column: Uuid::nil(),
-            opening: false,
-            saving: false,
-            can_edit: false,
-            blocked_save: false,
-            error: None,
-            editor: None,
-            queued: Vec::new(),
             popup: None,
-            request: None,
-            events: None,
-            observer: None,
-            draft_key: None,
-            retained: None,
-            recovered: Vec::new(),
-            unreadable: false,
-            storage_failed: false,
-            draft_writing: false,
-            draft_write: None,
+            workflow: Workflow::new(),
         }
-    }
-
-    pub(super) fn blocked(&self, cx: &App) -> bool {
-        self.opening
-            || self.saving
-            || self.draft_writing
-            || self.unreadable
-            || self.storage_failed
-            || !self.queued.is_empty()
-            || self
-                .editor
-                .as_ref()
-                .is_some_and(|editor| editor.read(cx).has_drafts())
-    }
-
-    pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
-        if let Some(editor) = &self.editor {
-            editor.update(cx, |editor, cx| editor.focus_first(window, cx));
-        }
-    }
-}
-
-fn entry(choice: &StatusChoice) -> LabelEntry {
-    LabelEntry {
-        key: choice.key.clone(),
-        label: choice.label.clone(),
-        color: choice.color.clone(),
-    }
-}
-
-fn satisfies(choice: &StatusChoice, edit: &StatusLabelEdit) -> bool {
-    edit.label
-        .as_ref()
-        .is_none_or(|label| &choice.label == label)
-        && edit
-            .color
-            .as_ref()
-            .is_none_or(|color| choice.color.eq_ignore_ascii_case(color))
-}
-
-fn recover(snapshot: Option<&str>) -> Result<Vec<(String, StatusLabelEdit)>, ()> {
-    let Some(snapshot) = snapshot else {
-        return Ok(Vec::new());
-    };
-    let entries: Vec<(String, StatusLabelEdit)> = serde_json::from_str(snapshot)
-        .or_else(|_| {
-            serde_json::from_str::<Vec<(String, Option<String>, Option<String>)>>(snapshot).map(
-                |entries| {
-                    entries
-                        .into_iter()
-                        .map(|(key, label, color)| (key, StatusLabelEdit { label, color }))
-                        .collect()
-                },
-            )
-        })
-        .map_err(|_| ())?;
-    if entries.len() > 250 {
-        return Err(());
-    }
-    let mut seen = std::collections::HashSet::new();
-    for (key, patch) in &entries {
-        if key.is_empty()
-            || key.len() > 128
-            || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            || !seen.insert(key)
-            || (patch.label.is_none() && patch.color.is_none())
-            || patch
-                .label
-                .as_ref()
-                .is_some_and(|label| label.encode_utf16().count() > 160)
-            || patch.color.as_ref().is_some_and(|color| {
-                color.len() != 7
-                    || !color.starts_with('#')
-                    || !color[1..].bytes().all(|b| b.is_ascii_hexdigit())
-            })
-        {
-            return Err(());
-        }
-    }
-    Ok(entries)
-}
-
-fn merge(queue: &mut Vec<(String, StatusLabelEdit)>, key: String, patch: StatusLabelEdit) {
-    if let Some((_, current)) = queue.iter_mut().find(|(id, _)| id == &key) {
-        if patch.label.is_some() {
-            current.label = patch.label;
-        }
-        if patch.color.is_some() {
-            current.color = patch.color;
-        }
-    } else {
-        queue.push((key, patch));
     }
 }
 
@@ -159,41 +49,22 @@ impl Table {
         &mut self,
         picker: LabelPicker,
         popup: WeakEntity<PopoverState>,
-        _: &mut Window,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.status.labels.picker != Some(picker) {
             return None;
         }
         self.status.labels.popup = Some(popup);
-        let mut content = div()
-            .id("status-label-management")
-            .flex()
-            .flex_col()
-            .gap_2()
-            .w(rems(21.));
-        if self.status.labels.opening {
-            content = content.child("Loading labels…");
-        } else if self.status.labels.unreadable || self.status.labels.storage_failed {
-            content=content.child(if self.status.labels.unreadable {
-                "The saved label draft could not be read. Its original bytes are kept; no labels were sent."
-            } else { "Could not read saved labels. No changes were sent. Retry label recovery." })
-            .child(Button::new("status-label-recovery").label("Retry label recovery").on_click(cx.listener(|table,_,w,cx|table.read_status_labels(w,cx))))
-            .children(self.status.labels.unreadable.then(||Button::new("status-label-discard-draft").label("Discard saved label draft").on_click(cx.listener(|table,_,w,cx|table.discard_status_label_draft(w,cx)))))
-            .children(self.status.labels.error.clone());
-        } else if let Some(editor) = &self.status.labels.editor {
-            content = content.child(editor.clone());
-        } else if let Some(error) = &self.status.labels.error {
-            content = content.child(error.clone()).child(
-                Button::new("status-label-read-retry")
-                    .label("Retry")
-                    .on_click(cx.listener(|table, _, w, cx| {
-                        table.read_status_labels(w, cx);
-                    })),
-            );
-        }
+        let content = self.labels_content(w, cx);
         Some(
-            content
+            div()
+                .id("status-label-management")
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w(rems(21.))
+                .child(content)
                 .child(
                     div()
                         .w_full()
@@ -243,7 +114,7 @@ impl Table {
         self.status.labels.column = column;
         self.status.labels.picker = Some(picker);
         self.status.labels.close_requested = false;
-        self.read_status_labels(w, cx);
+        self.read_labels(w, cx);
     }
 
     pub(super) fn keep_status_label_picker_open(
@@ -297,136 +168,6 @@ impl Table {
         cx.notify();
     }
 
-    fn read_status_labels(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.status.labels.opening || self.status.labels.saving {
-            return;
-        }
-        self.status.labels.opening = true;
-        self.status.labels.error = None;
-        let generation = self.status.generation;
-        let column = self.status.labels.column;
-        let (binding, board, executor) = (
-            self.binding.clone(),
-            self.board,
-            cx.background_executor().clone(),
-        );
-        self.status.labels.request = Some(cx.spawn_in(w, async move |table, cx| {
-            let result = session::read_status_labels(&binding, board, column, &executor).await;
-            let draft = if let Ok(read) = &result {
-                let key = format!("status-labels:{}:{board}:{column}", read.actor_id);
-                let result = binding.read_label_draft(key.clone()).await;
-                Some((key, result))
-            } else {
-                None
-            };
-            let _ = table.update_in(cx, |table, w, cx| {
-                if generation == table.status.generation
-                    && let Some((key, draft)) = draft
-                {
-                    table.status.labels.draft_key = Some(key);
-                    match draft {
-                        Ok(raw) => {
-                            table.status.labels.storage_failed = false;
-                            table.status.labels.retained = raw;
-                            match recover(table.status.labels.retained.as_deref()) {
-                                Ok(patches) => {
-                                    table.status.labels.unreadable = false;
-                                    table.status.labels.recovered = patches;
-                                }
-                                Err(()) => {
-                                    table.status.labels.unreadable = true;
-                                    table.status.labels.recovered.clear();
-                                }
-                            }
-                        }
-                        Err(()) => table.status.labels.storage_failed = true,
-                    }
-                }
-                table.finish_status_labels_read(generation, result, w, cx)
-            });
-        }));
-        cx.notify();
-    }
-
-    fn finish_status_labels_read(
-        &mut self,
-        generation: Uuid,
-        result: Result<StatusLabels, EditError>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if generation != self.status.generation || self.status.labels.picker.is_none() {
-            return;
-        }
-        self.status.labels.opening = false;
-        match result {
-            Ok(read) if read.column_id == self.status.labels.column => {
-                self.status.labels.can_edit = read.can_edit;
-                self.label_choices_mut().clone_from(&read.choices);
-                if self.status.labels.unreadable || self.status.labels.storage_failed {
-                    cx.notify();
-                    return;
-                }
-                self.status.labels.blocked_save = !read.can_edit;
-                if !read.can_edit {
-                    self.status.labels.blocked_save = true;
-                    self.status.labels.error =
-                        Some("Only an Owner can edit labels. Your draft is kept.".into());
-                } else if self.status.labels.editor.is_none() {
-                    let entries = read.choices.iter().map(entry).collect();
-                    let editor = cx.new(|cx| StatusLabelEditor::new(entries, w, cx));
-                    self.status.labels.events =
-                        Some(cx.subscribe_in(&editor, w, |table, _, event, w, cx| {
-                            table.label_event(event, w, cx)
-                        }));
-                    self.status.labels.observer =
-                        Some(cx.observe_in(&editor, w, |table, _, w, cx| {
-                            table.persist_status_label_draft(w, cx);
-                            cx.notify();
-                        }));
-                    for (key, patch) in std::mem::take(&mut self.status.labels.recovered) {
-                        editor.update(cx, |editor, cx| {
-                            editor.restore_patch(key, patch.label, patch.color, w, cx)
-                        });
-                    }
-                    self.status.labels.editor = Some(editor.clone());
-                } else {
-                    self.status.labels.recovered.clear();
-                }
-                if read.can_edit
-                    && let Some(editor) = &self.status.labels.editor
-                {
-                    editor.update(cx, |editor, cx| editor.focus_first(w, cx));
-                    self.status.labels.queued.clear();
-                    // A recovered patch may already have committed before its reply
-                    // was lost. Reconcile those fields without resubmitting them.
-                    for choice in &read.choices {
-                        editor.update(cx, |editor, cx| editor.accept_in(entry(choice), w, cx));
-                    }
-                    let dirty = editor.read(cx).has_drafts();
-                    self.status.labels.blocked_save = false;
-                    self.status.labels.error = None;
-                    if dirty {
-                        let editor = editor.clone();
-                        cx.defer_in(w, move |_, _, cx| {
-                            editor.update(cx, |editor, cx| editor.retry_drafts(cx));
-                        });
-                    }
-                }
-            }
-            _ => {
-                self.status.labels.error =
-                    Some("Could not load labels. Retry to check current labels and access.".into())
-            }
-        }
-        if let Some(editor) = &self.status.labels.editor {
-            let error = self.status.labels.error.clone();
-            editor.update(cx, |editor, cx| editor.set_error(error, cx));
-        }
-        self.close_status_labels_when_saved(w, cx);
-        cx.notify();
-    }
-
     fn label_choices_mut(&mut self) -> &mut Vec<StatusChoice> {
         let column = self.status.labels.column;
         if let Some(table) = self
@@ -439,166 +180,6 @@ impl Table {
         } else {
             self.status.secondary_palettes.entry(column).or_default()
         }
-    }
-
-    fn label_event(&mut self, event: &StatusLabelEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if (self.status.labels.unreadable || self.status.labels.storage_failed)
-            && !matches!(event, StatusLabelEvent::Recover | StatusLabelEvent::Discard)
-        {
-            return;
-        }
-        match event {
-            StatusLabelEvent::Edit { key, label, color } => {
-                if !self.status.labels.can_edit {
-                    return;
-                }
-                // A new deliberate edit resumes this editor's retained patches,
-                // matching the source's normal autosave after a failed flush.
-                self.status.labels.blocked_save = false;
-                self.status.labels.error = None;
-                merge(
-                    &mut self.status.labels.queued,
-                    key.clone(),
-                    StatusLabelEdit {
-                        label: label.clone(),
-                        color: color.clone(),
-                    },
-                );
-                self.save_next_status_label(w, cx);
-            }
-            StatusLabelEvent::Retry | StatusLabelEvent::Recover => self.read_status_labels(w, cx),
-            StatusLabelEvent::Discard => self.discard_status_label_draft(w, cx),
-            StatusLabelEvent::New => {
-                if !self.status.labels.can_edit {
-                    return;
-                }
-                if let Some(editor) = &self.status.labels.editor {
-                    let count = editor.read(cx).entries().len();
-                    if count >= 250 {
-                        return;
-                    }
-                    let editor = editor.clone();
-                    let entry = LabelEntry {
-                        key: format!("l-{}", Uuid::new_v4()),
-                        label: "New label".into(),
-                        color: STATUS_LABEL_COLORS[count % STATUS_LABEL_COLORS.len()].into(),
-                    };
-                    cx.defer_in(w, move |_, w, cx| {
-                        editor.update(cx, |editor, cx| editor.insert(entry, w, cx));
-                    });
-                }
-            }
-        }
-        cx.notify();
-    }
-
-    fn save_next_status_label(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.status.labels.saving
-            || self.status.labels.blocked_save
-            || self.status.labels.queued.is_empty()
-            || !self.status.labels.can_edit
-        {
-            return;
-        }
-        let (key, patch) = self.status.labels.queued.remove(0);
-        self.status.labels.saving = true;
-        if let Some(editor) = &self.status.labels.editor {
-            editor.update(cx, |editor, cx| {
-                editor.set_pending(true, cx);
-                editor.set_error(None, cx);
-            });
-        }
-        let generation = self.status.generation;
-        let column = self.status.labels.column;
-        let (binding, board, executor) = (
-            self.binding.clone(),
-            self.board,
-            cx.background_executor().clone(),
-        );
-        self.status.labels.request = Some(cx.spawn_in(w, async move |table, cx| {
-            let result =
-                session::save_status_label(&binding, board, column, &key, &patch, &executor).await;
-            let reread = if result.is_err() {
-                Some(session::read_status_labels(&binding, board, column, &executor).await)
-            } else {
-                None
-            };
-            let _ = table.update_in(cx, |table, w, cx| {
-                table.finish_status_label_save(generation, key, patch, result, reread, w, cx)
-            });
-        }));
-        cx.notify();
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn finish_status_label_save(
-        &mut self,
-        generation: Uuid,
-        key: String,
-        patch: StatusLabelEdit,
-        result: Result<SavedStatusLabel, EditError>,
-        reread: Option<Result<StatusLabels, EditError>>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if generation != self.status.generation {
-            return;
-        }
-        self.status.labels.saving = false;
-        let accepted = match result {
-            Ok(saved) => {
-                if let Some(revisions) = saved.revisions {
-                    let column = self.status.labels.column;
-                    self.accept_status_label_revisions(column, revisions);
-                }
-                Some(saved.choice)
-            }
-            Err(_) => match reread {
-                Some(Ok(read)) if read.column_id == self.status.labels.column => {
-                    self.status.labels.can_edit = read.can_edit;
-                    self.label_choices_mut().clone_from(&read.choices);
-                    read.choices
-                        .into_iter()
-                        .find(|choice| choice.key == key && satisfies(choice, &patch))
-                }
-                _ => None,
-            },
-        };
-        if let Some(choice) = accepted {
-            let choices = self.label_choices_mut();
-            if let Some(current) = choices.iter_mut().find(|current| current.key == choice.key) {
-                *current = choice.clone();
-            } else {
-                choices.push(choice.clone());
-            }
-            if let Some(editor) = &self.status.labels.editor {
-                editor.update(cx, |editor, cx| editor.accept_in(entry(&choice), w, cx));
-            }
-            self.status.labels.error = None;
-            self.save_next_status_label(w, cx);
-        } else {
-            let newer = std::mem::take(&mut self.status.labels.queued);
-            merge(&mut self.status.labels.queued, key, patch);
-            for (key, patch) in newer {
-                merge(&mut self.status.labels.queued, key, patch);
-            }
-            self.status.labels.blocked_save = true;
-            self.status.labels.error = Some(if self.status.labels.can_edit {
-                "Label change not confirmed. Your draft is kept. Retry to review current labels before sending it again.".into()
-            } else {
-                "Only an Owner can edit labels. Your draft is kept.".into()
-            });
-        }
-        if let Some(editor) = &self.status.labels.editor {
-            let pending = self.status.labels.saving;
-            let error = self.status.labels.error.clone();
-            editor.update(cx, |editor, cx| {
-                editor.set_pending(pending, cx);
-                editor.set_error(error, cx);
-            });
-        }
-        self.close_status_labels_when_saved(w, cx);
-        cx.notify();
     }
 
     fn close_status_labels_when_saved(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -619,89 +200,92 @@ impl Table {
         }
     }
 
-    fn persist_status_label_draft(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        {
-            if self.status.labels.draft_writing
-                || self.status.labels.unreadable
-                || self.status.labels.storage_failed
-            {
-                return;
-            }
-            let Some(key) = self.status.labels.draft_key.clone() else {
-                return;
-            };
-            let Some(editor) = &self.status.labels.editor else {
-                return;
-            };
-            let patches: Vec<_> = editor
-                .read(cx)
-                .drafts()
-                .into_iter()
-                .map(|(key, label, color)| (key, StatusLabelEdit { label, color }))
-                .collect();
-            let wanted = if patches.is_empty() {
-                None
-            } else {
-                serde_json::to_string(&patches).ok()
-            };
-            if wanted == self.status.labels.retained {
-                return;
-            }
-            let expected = self.status.labels.retained.clone();
-            let binding = self.binding.clone();
-            let generation = self.status.generation;
-            self.status.labels.draft_writing = true;
-            self.status.labels.draft_write=Some(cx.spawn_in(w,async move |table,cx|{
-                let result=binding.update_label_draft(key.clone(),expected,wanted.clone()).await;
-                let _=table.update_in(cx,|table,w,cx|{
-                    if generation!=table.status.generation || table.status.labels.draft_key.as_deref()!=Some(&key){return;}
-                    table.status.labels.draft_writing=false;
-                    if result==Ok(true){
-                        table.status.labels.retained=wanted;
-                        table.persist_status_label_draft(w,cx);
-                    }else{
-                        table.status.labels.storage_failed=true;
-                        table.status.labels.blocked_save=true;
-                        table.status.labels.error=Some("The label draft could not be retained or changed in another tab. Keep this editor open and retry label recovery.".into());
-                    }
-                    table.close_status_labels_when_saved(w,cx);
-                    cx.notify();
-                });
-            }));
+    // Kept for the existing tests and the cell dialog's direct replies.
+    #[cfg(all(test, not(target_family = "wasm")))]
+    pub(super) fn finish_status_labels_read(
+        &mut self,
+        generation: Uuid,
+        result: Result<StatusLabels, EditError>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_labels_read(generation, result, w, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[cfg(all(test, not(target_family = "wasm")))]
+    pub(super) fn finish_status_label_save(
+        &mut self,
+        generation: Uuid,
+        key: String,
+        patch: StatusLabelEdit,
+        result: Result<SavedStatusLabel, EditError>,
+        reread: Option<Result<StatusLabels, EditError>>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_label_save(generation, key, patch, result, reread, w, cx);
+    }
+}
+
+impl crate::groups::labels::Host for Table {
+    fn labels(&self) -> &Workflow {
+        &self.status.labels.workflow
+    }
+
+    fn labels_mut(&mut self) -> &mut Workflow {
+        &mut self.status.labels.workflow
+    }
+
+    fn labels_binding(&self) -> session::Session {
+        self.binding.clone()
+    }
+
+    fn labels_board(&self) -> Uuid {
+        self.board
+    }
+
+    fn labels_generation(&self) -> Uuid {
+        self.status.generation
+    }
+
+    fn labels_picker_open(&self) -> bool {
+        self.status.labels.picker.is_some()
+    }
+
+    fn accept_labels_read(&mut self, read: &StatusLabels, _: &mut Window, _: &mut Context<Self>) {
+        self.label_choices_mut().clone_from(&read.choices);
+    }
+
+    fn accept_label_choice(
+        &mut self,
+        choice: &StatusChoice,
+        revisions: Option<StatusLabelRevisions>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        let column = self.status.labels.column;
+        if let Some(revisions) = revisions {
+            self.accept_status_label_revisions(column, revisions);
+        }
+        let choices = self.label_choices_mut();
+        if let Some(current) = choices.iter_mut().find(|current| current.key == choice.key) {
+            *current = choice.clone();
+        } else {
+            choices.push(choice.clone());
         }
     }
 
-    fn discard_status_label_draft(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        {
-            let Some(key) = self.status.labels.draft_key.clone() else {
-                return;
-            };
-            let expected = self.status.labels.retained.clone();
-            let binding = self.binding.clone();
-            let generation = self.status.generation;
-            self.status.labels.opening = true;
-            self.status.labels.request=Some(cx.spawn_in(w,async move |table,cx|{
-                let result=binding.update_label_draft(key.clone(),expected,None).await;
-                let _=table.update_in(cx,|table,w,cx|{
-                    if generation!=table.status.generation{return;}
-                    table.status.labels.opening=false;
-                    if result==Ok(true) {
-                        table.status.labels.retained=None;
-                        table.status.labels.unreadable=false;
-                        table.read_status_labels(w,cx);
-                    } else {
-                        table.status.labels.error=Some("The saved label draft changed or could not be discarded. Retry label recovery.".into());
-                    }
-                    cx.notify();
-                });
-            }));
-        }
+    fn labels_updated(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.close_status_labels_when_saved(w, cx);
+        cx.notify();
     }
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+    use crate::groups::labels::recover;
     use crate::groups::status_column::tests::{large_status_structure_with_counts, status_window};
     use crate::groups::tests::visit_titles;
     use boardcraft_mobile_edit_client::StatusLabelRevisions;

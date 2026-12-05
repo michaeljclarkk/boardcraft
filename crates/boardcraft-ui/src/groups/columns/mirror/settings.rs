@@ -57,7 +57,7 @@ impl Draft {
             SelectState::new(choices, index, w, cx)
         });
         let choose_connection = cx.subscribe_in(&connection, w, |editor, _, event, w, cx| {
-            if editor.interaction_busy() || editor.kind != ColumnKind::Mirror {
+            if editor.interaction_busy(cx) || editor.kind != ColumnKind::Mirror {
                 return;
             }
             let SelectEvent::Confirm(Some(connection_column_id)) = event else {
@@ -85,7 +85,7 @@ impl Draft {
             draft.load(editor.binding.clone(), editor.board, w, cx);
         });
         let choose_numbers = cx.subscribe_in(&numbers, w, |editor, _, event, _, cx| {
-            if editor.interaction_busy() || editor.kind != ColumnKind::Mirror {
+            if editor.interaction_busy(cx) || editor.kind != ColumnKind::Mirror {
                 return;
             }
             if let SelectEvent::Confirm(Some(numbers)) = event
@@ -174,7 +174,7 @@ impl Draft {
                 let id = board.id;
                 let select = cx.new(|cx| SelectState::new(Vec::new(), None, w, cx));
                 let event = cx.subscribe_in(&select, w, move |editor, _, event, w, cx| {
-                    if editor.interaction_busy() || editor.kind != ColumnKind::Mirror {
+                    if editor.interaction_busy(cx) || editor.kind != ColumnKind::Mirror {
                         return;
                     }
                     let SelectEvent::Confirm(Some(field)) = event else {
@@ -361,7 +361,7 @@ impl Draft {
                         )
                         .disabled(busy)
                         .on_change(cx.listener(|editor, checked, _, cx| {
-                            if editor.interaction_busy() {
+                            if editor.interaction_busy(cx) {
                                 return;
                             }
                             if let Some(settings) = editor
