@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 65
+percent: 66
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/board/src/store/files.rs, crates/board/src/store/connections.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/files.rs, crates/mobile-edit-host/src/connections.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/mobile-edit-client/src/files.rs, crates/mobile-edit-client/src/connections.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs, crates/boardcraft-ui/src/groups/files.rs, crates/boardcraft-ui/src/groups/connections.rs, crates/boardcraft-ui/src/groups/connections
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-12-06: "Labels that count as done" now includes the Empty/default label, as the reference does. The store no longer filters `key='empty'` out of the column read and accepts it when saving, so an unset Status cell completes its weighted Progress source. Windows, Chrome and the Pixel ticked, reopened and unticked it; the reference's list was checked read-only. A store-only change also needs the host rebuilt and restarted. Columns65→66%.
 
 2026-12-06: the Files cell preview now uses the reference's policy (content type then extension), exact copy, B/KB/MB sizes, 20 MiB and 1 MiB pre-read limits, and image zoom with a container-relative box that grows and scrolls while 100% stays intrinsic. Windows, Chrome and the Pixel showed the PNG (intrinsic at 100%, larger at 125–175%, smaller at 50–75%), the text and the unavailable-type note, with Previous/Next and Back. Still open: no Download on any shell, no PDF/audio/video/LiteDB renderer, the preview stays inside the manager dialog, text is not 13px monospace flush-left, and AVIF has no decoder. Columns64→65%.
 

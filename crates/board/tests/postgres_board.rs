@@ -9338,6 +9338,43 @@ fn progress_tracking_keeps_weights_and_projects_only_active_done_labels() {
             .collect::<Vec<_>>(),
         ["working"]
     );
+    // The reference lists the default (empty) label among "Labels that count
+    // as done", so an unset cell can complete its weighted source.
+    let current = store::read_column_structure(&mut db, board).unwrap();
+    completion.board_revision = current.board_revision;
+    completion.column_revision = current
+        .columns
+        .iter()
+        .find(|column| column.id == status_b)
+        .unwrap()
+        .revision;
+    completion.done_status_labels = Some(vec!["empty".into()]);
+    let mut tx = db.transaction().unwrap();
+    store::create_column(&mut tx, board, &completion).unwrap();
+    tx.commit().unwrap();
+    let saved = store::read_column_structure(&mut db, board).unwrap();
+    let saved = saved
+        .columns
+        .iter()
+        .find(|column| column.id == status_b)
+        .unwrap();
+    assert_eq!(
+        saved
+            .status_completion
+            .iter()
+            .filter(|label| label.is_done)
+            .map(|label| label.key.as_str())
+            .collect::<Vec<_>>(),
+        ["empty"]
+    );
+    // The untouched item has no status_b cell, so the empty label completes
+    // only this column's 3750 basis points.
+    assert_eq!(
+        store::current_cell(&mut db, board, tracker, untouched)
+            .unwrap()
+            .value,
+        CellValue::ProgressTracking(3750)
+    );
     db.execute("UPDATE board_columns SET state=1 WHERE id=$1", &[&status_a])
         .unwrap();
     let window = store::read_column_window(&mut db, board, &[item.as_uuid()]).unwrap();

@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-06 — Status completion includes the Empty label
+
+The reference's Column settings lists the default (empty) label in "Labels that count as done" alongside the named labels. Boardcraft excluded it in two places in the store: the column read filtered `key='empty'` out of `status_completion`, and the save path refused `empty` in `done_status_labels`. Progress tracking already joined `COALESCE(status.value,'empty')`, so the rule was half-implemented — an unset cell could never complete its weighted source.
+
+Both filters are gone. The completion fieldset now shows `Empty`, ticking it saves `empty.is_done`, and an unset cell in that column completes its weighted source exactly like a named done label. Named-label completion, clearing and stale-revision rejection are unchanged.
+
+Live on Demo Tasks `b3e6d1a4-7f2c-4a58-9d13-6e8f0c2a5b71`, Status column `3515a814-53a7-5397-a1f1-33e789a96c92`: Windows showed `Empty` after the named labels, ticked it and saved (SQL `empty.is_done=true`), reopened the dialog with it still ticked, then unticked and saved back to false. Chrome and the dedicated Pixel repeated the tick/reopen/untick on the same fixture. The reference's own settings list was checked and also contains `Empty`.
+
+Checks: the PostgreSQL `progress_tracking_keeps_weights_and_projects_only_active_done_labels` test now includes the empty rule — it reads `empty` back with `is_done` and asserts an untouched item scores that column's 3750 basis points; 66 column-editor UI checks pass. Desktop, WebAssembly and signed Android builds pass. Verification agent `ses_db79c672dffe1UsbIWsgULaFDG` built the three clients and ran the Chrome/Pixel passes; the store/UI change was made directly.
+
+Note for the next session: the shared host embeds the store, so a store-only change needs `boardcraft-mobile-edit-host` rebuilt and restarted before any client shows it. The four completion checkboxes in Column settings needed the accessibility invoke rather than a pointer click under Computer Use on this desktop. On the phone the Status column sits behind the frozen Item lane and flings jump past it, so the Pixel pass temporarily raised the emulator display to 1600×2400 to reach Column settings and then restored 1080×2424.
+
 ## 2026-12-06 — Files cell preview
 
 The reference's file manager opens a wide preview dialog titled with the file name. Its toolbar shows `N of M · size` and, for images, `− / percentage / +` (25% steps, 50–300%, the percentage resets to 100%), plus Previous/Next. Content is chosen from the content type and then the extension: the six preview images, UTF-8 text, PDF, audio/video and the interactive LiteDB view. It applies a 20 MiB file limit and a 1 MiB text limit, and shows exact notes for the database, an unavailable type, oversize files, non-UTF-8 text and a failed image. Sizes are `B`, one-decimal `KB`, one-decimal `MB`.
