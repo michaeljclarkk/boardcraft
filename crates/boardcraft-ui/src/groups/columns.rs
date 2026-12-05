@@ -193,6 +193,39 @@ impl Columns {
     }
 }
 
+fn text_cell_kind(kind: ColumnKind) -> bool {
+    matches!(
+        kind,
+        ColumnKind::Text
+            | ColumnKind::LongText
+            | ColumnKind::Number
+            | ColumnKind::Checkbox
+            | ColumnKind::Rating
+            | ColumnKind::ColorPicker
+            | ColumnKind::Link
+            | ColumnKind::Email
+            | ColumnKind::Phone
+            | ColumnKind::Hour
+            | ColumnKind::Country
+            | ColumnKind::Week
+            | ColumnKind::Location
+            | ColumnKind::Timeline
+            | ColumnKind::WorldClock
+            | ColumnKind::Doc
+            | ColumnKind::Vote
+            | ColumnKind::ItemId
+            | ColumnKind::CreationLog
+            | ColumnKind::LastUpdated
+            | ColumnKind::ProgressTracking
+            | ColumnKind::AutoNumber
+            | ColumnKind::Button
+            | ColumnKind::People
+            | ColumnKind::Dropdown
+            | ColumnKind::Tags
+            | ColumnKind::Date
+    )
+}
+
 pub(super) struct ColumnViewport {
     starts: Vec<f32>,
     visible: std::ops::Range<usize>,
@@ -442,6 +475,112 @@ impl Table {
             self.discover_cell_drafts(w, cx);
         }
         self.discover_bulk_status_journal(cx);
+        cx.notify();
+    }
+
+    /// Apply one peer's accepted cells without rebuilding the board. Local
+    /// newer cells win; only entities for this item are synchronised and
+    /// only this item's row repaints.
+    pub(super) fn merge_external_item(
+        &mut self,
+        item: Uuid,
+        mut read: ColumnTable,
+        w: &mut Window,
+        cx: &mut Context<Table>,
+    ) {
+        if let Some(previous) = &self.columns.accepted {
+            for value in &mut read.cells {
+                if let Some(&index) = self
+                    .columns
+                    .cell_index
+                    .get(&(value.column_id, value.item_id))
+                    && let Some(newer) = previous.cells.get(index)
+                    && newer.revision > value.revision
+                {
+                    *value = newer.clone();
+                }
+            }
+        }
+        let actor = read.actor_id;
+        self.accept_files_cells(&read, w, cx);
+        self.accept_connection_cells(&read, w, cx);
+        let changed: Vec<TypedCell> = read
+            .cells
+            .into_iter()
+            .filter(|cell| cell.item_id == item)
+            .collect();
+        let Some(accepted) = &mut self.columns.accepted else {
+            return;
+        };
+        for value in changed {
+            let key = (value.column_id, value.item_id);
+            match self.columns.cell_index.get(&key).copied() {
+                Some(index) if index < accepted.cells.len() => {
+                    if accepted.cells[index].revision < value.revision {
+                        accepted.cells[index] = value;
+                    }
+                }
+                _ => {
+                    self.columns.cell_index.insert(key, accepted.cells.len());
+                    accepted.cells.push(value);
+                }
+            }
+        }
+        let cells: Vec<TypedCell> = self
+            .columns
+            .accepted
+            .as_ref()
+            .map(|read| {
+                read.cells
+                    .iter()
+                    .filter(|cell| cell.item_id == item)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        for accepted in cells {
+            let Some((title, labels, button)) = self.columns.accepted.as_ref().and_then(|read| {
+                read.columns
+                    .iter()
+                    .find(|column| column.id == accepted.column_id && text_cell_kind(column.kind))
+                    .map(|column| {
+                        (
+                            column.title.clone(),
+                            column.labels.clone(),
+                            column.button.clone(),
+                        )
+                    })
+            }) else {
+                continue;
+            };
+            let name = self.rows.get(&item).map_or_else(
+                || "Unavailable item".into(),
+                |row| row.read(cx).accepted_title().to_owned(),
+            );
+            let id = (accepted.column_id, item);
+            if let Some(cell) = self.columns.text.get(&id) {
+                cell.update(cx, |cell, cx| {
+                    cell.sync(&accepted, &title, &name, &labels, cx);
+                    cell.sync_button_settings(button.as_ref(), cx);
+                });
+            } else if !self.row_windows.used() || !TextCell::can_render_idle(&accepted.value) {
+                let cell = cx.new(|cx| {
+                    TextCell::new(
+                        self.binding.clone(),
+                        actor,
+                        self.board,
+                        accepted.clone(),
+                        w,
+                        cx,
+                    )
+                });
+                cell.update(cx, |cell, cx| {
+                    cell.sync(&accepted, &title, &name, &labels, cx);
+                    cell.sync_button_settings(button.as_ref(), cx);
+                });
+                self.retain_text_cell(id, cell, w, cx);
+            }
+        }
         cx.notify();
     }
 

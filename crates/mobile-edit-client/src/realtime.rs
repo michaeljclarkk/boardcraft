@@ -11,9 +11,12 @@ pub enum ChangeKind {
     ItemRenamed,
     /// A new item is visible on the board.
     ItemCreated,
-    /// Any other accepted board write: a cell, group, order, lifecycle or
-    /// column change. The payload is a freshness hint only, so the client
-    /// re-reads the board through its ordinary authorized route.
+    /// One existing item's accepted values changed (cell, Status, connection,
+    /// time session or extraction). The client updates that item only.
+    CellChanged,
+    /// A structural board write: group, order, lifecycle or column change.
+    /// The payload is a freshness hint only, so the client re-reads the board
+    /// through its ordinary authorized route.
     BoardChanged,
     ProfileTitleChanged,
     MyWorkPreferences,

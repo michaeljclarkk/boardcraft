@@ -222,7 +222,7 @@ pub(super) fn route(
     if let Some(item) = changed_item {
         hub.publish_board(
             db,
-            boardcraft_mobile_edit_client::ChangeKind::BoardChanged,
+            boardcraft_mobile_edit_client::ChangeKind::CellChanged,
             board.as_uuid(),
             item,
         );
