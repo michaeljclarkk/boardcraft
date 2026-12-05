@@ -13575,7 +13575,7 @@ impl Render for TextCell {
                 self.accepted_text().to_owned()
             };
             let label = if self.saving {
-                format!("{value} Saving…")
+                value.clone()
             } else if !self.loaded {
                 "Loading…".into()
             } else {

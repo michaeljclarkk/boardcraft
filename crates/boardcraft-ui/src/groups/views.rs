@@ -602,7 +602,7 @@ impl ViewsDialog {
         };
         self.uncertain = Some(draft.clone());
         self.pending = true;
-        self.notice = "Saving view…".into();
+        self.notice.clear();
         self.generation = Uuid::new_v4();
         let generation = self.generation;
         let binding = self.binding.clone();

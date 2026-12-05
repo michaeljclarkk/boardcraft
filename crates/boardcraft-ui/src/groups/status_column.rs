@@ -198,17 +198,14 @@ impl StatusColumn {
     }
 
     fn saving_text(&self, column: Uuid, item: Uuid) -> Option<&'static str> {
+        // A routine save shows no status copy. Reviewing a conflict is a
+        // read state, not save chatter.
         if self
             .pending
             .is_some_and(|target| target.column == column && target.item == item)
+            && self.row_review.is_some()
         {
-            Some(if self.row_review.is_some() {
-                "Checking…"
-            } else {
-                "Saving…"
-            })
-        } else if self.bulk.is_pending(column, item) {
-            Some("Saving…")
+            Some("Checking…")
         } else {
             None
         }
@@ -1869,9 +1866,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn saving_status_keeps_table_geometry_and_shows_progress_only_in_target_cell(
-        cx: &mut TestAppContext,
-    ) {
+    fn saving_status_keeps_table_geometry_without_status_copy(cx: &mut TestAppContext) {
         let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
         let item = Uuid::from_u128(59);
         let other = Uuid::from_u128(61);
@@ -1893,9 +1888,10 @@ mod tests {
             w.render_frame(cx);
             assert_eq!(w.find(format!("row-{item}")).bounds(), before);
             assert_eq!(w.find(format!("row-{other}")).bounds(), other_before);
+            // A routine save shows no status copy in any cell.
             assert_eq!(
                 w.find(format!("status-{item}")).label(),
-                Some("Status for Ink: Saving…")
+                Some("Status for Ink: Empty")
             );
             assert_eq!(
                 w.find(format!("status-{other}")).label(),

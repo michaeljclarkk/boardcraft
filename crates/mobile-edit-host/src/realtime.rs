@@ -1,12 +1,14 @@
 //! Accepted-change feed. The host assigns one sequence number under a lock,
-//! retains a short history for a client that connects after the change, and
-//! hands each connection its own reader. An event names the changed record
-//! only; a client reads the record through the ordinary authorized route.
+//! retains a short history for a client that reconnects after a change, and
+//! hands each connection its own reader. An event names the changed board and
+//! record only; a client reads that board through the ordinary authorized
+//! route. Delivery is filtered by current board access, not only access at
+//! subscription time.
 use crate::access;
 use boardcraft_board::{BoardId, ItemId, store::StoredItem};
 use boardcraft_mobile_edit_client::{ChangeEvent, ChangeKind, SavedItem};
 use postgres::{Client, Transaction};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::Read;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -29,6 +31,9 @@ struct State {
 
 struct Subscriber {
     account: Uuid,
+    /// Opaque session key, revalidated on every board event so revoking a
+    /// session stops its feed as well as its requests.
+    session: Option<Vec<u8>>,
     board_changes: bool,
     sender: Sender<ChangeEvent>,
 }
@@ -55,8 +60,29 @@ impl Hub {
 
     /// Publish only after the transaction committed. A subscriber can never
     /// observe a change that the store rolled back.
-    pub(super) fn publish_rename(&self, board: Uuid, item: Uuid) {
-        self.publish(None, ChangeKind::ItemRenamed, board, item);
+    pub(super) fn publish_rename(&self, db: &mut Client, board: Uuid, item: Uuid) {
+        self.publish_board(db, ChangeKind::ItemRenamed, board, item);
+    }
+
+    /// Any other accepted board write. The event is a freshness hint: the
+    /// client re-reads the board through its ordinary authorized route.
+    pub(super) fn publish_board(&self, db: &mut Client, kind: ChangeKind, board: Uuid, item: Uuid) {
+        let audience = access::board_audience(db, board).ok();
+        let sessions = self.session_digests();
+        let live = access::live_session_digests(db, &sessions).ok();
+        self.publish(None, kind, board, item, audience.as_ref(), live.as_ref());
+    }
+
+    fn session_digests(&self) -> Vec<Vec<u8>> {
+        let state = self.state.lock().expect("event hub");
+        let mut sessions: Vec<_> = state
+            .subscribers
+            .iter()
+            .filter_map(|subscriber| subscriber.session.clone())
+            .collect();
+        sessions.sort_unstable();
+        sessions.dedup();
+        sessions
     }
 
     pub(super) fn publish_profile_title(&self, account: Uuid) {
@@ -65,6 +91,8 @@ impl Hub {
             ChangeKind::ProfileTitleChanged,
             Uuid::nil(),
             Uuid::nil(),
+            None,
+            None,
         );
     }
 
@@ -74,14 +102,34 @@ impl Hub {
             ChangeKind::MyWorkPreferences,
             Uuid::nil(),
             Uuid::nil(),
+            None,
+            None,
         );
     }
 
-    pub(super) fn publish_item_created(&self, account: Uuid, board: Uuid, item: Uuid) {
-        self.publish(Some(account), ChangeKind::ItemCreated, board, item);
+    /// A person assigned a new item may not read its board, so their My Work
+    /// screen gets its own invalidation. The board itself is published
+    /// separately to every current reader.
+    pub(super) fn publish_my_work_item(&self, account: Uuid) {
+        self.publish(
+            Some(account),
+            ChangeKind::MyWorkPreferences,
+            Uuid::nil(),
+            Uuid::nil(),
+            None,
+            None,
+        );
     }
 
-    fn publish(&self, recipient: Option<Uuid>, kind: ChangeKind, board_id: Uuid, item_id: Uuid) {
+    fn publish(
+        &self,
+        recipient: Option<Uuid>,
+        kind: ChangeKind,
+        board_id: Uuid,
+        item_id: Uuid,
+        audience: Option<&HashSet<Uuid>>,
+        live_sessions: Option<&HashSet<Vec<u8>>>,
+    ) {
         let mut state = self.state.lock().expect("event hub");
         state.seq += 1;
         let event = ChangeEvent {
@@ -95,7 +143,17 @@ impl Hub {
             state.history.pop_front();
         }
         state.subscribers.retain(|subscriber| {
-            !receives(subscriber.account, subscriber.board_changes, recipient)
+            let recipient_ok = receives(subscriber.account, subscriber.board_changes, recipient);
+            // A board event reaches only readers who may read the board now.
+            let board_ok = recipient.is_some()
+                || audience.is_none_or(|audience| audience.contains(&subscriber.account));
+            let session_ok = live_sessions.is_none_or(|live| {
+                subscriber
+                    .session
+                    .as_ref()
+                    .is_none_or(|session| live.contains(session))
+            });
+            !(recipient_ok && board_ok && session_ok)
                 || subscriber.sender.send(event.clone()).is_ok()
         });
     }
@@ -103,12 +161,15 @@ impl Hub {
     fn subscribe(
         &self,
         account: Uuid,
+        session: Option<Vec<u8>>,
         board_changes: bool,
+        after: Option<u64>,
     ) -> (VecDeque<ChangeEvent>, Receiver<ChangeEvent>) {
         let (sender, receiver) = mpsc::channel();
         let mut state = self.state.lock().expect("event hub");
         state.subscribers.push(Subscriber {
             account,
+            session,
             board_changes,
             sender,
         });
@@ -116,7 +177,9 @@ impl Hub {
             .history
             .iter()
             .filter_map(|(recipient, event)| {
-                receives(account, board_changes, *recipient).then(|| event.clone())
+                (receives(account, board_changes, *recipient)
+                    && after.is_none_or(|after| event.seq > after))
+                .then(|| event.clone())
             })
             .collect();
         (history, receiver)
@@ -134,9 +197,16 @@ pub(super) fn route(
     board_changes: bool,
 ) {
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    // A reconnecting client asks for everything after the last event it
+    // applied.
+    let after = last_event_id(&req);
+    let session = match &actor {
+        Ok(access::Actor::Session(token)) => Some(token.digest_bytes()),
+        _ => None,
+    };
     let status = match subscribe(db, req.method(), path, query, actor) {
         Ok(account) => {
-            let (history, changes) = hub.subscribe(account, board_changes);
+            let (history, changes) = hub.subscribe(account, session, board_changes, after);
             let stream = EventStream {
                 changes,
                 history,
@@ -161,6 +231,17 @@ pub(super) fn route(
         Err(status) => status,
     };
     let _ = req.respond(Response::empty(status));
+}
+
+/// A malformed cursor is not fatal: the client then receives the retained
+/// history, which is at most one board's recent accepted changes.
+fn last_event_id(req: &Request) -> Option<u64> {
+    let mut values = req
+        .headers()
+        .iter()
+        .filter(|header| header.field.equiv("Last-Event-ID"));
+    let value = values.next()?.value.as_str().trim().parse().ok()?;
+    values.next().is_none().then_some(value)
 }
 
 fn subscribe(
@@ -273,8 +354,9 @@ impl Read for EventStream {
 fn event_frame(event: &ChangeEvent) -> Vec<u8> {
     let body = serde_json::to_string(event).expect("serializable change");
     // The blank line ends the event before the padding starts, so the first
-    // flushed chunk always contains a complete event.
-    let mut frame = format!("event: change\ndata: {body}\n\n:").into_bytes();
+    // flushed chunk always contains a complete event. The id line lets a
+    // reconnecting reader resume from exactly this sequence number.
+    let mut frame = format!("id: {}\nevent: change\ndata: {body}\n\n:", event.seq).into_bytes();
     pad(&mut frame);
     frame.extend_from_slice(b"\n");
     frame
@@ -301,12 +383,93 @@ mod tests {
     fn history_is_bounded_and_distinct_per_subscriber() {
         let hub = Hub::new();
         for n in 0..(HISTORY + 3) {
-            hub.publish_rename(Uuid::nil(), Uuid::from_u128(n as u128));
+            hub.publish(
+                None,
+                ChangeKind::BoardChanged,
+                Uuid::nil(),
+                Uuid::from_u128(n as u128),
+                None,
+                None,
+            );
         }
-        let (history, _receiver) = hub.subscribe(Uuid::nil(), true);
+        let (history, _receiver) = hub.subscribe(Uuid::nil(), None, true, None);
         assert_eq!(history.len(), HISTORY);
         assert_eq!(history.front().expect("oldest").item_id, Uuid::from_u128(3));
         assert_eq!(history.back().expect("newest").seq, (HISTORY + 3) as u64);
+    }
+
+    #[test]
+    fn a_reconnecting_reader_resumes_after_the_last_applied_sequence() {
+        let hub = Hub::new();
+        for item in 1..=4 {
+            hub.publish(
+                None,
+                ChangeKind::BoardChanged,
+                Uuid::from_u128(9),
+                Uuid::from_u128(item),
+                None,
+                None,
+            );
+        }
+        let (history, _receiver) = hub.subscribe(Uuid::nil(), None, true, Some(2));
+        let items: Vec<_> = history.iter().map(|event| event.item_id).collect();
+        assert_eq!(items, [Uuid::from_u128(3), Uuid::from_u128(4)]);
+    }
+
+    #[test]
+    fn a_board_event_reaches_only_current_readers() {
+        let hub = Hub::new();
+        let reader = Uuid::from_u128(1);
+        let (_, live) = hub.subscribe(reader, None, true, None);
+        let denied = HashSet::from([Uuid::from_u128(2)]);
+        hub.publish(
+            None,
+            ChangeKind::BoardChanged,
+            Uuid::from_u128(9),
+            Uuid::from_u128(3),
+            Some(&denied),
+            None,
+        );
+        assert!(live.try_recv().is_err(), "lost access receives no hint");
+        let allowed = HashSet::from([reader]);
+        hub.publish(
+            None,
+            ChangeKind::BoardChanged,
+            Uuid::from_u128(9),
+            Uuid::from_u128(4),
+            Some(&allowed),
+            None,
+        );
+        assert_eq!(live.try_recv().unwrap().item_id, Uuid::from_u128(4));
+    }
+
+    #[test]
+    fn a_revoked_session_stops_receiving_board_hints() {
+        let hub = Hub::new();
+        let reader = Uuid::from_u128(1);
+        let session = vec![7, 7, 7];
+        let (_, live) = hub.subscribe(reader, Some(session.clone()), true, None);
+        let audience = HashSet::from([reader]);
+        let revoked = HashSet::new();
+        hub.publish(
+            None,
+            ChangeKind::BoardChanged,
+            Uuid::from_u128(9),
+            Uuid::from_u128(3),
+            Some(&audience),
+            Some(&revoked),
+        );
+        assert!(live.try_recv().is_err(), "revoked session receives nothing");
+        let active = HashSet::from([session]);
+        hub.publish(
+            None,
+            ChangeKind::BoardChanged,
+            Uuid::from_u128(9),
+            Uuid::from_u128(4),
+            Some(&audience),
+            Some(&active),
+        );
+        assert_eq!(live.try_recv().unwrap().item_id, Uuid::from_u128(4));
     }
 
     #[test]
@@ -315,11 +478,18 @@ mod tests {
         let owner = Uuid::from_u128(1);
         let other = Uuid::from_u128(2);
         hub.publish_profile_title(owner);
-        let (owner_history, owner_live) = hub.subscribe(owner, false);
-        let (other_history, other_live) = hub.subscribe(other, true);
+        let (owner_history, owner_live) = hub.subscribe(owner, None, false, None);
+        let (other_history, other_live) = hub.subscribe(other, None, true, None);
         assert_eq!(owner_history.len(), 1);
         assert!(other_history.is_empty());
-        hub.publish_rename(Uuid::from_u128(3), Uuid::from_u128(4));
+        hub.publish(
+            None,
+            ChangeKind::ItemRenamed,
+            Uuid::from_u128(3),
+            Uuid::from_u128(4),
+            None,
+            None,
+        );
         hub.publish_profile_title(owner);
         let event = owner_live.try_recv().unwrap();
         assert_eq!(event.kind, ChangeKind::ProfileTitleChanged);

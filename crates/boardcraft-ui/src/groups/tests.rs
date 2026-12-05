@@ -1075,7 +1075,7 @@ fn adding_an_item_inline_keeps_the_accepted_board_windowed(cx: &mut TestAppConte
             assert!(offset.y < px(0.));
             w.click(add, cx);
             assert!(table.read(cx).pending);
-            assert_eq!(w.find("add-saving").label(), Some("Saving…"));
+            assert!(w.try_find("add-saving").is_none());
             assert_eq!(w.find(add).disabled(), Some(true));
             (id, existing, offset, bounds)
         })
@@ -1651,6 +1651,79 @@ fn realtime_name_refresh_preserves_row_identity_and_sibling_draft(cx: &mut TestA
             table.finish_external_change(sketch, Ok(snapshot(3, "Later")), cx);
             assert_eq!(table.rows[&sketch].read(cx).accepted_title(), "Sketch");
         });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn board_freshness_applies_a_peers_cell_and_title_without_touching_local_drafts(
+    cx: &mut TestAppContext,
+) {
+    let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+    let ink = Uuid::from_u128(59);
+    let sketch = Uuid::from_u128(61);
+    let identities = cx
+        .update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            table.update(cx, |table, cx| {
+                let mut columns = super::columns::tests::snapshot(560);
+                columns.cells.clear();
+                table.columns.accepted = Some(columns);
+                table.folds.insert("g-a".into(), true);
+                table.selection = vec![ink];
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.double_click(format!("item-{sketch}"), cx);
+            w.press("ctrl-a", cx);
+            w.input("Unsaved sibling", cx);
+            let table = table.read(cx);
+            (
+                table.rows[&ink].entity_id(),
+                table.rows[&sketch].entity_id(),
+            )
+        })
+        .unwrap();
+    cx.update_window(handle, |_, w, cx| {
+        let groups = serde_json::from_value(json!([
+            {"id":"g-a","name":"Work","colour":"#443322","revision":2,
+                "collapsed":false,"items":[{"id":ink,"revision":2,"title":"Peer title"}]},
+            {"id":"g-b","name":"Work","colour":"#443322","revision":1,
+                "collapsed":false,"items":[{"id":sketch,"revision":1,"title":"Sketch"}]}
+        ]))
+        .unwrap();
+        let read = MainTableRead::from_response(groups, 9, 1, true, true).unwrap();
+        let mut columns = super::columns::tests::snapshot(560);
+        columns.board_revision = 9;
+        columns.cells = vec![boardcraft_mobile_edit_client::TypedCell {
+            column_id: Uuid::from_u128(501),
+            item_id: ink,
+            revision: 2,
+            value: boardcraft_mobile_edit_client::CellValue::Text(Some("Peer note".into())),
+        }];
+        table.update(cx, |table, cx| {
+            table.finish_external_board(read, Some((columns, None)), None, w, cx);
+            assert_eq!(table.rows[&ink].entity_id(), identities.0);
+            assert_eq!(table.rows[&sketch].entity_id(), identities.1);
+            assert_eq!(table.rows[&ink].read(cx).accepted_title(), "Peer title");
+            assert_eq!(table.rows[&sketch].read(cx).accepted_title(), "Sketch");
+            assert!(table.rows[&sketch].read(cx).is_editing());
+            assert_eq!(table.folds.get("g-a"), Some(&true));
+            assert_eq!(table.selection, [ink]);
+            assert_eq!(table.read.revision(), 9);
+            let cell = table
+                .accepted_value(Uuid::from_u128(501), ink)
+                .expect("peer cell");
+            assert_eq!(
+                cell.value,
+                boardcraft_mobile_edit_client::CellValue::Text(Some("Peer note".into()))
+            );
+        });
+        w.render_frame(cx);
+        assert_eq!(
+            w.find(format!("edit-name-{sketch}")).value(),
+            Some("Unsaved sibling")
+        );
     })
     .unwrap();
 }

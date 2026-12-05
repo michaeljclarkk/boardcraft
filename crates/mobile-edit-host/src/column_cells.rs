@@ -52,6 +52,7 @@ pub(super) fn route(
     req: &mut dyn crate::wire::WireRequest,
     path: &str,
     actor: Result<access::Actor, u16>,
+    hub: &crate::realtime::Hub,
 ) -> ApiResult<ApiError> {
     let actor = actor?;
     let (path, query) = path
@@ -164,6 +165,24 @@ pub(super) fn route(
             },
         ),
         _ => return Err(404.into()),
+    };
+    // Accepted writes publish one board freshness hint after commit. Reads and
+    // history keep the feed quiet.
+    let board_write = !matches!(
+        action,
+        Action::Read
+            | Action::ReadStructure
+            | Action::MirrorChoices(_)
+            | Action::TimeHistory(..)
+            | Action::RunExtraction(..)
+    );
+    let changed_item = match &action {
+        Action::Save(_, item, _)
+        | Action::Run(_, item, _)
+        | Action::ChangeTime(_, item, _)
+        | Action::RunExtraction(_, item, _)
+        | Action::SaveExtraction(_, item, _) => Some(item.as_uuid()),
+        _ => None,
     };
     let mut tx = db.transaction().map_err(|_| 503u16)?;
     let account = actor.resolve(&mut tx)?;
@@ -445,6 +464,14 @@ pub(super) fn route(
         }
     }?;
     tx.commit().map_err(|_| 503u16)?;
+    if board_write {
+        hub.publish_board(
+            db,
+            boardcraft_mobile_edit_client::ChangeKind::BoardChanged,
+            board.as_uuid(),
+            changed_item.unwrap_or_default(),
+        );
+    }
     Ok((body, None))
 }
 

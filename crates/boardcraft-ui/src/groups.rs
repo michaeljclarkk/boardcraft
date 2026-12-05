@@ -9,8 +9,9 @@ use crate::{
     session,
 };
 use boardcraft_mobile_edit_client::{
-    ArchiveRead, ColumnTable, EditError, GroupSelection, ItemReorder, MainTableRead, RootAction,
-    SavedItem, SelectionAction, StatusTable, TableCommand, UserDateFormat, ViewFilters,
+    ArchiveRead, ChangeEvent, ChangeKind, ColumnTable, EditError, GroupSelection, ItemReorder,
+    MainTableRead, RootAction, SavedItem, SelectionAction, StatusTable, TableCommand, TableWindow,
+    UserDateFormat, ViewFilters,
 };
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -229,6 +230,10 @@ pub struct Table {
     board_viewport: Option<gpui_kit::Pixels>,
     request: Option<Task<()>>,
     saves: Vec<Task<()>>,
+    /// The newest peer refresh; an older in-flight read must not apply over it.
+    external_generation: u64,
+    /// Coalesce a burst of peer events into one authorized board read.
+    external_in_flight: bool,
     failed_renames: Vec<FailedRename>,
     subscriptions: Vec<Subscription>,
     search: Entity<InputState>,
@@ -312,6 +317,8 @@ impl Table {
             board_viewport: None,
             request: None,
             saves: Vec::new(),
+            external_generation: 0,
+            external_in_flight: false,
             failed_renames: Vec::new(),
             subscriptions: Vec::new(),
             search,
@@ -487,25 +494,134 @@ impl Table {
 
     pub(crate) fn external_change(
         &mut self,
-        event: boardcraft_mobile_edit_client::ChangeEvent,
+        event: ChangeEvent,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.board_id != self.board
-            || event.kind == boardcraft_mobile_edit_client::ChangeKind::ItemCreated
-        {
+        if event.board_id != self.board {
             return;
         }
+        match event.kind {
+            ChangeKind::ItemRenamed => self.external_name_change(event.item_id, w, cx),
+            // Any other accepted board write is a freshness hint: re-read the
+            // board and columns, then apply what changed. This is the SignalR
+            // equivalent — the event itself carries no board data.
+            ChangeKind::BoardChanged | ChangeKind::ItemCreated => self.external_board_change(w, cx),
+            ChangeKind::ProfileTitleChanged | ChangeKind::MyWorkPreferences => {}
+        }
+    }
+
+    fn external_name_change(&mut self, item: Uuid, w: &mut Window, cx: &mut Context<Self>) {
         let (binding, board) = (self.binding.clone(), self.board);
         let executor = cx.background_executor().clone();
         self.saves.retain(|request| !request.is_ready());
         self.saves.push(cx.spawn_in(w, async move |table, cx| {
             // Read through the ordinary authorization route, including viewers.
             let read = session::table(&binding, board, &executor).await;
-            let _ = table.update(cx, |table, cx| {
-                table.finish_external_change(event.item_id, read, cx)
+            let _ = table.update(cx, |table, cx| table.finish_external_change(item, read, cx));
+        }));
+    }
+
+    /// Re-read the whole visible board after a peer's accepted write. The read
+    /// is the same authorized snapshot the board opened with, so filtered and
+    /// windowed visits keep their shape. Only the newest request applies.
+    fn external_board_change(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.external_generation = self.external_generation.wrapping_add(1);
+        if self.external_in_flight {
+            // The running read will notice the newer generation and repeat.
+            return;
+        }
+        self.external_in_flight = true;
+        let generation = self.external_generation;
+        let (binding, board, executor) = (
+            self.binding.clone(),
+            self.board,
+            cx.background_executor().clone(),
+        );
+        let windowed = self.read.is_structure();
+        let projected = self.read.search_revision().is_some();
+        let stage_values = self.read.is_structure() || self.row_windows.used();
+        let name_only = self.read.is_name_only();
+        let search = self.window_search().to_owned();
+        let filters = self.view_filters.clone();
+        self.saves.retain(|request| !request.is_ready());
+        self.saves.push(cx.spawn_in(w, async move |table, cx| {
+            let mut attempts = 0;
+            let result = loop {
+                let result = if name_only {
+                    session::table(&binding, board, &executor)
+                        .await
+                        .map(|read| (read, None, None))
+                } else if windowed && projected {
+                    row_windows::filtered_snapshot(&binding, board, &search, &filters)
+                        .await
+                        .map(|(read, columns, first)| (read, Some((columns, None)), first))
+                } else if windowed {
+                    row_windows::refresh_structure(&binding, board, &search)
+                        .await
+                        .map(|(read, columns)| (read, columns.map(|columns| (columns, None)), None))
+                } else if stage_values {
+                    row_windows::refresh_snapshot(&binding, board, &executor)
+                        .await
+                        .map(|(read, columns, status)| (read, Some((columns, status)), None))
+                } else {
+                    session::table(&binding, board, &executor)
+                        .await
+                        .map(|read| (read, None, None))
+                };
+                // A write between the snapshot and its columns is retried, not
+                // surfaced as a reload message.
+                if matches!(result, Err(EditError::Conflict)) && attempts < 3 {
+                    attempts += 1;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(150))
+                        .await;
+                    continue;
+                }
+                break result;
+            };
+            let _ = table.update_in(cx, |table, w, cx| {
+                table.external_in_flight = false;
+                if table.external_generation != generation {
+                    // A newer accepted change arrived while this read ran.
+                    table.external_board_change(w, cx);
+                    return;
+                }
+                match result {
+                    Ok((read, staged, first)) => {
+                        table.finish_external_board(read, staged, first, w, cx)
+                    }
+                    Err(error) => {
+                        table.report(&error, cx);
+                        if matches!(error, EditError::PermissionDenied | EditError::Missing) {
+                            cx.emit(AccessLost(error));
+                        }
+                    }
+                }
             });
         }));
+    }
+
+    fn finish_external_board(
+        &mut self,
+        mut read: MainTableRead,
+        staged: Option<(ColumnTable, Option<StatusTable>)>,
+        first: Option<TableWindow>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A local row may already carry a newer accepted title than this
+        // snapshot; keep it. Drafts stay in their own editors.
+        for accepted in self.read.groups().iter().flat_map(|group| group.items()) {
+            read.accept_item_name(accepted);
+        }
+        self.read = read;
+        let folds = self.folds.clone();
+        self.mount_snapshot(staged, first, w, cx);
+        // Folding is this visit's own state; a peer's write must not unfold it.
+        self.folds = folds;
+        self.message = "";
+        cx.notify();
     }
 
     fn finish_external_change(
@@ -1252,7 +1368,7 @@ impl Table {
         if drafts.unavailable {
             for group in drafts.changed.keys() {
                 if let Some(entry) = self.entries.get_mut(group)
-                    && (entry.notice.is_empty() || entry.notice == "Saving item…")
+                    && entry.notice.is_empty()
                     && !entry.input.read(cx).value().is_empty()
                 {
                     entry.notice = "The item draft could not be retained. Keep this editor open until it is saved.";
@@ -1517,7 +1633,7 @@ impl Table {
             cx.notify();
             return;
         }
-        entry.notice = "Saving item…";
+        entry.notice = "";
         entry.retry = false;
         if let Some(drafts) = &mut self.entry_drafts
             && drafts.pending
@@ -2584,19 +2700,9 @@ impl Render for Table {
         } else {
             body = body.child(self.render_groups(w, cx));
         }
-        body = body.child(status(
-            if self.pending
-                && !self.status.is_saving()
-                && !self
-                    .entries
-                    .values()
-                    .any(|entry| entry.notice == "Saving item…")
-            {
-                "Working…"
-            } else {
-                self.message
-            },
-        ));
+        // Only an error or recovery message is shown; routine writes have no
+        // status copy.
+        body = body.child(status(self.message));
         div()
             .id("main-table-viewport")
             .relative()

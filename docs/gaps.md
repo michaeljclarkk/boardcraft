@@ -1,6 +1,8 @@
 # Current gaps
 
-Updated 2026-12-04. This is the short list of what is not done or not verified. A gap leaves this file when the running app shows it fixed, not when a test passes.
+**Realtime, 2026-12-05.** Windows, two Chrome sessions and `Tuesday_Test_Pixel_16G` concurrently showed each other's renames and Status edits without reload or save-status copy. The SSE feed sends sequence ids, replays after `Last-Event-ID`, reconnects the native and browser clients, and suppresses a logged-out session. Board events are freshness hints: the client re-reads through its ordinary authorization and keeps local drafts, selection, folds and scroll. Presence is concurrent readers only; the reference has no roster. Window close still ends a feed worker at its next event rather than immediately. [Realtime checks](workflows.md#2026-12-05--concurrent-multi-client-board-realtime)
+
+Updated 2026-12-05. This is the short list of what is not done or not verified. A gap leaves this file when the running app shows it fixed, not when a test passes.
 
 **Durable jobs, 2026-12-04.** The queue, recurring registry, leases, retry, restart recovery and inspection/cancel API are implemented in `crates/jobs`. File purge, `deliver-local-notifications` and `run-board-imports` are live; delivery checks current access/preferences and suppresses a lost grant, and imports claim a two-minute lease and survive a stopped process. Retry backoff and cancellation are verified by PostgreSQL checks but were not induced in the running server. Five of the reference's eight recurring job bodies remain blocked on their own areas: Monday captures/import sets, scheduled posts, Aircall receipts and Sidekick turns. The reference exposes no Jobs dashboard, so no product inspection screen exists. [Import checks](workflows.md#2026-12-04--runcsvimports) · [Delivery checks](workflows.md#2026-12-04--delivernotifications) · [Engine checks](workflows.md#2026-12-04--durable-jobs-engine-and-file-purge)
 

@@ -7,8 +7,14 @@ use uuid::Uuid;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChangeKind {
+    /// An existing item's accepted title/revision changed.
     ItemRenamed,
+    /// A new item is visible on the board.
     ItemCreated,
+    /// Any other accepted board write: a cell, group, order, lifecycle or
+    /// column change. The payload is a freshness hint only, so the client
+    /// re-reads the board through its ordinary authorized route.
+    BoardChanged,
     ProfileTitleChanged,
     MyWorkPreferences,
 }
@@ -104,10 +110,16 @@ mod feed {
     }
 
     impl EditClient {
-        /// Open the accepted-change feed. The event body is text/event-stream;
-        /// exactly one content type is required so an ordinary JSON response can
-        /// never be mistaken for a subscription.
+        /// Open the accepted-change feed from the start of the retained history.
         pub fn subscribe_changes(&self) -> Result<ChangeFeed, EditError> {
+            self.subscribe_changes_from(None)
+        }
+
+        /// Reconnect after `after`, asking the host to replay every retained
+        /// event this client has not applied yet. The event body is
+        /// text/event-stream; exactly one content type is required so an
+        /// ordinary JSON response can never be mistaken for a subscription.
+        pub fn subscribe_changes_from(&self, after: Option<u64>) -> Result<ChangeFeed, EditError> {
             let config = ureq::Agent::config_builder()
                 .proxy(None)
                 .max_redirects(0)
@@ -116,10 +128,12 @@ mod feed {
                 .build();
             let http: ureq::Agent = config.into();
             let url = format!("{}/navigation/events", self.origin());
-            let response = self
-                .authorize(http.get(url))
-                .call()
-                .map_err(request_error)?;
+            let request = self.authorize(http.get(url));
+            let request = match after {
+                Some(after) => request.header("Last-Event-ID", after.to_string()),
+                None => request,
+            };
+            let response = request.call().map_err(request_error)?;
             let mut types = response
                 .headers()
                 .get_all("Content-Type")

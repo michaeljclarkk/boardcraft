@@ -1183,11 +1183,7 @@ impl GlobalSearch {
                     .ghost()
                     .small()
                     .icon(IconName::Star)
-                    .accessibility_label(if self.saving {
-                        "Saving search"
-                    } else {
-                        "Save search"
-                    })
+                    .accessibility_label("Save search")
                     .disabled(
                         self.criteria.query.trim().is_empty() || self.action_request.is_some(),
                     )

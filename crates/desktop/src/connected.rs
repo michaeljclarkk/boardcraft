@@ -542,18 +542,36 @@ impl Connected {
         let worker_stop = stop.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let Ok(mut feed) = client.subscribe_changes() else {
-                return;
-            };
+            // A dropped feed reconnects from the last applied sequence. The
+            // retained history closes the gap; a rejected session stops.
+            let mut last = None;
             while !worker_stop.load(Ordering::Relaxed) {
-                match feed.next() {
-                    Ok(event) => {
-                        if sender.send(event).is_err() {
+                match client.subscribe_changes_from(last) {
+                    Ok(mut feed) => loop {
+                        if worker_stop.load(Ordering::Relaxed) {
                             return;
                         }
+                        match feed.next() {
+                            Ok(event) => {
+                                last = Some(event.seq);
+                                if sender.send(Ok(event)).is_err() {
+                                    return;
+                                }
+                            }
+                            Err(EditError::SessionRejected) => {
+                                let _ = sender.send(Err(EditError::SessionRejected));
+                                return;
+                            }
+                            Err(_) => break,
+                        }
+                    },
+                    Err(EditError::SessionRejected) => {
+                        let _ = sender.send(Err(EditError::SessionRejected));
+                        return;
                     }
-                    Err(_) => return,
+                    Err(_) => (),
                 }
+                std::thread::sleep(std::time::Duration::from_secs(1));
             }
         });
         cx.spawn_in(w, async move |view, cx| {
@@ -567,8 +585,15 @@ impl Connected {
                 let events = receiver.try_iter().collect::<Vec<_>>();
                 if view
                     .update_in(cx, |view, w, cx| {
-                        if let Some(workspace) = &view.workspace {
-                            for event in events {
+                        for outcome in events {
+                            let event = match outcome {
+                                Ok(event) => event,
+                                Err(_) => {
+                                    view.signed_out(w, cx);
+                                    return;
+                                }
+                            };
+                            if let Some(workspace) = &view.workspace {
                                 workspace.update(cx, |view, cx| view.receive_change(event, w, cx));
                             }
                         }

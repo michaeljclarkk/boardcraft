@@ -88,6 +88,12 @@ impl Token {
     fn digest(&self) -> digest::Digest {
         digest::digest(&digest::SHA256, self.0.as_bytes())
     }
+
+    /// The same opaque session key `account_sessions` stores. A host that
+    /// keeps a long-lived reader can revalidate it without keeping the token.
+    pub fn digest_bytes(&self) -> Vec<u8> {
+        self.digest().as_ref().to_vec()
+    }
 }
 
 pub fn migrate(config: &Config) -> Result<(), Error> {

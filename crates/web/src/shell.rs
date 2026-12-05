@@ -1,7 +1,7 @@
 //! Browser binding, history and transport adapter. Product screens live in boardcraft-ui.
 use crate::{binding, board_transport::BrowserSessionTransport, session};
 use boardcraft_mobile_edit_client::{
-    CellValue, ChangeKind, Credentials, EditError, MY_WORK_WEB_PATH, UserTimeFormat,
+    CellValue, Credentials, EditError, MY_WORK_WEB_PATH, UserTimeFormat,
 };
 use boardcraft_ui::{
     LoginForm, SignIn, SignInFailure, SignInSubmitted, UiPresentation,
@@ -393,22 +393,20 @@ impl Shell {
     }
     fn start_feed(&mut self, binding: String, w: &mut Window, cx: &mut Context<Self>) {
         self.feed = Some(cx.spawn_in(w, async move |shell, cx| {
+            // Resume from the last applied event, so a dropped stream catches
+            // up through the host's retained history instead of silently
+            // missing a peer's accepted change.
+            let mut last = None;
             loop {
-                let result = session::listen_changes(&binding, |event| {
-                    if matches!(
-                        event.kind,
-                        ChangeKind::ProfileTitleChanged
-                            | ChangeKind::MyWorkPreferences
-                            | ChangeKind::ItemCreated
-                    ) {
-                        let _ = shell.update_in(cx, |shell, w, cx| {
-                            if let Some(workspace) = &shell.workspace {
-                                workspace.update(cx, |workspace, cx| {
-                                    workspace.receive_change(event, w, cx)
-                                });
-                            }
-                        });
-                    }
+                let executor = cx.background_executor().clone();
+                let result = session::listen_changes(&binding, last, &executor, |event| {
+                    last = Some(event.seq);
+                    let _ = shell.update_in(cx, |shell, w, cx| {
+                        if let Some(workspace) = &shell.workspace {
+                            workspace
+                                .update(cx, |workspace, cx| workspace.receive_change(event, w, cx));
+                        }
+                    });
                 })
                 .await;
                 if result == Err(EditError::SessionRejected) {

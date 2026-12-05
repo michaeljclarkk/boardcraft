@@ -208,11 +208,6 @@ impl Render for NameRow {
                 || !self.editable
                 || matches!(self.phase, Phase::ReadingForRetry | Phase::Pending(_)),
         )
-        .message(if matches!(self.phase, Phase::Pending(_)) {
-            "Saving…"
-        } else {
-            ""
-        })
         .on_action(move |action, w, cx| {
             let _ = owner.update(cx, |row, cx| match action {
                 crate::ItemNameAction::Open => {

@@ -78,8 +78,16 @@ pub(super) fn route(
     }
     if let Some((board, item, recipients)) = created {
         for recipient in recipients {
-            hub.publish_item_created(recipient, board, item);
+            hub.publish_my_work_item(recipient);
         }
+        // The creating person is not always in the explicit recipient list,
+        // and every other board reader still needs the new row.
+        hub.publish_board(
+            db,
+            boardcraft_mobile_edit_client::ChangeKind::ItemCreated,
+            board,
+            item,
+        );
     }
     Ok((body, None))
 }

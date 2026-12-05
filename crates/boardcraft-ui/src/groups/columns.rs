@@ -5654,9 +5654,7 @@ impl Render for ColumnEditor {
                     )
                     .child(
                         Button::new("column-create")
-                            .label(if self.busy {
-                                "Saving…"
-                            } else if self.editing {
+                            .label(if self.editing {
                                 "Save column"
                             } else {
                                 "Add column"

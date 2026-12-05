@@ -1,6 +1,6 @@
 //! Android's blocking event feed. Shared Workspace applies the accepted change.
 use crate::BoardView;
-use boardcraft_mobile_edit_client::{ChangeEvent, EditClient};
+use boardcraft_mobile_edit_client::{ChangeEvent, EditClient, EditError};
 use gpui_kit::*;
 use std::{
     sync::{
@@ -21,23 +21,41 @@ impl Drop for Changes {
     }
 }
 
-fn open(client: EditClient) -> (Receiver<ChangeEvent>, Changes) {
+fn open(client: EditClient) -> (Receiver<Result<ChangeEvent, EditError>>, Changes) {
     let (sender, events) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = stop.clone();
     std::thread::spawn(move || {
-        let Ok(mut feed) = client.subscribe_changes() else {
-            return;
-        };
+        // Reconnect from the last applied sequence; retained history closes
+        // the gap. A rejected session stops the feed and asks for sign-in.
+        let mut last = None;
         while !worker_stop.load(Ordering::Relaxed) {
-            match feed.next() {
-                Ok(event) => {
-                    if sender.send(event).is_err() {
+            match client.subscribe_changes_from(last) {
+                Ok(mut feed) => loop {
+                    if worker_stop.load(Ordering::Relaxed) {
                         return;
                     }
+                    match feed.next() {
+                        Ok(event) => {
+                            last = Some(event.seq);
+                            if sender.send(Ok(event)).is_err() {
+                                return;
+                            }
+                        }
+                        Err(EditError::SessionRejected) => {
+                            let _ = sender.send(Err(EditError::SessionRejected));
+                            return;
+                        }
+                        Err(_) => break,
+                    }
+                },
+                Err(EditError::SessionRejected) => {
+                    let _ = sender.send(Err(EditError::SessionRejected));
+                    return;
                 }
-                Err(_) => return,
+                Err(_) => (),
             }
+            std::thread::sleep(Duration::from_secs(1));
         }
     });
     (events, Changes { stop })
@@ -69,12 +87,16 @@ impl BoardView {
                     }
                     loop {
                         match events.try_recv() {
-                            Ok(event) => {
+                            Ok(Ok(event)) => {
                                 if let Some(workspace) = &view.workspace {
                                     workspace.update(cx, |workspace, cx| {
                                         workspace.receive_change(event, window, cx)
                                     });
                                 }
+                            }
+                            Ok(Err(_)) => {
+                                view.reject_session(window, cx);
+                                return false;
                             }
                             Err(TryRecvError::Empty) => return true,
                             Err(TryRecvError::Disconnected) => return false,

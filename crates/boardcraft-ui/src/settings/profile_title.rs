@@ -450,20 +450,6 @@ impl SettingsContent {
                 ),
             );
         }
-        if saving {
-            field = field.child(
-                div()
-                    .id("desktop-profile-title-saving")
-                    .test_support()
-                    .role(Role::Status)
-                    .aria_label("Saving…")
-                    .px_1p5()
-                    .py_0p5()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Saving…"),
-            );
-        }
         let failed = title.error.is_some() || title.storage_error && dirty.is_some();
         if !saving && (failed || title.recovered || dirty.is_some() && title.editing.is_none()) {
             let message = if failed {

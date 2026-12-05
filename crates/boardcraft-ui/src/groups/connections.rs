@@ -820,14 +820,6 @@ impl ConnectionPicker {
             );
         }
         body = body.child(self.result_list(w, cx));
-        if self.busy {
-            body = body.child(
-                div()
-                    .id("connection-saving")
-                    .role(Role::Status)
-                    .child("Saving connection…"),
-            );
-        }
         body.into_any_element()
     }
 }

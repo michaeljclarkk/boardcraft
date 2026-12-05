@@ -40,7 +40,9 @@ use boardcraft_board::{
     store::{self, SaveError, StoredItem},
     views,
 };
-use boardcraft_mobile_edit_client::{BOARD_ACCESS_HEADER, Credentials, NameEdit, SavedItem};
+use boardcraft_mobile_edit_client::{
+    BOARD_ACCESS_HEADER, ChangeKind, Credentials, NameEdit, SavedItem,
+};
 use postgres::{Client, Config, NoTls};
 use tiny_http::{Header, Method, Response, Server};
 use uuid::Uuid;
@@ -298,8 +300,10 @@ impl Host {
                 let result = if wrong_host {
                     Err(ApiError::Status(403))
                 } else if mode == Mode::Web && path == "/web/api/navigation/events" {
+                    // The browser subscribes to board freshness hints as well
+                    // as its own account changes, exactly like native clients.
                     let actor = sessions.event_actor(&req);
-                    realtime::route(&mut db, req, "/navigation/events", actor, &hub, false);
+                    realtime::route(&mut db, req, "/navigation/events", actor, &hub, true);
                     continue;
                 } else if let Some(route) = path
                     .strip_prefix(web_session::PREFIX)
@@ -625,10 +629,10 @@ fn operation(
                 .map_err(ApiError::from)
         }
         _ if navigation && path.starts_with("/navigation/columns/") => {
-            column_cells::route(db, req, &path, actor())
+            column_cells::route(db, req, &path, actor(), hub)
         }
         _ if navigation && path.starts_with("/navigation/connections/") => {
-            connections::route(db, req, &path, actor())
+            connections::route(db, req, &path, actor(), hub)
         }
         _ if navigation && path.starts_with("/navigation/files/") => {
             files::route(db, req, &path, actor())
@@ -637,7 +641,7 @@ fn operation(
             column_cells::tags(db, req, &path, actor())
         }
         _ if navigation && path.starts_with("/navigation/status/") => {
-            columns::route(db, req, &path, actor()).map_err(ApiError::from)
+            columns::route(db, req, &path, actor(), hub).map_err(ApiError::from)
         }
         _ if navigation
             && path.starts_with("/navigation/boards/")
@@ -1069,6 +1073,18 @@ fn handle(
     let fold = matches!(action, Action::Fold(_));
     // Publish only the changed rename acknowledged by the transaction.
     let mut renamed = None;
+    // Every other accepted write is a board freshness hint. Reads and an
+    // unchanged rename publish nothing.
+    let board_write = !matches!(
+        action,
+        Action::Read
+            | Action::ReadName(_)
+            | Action::Views
+            | Action::ArchivePage(_)
+            | Action::TrashPage
+            | Action::Rename(..)
+    );
+    let changed_item = target.map(ItemId::as_uuid);
     let body = match action {
         Action::Views => {
             let rows = views::list(&mut tx, board, account.id).map_err(view_error)?;
@@ -1470,7 +1486,14 @@ fn handle(
         500u16
     })?;
     if let Some(item) = renamed {
-        events.publish_rename(requested, item.as_uuid());
+        events.publish_rename(db, requested, item.as_uuid());
+    } else if board_write {
+        events.publish_board(
+            db,
+            ChangeKind::BoardChanged,
+            requested,
+            changed_item.unwrap_or_default(),
+        );
     }
     let hint = matches!(operation, ScopedRead)
         || ((mode == Mode::Web || revision.is_some()) && matches!(operation, SelectedRead));

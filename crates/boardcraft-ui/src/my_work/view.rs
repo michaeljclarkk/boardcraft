@@ -423,15 +423,9 @@ impl MyWork {
             .action_error
             .as_ref()
             .or(self.read_error.as_ref().map(|(_, message)| message));
-        let status = error
-            .map(String::as_str)
-            .or_else(|| {
-                matches!(self.reading, Some(Read::More(_, _))).then_some("Loading more items…")
-            })
-            .or_else(|| {
-                (self.write.is_some() && self.pending_hide_done.is_some())
-                    .then_some("Saving preferences…")
-            });
+        let status = error.map(String::as_str).or_else(|| {
+            matches!(self.reading, Some(Read::More(_, _))).then_some("Loading more items…")
+        });
         let spinner =
             mobile && self.reading.is_some() && (self.loaded_pages == 0 || self.pull_refreshing);
         if status.is_none() && !spinner {
@@ -1067,7 +1061,7 @@ impl MyWork {
             let disabled = writing || picker.loading || picker.load_error.is_some();
             painted_label(
                 Button::new("my-work-apply").primary(),
-                if writing { "Saving…" } else { "Apply" },
+                "Apply",
                 if disabled { palette.secondary } else { white() },
             )
             .disabled(disabled)
