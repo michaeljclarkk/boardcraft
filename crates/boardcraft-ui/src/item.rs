@@ -1,13 +1,18 @@
 //! Tuesday mobile's item screen: one shared presentation for the single-item
 //! authorized snapshot, its four tabs, overflow sheet and retry state.
+use crate::groups::files::{FilesCell, FilesEvent};
+use crate::presentation::UiPresentation;
 use crate::session::Session;
-use boardcraft_mobile_edit_client::{CellValue, ColumnKind, ConnectionPreview};
+use boardcraft_mobile_edit_client::{
+    CellValue, ColumnKind, ConnectionPreview, FileEntry, FilePage, UploadColumnFile,
+};
 use gpui_kit::{
-    AnyElement, Context, EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Task, TestSupportExt, Window,
+    AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window,
+    base::Disableable,
     component::{
-        ActiveTheme, Placement, WindowExt,
+        ActiveTheme, Placement, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         spinner::Spinner,
     },
@@ -15,6 +20,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     px,
 };
+use std::collections::HashMap;
 use uuid::Uuid;
 
 mod extraction;
@@ -74,6 +80,15 @@ pub(crate) enum ItemScreenEvent {
 
 impl EventEmitter<ItemScreenEvent> for ItemScreen {}
 
+/// One Files column shown in the item's Files tab. The tab keeps Tuesday's
+/// per-file gallery while each file preview comes from the shared Files cell.
+struct ItemFileGroup {
+    column: Uuid,
+    title: String,
+    page: Option<FilePage>,
+    error: Option<SharedString>,
+}
+
 pub struct ItemScreen {
     session: Session,
     board: Uuid,
@@ -86,8 +101,17 @@ pub struct ItemScreen {
     message: SharedString,
     failed: bool,
     tab: ItemTab,
+    presentation: UiPresentation,
     desktop: bool,
     desktop_close_label: &'static str,
+    files: Vec<ItemFileGroup>,
+    files_loaded: bool,
+    files_request: Option<Task<()>>,
+    file_error: Option<SharedString>,
+    file_upload: Option<Task<()>>,
+    uploading: bool,
+    file_previews: HashMap<Uuid, Entity<FilesCell>>,
+    file_subscriptions: Vec<Subscription>,
     work_column: Option<Uuid>,
     request: Option<Task<()>>,
     time_tick: Option<Task<()>>,
@@ -121,8 +145,17 @@ impl ItemScreen {
             message: SharedString::default(),
             failed: false,
             tab: ItemTab::Columns,
+            presentation: UiPresentation::Mobile,
             desktop: false,
             desktop_close_label: "Back to My Work",
+            files: Vec::new(),
+            files_loaded: false,
+            files_request: None,
+            file_error: None,
+            file_upload: None,
+            uploading: false,
+            file_previews: HashMap::new(),
+            file_subscriptions: Vec::new(),
             work_column: None,
             request: None,
             time_tick: None,
@@ -158,7 +191,234 @@ impl ItemScreen {
 
     pub(crate) fn use_desktop_drawer(&mut self, cx: &mut Context<Self>) {
         self.desktop = true;
+        self.presentation = UiPresentation::Desktop;
         self.tab = ItemTab::Updates;
+        cx.notify();
+    }
+
+    fn select_tab(&mut self, tab: ItemTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
+        if tab == ItemTab::Files {
+            self.load_files(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn files_columns(&self) -> Vec<(Uuid, String)> {
+        let Some(preview) = &self.preview else {
+            return Vec::new();
+        };
+        preview
+            .columns
+            .columns
+            .iter()
+            .filter(|column| column.kind == ColumnKind::Files)
+            .map(|column| (column.id, column.title.clone()))
+            .collect()
+    }
+
+    fn load_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files_request.is_some() {
+            return;
+        }
+        let columns = self.files_columns();
+        if columns.is_empty() {
+            self.files.clear();
+            self.files_loaded = true;
+            cx.notify();
+            return;
+        }
+        self.files = columns
+            .iter()
+            .map(|(column, title)| ItemFileGroup {
+                column: *column,
+                title: title.clone(),
+                page: None,
+                error: None,
+            })
+            .collect();
+        self.files_loaded = false;
+        self.file_error = None;
+        let (session, board, item) = (self.session.clone(), self.board, self.item);
+        let executor = cx.background_executor().clone();
+        self.files_request = Some(cx.spawn_in(window, async move |screen, cx| {
+            let mut pages = Vec::with_capacity(columns.len());
+            for (column, _) in &columns {
+                let page =
+                    crate::session::read_files(&session, board, *column, item, 0, &executor).await;
+                pages.push((*column, page));
+            }
+            let _ = screen.update_in(cx, |screen, _, cx| {
+                screen.files_request = None;
+                for (column, result) in pages {
+                    let Some(group) = screen.files.iter_mut().find(|group| group.column == column)
+                    else {
+                        continue;
+                    };
+                    match result {
+                        Ok(page) => group.page = Some(page),
+                        Err(error) => {
+                            group.error = Some(crate::home::reason(&error).to_owned().into())
+                        }
+                    }
+                }
+                screen.files_loaded = true;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn open_file_preview(
+        &mut self,
+        column: Uuid,
+        file: &FileEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(preview) = &self.preview else {
+            return;
+        };
+        let Some(column_definition) = preview
+            .columns
+            .columns
+            .iter()
+            .find(|entry| entry.id == column)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(typed) = preview
+            .columns
+            .cells
+            .iter()
+            .find(|cell| cell.item_id == self.item && cell.column_id == column)
+            .cloned()
+        else {
+            return;
+        };
+        let cell = if let Some(cell) = self.file_previews.get(&column) {
+            cell.clone()
+        } else {
+            let actor = preview.columns.actor_id;
+            let item_name = preview.item_name.clone();
+            let cell = cx.new(|cx| {
+                FilesCell::new(
+                    self.session.clone(),
+                    actor,
+                    self.board,
+                    &typed,
+                    &column_definition.title,
+                    &item_name,
+                    window,
+                    cx,
+                )
+            });
+            cell.update(cx, |cell, cx| {
+                cell.configure(self.presentation, preview.can_edit, false, cx)
+            });
+            self.file_subscriptions.push(cx.subscribe_in(
+                &cell,
+                window,
+                |screen, _, event: &FilesEvent, window, cx| match event {
+                    FilesEvent::Changed => {
+                        screen.load_files(window, cx);
+                        screen.reload(window, cx);
+                    }
+                    FilesEvent::AccessLost(error) => {
+                        screen.file_error = Some(crate::home::reason(error).to_owned().into());
+                    }
+                },
+            ));
+            self.file_previews.insert(column, cell.clone());
+            cell
+        };
+        let id = file.id;
+        cell.update(cx, |cell, cx| cell.open_file(id, window, cx));
+    }
+
+    fn upload_to_column(&mut self, column: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if self.uploading {
+            return;
+        }
+        let Some(preview) = &self.preview else {
+            return;
+        };
+        if !preview.can_edit {
+            return;
+        }
+        let picked = self.session.pick_column_files(cx);
+        self.uploading = true;
+        self.file_error = None;
+        let (session, board, item) = (self.session.clone(), self.board, self.item);
+        let executor = cx.background_executor().clone();
+        self.file_upload = Some(cx.spawn_in(window, async move |screen, cx| {
+            let picked = picked.await;
+            let mut failure = None;
+            match picked {
+                Ok(Some(files)) => {
+                    for selected in files {
+                        if selected.size() > boardcraft_mobile_edit_client::MAXIMUM_FILE_BYTES {
+                            failure = Some(format!(
+                                "{} exceeds the 10 MiB file limit.",
+                                selected.name()
+                            ));
+                            break;
+                        }
+                        let bytes = match selected.read().await {
+                            Ok(bytes) if bytes.len() as u64 == selected.size() => bytes,
+                            Ok(_) => {
+                                failure = Some(
+                                    "A selected file changed while it was read. Reselect it."
+                                        .to_owned(),
+                                );
+                                break;
+                            }
+                            Err(error) => {
+                                failure = Some(error);
+                                break;
+                            }
+                        };
+                        let current = match crate::session::read_files(
+                            &session, board, column, item, 0, &executor,
+                        )
+                        .await
+                        {
+                            Ok(current) => current,
+                            Err(error) => {
+                                failure = Some(crate::home::reason(&error).to_owned());
+                                break;
+                            }
+                        };
+                        let input = UploadColumnFile::new(
+                            Uuid::new_v4(),
+                            selected.name().to_owned(),
+                            bytes,
+                            current.item_revision,
+                            current.column_revision,
+                        );
+                        if let Err(error) = crate::session::upload_file(
+                            &session, board, column, item, input, &executor,
+                        )
+                        .await
+                        {
+                            failure = Some(crate::home::reason(&error).to_owned());
+                            break;
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => failure = Some(error),
+            }
+            let _ = screen.update_in(cx, |screen, window, cx| {
+                screen.uploading = false;
+                screen.file_upload = None;
+                screen.file_error = failure.map(SharedString::from);
+                screen.load_files(window, cx);
+                screen.reload(window, cx);
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -199,6 +459,9 @@ impl ItemScreen {
                         screen.preview = Some(preview);
                         screen.message = SharedString::default();
                         screen.failed = false;
+                        if matches!(screen.tab, ItemTab::Files) {
+                            screen.load_files(window, cx);
+                        }
                     }
                     Err(error) => {
                         let reason = crate::home::reason(&error);
@@ -550,30 +813,22 @@ impl ItemScreen {
             )
     }
 
-    fn files_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn files_body(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(preview) = &self.preview else {
             return div().into_any_element();
         };
-        let mut rows = Vec::new();
-        let mut total = 0u64;
-        for column in &preview.columns.columns {
-            let Some(cell) = preview
-                .columns
-                .cells
-                .iter()
-                .find(|cell| cell.item_id == preview.item_id && cell.column_id == column.id)
-            else {
-                continue;
-            };
-            let CellValue::Files(count) = &cell.value else {
-                continue;
-            };
-            total += count;
-            if *count > 0 {
-                rows.push((column.id, column.title.clone(), *count));
-            }
-        }
-        if total == 0 || rows.is_empty() {
+        let can_edit = preview.can_edit;
+        let total: u64 = preview
+            .columns
+            .cells
+            .iter()
+            .filter_map(|cell| match &cell.value {
+                CellValue::Files(count) if cell.item_id == preview.item_id => Some(*count),
+                _ => None,
+            })
+            .sum();
+        if total == 0 || self.files.is_empty() {
+            let first = self.files_columns().first().map(|(column, _)| *column);
             return div()
                 .id("mobile-item-files-empty")
                 .test_support()
@@ -605,38 +860,171 @@ impl ItemScreen {
                         .text_center()
                         .child(FILES_EMPTY_BODY),
                 )
+                .when(can_edit && first.is_some(), |body| {
+                    let column = first.unwrap();
+                    body.child(
+                        Button::new("mobile-item-files-add")
+                            .label("Upload file")
+                            .on_click(cx.listener(move |screen, _, window, cx| {
+                                screen.upload_to_column(column, window, cx)
+                            })),
+                    )
+                })
                 .into_any_element();
         }
-        let mut list = div().flex().flex_col().gap(px(12.));
-        for (id, title, count) in rows {
+        let mut body = div()
+            .id("mobile-item-files")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(px(16.));
+        if let Some(error) = &self.file_error {
+            body = body.child(
+                div()
+                    .id("mobile-item-files-error")
+                    .role(Role::Alert)
+                    .test_support()
+                    .text_size(px(13.))
+                    .text_color(cx.theme().danger)
+                    .child(error.clone()),
+            );
+        }
+        for group in &self.files {
+            let column = group.column;
+            let title = group.title.clone();
+            let page = group.page.as_ref();
+            let count = self
+                .preview
+                .as_ref()
+                .and_then(|preview| {
+                    preview.columns.cells.iter().find_map(|cell| {
+                        (cell.item_id == preview.item_id && cell.column_id == column).then(|| {
+                            match &cell.value {
+                                CellValue::Files(count) => *count,
+                                _ => 0,
+                            }
+                        })
+                    })
+                })
+                .unwrap_or(0);
             let detail = if count == 1 {
                 "1 file".to_owned()
             } else {
                 format!("{count} files")
             };
-            list = list.child(
+            body = body.child(
                 div()
-                    .id(SharedString::from(format!("mobile-item-file-{id}")))
+                    .id(SharedString::from(format!("mobile-item-file-{column}")))
                     .test_support()
                     .aria_label(SharedString::from(format!("{title} · {detail}")))
                     .flex()
-                    .flex_col()
-                    .gap(px(6.))
+                    .items_center()
+                    .gap(px(8.))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_size(px(13.))
                             .text_color(cx.theme().muted_foreground)
-                            .child(title),
+                            .child(format!("{title} · {detail}")),
                     )
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .text_color(cx.theme().foreground)
-                            .child(detail),
-                    ),
+                    .when(can_edit, |header| {
+                        header.child(
+                            Button::new(SharedString::from(format!(
+                                "mobile-item-files-add-{column}"
+                            )))
+                            .small()
+                            .label("Upload file")
+                            .disabled(self.uploading)
+                            .on_click(cx.listener(
+                                move |screen, _, window, cx| {
+                                    screen.upload_to_column(column, window, cx)
+                                },
+                            )),
+                        )
+                    }),
             );
+            if let Some(error) = &group.error {
+                body = body.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "mobile-item-file-error-{column}"
+                        )))
+                        .role(Role::Alert)
+                        .test_support()
+                        .text_size(px(13.))
+                        .text_color(cx.theme().danger)
+                        .child(error.clone()),
+                );
+            }
+            let Some(page) = page else {
+                body = body.child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Loading files…"),
+                );
+                continue;
+            };
+            if page.files.is_empty() {
+                body = body.child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child("No files in this column."),
+                );
+            }
+            for file in &page.files {
+                let file = file.clone();
+                let file_for_open = file.clone();
+                let id = file.id;
+                let source = if file.post_id.is_some() {
+                    "Update source"
+                } else {
+                    "Files gallery"
+                };
+                body = body.child(
+                    div()
+                        .id(SharedString::from(format!("mobile-item-file-entry-{id}")))
+                        .test_support()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .p(px(10.))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .rounded(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "mobile-item-file-open-{id}"
+                                    )))
+                                    .ghost()
+                                    .label(file.name.clone())
+                                    .on_click(cx.listener(move |screen, _, window, cx| {
+                                        screen.open_file_preview(column, &file_for_open, window, cx)
+                                    })),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!(
+                                            "{} · {source} · V1",
+                                            crate::groups::files::format_file_size(file.size)
+                                        )),
+                                ),
+                        ),
+                );
+            }
         }
-        list.into_any_element()
+        body.into_any_element()
     }
 
     fn item_card_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -660,7 +1048,7 @@ impl ItemScreen {
             )
     }
 
-    fn tab_body(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn tab_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         match self.tab {
             ItemTab::Columns => self.columns_body(cx).into_any_element(),
             ItemTab::Updates => self.updates_body(cx).into_any_element(),
@@ -669,17 +1057,15 @@ impl ItemScreen {
         }
     }
 
-    fn desktop_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn desktop_drawer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.current_title();
         let tab = |id, label, kind| {
-            Button::new(id)
-                .ghost()
-                .label(label)
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.tab = kind;
+            Button::new(id).ghost().label(label).on_click(cx.listener(
+                move |view, _, window, cx| {
                     view.scroll.set_offset(Default::default());
-                    cx.notify();
-                }))
+                    view.select_tab(kind, window, cx);
+                },
+            ))
         };
         div()
             .id("desktop-my-work-item")
@@ -872,11 +1258,10 @@ impl Render for ItemScreen {
                     })
                     .text_color(cx.theme().foreground)
                     .child(tab.label())
-                    .on_click(cx.listener(move |screen, _, _, cx| {
+                    .on_click(cx.listener(move |screen, _, window, cx| {
                         if screen.tab != tab {
-                            screen.tab = tab;
                             screen.scroll.set_offset(Default::default());
-                            cx.notify();
+                            screen.select_tab(tab, window, cx);
                         }
                     })),
             );

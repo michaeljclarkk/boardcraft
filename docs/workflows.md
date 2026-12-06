@@ -1,5 +1,20 @@
 # Workflow and gap register
 
+## 2026-12-06 - Standalone preview, item Files and default Status labels
+
+The reference's `FilePreview` is `width: min(1050px, calc(100vw - 24px))` and is used by board cells, the item panel, updates and search. The port kept the renderer inside the 1180 px Files manager only. `FilesCell::open_file` now opens the same shared preview directly with no manager flash, and the standalone dialog uses the reference 1050 px width (full width on touch); the manager keeps its wider structure dialog. The item Files tab reuses that renderer and lists every file across the item's Files columns with name, size and source (`Files gallery`/`Update source`), one Upload file command per column and Download inside the preview.
+
+PDF now renders every page's geometry in a continuous scroll; full rasters are produced off the UI thread in a bounded cache around the visible page, thumbnails are cached separately and the desktop shows a sidebar (touch a collapsible 44 px strip). `craft-pdf`'s text device extracts glyphs per page, search is lazy, case-insensitive and ordered, with `N of M`, Previous/Next match and page selection. Links and print remain absent: the pinned craft-pdf reader exposes no annotation surface and no print dependency was added; search has no highlight overlay. Video keeps the existing Play/Pause/seek/Mute/volume row and adds in-dialog Fullscreen and Picture-in-picture over the same `VideoSession`.
+
+Live on Review `9556925d-ab54-4ad5-b093-a1356a437836`, item `Review`, Files column `584baec8-...`:
+- Windows and Chrome: the manager opened at 1180 px and the preview at 1050 px; `preview-two-pages.pdf` showed pages 1 and 2 in one scroll, `Page 2` searched to `1 of 1` and page `2 / 2`, a thumbnail click returned to page `1 / 2`, and 125% zoom enlarged both pages. Video Fullscreen entered the in-dialog surface on Windows.
+- `Tuesday_Test_Pixel_16G`: the item Files tab listed 10 files, then 11 after upload; it opened `preview-two-pages.pdf`, showed the Pages strip, searched `Page 2` (`1 of 1`, page `2 / 2`), downloaded the 649 B original to `/sdcard/Download`, and uploaded `fixture-image.png` (484 B). Windows then read `11` in the same Files cell.
+- Default labels: Owner App Settings showed Working on it/Done/Stuck from migration 67. Renaming Stuck -> Blocked and Save defaults stored revision 2 with `stuck=Blocked`; adding a Status column then showed Working on it/Done/Blocked, and SQL stored the same three labels plus Empty for the new column.
+
+Checks: `cargo test -p boardcraft-ui files_` 48 passed, `item::` 10, `settings::` 9, the focused `account_status_default_template` PostgreSQL test passed, desktop and pinned-nightly WebAssembly/browser builds pass, and the signed x86_64 Android APK was installed with `install -r` on `emulator-5556`. UI agent `ses_db4ed8dcaffen3A8Lr36gXWs3I`; cross-platform agent `ses_db4ed7d60ffeSSud1R82JtL036`.
+
+Open: PDF links, print and search highlight; video playback/PiP were not re-observed live in this capture (Fullscreen was); extra codecs (HEVC/High 10/4:2:2) and measured wasm playback; Chrome Office/archive re-check after the final restart; browser post-read anchor/write progress; Android API 28 save is compiled but no API 28 device/emulator exists; label deletion has no reference surface; exact phone density/font/focus/keyboard/touch states. The board fixture now also contains the live new Status column and the uploaded `fixture-image.png`; they are real user-visible test changes on the persistent board. Columns 78 -> 84%.
+
 ## 2026-12-06 - LiteDB preview placed out of scope
 
 LiteDB browsing was an explicit use case for Tuesday as an internal tool. Boardcraft is not that internal tool, so an interactive LiteDB preview is out of scope and will not be ported. Every file type remains accepted for upload, storage and Download; when no renderer exists the preview shows the generic `Preview is unavailable for this file type. Download the original to open it.` body and Download stays available. This removes LiteDB from the Files preview's remaining scope. Columns 77 -> 78%.

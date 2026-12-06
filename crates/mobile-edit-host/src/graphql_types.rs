@@ -1118,6 +1118,21 @@ pub(crate) struct GqlStatusLabels {
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "StatusDefaultLabel")]
+pub(crate) struct GqlStatusDefaultLabel {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "StatusDefaults")]
+pub(crate) struct GqlStatusDefaults {
+    pub revision: i32,
+    pub labels: Vec<GqlStatusDefaultLabel>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "ConnectionConfig")]
 pub(crate) struct GqlConnectionConfig {
     pub board_ids: Vec<Uuid>,

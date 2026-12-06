@@ -27,6 +27,7 @@ pub use columns::{
     ChangeTimeSession, TimeSessionAction, TimeTrackingError, TimeTrackingValue, TrackedHistory,
     TrackedSession, change_time_session, read_time_tracking_history,
 };
+mod status_defaults;
 pub use columns::{
     EXTRACTION_NOT_CONFIGURED_MESSAGE, ExtractionError, ExtractionMode, ExtractionResult,
     ExtractionSettings, run_extraction, save_extracted_value,
@@ -34,6 +35,10 @@ pub use columns::{
 pub use files::{
     FileEntry, FileError, FilePage, RemoveColumnFile, UploadColumnFile, read_file, read_files,
     remove_file, upload_file,
+};
+pub use status_defaults::{
+    StatusDefaultLabel, StatusDefaults, StatusDefaultsError, read_status_defaults,
+    save_status_defaults,
 };
 mod group_fields;
 pub use group_fields::{create_group, edit_group};
@@ -689,6 +694,15 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
     {
         tx.batch_execute(include_str!("../migrations/0066_status_label_state.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (66)", &[])?;
+    }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=67", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!(
+            "../migrations/0067_account_status_defaults.sql"
+        ))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (67)", &[])?;
     }
     tx.commit()
 }

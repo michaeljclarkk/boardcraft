@@ -11113,3 +11113,55 @@ fn dropdown_column_creation_saves_initial_options() {
     assert!(!created.labels[0].archived);
     assert!(created.labels[1].archived);
 }
+
+#[test]
+fn account_status_default_template_is_revisioned_and_validated() {
+    use store::{StatusDefaultLabel, StatusDefaultsError};
+
+    let config = test_config();
+    let schema = format!("status_defaults_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+
+    let mut tx = db.transaction().unwrap();
+    let initial = store::read_status_defaults(&mut tx).unwrap();
+    assert_eq!(initial.revision, 1);
+    assert_eq!(
+        initial
+            .labels
+            .iter()
+            .map(|label| (label.id.as_str(), label.name.as_str(), label.color.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("working", "Working on it", "#579bfc"),
+            ("done", "Done", "#00c875"),
+            ("stuck", "Stuck", "#fdab3d"),
+        ]
+    );
+    let labels = vec![
+        StatusDefaultLabel::new("todo", "To do", "#c4c4c4"),
+        StatusDefaultLabel::new("done", "Finished", "#00c875"),
+    ];
+    let saved = store::save_status_defaults(&mut tx, initial.revision, &labels).unwrap();
+    assert_eq!(saved.revision, initial.revision + 1);
+    assert_eq!(saved.labels, labels);
+    assert!(matches!(
+        store::save_status_defaults(&mut tx, initial.revision, &labels),
+        Err(StatusDefaultsError::Conflict)
+    ));
+    assert!(matches!(
+        store::save_status_defaults(&mut tx, saved.revision, &[]),
+        Err(StatusDefaultsError::Invalid)
+    ));
+    tx.commit().unwrap();
+
+    let mut tx = db.transaction().unwrap();
+    let reopened = store::read_status_defaults(&mut tx).unwrap();
+    assert_eq!(reopened.revision, saved.revision);
+    assert_eq!(reopened.labels, labels);
+    tx.commit().unwrap();
+}

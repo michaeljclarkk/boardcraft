@@ -870,6 +870,10 @@ impl Query {
         )?)
     }
 
+    fn account_status_defaults(context: &GraphqlContext) -> FieldResult<GqlStatusDefaults> {
+        payload(context.call(Method::Get, "/navigation/status-defaults".to_owned(), None)?)
+    }
+
     fn board_tag_suggestions(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -1857,6 +1861,17 @@ impl Mutation {
             color: saved.choice.color,
             state: i32::from(saved.choice.state),
         })
+    }
+
+    fn save_account_status_defaults(
+        context: &GraphqlContext,
+        input: String,
+    ) -> FieldResult<GqlStatusDefaults> {
+        payload(context.call_text(
+            Method::Put,
+            "/navigation/status-defaults".to_owned(),
+            &input,
+        )?)
     }
 
     fn save_board_connections(

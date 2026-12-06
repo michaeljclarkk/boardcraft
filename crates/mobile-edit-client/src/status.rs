@@ -39,6 +39,72 @@ pub struct StatusLabels {
     pub can_edit: bool,
 }
 
+/// Account-level labels copied into a newly created Status column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusDefaultLabel {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusDefaults {
+    pub revision: i64,
+    pub labels: Vec<StatusDefaultLabel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveStatusDefaults {
+    pub expected_revision: i64,
+    pub labels: Vec<StatusDefaultLabel>,
+}
+
+fn checked_status_defaults(defaults: StatusDefaults) -> Result<StatusDefaults, EditError> {
+    let mut ids = std::collections::HashSet::new();
+    if defaults.revision < 1
+        || defaults.labels.is_empty()
+        || defaults.labels.len() > 250
+        || defaults.labels.iter().any(|label| {
+            label.id.is_empty()
+                || label.id.len() > 128
+                || !ids.insert(label.id.as_str())
+                || label.name.is_empty()
+                || label.name.encode_utf16().count() > 160
+                || label.color.len() != 7
+                || !label.color.starts_with('#')
+                || !label.color[1..]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit())
+        })
+    {
+        return Err(EditError::Transport);
+    }
+    Ok(defaults)
+}
+
+impl SaveStatusDefaults {
+    pub fn checked(self, saved: &StatusDefaults) -> Result<StatusDefaults, EditError> {
+        if saved.revision <= self.expected_revision
+            || saved.labels.len() != self.labels.len()
+            || saved
+                .labels
+                .iter()
+                .zip(&self.labels)
+                .any(|(accepted, sent)| {
+                    accepted.id != sent.id
+                        || accepted.name != sent.name
+                        || accepted.color != sent.color
+                })
+        {
+            return Err(EditError::Transport);
+        }
+        Ok(saved.clone())
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatusLabelEdit {
@@ -155,6 +221,24 @@ impl EditClient {
             return Err(EditError::Transport);
         }
         Ok(table)
+    }
+
+    pub fn read_status_defaults(&self) -> Result<StatusDefaults, EditError> {
+        let (defaults, _): (StatusDefaults, _) =
+            self.gql_as("GET", "/navigation/status-defaults", None)?;
+        checked_status_defaults(defaults)
+    }
+
+    pub fn save_status_defaults(
+        &self,
+        input: SaveStatusDefaults,
+    ) -> Result<StatusDefaults, EditError> {
+        let (saved, _): (StatusDefaults, _) = self.gql_as(
+            "PUT",
+            "/navigation/status-defaults",
+            Some(serde_json::to_value(&input).map_err(|_| EditError::InvalidDraft)?),
+        )?;
+        input.checked(&checked_status_defaults(saved)?)
     }
 
     /// Submit once. An uncertain response needs an authorized read, never a replay.

@@ -15,9 +15,10 @@ use boardcraft_mobile_edit_client::{
     MainTableRead, MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences, NameEdit,
     NotificationInbox, PersonalProfile, QuickSearchKind, QuickSearchPage, RangeSelection,
     RecoveryRequest, RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions,
-    SaveMyWorkPreferences, SaveProfileTitle, SavedItem, SavedStatusLabel, SavedView,
-    SetColumnState, StatusCell, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable,
-    TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFilters, WorkspaceDetails,
+    SaveMyWorkPreferences, SaveProfileTitle, SaveStatusDefaults, SavedItem, SavedStatusLabel,
+    SavedView, SetColumnState, StatusCell, StatusDefaults, StatusEdit, StatusLabelEdit,
+    StatusLabels, StatusTable, TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFilters,
+    WorkspaceDetails,
 };
 use boardcraft_mobile_edit_client::{
     ChangeTimeSession, ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
@@ -665,6 +666,12 @@ impl BoardTransport for NativeSessionTransport {
         edit: StatusLabelEdit,
     ) -> BoardFuture<SavedStatusLabel> {
         self.request(move |client| client.save_status_label(board, column, &key, &edit))
+    }
+    fn read_status_defaults(&self) -> BoardFuture<StatusDefaults> {
+        self.request(|client| client.read_status_defaults())
+    }
+    fn save_status_defaults(&self, input: SaveStatusDefaults) -> BoardFuture<StatusDefaults> {
+        self.request(move |client| client.save_status_defaults(input))
     }
     fn list_views(&self, board: Uuid) -> BoardFuture<Vec<SavedView>> {
         self.request(move |client| client.list_views(board))

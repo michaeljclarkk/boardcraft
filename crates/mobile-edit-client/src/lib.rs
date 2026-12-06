@@ -94,8 +94,8 @@ pub use settings::{
     SaveProfileTitle, ThemeState, profile_title_value,
 };
 pub use status::{
-    SavedStatusLabel, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabelRevisions,
-    StatusLabels, StatusTable,
+    SaveStatusDefaults, SavedStatusLabel, StatusCell, StatusChoice, StatusDefaultLabel,
+    StatusDefaults, StatusEdit, StatusLabelEdit, StatusLabelRevisions, StatusLabels, StatusTable,
 };
 pub use table_command::{RootAction, SelectionAction, TableCommand};
 pub use table_contract::MainTableGroup;

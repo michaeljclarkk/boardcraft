@@ -14,6 +14,13 @@ uuid = { version = "1", features = ["serde", "v4"] }
 futures.workspace = true
 # Pure-Rust PDF parsing and rasterization for the Files preview.
 craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e", features = ["raster"] }
+# Glyph-to-Unicode values returned by craft-pdf's text device (the same pinned
+# Hayro fork), used for the PDF viewer's in-document search.
+hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+# The pinned Hayro interpreter's `Device` trait names kurbo geometry directly.
+# The crate is already in the graph through craft-pdf; search needs it to write
+# the text device's method signatures.
+kurbo = "0.13"
 # Raw RGBA/BGRA frames for GPUI's RenderImage (the same crate GPUI decodes with).
 image = { version = "0.25", default-features = false }
 # Pure-Rust audio decoding for the Files preview (WAV and friends, no C codecs).

@@ -5,10 +5,10 @@ use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
     CellValue, ChangeTimeSession, ColumnTable, CreateColumn, DirectoryUser, EditError, FileEntry,
     FilePage, GroupSelection, MainTableRead, NameEdit, RangeSelection, RecoveryRequest,
-    RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SavedItem,
-    SavedStatusLabel, SavedView, SetColumnState, StatusCell, StatusEdit, StatusLabelEdit,
-    StatusLabels, StatusTable, TableCommand, TableWindow, TimeSessionOutcome, TrackedHistory,
-    TypedCell, UploadColumnFile, UserPresentation, UserTimeFormat, ViewFilters,
+    RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SaveStatusDefaults,
+    SavedItem, SavedStatusLabel, SavedView, SetColumnState, StatusCell, StatusDefaults, StatusEdit,
+    StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TableWindow, TimeSessionOutcome,
+    TrackedHistory, TypedCell, UploadColumnFile, UserPresentation, UserTimeFormat, ViewFilters,
 };
 pub use boardcraft_mobile_edit_client::{ColumnSaveError, ExtractionError};
 use boardcraft_mobile_edit_client::{
@@ -394,6 +394,14 @@ pub trait BoardTransport: AutomationTransport {
         key: String,
         edit: StatusLabelEdit,
     ) -> BoardFuture<SavedStatusLabel>;
+    /// The account template copied into a new Status column. Transports that do
+    /// not serve settings leave the form's built-in reference labels in place.
+    fn read_status_defaults(&self) -> BoardFuture<StatusDefaults> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn save_status_defaults(&self, _: SaveStatusDefaults) -> BoardFuture<StatusDefaults> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn list_views(&self, board: Uuid) -> BoardFuture<Vec<SavedView>>;
     fn save_view(
         &self,
@@ -527,6 +535,12 @@ async fn admit_item_write(state: EditState, board: Uuid) -> Result<ItemWritePerm
 }
 
 impl Session {
+    pub fn status_defaults(&self) -> BoardFuture<StatusDefaults> {
+        self.transport.read_status_defaults()
+    }
+    pub fn save_status_defaults(&self, input: SaveStatusDefaults) -> BoardFuture<StatusDefaults> {
+        self.transport.save_status_defaults(input)
+    }
     pub fn upload_item_import(
         &self,
         board: Uuid,
@@ -1386,6 +1400,12 @@ pub(crate) async fn save_status_label(
         .save_status_label(board, column, key.into(), edit.clone())
         .await
 }
+pub(crate) async fn read_status_defaults(
+    binding: &Session,
+    _: &BackgroundExecutor,
+) -> Result<StatusDefaults, EditError> {
+    binding.transport.read_status_defaults().await
+}
 pub(crate) async fn list_views(
     binding: &Session,
     board: Uuid,
@@ -1526,6 +1546,12 @@ impl BoardTransport for FileFixtureTransport {
         e: StatusLabelEdit,
     ) -> BoardFuture<SavedStatusLabel> {
         self.fallback.save_status_label(b, c, k, e)
+    }
+    fn read_status_defaults(&self) -> BoardFuture<StatusDefaults> {
+        self.fallback.read_status_defaults()
+    }
+    fn save_status_defaults(&self, input: SaveStatusDefaults) -> BoardFuture<StatusDefaults> {
+        self.fallback.save_status_defaults(input)
     }
     fn list_views(&self, b: Uuid) -> BoardFuture<Vec<SavedView>> {
         self.fallback.list_views(b)
