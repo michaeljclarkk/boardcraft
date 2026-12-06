@@ -31,6 +31,12 @@ debug = "line-tables-only"
 [profile.dev.package.craft-video]
 opt-level = 3
 
+[profile.dev.package.craft-audio]
+opt-level = 3
+
+[profile.dev.package.craft-media]
+opt-level = 3
+
 [profile.dev.package.gpui-pre]
 opt-level = 3
 

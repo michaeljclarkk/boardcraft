@@ -16,6 +16,14 @@ futures.workspace = true
 craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e", features = ["raster"] }
 # Raw RGBA/BGRA frames for GPUI's RenderImage (the same crate GPUI decodes with).
 image = { version = "0.25", default-features = false }
+# Pure-Rust audio decoding for the Files preview (WAV and friends, no C codecs).
+craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e", features = ["decode-native"] }
+# Output adapter for the shared audio transport: WASAPI on Windows, AAudio on
+# Android and Web Audio on the browser.
+cpal = "0.18"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+cpal = { version = "0.18", features = ["wasm-bindgen"] }
 
 # AVIF still pictures through craft-libs' pure-Rust AV1 decoder. The decoder is
 # native-only; the browser shell decodes AVIF through its own image decoder.

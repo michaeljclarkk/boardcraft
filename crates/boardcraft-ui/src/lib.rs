@@ -15,6 +15,7 @@ mod item;
 mod item_name;
 mod item_value;
 mod login;
+pub mod media;
 mod my_work;
 mod navigation;
 mod presentation;
