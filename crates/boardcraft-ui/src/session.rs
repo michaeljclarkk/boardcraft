@@ -39,7 +39,7 @@ mod native;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use native::native_selected_files;
 #[cfg(not(target_family = "wasm"))]
-pub use native::{NativeSessionTransport, native_file_picker};
+pub use native::{NativeSessionTransport, native_file_picker, native_file_saver};
 
 pub type BoardFuture<T> = AutomationFuture<T>;
 pub type ColumnSaveFuture = LocalBoxFuture<'static, Result<ColumnTable, ColumnSaveError>>;
@@ -48,6 +48,9 @@ pub type ItemImportFuture<T> = LocalBoxFuture<'static, Result<T, ItemImportError
 
 /// The picker starts in the pointer/keyboard gesture; reading bytes stays lazy.
 pub type FilePickFuture = LocalBoxFuture<'static, Result<Option<Vec<SelectedFile>>, String>>;
+/// The shell writes one accepted file where the person chooses. A cancelled
+/// save dialog is `Ok(())`; only a real failure carries copy for the banner.
+pub type FileSaveFuture = LocalBoxFuture<'static, Result<(), String>>;
 type SelectedFileRead = dyn Fn(u64) -> LocalBoxFuture<'static, Result<Vec<u8>, String>>;
 
 #[derive(Clone)]
@@ -86,6 +89,35 @@ impl SelectedFile {
     }
     pub fn read_with_limit(&self, limit: u64) -> LocalBoxFuture<'static, Result<Vec<u8>, String>> {
         (self.read)(limit)
+    }
+}
+
+/// One accepted file read handed to the shell's save-path adapter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileDownload {
+    name: String,
+    content_type: String,
+    bytes: Vec<u8>,
+}
+impl FileDownload {
+    pub fn new(name: String, content_type: String, bytes: Vec<u8>) -> Self {
+        Self {
+            name,
+            content_type,
+            bytes,
+        }
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn content_type(&self) -> &str {
+        &self.content_type
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn into_parts(self) -> (String, String, Vec<u8>) {
+        (self.name, self.content_type, self.bytes)
     }
 }
 
@@ -364,6 +396,7 @@ pub struct Session {
     external_url_opener: Option<Rc<ExternalUrlOpener>>,
     external_url_launcher: Option<Rc<ExternalUrlLauncher>>,
     file_picker: Option<Rc<FilePicker>>,
+    file_saver: Option<Rc<FileSaver>>,
 }
 
 type LocalClock = dyn Fn() -> Option<(u8, u8, UserTimeFormat)>;
@@ -377,6 +410,7 @@ type ScreenColorPicker = dyn Fn() -> LocalBoxFuture<'static, Option<String>>;
 type ExternalUrlOpener = dyn Fn(&str, ExternalUrlTarget);
 type ExternalUrlLauncher = dyn Fn(String) -> LocalBoxFuture<'static, Result<bool, ()>>;
 type FilePicker = dyn Fn(&mut gpui_kit::App) -> FilePickFuture;
+type FileSaver = dyn Fn(&mut gpui_kit::App, FileDownload) -> FileSaveFuture;
 
 /// The browser context requested by the shared external-resource control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -620,6 +654,7 @@ impl Session {
             external_url_opener: None,
             external_url_launcher: None,
             file_picker: None,
+            file_saver: None,
         }
     }
 
@@ -688,6 +723,25 @@ impl Session {
         match &self.file_picker {
             Some(pick) => pick(cx),
             None => Box::pin(async { Err("File selection is unavailable on this device.".into()) }),
+        }
+    }
+
+    /// Supplies the shell's save-path adapter for one accepted file download.
+    pub fn with_file_saver(
+        mut self,
+        save: impl Fn(&mut gpui_kit::App, FileDownload) -> FileSaveFuture + 'static,
+    ) -> Self {
+        self.file_saver = Some(Rc::new(save));
+        self
+    }
+    pub(crate) fn save_download(
+        &self,
+        cx: &mut gpui_kit::App,
+        download: FileDownload,
+    ) -> FileSaveFuture {
+        match &self.file_saver {
+            Some(save) => save(cx, download),
+            None => Box::pin(async { Err("Saving is unavailable on this device.".into()) }),
         }
     }
 

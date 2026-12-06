@@ -1,7 +1,7 @@
 //! Native transport and draft storage for the single shared application UI.
 use super::{
-    BoardFuture, BoardTransport, ColumnSaveFuture, ExtractionFuture, FilePickFuture,
-    ItemImportFuture, SelectedFile, StoredCellDraft,
+    BoardFuture, BoardTransport, ColumnSaveFuture, ExtractionFuture, FileDownload, FilePickFuture,
+    FileSaveFuture, ItemImportFuture, SelectedFile, StoredCellDraft,
 };
 use crate::{
     NotificationAction,
@@ -61,6 +61,38 @@ pub fn native_file_picker(cx: &mut gpui_kit::App) -> FilePickFuture {
 
 pub(crate) fn native_selected_files(paths: Vec<PathBuf>, cx: &mut gpui_kit::App) -> FilePickFuture {
     Box::pin(selected_files(paths, cx.background_executor().clone()))
+}
+
+/// The one native save-path adapter. The dialog starts in the click gesture;
+/// the accepted bytes are written once the person chooses a destination.
+pub fn native_file_saver(cx: &mut gpui_kit::App, download: FileDownload) -> FileSaveFuture {
+    let name = download.name().to_owned();
+    let prompt = cx.prompt_for_new_path(&download_directory(), Some(&name));
+    let executor = cx.background_executor().clone();
+    Box::pin(async move {
+        let path = prompt
+            .await
+            .map_err(|_| "The save dialog was interrupted.".to_owned())?
+            .map_err(|_| "Could not open the save dialog.".to_owned())?;
+        let Some(path) = path else {
+            return Ok(());
+        };
+        let (_, _, bytes) = download.into_parts();
+        executor
+            .spawn(async move {
+                fs::write(&path, &bytes)
+                    .map_err(|_| "The file could not be saved. Choose another location.".to_owned())
+            })
+            .await
+    })
+}
+
+fn download_directory() -> PathBuf {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    home.map(PathBuf::from)
+        .map(|home| home.join("Downloads"))
+        .filter(|downloads| downloads.is_dir())
+        .unwrap_or_else(std::env::temp_dir)
 }
 
 async fn selected_files(

@@ -1,5 +1,23 @@
 # Workflow and gap register
 
+## 2026-12-06 — Download from the Files preview
+
+The reference's preview toolbar is `N of M · size`, `Download`, then the image zoom controls and Previous/Next; the button is disabled only when the file record reports the original unavailable. Its browser implementation opens the authenticated file URL in a new tab. Boardcraft's preview had every other control but no Download on any shell because no save-path adapter existed.
+
+One shared command now sits in the same place. `groups::files` reads the accepted bytes under the existing 10 MiB file limit, then calls a new `Session::save_download` boundary with the original name, content type and bytes. Each shell supplies only the OS save:
+
+- Windows/desktop uses `prompt_for_new_path` at the user's Downloads folder with the original name, then writes the bytes.
+- Browser creates a typed Blob object URL and clicks a named anchor; it never leaves the app or exposes the bearer path.
+- Android inserts into the public Downloads collection through `MediaStore.Downloads` (API 29+), writing the stream with the original MIME type. Older versions return a clear refusal instead of writing elsewhere.
+
+A failed read or save reuses the shared error banner and can be retried; cancelling the save leaves no error. The dialog keeps its preview and scroll state.
+
+Live on Review `9556925d-ab54-4ad5-b093-a1356a437836`, item `Review`, Files column `584baec8-…`, file `fixture-image.png` (484 B): Windows opened Save As at Downloads with the name prefilled and wrote the file; Chrome showed the same toolbar and produced a second named copy in Downloads; the dedicated Pixel (`emulator-5556`) saved `fixture-image.png` to `/sdcard/Download`. All three copies are 484 B and share the PNG's MD5 `3b8eb0f3e9cc44eb4a68c460d3250311`. Each preview stayed open with Download enabled and no error banner after the save.
+
+Checks: `cargo test -p boardcraft-ui groups::files` 17 passed (two new checks cover one write per click with the original name/type/bytes, and a failed save surfacing the shell copy then retrying). Desktop, pinned-nightly WebAssembly and signed Android builds pass. The change was made directly in this session; no UI or cross-platform subagent was used for this single shared command.
+
+Open: PDF, audio, video and LiteDB still show the reference's unsupported note because the Rust UI has no renderer; AVIF is classified but has no decoder; Android rejects the save below API 29; the browser clicks its download anchor after the async read rather than inside the original gesture; there is no progress indicator while bytes are written. The preview remains inside the manager dialog with `Reload preview`/`Back to files`, and text is still proportional rather than 13 px monospace. Columns 66→67%.
+
 ## 2026-12-06 — Status completion includes the Empty label
 
 The reference's Column settings lists the default (empty) label in "Labels that count as done" alongside the named labels. Boardcraft excluded it in two places in the store: the column read filtered `key='empty'` out of `status_completion`, and the save path refused `empty` in `done_status_labels`. Progress tracking already joined `COALESCE(status.value,'empty')`, so the rule was half-implemented — an unset cell could never complete its weighted source.
