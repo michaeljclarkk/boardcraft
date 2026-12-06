@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 66
+percent: 67
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/board/src/store/files.rs, crates/board/src/store/connections.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/files.rs, crates/mobile-edit-host/src/connections.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/mobile-edit-client/src/files.rs, crates/mobile-edit-client/src/connections.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs, crates/boardcraft-ui/src/groups/files.rs, crates/boardcraft-ui/src/groups/connections.rs, crates/boardcraft-ui/src/groups/connections
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-12-06: the Files preview now has the reference's Download command between the `N of M · size` label and the zoom controls. One shared `save_download` boundary reads the accepted bytes under the existing 10 MiB file limit and hands them to a per-shell save-path adapter: Windows opens the native Save As dialog at Downloads with the original name, Chrome writes a named blob download, and Android inserts the file into the public Downloads collection through MediaStore (API 29+). The reference's only disabled case is an unavailable original, which the store still cannot produce. A failed read or write uses the shared error banner; cancelling the save leaves no error. Windows, Chrome and the dedicated Pixel each saved `fixture-image.png` (484 B, matching MD5) from Review item `Review`; all three previews stayed open and enabled. Still open: no PDF/audio/video/LiteDB renderer, AVIF has no decoder, Android below API 29 refuses the save, the browser's blob click happens after the async read, and there is no progress indicator while writing. Columns66→67%.
 
 2026-12-06: "Labels that count as done" now includes the Empty/default label, as the reference does. The store no longer filters `key='empty'` out of the column read and accepts it when saving, so an unset Status cell completes its weighted Progress source. Windows, Chrome and the Pixel ticked, reopened and unticked it; the reference's list was checked read-only. A store-only change also needs the host rebuilt and restarted. Columns65→66%.
 

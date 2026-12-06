@@ -14,6 +14,7 @@ assets::icon_assets!(
         Keyboard,
         File,
         Paperclip,
+        Download,
         Close,
         Settings2,
         Search,

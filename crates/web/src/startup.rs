@@ -33,6 +33,7 @@ gpui_kit::assets::icon_assets!(
         Archive,
         File,
         Paperclip,
+        Download,
         Close,
         Settings2,
         ListFilter,

@@ -1,6 +1,7 @@
 #![cfg(target_os = "android")]
 
 mod connection;
+mod file_saver;
 mod login;
 mod realtime;
 mod session;
@@ -33,6 +34,7 @@ gpui_kit::assets::icon_assets!(
         Keyboard,
         File,
         Paperclip,
+        Download,
         Close,
         Settings2,
         Search,
@@ -146,6 +148,7 @@ impl BoardView {
             Workspace::new(
                 Session::new(transport.clone())
                     .with_file_picker(boardcraft_ui::session::native_file_picker)
+                    .with_file_saver(|_, download| file_saver::save(download))
                     .with_local_clock(local_clock)
                     .with_local_offset(local_offset)
                     .with_local_offset_at(local_offset_at)

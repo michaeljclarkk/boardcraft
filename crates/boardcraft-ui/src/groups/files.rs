@@ -326,6 +326,7 @@ pub(super) struct FilesCell {
     page: Option<FilePage>,
     preview: Option<Preview>,
     zoom: f32,
+    downloading: bool,
     error: Option<String>,
     pending_files: Vec<PendingFile>,
     key: String,
@@ -337,6 +338,7 @@ pub(super) struct FilesCell {
     scroll: ScrollHandle,
     request: Option<Task<()>>,
     reader: Option<Task<()>>,
+    download_request: Option<Task<()>>,
     storage: Option<Task<()>>,
     _focus_events: Vec<Subscription>,
 }
@@ -389,6 +391,7 @@ impl FilesCell {
             page: None,
             preview: None,
             zoom: 1.,
+            downloading: false,
             error: None,
             pending_files: Vec::new(),
             key: format!(
@@ -403,6 +406,7 @@ impl FilesCell {
             scroll: ScrollHandle::new(),
             request: None,
             reader: None,
+            download_request: None,
             storage: None,
             _focus_events: vec![focused, blurred],
         }
@@ -879,6 +883,54 @@ impl FilesCell {
         }));
         cx.notify();
     }
+    fn download(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.downloading {
+            return;
+        }
+        let Some(file) = self.preview.as_ref().map(|preview| preview.file.clone()) else {
+            return;
+        };
+        self.downloading = true;
+        self.error = None;
+        let (binding, board, column, item, executor) = (
+            self.binding.clone(),
+            self.board,
+            self.column,
+            self.item,
+            cx.background_executor().clone(),
+        );
+        self.download_request = Some(cx.spawn_in(w, async move |cell, cx| {
+            let bytes = session::read_file(&binding, board, column, item, file.id, &executor).await;
+            let download = match bytes {
+                Ok(bytes) => {
+                    session::FileDownload::new(file.name.clone(), file.content_type.clone(), bytes)
+                }
+                Err(error) => {
+                    let _ = cell.update_in(cx, |cell, _, cx| {
+                        cell.downloading = false;
+                        cell.fail(error, cx);
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let saving = cell
+                .update_in(cx, |cell, _, cx| cell.binding.save_download(cx, download))
+                .ok();
+            let Some(saving) = saving else {
+                return;
+            };
+            let result = saving.await;
+            let _ = cell.update_in(cx, |cell, _, cx| {
+                cell.downloading = false;
+                if let Err(error) = result {
+                    cell.error = Some(error);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
     fn render_manager(&self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.pending();
         let touch = self.presentation.is_touch();
@@ -949,6 +1001,13 @@ impl FilesCell {
                                 files.len(),
                                 format_file_size(preview.file.size)
                             )),
+                    )
+                    .child(
+                        Button::new("column-file-preview-download")
+                            .label("Download")
+                            .icon(gpui_kit::assets::IconName::Download)
+                            .disabled(self.downloading)
+                            .on_click(cx.listener(|cell, _, w, cx| cell.download(w, cx))),
                     )
                     .when(image, |toolbar| {
                         toolbar
@@ -1958,6 +2017,125 @@ mod tests {
             );
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn files_preview_download_hands_the_original_file_to_the_shell(cx: &mut TestAppContext) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let saved = Rc::new(RefCell::new(Vec::new()));
+        let calls = Rc::new(Cell::new(0));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let saved = saved.clone();
+                let calls = calls.clone();
+                table.binding = session::Session::with_file_fixture_for_tests(
+                    table.read.clone(),
+                    page(1, true),
+                    Rc::new(Cell::new(0)),
+                )
+                .with_file_saver(move |_, download| {
+                    calls.set(calls.get() + 1);
+                    saved.borrow_mut().push(download);
+                    Box::pin(async { Ok(()) })
+                });
+                let mut read = snapshot();
+                read.cells[0].value = CellValue::Files(1);
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            w.click(trigger(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let preview = format!("column-file-preview-{}", Uuid::from_u128(901));
+            w.click(preview, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("column-file-preview-download").label(),
+                Some("Download")
+            );
+            w.click("column-file-preview-download", cx);
+            // The in-flight save keeps one destination request and one write.
+            w.click("column-file-preview-download", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(calls.get(), 1);
+        let saved = saved.borrow();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].name(), "proof.txt");
+        assert_eq!(saved[0].content_type(), "application/octet-stream");
+        assert_eq!(saved[0].bytes(), [1, 2, 3]);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("column-files-error").is_none());
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            assert!(!cell.read(cx).downloading);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn files_preview_download_failure_uses_the_shared_banner_and_can_retry(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let calls = Rc::new(Cell::new(0));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let calls = calls.clone();
+                table.binding = session::Session::with_file_fixture_for_tests(
+                    table.read.clone(),
+                    page(1, true),
+                    Rc::new(Cell::new(0)),
+                )
+                .with_file_saver(move |_, _| {
+                    calls.set(calls.get() + 1);
+                    Box::pin(async {
+                        Err("The file could not be saved. Choose another location.".into())
+                    })
+                });
+                let mut read = snapshot();
+                read.cells[0].value = CellValue::Files(1);
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            w.click(trigger(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let preview = format!("column-file-preview-{}", Uuid::from_u128(901));
+            w.click(preview, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("column-file-preview-download", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("column-files-error").label(),
+                Some("The file could not be saved. Choose another location.")
+            );
+            w.click("column-file-preview-download", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(calls.get(), 2);
     }
 
     #[gpui_kit::test]
