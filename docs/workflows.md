@@ -1,5 +1,9 @@
 # Workflow and gap register
 
+## 2026-12-06 - LiteDB preview placed out of scope
+
+LiteDB browsing was an explicit use case for Tuesday as an internal tool. Boardcraft is not that internal tool, so an interactive LiteDB preview is out of scope and will not be ported. Every file type remains accepted for upload, storage and Download; when no renderer exists the preview shows the generic `Preview is unavailable for this file type. Download the original to open it.` body and Download stays available. This removes LiteDB from the Files preview's remaining scope. Columns 77 -> 78%.
+
 ## 2026-12-06 - Video, DOCX/XLSX and ZIP previews in the Files manager
 
 The reference renders video as `<video controls src={objectUrl} preload="metadata">`, so the browser supplies play/pause, seeking, volume and fullscreen, and an error replaces the body with `This browser cannot play this video. Download the original to open it in another app.` (fallback text: `Video preview is unavailable. Download the original to play it.`). The port previously showed the unsupported-type note for every `video/*` file.
