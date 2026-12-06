@@ -1,5 +1,6 @@
 //! Files are attachments, not editable scalar counts. This owner is shared by all shells.
 use super::*;
+use crate::media::{self, AudioClip, AudioPhase, AudioSession};
 use boardcraft_mobile_edit_client::{
     CellValue, ColumnKind, ColumnTable, FileEntry, FilePage, RemoveColumnFile, TypedCell,
     UploadColumnFile,
@@ -12,6 +13,7 @@ use gpui_kit::{
         Icon,
         button::ButtonVariants,
         input::{Input, InputState},
+        slider::{Slider, SliderEvent, SliderState, SliderValue},
     },
     img, px, rems,
 };
@@ -110,6 +112,8 @@ const TEXT_LIMIT_NOTE: &str =
 const NOT_UTF8_NOTE: &str = "This file is not UTF-8 text. Download the original to open it.";
 const IMAGE_FAILED_NOTE: &str =
     "This image could not be displayed. Download the original to open it in another app.";
+const AUDIO_FAILED_NOTE: &str =
+    "This browser cannot play this audio. Download the original to open it in another app.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PreviewKind {
@@ -166,6 +170,7 @@ enum PreviewState {
     Pdf(Arc<PdfPreview>),
     PdfLocked(Arc<PdfLocked>),
     Text(String),
+    Audio(Arc<AudioSession>),
     Note(String),
 }
 
@@ -340,9 +345,8 @@ fn preview_plan(content_type: &str, name: &str, size: u64) -> LoadPlan {
     match preview_kind(content_type, name) {
         PreviewKind::Database => LoadPlan::Note(DATABASE_NOTE),
         PreviewKind::Pdf => LoadPlan::Read(PreviewKind::Pdf),
-        PreviewKind::Audio | PreviewKind::Video | PreviewKind::None => {
-            LoadPlan::Note(UNAVAILABLE_NOTE)
-        }
+        PreviewKind::Audio => LoadPlan::Read(PreviewKind::Audio),
+        PreviewKind::Video | PreviewKind::None => LoadPlan::Note(UNAVAILABLE_NOTE),
         PreviewKind::Text if size > TEXT_PREVIEW_BYTES => LoadPlan::Note(TEXT_LIMIT_NOTE),
         kind @ (PreviewKind::Image | PreviewKind::Text) => LoadPlan::Read(kind),
     }
@@ -585,6 +589,9 @@ pub(super) struct FilesCell {
     preview: Option<Preview>,
     zoom: f32,
     pdf_password: Entity<InputState>,
+    audio_position: Entity<SliderState>,
+    audio_volume: Entity<SliderState>,
+    audio_scrub: bool,
     downloading: bool,
     error: Option<String>,
     pending_files: Vec<PendingFile>,
@@ -598,9 +605,11 @@ pub(super) struct FilesCell {
     request: Option<Task<()>>,
     reader: Option<Task<()>>,
     download_request: Option<Task<()>>,
+    audio_request: Option<Task<()>>,
     storage: Option<Task<()>>,
     _focus_events: Vec<Subscription>,
     _password_events: Vec<Subscription>,
+    _audio_events: Vec<Subscription>,
 }
 
 impl FilesCell {
@@ -638,6 +647,46 @@ impl FilesCell {
                 cell.unlock_pdf(password, w, cx);
             }
         });
+        let audio_position = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(1.)
+                .step(0.001)
+                .default_value(0f32)
+        });
+        let audio_volume = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(1.)
+                .step(0.01)
+                .default_value(1f32)
+        });
+        let mut audio_events = Vec::new();
+        audio_events.push(cx.subscribe_in(
+            &audio_position,
+            w,
+            |cell, _, event: &SliderEvent, w, cx| {
+                let (SliderEvent::Change(SliderValue::Single(fraction))
+                | SliderEvent::Release(SliderValue::Single(fraction))) = event
+                else {
+                    return;
+                };
+                cell.audio_scrub = matches!(event, SliderEvent::Change(_));
+                cell.seek_audio(f64::from(*fraction), w, cx);
+            },
+        ));
+        audio_events.push(cx.subscribe_in(
+            &audio_volume,
+            w,
+            |cell, _, event: &SliderEvent, _, cx| {
+                let (SliderEvent::Change(SliderValue::Single(volume))
+                | SliderEvent::Release(SliderValue::Single(volume))) = event
+                else {
+                    return;
+                };
+                cell.set_audio_volume(f64::from(*volume), cx);
+            },
+        ));
         Self {
             binding,
             board,
@@ -663,6 +712,9 @@ impl FilesCell {
             preview: None,
             zoom: 1.,
             pdf_password,
+            audio_position,
+            audio_volume,
+            audio_scrub: false,
             downloading: false,
             error: None,
             pending_files: Vec::new(),
@@ -679,9 +731,11 @@ impl FilesCell {
             request: None,
             reader: None,
             download_request: None,
+            audio_request: None,
             storage: None,
             _focus_events: vec![focused, blurred],
             _password_events: vec![password_events],
+            _audio_events: audio_events,
         }
     }
     pub(super) fn sync(
@@ -1097,6 +1151,12 @@ impl FilesCell {
         };
         self.error = None;
         self.zoom = 1.;
+        self.audio_scrub = false;
+        self.audio_request = None;
+        self.audio_position
+            .update(cx, |slider, cx| slider.set_value(0f32, w, cx));
+        self.audio_volume
+            .update(cx, |slider, cx| slider.set_value(1f32, w, cx));
         let kind = match preview_plan(&file.content_type, &file.name, file.size) {
             LoadPlan::Note(note) => {
                 self.preview = Some(Preview {
@@ -1110,6 +1170,7 @@ impl FilesCell {
             LoadPlan::Read(kind) => kind,
         };
         let content_type = normalize_content_type(&file.content_type);
+        let ext = extension(&file.name);
         self.preview = Some(Preview {
             file,
             state: PreviewState::Loading,
@@ -1159,6 +1220,44 @@ impl FilesCell {
                     let state = match decoded {
                         Some(image) => PreviewState::Image(PreviewImage::Raster(image)),
                         None => PreviewState::Note(IMAGE_FAILED_NOTE.into()),
+                    };
+                    let _ = cell.update_in(cx, |cell, _, cx| {
+                        cell.work = Work::Idle;
+                        if !cell
+                            .preview
+                            .as_ref()
+                            .is_some_and(|preview| preview.file.id == id)
+                        {
+                            cx.notify();
+                            return;
+                        }
+                        if let Some(preview) = cell.preview.as_mut() {
+                            preview.state = state;
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+                Ok(bytes) if kind == PreviewKind::Audio => {
+                    let decoded = executor
+                        .spawn(async move {
+                            craft_audio::decode(&bytes, Some(&ext)).map(|(info, buffer)| {
+                                AudioClip::new(
+                                    info.sample_rate,
+                                    info.channels,
+                                    buffer.interleaved(),
+                                )
+                            })
+                        })
+                        .await;
+                    let state = match decoded {
+                        Ok(Some(clip)) => match binding.audio_out() {
+                            Some(out) => {
+                                PreviewState::Audio(Arc::new(AudioSession::new(clip, out)))
+                            }
+                            None => PreviewState::Note(AUDIO_FAILED_NOTE.into()),
+                        },
+                        _ => PreviewState::Note(AUDIO_FAILED_NOTE.into()),
                     };
                     let _ = cell.update_in(cx, |cell, _, cx| {
                         cell.work = Work::Idle;
@@ -1270,6 +1369,95 @@ impl FilesCell {
         }));
         cx.notify();
     }
+    fn audio_session(&self) -> Option<Arc<AudioSession>> {
+        match self.preview.as_ref()?.state {
+            PreviewState::Audio(ref audio) => Some(audio.clone()),
+            _ => None,
+        }
+    }
+
+    fn toggle_audio(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(audio) = self.audio_session() else {
+            return;
+        };
+        audio.toggle();
+        if audio.is_playing() {
+            self.start_audio_tick(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_audio_mute(&mut self, cx: &mut Context<Self>) {
+        let Some(audio) = self.audio_session() else {
+            return;
+        };
+        audio.toggle_mute();
+        cx.notify();
+    }
+
+    fn seek_audio(&mut self, fraction: f64, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(audio) = self.audio_session() else {
+            return;
+        };
+        let fraction = fraction.clamp(0., 1.);
+        audio.seek_secs(fraction * audio.duration_secs());
+        if audio.is_playing() {
+            self.start_audio_tick(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn set_audio_volume(&mut self, volume: f64, cx: &mut Context<Self>) {
+        let Some(audio) = self.audio_session() else {
+            return;
+        };
+        audio.set_volume(volume.clamp(0., 1.) as f32);
+        cx.notify();
+    }
+
+    /// Repaints the playhead while output runs. The loop stops when playback
+    /// pauses, ends or the preview closes, so nothing polls in the background.
+    fn start_audio_tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.audio_request.is_some() {
+            return;
+        }
+        self.audio_request = Some(cx.spawn_in(w, async move |cell, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let running = cell
+                    .update_in(cx, |cell, w, cx| {
+                        let Some(audio) = cell.audio_session() else {
+                            return false;
+                        };
+                        audio.poll();
+                        if !audio.is_playing() {
+                            return false;
+                        }
+                        if !cell.audio_scrub {
+                            let duration = audio.duration_secs();
+                            let fraction = if duration > 0. {
+                                audio.position_secs() / duration
+                            } else {
+                                0.
+                            };
+                            let fraction = fraction.clamp(0., 1.) as f32;
+                            cell.audio_position
+                                .update(cx, |slider, cx| slider.set_value(fraction, w, cx));
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !running {
+                    break;
+                }
+            }
+            let _ = cell.update_in(cx, |cell, _, _| cell.audio_request = None);
+        }));
+    }
+
     fn pdf_page_index(&self) -> Option<usize> {
         match self.preview.as_ref()?.state {
             PreviewState::Pdf(ref pdf) => Some(pdf.page_index),
@@ -1536,6 +1724,7 @@ impl FilesCell {
             let image = matches!(preview.state, PreviewState::Image(_));
             let text = matches!(preview.state, PreviewState::Text(_));
             let pdf = matches!(preview.state, PreviewState::Pdf(_) | PreviewState::PdfLocked(_));
+            let audio = matches!(preview.state, PreviewState::Audio(_));
             body = body.child(
                 div()
                     .flex()
@@ -1648,6 +1837,12 @@ impl FilesCell {
                                 cell.preview = None;
                                 cell.error = None;
                                 cell.zoom = 1.;
+                                cell.audio_scrub = false;
+                                cell.audio_request = None;
+                                cell.audio_position
+                                    .update(cx, |slider, cx| slider.set_value(0f32, w, cx));
+                                cell.audio_volume
+                                    .update(cx, |slider, cx| slider.set_value(1f32, w, cx));
                                 cell.pdf_password
                                     .update(cx, |input, cx| input.set_value("", w, cx));
                                 cx.notify();
@@ -1697,6 +1892,89 @@ impl FilesCell {
                         // A column flex item shrinks to the content height by
                         // default, which clamped 150%+ back to 125% on desktop.
                         .flex_shrink_0()
+                        .into_any_element()
+                }
+                PreviewState::Audio(audio) => {
+                    let playing = audio.is_playing();
+                    let muted = audio.muted();
+                    let phase = audio.phase();
+                    let muted_volume = matches!(phase, AudioPhase::Failed);
+                    let position = media::format_media_time(audio.position_secs());
+                    let duration = media::format_media_time(audio.duration_secs());
+                    div()
+                        .id("column-file-preview-audio")
+                        .role(Role::Group)
+                        .aria_label("Audio preview")
+                        .test_support()
+                        .w_full()
+                        .max_w(px(560.))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .when_some(audio.error(), |view, error| {
+                            view.child(
+                                div()
+                                    .id("column-file-audio-note")
+                                    .role(Role::Alert)
+                                    .aria_label(error.clone())
+                                    .test_support()
+                                    .text_color(cx.theme().danger)
+                                    .child(error),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    Button::new("column-file-audio-play")
+                                        .icon(if playing {
+                                            IconName::Pause
+                                        } else {
+                                            IconName::Play
+                                        })
+                                        .accessibility_label(if playing { "Pause" } else { "Play" })
+                                        .disabled(muted_volume)
+                                        .when(touch, |button| button.min_h(rems(2.75)))
+                                        .on_click(cx.listener(|cell, _, w, cx| {
+                                            cell.toggle_audio(w, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("column-file-audio-mute")
+                                        .label(if muted { "Unmute" } else { "Mute" })
+                                        .accessibility_label(if muted { "Unmute" } else { "Mute" })
+                                        .disabled(muted_volume)
+                                        .when(touch, |button| button.min_h(rems(2.75)))
+                                        .on_click(cx.listener(|cell, _, _, cx| {
+                                            cell.toggle_audio_mute(cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("column-file-audio-time")
+                                        .role(Role::Status)
+                                        .aria_label(format!("{position} / {duration}"))
+                                        .test_support()
+                                        .flex_shrink_0()
+                                        .text_sm()
+                                        .child(format!("{position} / {duration}")),
+                                )
+                                .child(
+                                    Slider::new(&self.audio_position)
+                                        .accessibility_label("Playback position")
+                                        .w_full()
+                                        .flex_1(),
+                                )
+                                .child(
+                                    Slider::new(&self.audio_volume)
+                                        .accessibility_label("Volume")
+                                        .w(px(88.))
+                                        .flex_shrink_0(),
+                                ),
+                        )
                         .into_any_element()
                 }
                 PreviewState::Pdf(pdf) => {
@@ -1926,7 +2204,7 @@ impl FilesCell {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .when(text || pdf, |content| {
+                    .when(text || pdf || audio, |content| {
                         content.items_stretch().justify_start()
                     })
                     .child(content),
@@ -3190,6 +3468,134 @@ mod tests {
                 w.find("column-file-preview-zoom-out").disabled(),
                 Some(true)
             );
+        })
+        .unwrap();
+    }
+
+    /// A real 2 s mono 22.05 kHz PCM WAV: 440 Hz for a second, then 660 Hz.
+    const AUDIO_SAMPLE: &[u8] = include_bytes!("../../tests/fixtures/audio-sample.wav");
+
+    #[test]
+    fn files_audio_is_a_read_preview_within_the_shared_size_limit() {
+        assert_eq!(
+            preview_plan("audio/wav", "sound.wav", 100),
+            LoadPlan::Read(PreviewKind::Audio)
+        );
+        assert_eq!(
+            preview_plan("application/octet-stream", "sound.wav", 100),
+            LoadPlan::Read(PreviewKind::Audio)
+        );
+        assert_eq!(
+            preview_plan("audio/mpeg", "sound.mp3", MAX_PREVIEW_BYTES + 1),
+            LoadPlan::Note(TOO_LARGE_NOTE)
+        );
+    }
+
+    #[test]
+    fn files_audio_fixture_decodes_to_two_seconds_of_pcm() {
+        let (info, buffer) =
+            craft_audio::decode(AUDIO_SAMPLE, Some("wav")).expect("the fixture decodes");
+        assert_eq!(info.sample_rate, 22_050);
+        assert_eq!(info.channels, 1);
+        let samples = buffer.interleaved();
+        let clip = AudioClip::new(info.sample_rate, info.channels, samples.clone())
+            .expect("an interleaved clip");
+        assert!((clip.duration_secs() - 2.).abs() < 1e-6);
+        assert!(samples.iter().any(|sample| *sample != 0.));
+    }
+
+    #[test]
+    fn files_audio_rejects_bytes_that_are_not_audio() {
+        assert!(craft_audio::decode(PNG_1X1, Some("wav")).is_err());
+        assert!(craft_audio::decode(PDF_RED_PAGE, Some("wav")).is_err());
+    }
+
+    struct TestOut(std::rc::Rc<std::cell::Cell<bool>>);
+
+    impl crate::media::AudioOut for TestOut {
+        fn open(
+            &self,
+            clip: AudioClip,
+            start_frame: u64,
+        ) -> Result<Box<dyn crate::media::AudioPlayback>, String> {
+            self.0.set(true);
+            let _ = clip;
+            Ok(Box::new(TestPlayback(start_frame)))
+        }
+    }
+
+    struct TestPlayback(u64);
+
+    impl crate::media::AudioPlayback for TestPlayback {
+        fn set_paused(&mut self, _: bool) {}
+        fn set_volume(&mut self, _: f32) {}
+        fn seek(&mut self, frame: u64) {
+            self.0 = frame;
+        }
+        fn position_frames(&self) -> u64 {
+            self.0
+        }
+        fn is_finished(&self) -> bool {
+            false
+        }
+    }
+
+    #[gpui_kit::test]
+    fn files_audio_preview_plays_only_from_the_play_command(cx: &mut TestAppContext) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+        cx.update_window(window, |_, w, cx| {
+            let mut read = snapshot();
+            read.cells[0].value = CellValue::Files(1);
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.click(trigger(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            cell.update(cx, |cell, cx| {
+                let page = page_of("sound.wav", AUDIO_SAMPLE.len() as u64, "audio/wav");
+                let file = page.files[0].clone();
+                let clip = AudioClip::new(1_000, 1, vec![0.; 2_000]).expect("clip");
+                cell.page = Some(page);
+                cell.preview = Some(Preview {
+                    file,
+                    state: PreviewState::Audio(Arc::new(AudioSession::new(
+                        clip,
+                        std::rc::Rc::new(TestOut(opened.clone())),
+                    ))),
+                });
+                cell.loading = false;
+                cell.error = None;
+                cell.work = Work::Idle;
+                cx.notify();
+            });
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            w.render_frame(cx);
+            assert!(w.find("column-file-preview-audio").visible());
+            assert_eq!(
+                w.find("column-file-audio-time").label(),
+                Some("0:00 / 0:02")
+            );
+            assert!(!opened.get(), "opening the preview does not start audio");
+            w.click("column-file-audio-play", cx);
+            w.render_frame(cx);
+            assert!(opened.get(), "Play opens the output device");
+            assert!(cell.read(cx).audio_session().unwrap().is_playing());
+            w.click("column-file-audio-play", cx);
+            w.render_frame(cx);
+            assert!(!cell.read(cx).audio_session().unwrap().is_playing());
+            w.click("column-file-audio-mute", cx);
+            w.render_frame(cx);
+            assert!(cell.read(cx).audio_session().unwrap().muted());
         })
         .unwrap();
     }

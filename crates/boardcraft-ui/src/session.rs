@@ -427,6 +427,7 @@ pub struct Session {
     file_picker: Option<Rc<FilePicker>>,
     file_saver: Option<Rc<FileSaver>>,
     image_decoder: Option<Rc<ImageDecoder>>,
+    audio_out: Option<Rc<dyn crate::media::AudioOut>>,
 }
 
 type LocalClock = dyn Fn() -> Option<(u8, u8, UserTimeFormat)>;
@@ -687,6 +688,7 @@ impl Session {
             file_picker: None,
             file_saver: None,
             image_decoder: None,
+            audio_out: None,
         }
     }
 
@@ -795,6 +797,16 @@ impl Session {
         self.image_decoder
             .as_ref()
             .map(|decode| decode(content_type.to_owned(), bytes))
+    }
+
+    /// Supplies the shell's audio output adapter. The shared transport owns
+    /// decoding, play/pause, seeking and volume; the shell only opens a device.
+    pub fn with_audio_out(mut self, out: Rc<dyn crate::media::AudioOut>) -> Self {
+        self.audio_out = Some(out);
+        self
+    }
+    pub(crate) fn audio_out(&self) -> Option<Rc<dyn crate::media::AudioOut>> {
+        self.audio_out.clone()
     }
 
     pub(crate) fn has_local_clock(&self) -> bool {

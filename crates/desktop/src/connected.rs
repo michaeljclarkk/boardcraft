@@ -430,6 +430,7 @@ impl Connected {
         let session = Session::new(transport.clone())
             .with_file_picker(boardcraft_ui::session::native_file_picker)
             .with_file_saver(boardcraft_ui::session::native_file_saver)
+            .with_audio_out(Rc::new(boardcraft_ui::media::SystemAudio))
             .with_local_clock(local_clock)
             .with_local_offset(local_offset)
             .with_local_offset_at(local_offset_at)

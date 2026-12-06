@@ -59,6 +59,8 @@ gpui_kit::assets::icon_assets!(
         MessageCircle,
         Moon,
         Plus,
+        Play,
+        Pause,
         Settings,
         Smartphone,
         Sparkles,
