@@ -2363,6 +2363,7 @@ fn large_saved_view_pages_its_combined_filters_and_returns_to_main_table(cx: &mu
                 key: "blocked".into(),
                 label: "Blocked".into(),
                 color: "#df2f4a".into(),
+                state: 0,
             }],
             cells: items
                 .iter()

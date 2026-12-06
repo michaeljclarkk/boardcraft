@@ -13,6 +13,8 @@ pub struct Choice {
     pub key: String,
     pub label: String,
     pub color: String,
+    /// 0 active, 1 archived, 2 deleted. Archived labels stay readable in cells.
+    pub state: i16,
 }
 
 pub struct Cell {

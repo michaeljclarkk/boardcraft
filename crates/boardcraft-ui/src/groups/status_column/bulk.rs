@@ -48,6 +48,7 @@ mod tests {
                 key: key.into(),
                 label: label.into(),
                 color: color.into(),
+                state: 0,
             })
             .collect(),
             cells: [59, 61]
@@ -218,6 +219,7 @@ mod tests {
                         key: "high".into(),
                         label: "High".into(),
                         color: "#e2445c".into(),
+                        state: 0,
                     }],
                 );
                 board.binding = session::Session::with_windowed_status_steps_for_tests(

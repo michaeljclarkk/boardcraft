@@ -160,7 +160,7 @@ pub(super) fn route(
                 if column.kind == ColumnKind::Status {
                     let choices = boardcraft_board::columns::read_status_labels(&mut tx, board, column.id)
                         .map_err(crate::columns::status)?.into_iter().map(|choice| StatusChoice {
-                            key: choice.key, label: choice.label, color: choice.color,
+                            key: choice.key, label: choice.label, color: choice.color, state: choice.state,
                         }).collect();
                     status_labels.push(StatusLabels { actor_id: account.id, column_id: column.id, choices, can_edit: false });
                 }

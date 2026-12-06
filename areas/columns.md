@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 67
+percent: 72
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/board/src/store/files.rs, crates/board/src/store/connections.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/files.rs, crates/mobile-edit-host/src/connections.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/mobile-edit-client/src/files.rs, crates/mobile-edit-client/src/connections.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs, crates/boardcraft-ui/src/groups/files.rs, crates/boardcraft-ui/src/groups/connections.rs, crates/boardcraft-ui/src/groups/connections
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-12-06: new Status and Dropdown columns now save the reference's initial labels, and the Dropdown/creation label editor uses the reference row: colour, name, Move up, Archive/Restore, `Add label` and the note `Archived labels remain visible in existing cells and can be restored.` Status label state lives in migration 66 (0 active, 1 archived, 2 deleted) and is carried through the HTTP and GraphQL projections; archived labels are hidden from Status palettes and the edit lists but a cell that already holds one keeps its name, colour and `  (archived)` suffix, which was observed in Chrome. Creation of a Status column was submitted in Chrome on Review `9556925d-ab54-4ad5-b093-a1356a437836`: SQL stored Working on it/Done/Stuck/New label with `done.is_done=true`, Done and Working on it archived, `empty` moved to position 32767, and a retained working cell read `Working on it  (archived)`. The same shared label rows, Move up/Archive/Restore and note rendered on Windows; the Dropdown column created in Chrome appeared on Windows and the dedicated Pixel, and Chrome archived then restored Option 2 through `Edit options` (SQL `archived=false`). Focused store/UI/host checks pass; desktop, WebAssembly and signed Android builds pass. Android's own Add-column form and label rows were not reached because the far-right trigger sits behind the frozen Item lane; that observation remains open. Columns67→72%.
 
 2026-12-06: checked the running reference's Column settings on an existing Status column (Software Development): it shows "Labels that count as done" — including Empty — followed by the label name/colour editor with `+ New label`, but no Archive/Restore, Remove or Move up. The reference's Archive/Restore row and its "Archived labels remain visible in existing cells and can be restored." note live only in the label editor used when creating a column or editing Dropdown labels. The ported Status settings therefore matches the reference; do not add an archive control there. Archive/restore becomes reachable only by porting Status column creation (where the reference's label editor appears) or by aligning the Dropdown labels editor.
 

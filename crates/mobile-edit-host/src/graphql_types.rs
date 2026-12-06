@@ -548,6 +548,9 @@ pub(crate) struct GqlStatusCompletionLabel {
     pub key: String,
     pub label: String,
     pub is_done: bool,
+    /// 0 active, 1 archived, 2 deleted.
+    #[serde(default)]
+    pub state: i32,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, GraphQLEnum)]
@@ -1083,6 +1086,9 @@ pub(crate) struct GqlStatusChoice {
     pub key: String,
     pub label: String,
     pub color: String,
+    /// 0 active, 1 archived, 2 deleted.
+    #[serde(default)]
+    pub state: i32,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

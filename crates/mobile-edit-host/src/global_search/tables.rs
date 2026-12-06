@@ -74,6 +74,7 @@ pub(super) fn read(
                     key: choice.key,
                     label: choice.label,
                     color: choice.color,
+                    state: 0,
                 })
                 .collect();
             labels.push(SearchStatusLabels {

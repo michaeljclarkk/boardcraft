@@ -1855,6 +1855,7 @@ impl Mutation {
             key: saved.choice.key,
             label: saved.choice.label,
             color: saved.choice.color,
+            state: i32::from(saved.choice.state),
         })
     }
 

@@ -19,6 +19,9 @@ pub struct StatusChoice {
     pub key: String,
     pub label: String,
     pub color: String,
+    /// 0 active, 1 archived, 2 deleted. Archived labels stay readable in cells.
+    #[serde(default)]
+    pub state: i16,
 }
 
 impl StatusChoice {
@@ -222,6 +225,7 @@ mod tests {
             key: "empty".into(),
             label: "Unassigned".into(),
             color: "#123456".into(),
+            state: 0,
         };
         assert_eq!(choice.value(), None);
     }

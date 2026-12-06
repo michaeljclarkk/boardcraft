@@ -643,6 +643,7 @@ pub(super) fn apply(
                     mirror: None,
                     extraction: None,
                     done_status_labels: None,
+                    labels: None,
                 },
             )
             .map_err(column_error)?;

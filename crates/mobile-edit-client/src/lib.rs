@@ -49,8 +49,8 @@ pub use automation::{
 };
 pub use columns::{
     AutoNumberSettings, BoardColumn, ButtonColumnSettings, ButtonOutcome, CellEdit, CellValue,
-    ChangeTimeSession, ColumnKind, ColumnSaveError, ColumnState, ColumnTable, CountryValue,
-    CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue, EmailValue,
+    ChangeTimeSession, ColumnKind, ColumnLabelInput, ColumnSaveError, ColumnState, ColumnTable,
+    CountryValue, CreateColumn, DateValue, DocValue, DropdownOption, DropdownValue, EmailValue,
     ExtractionAvailability, ExtractionError, ExtractionMode, ExtractionRequest, ExtractionResult,
     ExtractionSettings, FormulaScope, FormulaSettings, FormulaValue, ItemAuditStamp, LinkValue,
     LocationValue, MirrorBoardChoice, MirrorColumnChoice, MirrorNumbers, MirrorSettings,

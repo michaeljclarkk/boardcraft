@@ -271,6 +271,7 @@ impl StatusColumn {
             Some(current) => {
                 current.label.clone_from(&choice.label);
                 current.color.clone_from(&choice.color);
+                current.state = choice.state;
             }
             None => choices.push(choice.clone()),
         }
@@ -452,10 +453,15 @@ impl Table {
                 (choice.key != "empty").then_some(choice.key.as_str()) == value.as_deref()
             })
         });
-        let label = selected
-            .map(|choice| choice.label.as_str())
-            .or(value.as_deref())
-            .unwrap_or("");
+        let mut label = selected
+            .map(|choice| choice.label.clone())
+            .or_else(|| value.clone())
+            .unwrap_or_default();
+        let archived = selected.is_some_and(|choice| choice.state != 0);
+        if archived && !label.is_empty() {
+            label.push_str("  (archived)");
+        }
+        let label = label.as_str();
         let bg = color(selected, cx);
 
         let disabled = self.busy() || !self.read.is_editable();
@@ -1304,6 +1310,7 @@ mod tests {
                 key: key.into(),
                 label: label.into(),
                 color: color.into(),
+                state: 0,
             })
             .collect(),
             cells: [59, 61]
@@ -1792,11 +1799,13 @@ mod tests {
                             key: "medium".into(),
                             label: "Medium".into(),
                             color: "#fdab3d".into(),
+                            state: 0,
                         },
                         StatusChoice {
                             key: "high".into(),
                             label: "High".into(),
                             color: "#e2445c".into(),
+                            state: 0,
                         },
                     ],
                 );

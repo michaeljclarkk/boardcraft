@@ -12,9 +12,10 @@ use super::progress_tracking::{self, ProgressDraft};
 use super::text_cell::{TextCell, TextEvent};
 use super::*;
 use boardcraft_mobile_edit_client::{
-    AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellValue, ColumnKind, ColumnSaveError,
-    ColumnState, ColumnTable, CreateColumn, DropdownOption, ReorderColumns, SaveDropdownOptions,
-    SetColumnState, StatusCompletionLabel, TableWindow, TypedCell, UserDateFormat,
+    AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellValue, ColumnKind, ColumnLabelInput,
+    ColumnSaveError, ColumnState, ColumnTable, CreateColumn, DropdownOption, ReorderColumns,
+    SaveDropdownOptions, SetColumnState, StatusCompletionLabel, TableWindow, TypedCell,
+    UserDateFormat,
 };
 use gpui_kit::{
     AnyElement, Hsla, ScrollHandle, StyleRefinement,
@@ -2330,6 +2331,8 @@ impl Table {
         let long_text_popup = popup.clone();
         let connect_owner = owner.clone();
         let connect_popup = popup.clone();
+        let status_owner = owner.clone();
+        let status_popup = popup.clone();
         let query = self.columns.search.read(cx).value().trim().to_lowercase();
         div()
             .id("column-type-picker")
@@ -2360,6 +2363,24 @@ impl Table {
                                 if let Some(editor) = &table.columns.editor {
                                     editor.update(cx, |editor, cx| {
                                         editor.choose_kind(ColumnKind::ConnectBoards, w, cx)
+                                    });
+                                }
+                            });
+                        }),
+                )
+            })
+            .when("status".contains(&query), |picker| {
+                picker.child(div().text_sm().child("Essentials")).child(
+                    Button::new("choose-status-column")
+                        .label("Status")
+                        .w_full()
+                        .on_click(move |_, w, cx| {
+                            let _ = status_popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                            let _ = status_owner.update(cx, |table, cx| {
+                                table.open_column_form(w, cx);
+                                if let Some(editor) = &table.columns.editor {
+                                    editor.update(cx, |editor, cx| {
+                                        editor.choose_kind(ColumnKind::Status, w, cx)
                                     });
                                 }
                             });
@@ -3675,13 +3696,6 @@ impl Render for ColumnMenu {
     }
 }
 
-struct DropdownOptionDraft {
-    id: String,
-    name: Entity<InputState>,
-    color: Entity<InputState>,
-    archived: bool,
-}
-
 pub(super) struct DropdownOptionsEditor {
     owner: WeakEntity<Table>,
     binding: session::Session,
@@ -3689,8 +3703,7 @@ pub(super) struct DropdownOptionsEditor {
     column: Uuid,
     board_revision: i64,
     column_revision: i64,
-    options: Vec<DropdownOptionDraft>,
-    next_id: usize,
+    options: Vec<LabelDraft>,
     busy: bool,
     error: Option<String>,
     request: Option<Task<()>>,
@@ -3710,11 +3723,17 @@ impl DropdownOptionsEditor {
     ) -> Self {
         let options = labels
             .into_iter()
-            .map(|label| DropdownOptionDraft {
+            .map(|label| LabelDraft {
                 id: label.id,
                 name: cx.new(|cx| InputState::new(w, cx).default_value(label.name)),
-                color: cx.new(|cx| InputState::new(w, cx).default_value(label.color)),
-                archived: label.archived,
+                color: cx.new(|cx| {
+                    ColorPickerState::new(w, cx).default_value(
+                        Hsla::parse_hex(&label.color)
+                            .unwrap_or_else(|_| Hsla::parse_hex("#c4c4c4").unwrap()),
+                    )
+                }),
+                state: i16::from(label.archived),
+                is_done: false,
             })
             .collect();
         Self {
@@ -3725,7 +3744,6 @@ impl DropdownOptionsEditor {
             board_revision,
             column_revision,
             options,
-            next_id: 0,
             busy: false,
             error: None,
             request: None,
@@ -3741,12 +3759,18 @@ impl DropdownOptionsEditor {
             .iter()
             .enumerate()
             .map(|(position, option)| {
+                let color = option
+                    .color
+                    .read(cx)
+                    .value()
+                    .map(|color| Hsla { a: 1., ..color }.to_hex())
+                    .unwrap_or_else(|| "#c4c4c4".into());
                 DropdownOption::new(
                     option.id.clone(),
                     option.name.read(cx).value().to_string(),
-                    option.color.read(cx).value().to_string(),
+                    color,
                     position as i64,
-                    option.archived,
+                    option.state != 0,
                 )
             })
             .collect::<Vec<_>>();
@@ -3812,64 +3836,100 @@ impl Render for DropdownOptionsEditor {
             .w(rems(22.))
             .max_h(gpui_kit::px(420.))
             .overflow_y_scroll();
+        body = body.child(div().text_base().child("Labels"));
         for (index, option) in self.options.iter().enumerate() {
-            let archived = option.archived;
+            let archived = option.state != 0;
+            let name_label = option.name.read(cx).value().to_string();
             body = body.child(
                 div()
+                    .id(format!("dropdown-option-row-{index}"))
+                    .test_support()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(rems(7. / 16.))
+                    .my(rems(0.5))
                     .child(
-                        Input::new(&option.name)
-                            .small()
-                            .id(key(format!("dropdown-option-name-{index}")))
-                            .aria_label("Option name"),
+                        div().w(rems(34. / 16.)).h(rems(2.)).flex_none().child(
+                            ColorPicker::new(&option.color)
+                                .accessibility_label(format!("Label {} colour", index + 1)),
+                        ),
                     )
                     .child(
-                        Input::new(&option.color)
-                            .small()
-                            .id(key(format!("dropdown-option-color-{index}")))
-                            .aria_label("Option color"),
+                        div().flex_1().min_w(rems(70. / 16.)).child(
+                            Input::new(&option.name)
+                                .small()
+                                .id(key(format!("dropdown-option-name-{index}")))
+                                .aria_label(format!("Label {} name", index + 1)),
+                        ),
                     )
                     .child(
-                        Checkbox::new(key(format!("dropdown-option-archived-{index}")))
-                            .checked(archived)
-                            .on_change(cx.listener(move |editor, checked, _, cx| {
-                                if let Some(option) = editor.options.get_mut(index) {
-                                    option.archived = *checked;
+                        Button::new(key(format!("dropdown-option-up-{index}")))
+                            .label("↑")
+                            .accessibility_label(if name_label.is_empty() {
+                                format!("Move label {} up", index + 1)
+                            } else {
+                                format!("Move label {name_label} up")
+                            })
+                            .disabled(self.busy || index == 0)
+                            .on_click(cx.listener(move |editor, _, _, cx| {
+                                if index > 0 && index < editor.options.len() {
+                                    editor.options.swap(index - 1, index);
                                 }
                                 cx.notify();
                             })),
                     )
                     .child(
-                        Button::new(key(format!("dropdown-option-remove-{index}")))
-                            .label("Remove")
+                        Button::new(key(format!("dropdown-option-archive-{index}")))
+                            .label(if archived { "Restore" } else { "Archive" })
+                            .accessibility_label(format!(
+                                "{} {}",
+                                if archived { "Restore" } else { "Archive" },
+                                if name_label.is_empty() {
+                                    format!("label {}", index + 1)
+                                } else {
+                                    name_label
+                                }
+                            ))
+                            .disabled(self.busy)
                             .on_click(cx.listener(move |editor, _, _, cx| {
-                                if index < editor.options.len() {
-                                    editor.options.remove(index);
+                                if let Some(option) = editor.options.get_mut(index) {
+                                    option.state = if option.state == 0 { 1 } else { 0 };
                                 }
                                 cx.notify();
                             })),
                     ),
             );
         }
-        body = body.child(
-            Button::new("dropdown-option-add")
-                .label("Add option")
-                .on_click(cx.listener(|editor, _, w, cx| {
-                    let id = format!("option-{}", editor.next_id);
-                    editor.next_id += 1;
-                    let name = cx.new(|cx| InputState::new(w, cx));
-                    let color = cx.new(|cx| InputState::new(w, cx).default_value("#c4c4c4"));
-                    editor.options.push(DropdownOptionDraft {
-                        id,
-                        name,
-                        color,
-                        archived: false,
-                    });
-                    cx.notify();
-                })),
-        );
+        body = body
+            .child(
+                Button::new("dropdown-option-add")
+                    .label("Add label")
+                    .icon(IconName::Plus)
+                    .disabled(self.busy || self.options.len() >= 250)
+                    .on_click(cx.listener(|editor, _, w, cx| {
+                        let index = editor.options.len();
+                        let color = STRUCTURE_COLORS[index % STRUCTURE_COLORS.len()];
+                        editor.options.push(LabelDraft {
+                            id: format!("l-{}", Uuid::new_v4()),
+                            name: cx.new(|cx| InputState::new(w, cx).default_value("New label")),
+                            color: cx.new(|cx| {
+                                ColorPickerState::new(w, cx).default_value(
+                                    Hsla::parse_hex(color)
+                                        .unwrap_or_else(|_| Hsla::parse_hex("#c4c4c4").unwrap()),
+                                )
+                            }),
+                            state: 0,
+                            is_done: false,
+                        });
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Archived labels remain visible in existing cells and can be restored."),
+            );
         if let Some(error) = &self.error {
             body = body.child(
                 div()
@@ -4033,6 +4093,61 @@ impl Render for ColumnRemoval {
 const AUTO_NUMBER_SCOPE: [&str; 2] = ["Within each group", "Across the board"];
 const AUTO_NUMBER_ORDER: [&str; 2] = ["Ascending", "Descending"];
 
+/// One editable label row in the source's Add a column and Dropdown editors.
+struct LabelDraft {
+    id: String,
+    name: Entity<InputState>,
+    color: Entity<ColorPickerState>,
+    /// 0 active, 1 archived.
+    state: i16,
+    is_done: bool,
+}
+
+/// The source's Add a column palette order.
+const STRUCTURE_COLORS: [&str; 12] = [
+    "#579bfc", "#00c875", "#fdab3d", "#e2445c", "#a25ddc", "#ffcb00", "#0086c0", "#ff158a",
+    "#9aadbd", "#784bd1", "#037f4c", "#c4c4c4",
+];
+
+fn label_defaults(
+    kind: ColumnKind,
+    w: &mut Window,
+    cx: &mut Context<ColumnEditor>,
+) -> Vec<LabelDraft> {
+    let entries: Vec<(&str, &str, bool)> = match kind {
+        ColumnKind::Status => vec![
+            ("working", "Working on it", false),
+            ("done", "Done", true),
+            ("stuck", "Stuck", false),
+        ],
+        ColumnKind::Dropdown => vec![("", "Option 1", false), ("", "Option 2", false)],
+        _ => return Vec::new(),
+    };
+    entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, (id, name, is_done))| {
+            let color = STRUCTURE_COLORS[index % STRUCTURE_COLORS.len()];
+            LabelDraft {
+                id: if id.is_empty() {
+                    format!("l-{}", Uuid::new_v4())
+                } else {
+                    id.to_string()
+                },
+                name: cx.new(|cx| InputState::new(w, cx).default_value(name)),
+                color: cx.new(|cx| {
+                    ColorPickerState::new(w, cx).default_value(
+                        Hsla::parse_hex(color)
+                            .unwrap_or_else(|_| Hsla::parse_hex("#579bfc").unwrap()),
+                    )
+                }),
+                state: 0,
+                is_done,
+            }
+        })
+        .collect()
+}
+
 pub(super) struct ColumnEditor {
     owner: WeakEntity<Table>,
     binding: session::Session,
@@ -4053,6 +4168,8 @@ pub(super) struct ColumnEditor {
     extraction: Option<extraction::SettingsDraft>,
     mirror: Option<mirror::settings::Draft>,
     status_completion_edits: HashMap<String, bool>,
+    /// Form-owned label rows for a new Status or Dropdown column.
+    label_drafts: Vec<LabelDraft>,
     labels: Option<super::labels::Workflow>,
     labels_generation: Uuid,
     pub(super) progress: Option<ProgressDraft>,
@@ -4164,6 +4281,7 @@ impl ColumnEditor {
             extraction: None,
             mirror: None,
             status_completion_edits: HashMap::new(),
+            label_drafts: Vec::new(),
             labels: None,
             labels_generation: Uuid::new_v4(),
             progress: None,
@@ -4332,6 +4450,9 @@ impl ColumnEditor {
         }
         let changed = self.kind != kind;
         self.kind = kind;
+        if !self.editing && changed {
+            self.label_drafts = label_defaults(kind, w, cx);
+        }
         if kind == ColumnKind::ProgressTracking && self.progress.is_none() {
             let mut progress = ProgressDraft::default();
             progress.prepare(None, &self.snapshot, w, cx);
@@ -4389,6 +4510,150 @@ impl ColumnEditor {
             .iter()
             .find(|column| column.id == self.id)
             .map_or(&[], |column| column.status_completion.as_slice())
+    }
+
+    /// Form labels for a new Status or Dropdown column, mirroring the source's
+    /// `labels` array. `None` leaves existing columns and other kinds untouched.
+    fn labels_input(&self, cx: &App) -> Option<Vec<ColumnLabelInput>> {
+        if self.editing || !matches!(self.kind, ColumnKind::Status | ColumnKind::Dropdown) {
+            return None;
+        }
+        Some(
+            self.label_drafts
+                .iter()
+                .enumerate()
+                .map(|(position, row)| {
+                    let color = row
+                        .color
+                        .read(cx)
+                        .value()
+                        .map(|color| Hsla { a: 1., ..color }.to_hex())
+                        .unwrap_or_else(|| "#c4c4c4".into());
+                    ColumnLabelInput {
+                        id: row.id.clone(),
+                        name: row.name.read(cx).value().to_string(),
+                        color,
+                        position: position as i64,
+                        state: row.state,
+                        is_done: (self.kind == ColumnKind::Status).then_some(row.is_done),
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    /// The source's Add a column label rows: colour, name, Move up and
+    /// Archive/Restore, followed by Add label and the retained note.
+    fn label_rows(&mut self, busy: bool, cx: &mut Context<Self>) -> AnyElement {
+        let touch = self.presentation.is_touch();
+        let mut rows = div().id("column-labels").flex().flex_col().w_full();
+        for (index, row) in self.label_drafts.iter().enumerate() {
+            let archived = row.state != 0;
+            let name_label = row.name.read(cx).value().to_string();
+            rows = rows.child(
+                div()
+                    .id(format!("column-label-row-{index}"))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(rems(7. / 16.))
+                    .my(rems(0.5))
+                    .when(touch, |row| row.flex_wrap())
+                    .child(
+                        div().w(rems(34. / 16.)).h(rems(2.)).flex_none().child(
+                            ColorPicker::new(&row.color)
+                                .accessibility_label(format!("Label {} colour", index + 1)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(rems(70. / 16.))
+                            .when(touch, |field| field.w(rems(150. / 16.)))
+                            .child(
+                                Input::new(&row.name)
+                                    .small()
+                                    .id(key(format!("column-label-name-{index}")))
+                                    .aria_label(format!("Label {} name", index + 1)),
+                            ),
+                    )
+                    .child(
+                        Button::new(key(format!("column-label-up-{index}")))
+                            .label("↑")
+                            .accessibility_label(if name_label.is_empty() {
+                                format!("Move label {} up", index + 1)
+                            } else {
+                                format!("Move label {name_label} up")
+                            })
+                            .disabled(busy || index == 0)
+                            .on_click(cx.listener(move |editor, _, _, cx| {
+                                if index > 0 && index < editor.label_drafts.len() {
+                                    editor.label_drafts.swap(index - 1, index);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(key(format!("column-label-archive-{index}")))
+                            .label(if archived { "Restore" } else { "Archive" })
+                            .accessibility_label(format!(
+                                "{} {}",
+                                if archived { "Restore" } else { "Archive" },
+                                if name_label.is_empty() {
+                                    format!("label {}", index + 1)
+                                } else {
+                                    name_label
+                                }
+                            ))
+                            .disabled(busy)
+                            .on_click(cx.listener(move |editor, _, _, cx| {
+                                if let Some(row) = editor.label_drafts.get_mut(index) {
+                                    row.state = if row.state == 0 { 1 } else { 0 };
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        rows = rows
+            .child(
+                Button::new("column-label-add")
+                    .label("Add label")
+                    .icon(IconName::Plus)
+                    .disabled(busy || self.label_drafts.len() >= 250)
+                    .on_click(cx.listener(|editor, _, w, cx| {
+                        let index = editor.label_drafts.len();
+                        let color = STRUCTURE_COLORS[index % STRUCTURE_COLORS.len()];
+                        editor.label_drafts.push(LabelDraft {
+                            id: format!("l-{}", Uuid::new_v4()),
+                            name: cx.new(|cx| InputState::new(w, cx).default_value("New label")),
+                            color: cx.new(|cx| {
+                                ColorPickerState::new(w, cx).default_value(
+                                    Hsla::parse_hex(color)
+                                        .unwrap_or_else(|_| Hsla::parse_hex("#c4c4c4").unwrap()),
+                                )
+                            }),
+                            state: 0,
+                            is_done: false,
+                        });
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Archived labels remain visible in existing cells and can be restored."),
+            );
+        div()
+            .id("column-labels-editor")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(div().text_base().child("Labels"))
+            .child(rows)
+            .into_any_element()
     }
 
     fn done_status_labels(&self) -> Option<Vec<String>> {
@@ -4543,6 +4808,7 @@ impl ColumnEditor {
             extraction,
             mirror,
             done_status_labels: self.done_status_labels(),
+            labels: self.labels_input(cx),
         };
         let (binding, board, executor) = (
             self.binding.clone(),
@@ -5667,46 +5933,54 @@ impl Render for ColumnEditor {
                     .border_color(cx.theme().border)
                     .p_3()
                     .child(legend)
-                    .child(div().flex().flex_wrap().gap_2().children(
-                        self.status_completion().iter().map(|label| {
-                            let baseline = label.is_done;
-                            let label_key = label.key.clone();
-                            Checkbox::new(key(format!("status-completion-{}", label.key)))
-                                .label(if label.label.is_empty() {
-                                    "Empty".into()
-                                } else {
-                                    label.label.clone()
-                                })
-                                .checked(
-                                    self.status_completion_edits
-                                        .get(&label.key)
-                                        .copied()
-                                        .unwrap_or(baseline),
-                                )
-                                .disabled(busy)
-                                .when(self.presentation.is_touch(), |checkbox| {
-                                    checkbox.min_h(rems(2.75))
-                                })
-                                .on_change(cx.listener(move |editor, checked, _, cx| {
-                                    if editor.interaction_busy(cx) {
-                                        return;
-                                    }
-                                    if *checked == baseline {
-                                        editor.status_completion_edits.remove(&label_key);
-                                    } else {
-                                        editor
-                                            .status_completion_edits
-                                            .insert(label_key.clone(), *checked);
-                                    }
-                                    cx.notify();
-                                }))
-                        }),
-                    )),
+                    .child(
+                        div().flex().flex_wrap().gap_2().children(
+                            self.status_completion()
+                                .iter()
+                                .filter(|label| label.state == 0)
+                                .map(|label| {
+                                    let baseline = label.is_done;
+                                    let label_key = label.key.clone();
+                                    Checkbox::new(key(format!("status-completion-{}", label.key)))
+                                        .label(if label.label.is_empty() {
+                                            "Empty".into()
+                                        } else {
+                                            label.label.clone()
+                                        })
+                                        .checked(
+                                            self.status_completion_edits
+                                                .get(&label.key)
+                                                .copied()
+                                                .unwrap_or(baseline),
+                                        )
+                                        .disabled(busy)
+                                        .when(self.presentation.is_touch(), |checkbox| {
+                                            checkbox.min_h(rems(2.75))
+                                        })
+                                        .on_change(cx.listener(move |editor, checked, _, cx| {
+                                            if editor.interaction_busy(cx) {
+                                                return;
+                                            }
+                                            if *checked == baseline {
+                                                editor.status_completion_edits.remove(&label_key);
+                                            } else {
+                                                editor
+                                                    .status_completion_edits
+                                                    .insert(label_key.clone(), *checked);
+                                            }
+                                            cx.notify();
+                                        }))
+                                }),
+                        ),
+                    ),
             );
         }
         if self.kind == ColumnKind::Status && self.labels.is_some() {
             let labels = self.labels_content(w, cx);
             body = body.child(labels);
+        }
+        if !self.editing && matches!(self.kind, ColumnKind::Status | ColumnKind::Dropdown) {
+            body = body.child(self.label_rows(busy, cx));
         }
         let feedback = self.error.as_ref().map(|error| {
             div()
@@ -7877,6 +8151,35 @@ pub(super) mod tests {
                 w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),
                 Some("Dropdown for Ink: Alpha, Beta")
             );
+            let mut archived = snapshot(160);
+            archived.columns[1].kind = ColumnKind::Dropdown;
+            archived.columns[1].title = "Dropdown".into();
+            archived.columns[1].labels = vec![
+                boardcraft_mobile_edit_client::DropdownOption::new(
+                    "opt-a".into(),
+                    "Alpha".into(),
+                    "#0073ea".into(),
+                    0,
+                    false,
+                ),
+                boardcraft_mobile_edit_client::DropdownOption::new(
+                    "opt-b".into(),
+                    "Beta".into(),
+                    "#00c875".into(),
+                    1,
+                    true,
+                ),
+            ];
+            archived.cells[0].value =
+                CellValue::Dropdown(Some(boardcraft_mobile_edit_client::DropdownValue::new(
+                    vec!["opt-a".into(), "opt-b".into()],
+                )));
+            table.update(cx, |table, cx| table.accept_columns(archived, w, cx));
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),
+                Some("Dropdown for Ink: Alpha, Beta  (archived)")
+            );
         })
         .unwrap();
     }
@@ -8125,6 +8428,7 @@ pub(super) mod tests {
             key: key.into(),
             label: label.into(),
             is_done,
+            state: 0,
         })
         .collect();
         read.columns[1].kind = ColumnKind::ProgressTracking;
@@ -8217,6 +8521,7 @@ pub(super) mod tests {
                 key: key.into(),
                 label: label.into(),
                 color: color.into(),
+                state: 0,
             })
             .collect(),
             can_edit,
@@ -8263,6 +8568,7 @@ pub(super) mod tests {
                 key: key.into(),
                 label: label.into(),
                 is_done,
+                state: 0,
             })
             .collect();
             table.update(cx, |table, cx| table.accept_columns(read, w, cx));
@@ -8521,10 +8827,18 @@ pub(super) mod tests {
             w.click("column-menu-options", cx);
             w.render_frame(cx);
             assert_eq!(w.find("dropdown-option-name-0").value(), Some("Alpha"));
-            assert_eq!(w.find("dropdown-option-color-0").value(), Some("#0073ea"));
+            assert_eq!(
+                w.find("dropdown-option-archive-0").label(),
+                Some("Archive Alpha")
+            );
+            assert_eq!(w.find("dropdown-option-up-0").disabled(), Some(true));
             w.click("dropdown-option-add", cx);
             w.render_frame(cx);
-            assert_eq!(w.find("dropdown-option-name-2").value(), Some(""));
+            assert_eq!(w.find("dropdown-option-name-2").value(), Some("New label"));
+            assert_eq!(
+                w.find("dropdown-option-archive-2").label(),
+                Some("Archive New label")
+            );
             w.click("dropdown-options-cancel", cx);
         })
         .unwrap();
@@ -8866,6 +9180,37 @@ pub(super) mod tests {
             assert_eq!(w.find("text-cell-00000000-0000-0000-0000-0000000001f5-00000000-0000-0000-0000-00000000003b").label(),Some("Color picker for Ink: #AaBbCc"));
         }).unwrap();
     }
+    #[gpui_kit::test]
+    fn status_column_picker_shows_reference_label_rows_archive_and_note(cx: &mut TestAppContext) {
+        let (window, _) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            w.input("status", cx);
+            w.click("choose-status-column", cx);
+            assert_eq!(w.find("column-label-name-0").value(), Some("Working on it"));
+            assert_eq!(w.find("column-label-name-1").value(), Some("Done"));
+            assert_eq!(w.find("column-label-name-2").value(), Some("Stuck"));
+            assert_eq!(w.find("column-label-up-0").disabled(), Some(true));
+            assert_ne!(w.find("column-label-up-1").disabled(), Some(true));
+            w.click("column-label-archive-2", cx);
+            assert_eq!(
+                w.find("column-label-archive-2").label(),
+                Some("Restore Stuck")
+            );
+            w.click("column-label-add", cx);
+            assert_eq!(w.find("column-label-name-3").value(), Some("New label"));
+            assert_eq!(
+                w.find("column-label-archive-2").label(),
+                Some("Restore Stuck")
+            );
+            w.click("column-label-up-3", cx);
+            assert_eq!(w.find("column-label-name-2").value(), Some("New label"));
+            assert_eq!(w.find("column-label-name-3").value(), Some("Stuck"));
+        })
+        .unwrap();
+    }
+
     #[gpui_kit::test]
     fn rating_column_picker_defaults_change_type_and_keep_summary_blank(cx: &mut TestAppContext) {
         let (window, table) = visit(cx);

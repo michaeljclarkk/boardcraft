@@ -275,7 +275,12 @@ pub(super) trait Host: Sized + 'static {
                     self.labels_mut().error =
                         Some("Only an Owner can edit labels. Your draft is kept.".into());
                 } else if self.labels().editor.is_none() {
-                    let entries = read.choices.iter().map(entry).collect();
+                    let entries = read
+                        .choices
+                        .iter()
+                        .filter(|choice| choice.state == 0)
+                        .map(entry)
+                        .collect();
                     let columns = self.labels_columns();
                     let scrollable = self.labels_scrollable();
                     let editor = cx.new(|cx| {

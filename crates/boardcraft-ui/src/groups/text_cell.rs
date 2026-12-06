@@ -195,10 +195,16 @@ fn dropdown_summary(value: Option<&DropdownValue>, labels: &[DropdownOption]) ->
             .label_ids()
             .iter()
             .map(|id| {
-                labels
-                    .iter()
-                    .find(|label| &label.id == id)
-                    .map_or("Unavailable option", |label| label.name.as_str())
+                labels.iter().find(|label| &label.id == id).map_or_else(
+                    || "Unavailable option".to_string(),
+                    |label| {
+                        if label.archived {
+                            format!("{}  (archived)", label.name)
+                        } else {
+                            label.name.clone()
+                        }
+                    },
+                )
             })
             .collect::<Vec<_>>()
             .join(", ")

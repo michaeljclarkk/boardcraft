@@ -27,7 +27,7 @@ pub fn read_status_labels(
 pub(super) fn choices(tx: &mut impl GenericClient, column: Uuid) -> Result<Vec<Choice>, Error> {
     Ok(tx
         .query(
-            "SELECT key,label,color FROM status_labels WHERE column_id=$1 ORDER BY position",
+            "SELECT key,label,color,state FROM status_labels WHERE column_id=$1 ORDER BY position",
             &[&column],
         )?
         .into_iter()
@@ -35,6 +35,7 @@ pub(super) fn choices(tx: &mut impl GenericClient, column: Uuid) -> Result<Vec<C
             key: r.get(0),
             label: r.get(1),
             color: r.get(2),
+            state: r.get(3),
         })
         .collect())
 }
@@ -74,10 +75,15 @@ pub fn save_status_label(
         .ok_or(Error::Missing)?
         .get(0);
     let existing = tx.query_opt(
-        "SELECT label,color FROM status_labels WHERE column_id=$1 AND key=$2",
+        "SELECT label,color,state FROM status_labels WHERE column_id=$1 AND key=$2",
         &[&column, &key],
     )?;
-    let (label, color, changed) = if let Some(row) = existing {
+    let (label, color, state, changed) = if let Some(row) = existing {
+        if row.get::<_, i16>(2) != 0 {
+            // The source refuses to edit an archived label. Restore it first.
+            return Err(Error::Invalid);
+        }
+        let state = row.get::<_, i16>(2);
         let label = label.unwrap_or(row.get(0)).to_owned();
         let color = color.unwrap_or(row.get(1)).to_owned();
         let changed = tx.execute(
@@ -85,7 +91,7 @@ pub fn save_status_label(
              AND (label,color) IS DISTINCT FROM ($3,$4)",
             &[&column, &key, &label, &color],
         )? != 0;
-        (label, color, changed)
+        (label, color, state, changed)
     } else {
         // Imported keys can be updated in place. New choices still use the product's keys.
         let creatable_key = matches!(key, "working" | "done" | "stuck" | "empty")
@@ -115,7 +121,7 @@ pub fn save_status_label(
             "INSERT INTO status_labels(column_id,key,label,color,position) VALUES ($1,$2,$3,$4,$5)",
             &[&column, &key, &label, &color, &position],
         )?;
-        (label.to_owned(), color.to_owned(), true)
+        (label.to_owned(), color.to_owned(), 0, true)
     };
     let (board_revision, column_revision) = if changed {
         let column_revision = tx
@@ -139,6 +145,7 @@ pub fn save_status_label(
             key: key.to_owned(),
             label,
             color,
+            state,
         },
         previous_board_revision,
         board_revision,

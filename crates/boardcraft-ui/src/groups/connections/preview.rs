@@ -518,11 +518,13 @@ mod tests {
                     key: "empty".into(),
                     label: "Not started".into(),
                     color: "#c4c4c4".into(),
+                    state: 0,
                 },
                 StatusChoice {
                     key: "done".into(),
                     label: "Done".into(),
                     color: "#00c875".into(),
+                    state: 0,
                 },
             ],
         };
