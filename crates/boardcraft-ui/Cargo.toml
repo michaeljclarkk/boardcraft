@@ -18,6 +18,15 @@ craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "9888a58555
 image = { version = "0.25", default-features = false }
 # Pure-Rust audio decoding for the Files preview (WAV and friends, no C codecs).
 craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e", features = ["decode-native"] }
+# MP4/MOV demuxing and the pure-Rust H.264 decoder for the Files video preview.
+craft-media = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e", features = ["isobmff"] }
+craft-video = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e", features = ["h264-decode"] }
+# Office and archive inspection for the Files preview. DOCX/XLSX are read as inert
+# text/rows; a ZIP is only listed from its central directory, never extracted.
+craft-docx = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+craft-xlsx = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+craft-zip = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+craft-wordmodel = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
 # Output adapter for the shared audio transport: WASAPI on Windows, AAudio on
 # Android and Web Audio on the browser.
 cpal = "0.18"

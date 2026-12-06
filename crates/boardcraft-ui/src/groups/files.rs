@@ -1,6 +1,8 @@
 //! Files are attachments, not editable scalar counts. This owner is shared by all shells.
 use super::*;
-use crate::media::{self, AudioClip, AudioPhase, AudioSession};
+use crate::media::{
+    self, AudioClip, AudioPhase, AudioSession, VideoClip, VideoPhase, VideoReader, VideoSession,
+};
 use boardcraft_mobile_edit_client::{
     CellValue, ColumnKind, ColumnTable, FileEntry, FilePage, RemoveColumnFile, TypedCell,
     UploadColumnFile,
@@ -114,6 +116,9 @@ const IMAGE_FAILED_NOTE: &str =
     "This image could not be displayed. Download the original to open it in another app.";
 const AUDIO_FAILED_NOTE: &str =
     "This browser cannot play this audio. Download the original to open it in another app.";
+const VIDEO_FAILED_NOTE: &str =
+    "This browser cannot play this video. Download the original to open it in another app.";
+const VIDEO_FALLBACK_NOTE: &str = "Video preview is unavailable. Download the original to play it.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PreviewKind {
@@ -121,6 +126,9 @@ enum PreviewKind {
     Pdf,
     Audio,
     Video,
+    Archive,
+    Word,
+    Sheet,
     Database,
     Text,
     None,
@@ -171,6 +179,9 @@ enum PreviewState {
     PdfLocked(Arc<PdfLocked>),
     Text(String),
     Audio(Arc<AudioSession>),
+    Video(Arc<VideoSession>),
+    Archive(Arc<ArchivePreview>),
+    Document(Arc<Vec<String>>),
     Note(String),
 }
 
@@ -229,6 +240,20 @@ struct PdfRender {
     page_count: usize,
     page_width: f32,
     page_height: f32,
+}
+
+/// One stored ZIP entry, read from the central directory without inflating it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ArchiveEntry {
+    name: String,
+    size: u64,
+    directory: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ArchivePreview {
+    entries: Vec<ArchiveEntry>,
+    total: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,6 +319,27 @@ fn preview_kind(content_type: &str, name: &str) -> PreviewKind {
     if kind == "application/pdf" {
         return PreviewKind::Pdf;
     }
+    if matches!(
+        kind.as_str(),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            | "application/vnd.ms-word.document.macroenabled.12"
+    ) {
+        return PreviewKind::Word;
+    }
+    if matches!(
+        kind.as_str(),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            | "application/vnd.ms-excel.sheet.macroenabled.12"
+            | "application/vnd.ms-excel.sheet.binary.macroenabled.12"
+    ) {
+        return PreviewKind::Sheet;
+    }
+    if matches!(
+        kind.as_str(),
+        "application/zip" | "application/x-zip-compressed"
+    ) {
+        return PreviewKind::Archive;
+    }
     if let Some(media) = is_preview_media(&kind) {
         return media;
     }
@@ -333,6 +379,9 @@ fn preview_kind(content_type: &str, name: &str) -> PreviewKind {
         "mp3" | "wav" | "ogg" | "m4a" => PreviewKind::Audio,
         "mp4" | "webm" | "mov" => PreviewKind::Video,
         "pdf" => PreviewKind::Pdf,
+        "docx" | "docm" | "dotx" | "dotm" => PreviewKind::Word,
+        "xlsx" | "xlsm" | "xlsb" | "xltx" | "xltm" => PreviewKind::Sheet,
+        "zip" | "jar" | "apk" | "epub" | "odt" | "ods" | "odp" => PreviewKind::Archive,
         _ => PreviewKind::None,
     }
 }
@@ -346,7 +395,11 @@ fn preview_plan(content_type: &str, name: &str, size: u64) -> LoadPlan {
         PreviewKind::Database => LoadPlan::Note(DATABASE_NOTE),
         PreviewKind::Pdf => LoadPlan::Read(PreviewKind::Pdf),
         PreviewKind::Audio => LoadPlan::Read(PreviewKind::Audio),
-        PreviewKind::Video | PreviewKind::None => LoadPlan::Note(UNAVAILABLE_NOTE),
+        PreviewKind::Video => LoadPlan::Read(PreviewKind::Video),
+        kind @ (PreviewKind::Archive | PreviewKind::Word | PreviewKind::Sheet) => {
+            LoadPlan::Read(kind)
+        }
+        PreviewKind::None => LoadPlan::Note(UNAVAILABLE_NOTE),
         PreviewKind::Text if size > TEXT_PREVIEW_BYTES => LoadPlan::Note(TEXT_LIMIT_NOTE),
         kind @ (PreviewKind::Image | PreviewKind::Text) => LoadPlan::Read(kind),
     }
@@ -478,11 +531,7 @@ fn render_pdf_page(
     }
     let page = &pages[page_index.min(page_count - 1)];
     let (page_width, page_height) = page.render_dimensions();
-    if !(page_width.is_finite()
-        && page_height.is_finite()
-        && page_width > 0.
-        && page_height > 0.)
-    {
+    if !(page_width.is_finite() && page_height.is_finite() && page_width > 0. && page_height > 0.) {
         return Err(PdfFailure::Unreadable);
     }
     let scale = (PDF_TARGET_WIDTH / page_width)
@@ -549,6 +598,103 @@ fn format_file_size(bytes: u64) -> String {
     }
 }
 
+const ARCHIVE_FAILED_NOTE: &str =
+    "This archive could not be read. Download the original to open it in another app.";
+const DOCUMENT_FAILED_NOTE: &str =
+    "This document could not be read. Download the original to open it in another app.";
+const ARCHIVE_LIMIT: usize = 500;
+const DOCUMENT_ROW_LIMIT: usize = 200;
+
+/// List a ZIP's central directory. Entry payloads are never read, so nothing is
+/// extracted or decompressed; the preview only names what the archive stores.
+fn archive_preview(bytes: &[u8]) -> Option<ArchivePreview> {
+    let limits = craft_zip::Limits {
+        max_entries: 10_000,
+        max_total_bytes: 0,
+    };
+    let mut archive = craft_zip::Archive::open(bytes, limits).ok()?;
+    let total = archive.len();
+    let mut entries = Vec::with_capacity(total.min(ARCHIVE_LIMIT));
+    for index in 0..total.min(ARCHIVE_LIMIT) {
+        let name = archive.entry_name(index).ok()??;
+        let directory = archive.entry_is_dir(index).ok()??;
+        let (size, _) = archive.entry_sizes(index).ok()??;
+        entries.push(ArchiveEntry {
+            name,
+            size,
+            directory,
+        });
+    }
+    Some(ArchivePreview { entries, total })
+}
+
+/// Read a DOCX as inert paragraphs. Tracked deletions are dropped, so the text is
+/// what the document reads as with changes accepted; macros, links and objects
+/// never execute.
+fn document_lines(bytes: &[u8]) -> Option<Vec<String>> {
+    let document = craft_docx::read(bytes).ok()?;
+    let mut lines = Vec::new();
+    push_document_blocks(&document.body, &mut lines);
+    if lines.is_empty() {
+        lines.push("This document has no text.".into());
+    }
+    Some(lines)
+}
+
+fn push_document_blocks(blocks: &craft_wordmodel::Blocks, lines: &mut Vec<String>) {
+    for block in blocks {
+        if let Some(paragraph) = block.as_para() {
+            lines.push(paragraph.final_text());
+        } else if let Some(table) = block.as_table() {
+            for row in &table.rows {
+                let mut cells = Vec::with_capacity(row.cells.len());
+                for cell in &row.cells {
+                    let mut text = Vec::new();
+                    push_document_blocks(&cell.blocks, &mut text);
+                    cells.push(text.join(" "));
+                }
+                lines.push(cells.join(" | "));
+            }
+        }
+    }
+}
+
+/// Read the first worksheet as numbered, tab-separated rows. Values are the saved
+/// cell values; formulas are not evaluated.
+fn sheet_lines(bytes: &[u8]) -> Option<Vec<String>> {
+    let mut package = craft_xlsx::Package::open(bytes, &craft_xlsx::Limits::default()).ok()?;
+    let workbook = package.workbook().ok()?;
+    let strings = package.shared_strings().ok()?;
+    let sheet = workbook.sheets.first()?;
+    let mut lines = vec![format!("Sheet: {}", sheet.name)];
+    let mut rows = 0;
+    package
+        .sheet(sheet, |row| {
+            if rows >= DOCUMENT_ROW_LIMIT {
+                return Ok(());
+            }
+            let mut line = format!("{}: ", row.index + 1);
+            for cell in &row.cells {
+                let value = cell.value.resolve(&strings, workbook.date_1904);
+                let text = match value {
+                    craft_xlsx::Value::Empty => String::new(),
+                    craft_xlsx::Value::Number(number) => format!("{number}"),
+                    craft_xlsx::Value::Text(text) => text.to_string(),
+                    craft_xlsx::Value::Bool(true) => "TRUE".into(),
+                    craft_xlsx::Value::Bool(false) => "FALSE".into(),
+                    craft_xlsx::Value::Error(error) => error.to_string(),
+                };
+                line.push_str(&text);
+                line.push('\t');
+            }
+            lines.push(line.trim_end().to_string());
+            rows += 1;
+            Ok(())
+        })
+        .ok()?;
+    Some(lines)
+}
+
 fn zoom_out(zoom: f32) -> f32 {
     (zoom - ZOOM_STEP).max(MIN_ZOOM)
 }
@@ -606,6 +752,8 @@ pub(super) struct FilesCell {
     reader: Option<Task<()>>,
     download_request: Option<Task<()>>,
     audio_request: Option<Task<()>>,
+    video_request: Option<Task<()>>,
+    media_epoch: u64,
     storage: Option<Task<()>>,
     _focus_events: Vec<Subscription>,
     _password_events: Vec<Subscription>,
@@ -672,7 +820,7 @@ impl FilesCell {
                     return;
                 };
                 cell.audio_scrub = matches!(event, SliderEvent::Change(_));
-                cell.seek_audio(f64::from(*fraction), w, cx);
+                cell.seek_media(f64::from(*fraction), w, cx);
             },
         ));
         audio_events.push(cx.subscribe_in(
@@ -684,7 +832,7 @@ impl FilesCell {
                 else {
                     return;
                 };
-                cell.set_audio_volume(f64::from(*volume), cx);
+                cell.set_media_volume(f64::from(*volume), cx);
             },
         ));
         Self {
@@ -732,6 +880,8 @@ impl FilesCell {
             reader: None,
             download_request: None,
             audio_request: None,
+            video_request: None,
+            media_epoch: 0,
             storage: None,
             _focus_events: vec![focused, blurred],
             _password_events: vec![password_events],
@@ -865,6 +1015,8 @@ impl FilesCell {
                         cell.open = false;
                         cell.preview = None;
                         cell.zoom = 1.;
+                        cell.video_request = None;
+                        cell.media_epoch = cell.media_epoch.wrapping_add(1);
                         cell.focus.focus(w, cx);
                         cx.notify();
                     });
@@ -880,6 +1032,8 @@ impl FilesCell {
             return true;
         }
         if self.preview.take().is_some() {
+            self.video_request = None;
+            self.media_epoch = self.media_epoch.wrapping_add(1);
             cx.notify();
             return true;
         }
@@ -1153,6 +1307,8 @@ impl FilesCell {
         self.zoom = 1.;
         self.audio_scrub = false;
         self.audio_request = None;
+        self.video_request = None;
+        self.media_epoch = self.media_epoch.wrapping_add(1);
         self.audio_position
             .update(cx, |slider, cx| slider.set_value(0f32, w, cx));
         self.audio_volume
@@ -1171,6 +1327,7 @@ impl FilesCell {
         };
         let content_type = normalize_content_type(&file.content_type);
         let ext = extension(&file.name);
+        let video_name = file.name.clone();
         self.preview = Some(Preview {
             file,
             state: PreviewState::Loading,
@@ -1221,6 +1378,118 @@ impl FilesCell {
                         Some(image) => PreviewState::Image(PreviewImage::Raster(image)),
                         None => PreviewState::Note(IMAGE_FAILED_NOTE.into()),
                     };
+                    let _ = cell.update_in(cx, |cell, _, cx| {
+                        cell.work = Work::Idle;
+                        if !cell
+                            .preview
+                            .as_ref()
+                            .is_some_and(|preview| preview.file.id == id)
+                        {
+                            cx.notify();
+                            return;
+                        }
+                        if let Some(preview) = cell.preview.as_mut() {
+                            preview.state = state;
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+                Ok(bytes) if kind == PreviewKind::Video => {
+                    let name = video_name;
+                    let decoded = executor
+                        .spawn(async move {
+                            let clip = VideoClip::open(bytes, &name)?;
+                            let audio = clip.audio_clip();
+                            let mut reader = VideoReader::new(clip.clone(), 0.)?;
+                            let first = match reader.next_frame() {
+                                Some(Ok(frame)) => Some(frame),
+                                Some(Err(error)) => return Err(error),
+                                None => None,
+                            };
+                            Ok::<_, String>((clip, audio, first))
+                        })
+                        .await;
+                    let state = match decoded {
+                        Ok((clip, audio, first)) => {
+                            let audio = audio.and_then(|audio| {
+                                binding
+                                    .audio_out()
+                                    .map(|out| Arc::new(AudioSession::new(audio, out)))
+                            });
+                            PreviewState::Video(Arc::new(VideoSession::new(clip, audio, first)))
+                        }
+                        Err(_) => PreviewState::Note(VIDEO_FAILED_NOTE.into()),
+                    };
+                    let _ = cell.update_in(cx, |cell, _, cx| {
+                        cell.work = Work::Idle;
+                        if !cell
+                            .preview
+                            .as_ref()
+                            .is_some_and(|preview| preview.file.id == id)
+                        {
+                            cx.notify();
+                            return;
+                        }
+                        if let Some(preview) = cell.preview.as_mut() {
+                            preview.state = state;
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+                Ok(bytes) if kind == PreviewKind::Archive => {
+                    let decoded = executor.spawn(async move { archive_preview(&bytes) }).await;
+                    let state = decoded.map_or_else(
+                        || PreviewState::Note(ARCHIVE_FAILED_NOTE.into()),
+                        |archive| PreviewState::Archive(Arc::new(archive)),
+                    );
+                    let _ = cell.update_in(cx, |cell, _, cx| {
+                        cell.work = Work::Idle;
+                        if !cell
+                            .preview
+                            .as_ref()
+                            .is_some_and(|preview| preview.file.id == id)
+                        {
+                            cx.notify();
+                            return;
+                        }
+                        if let Some(preview) = cell.preview.as_mut() {
+                            preview.state = state;
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+                Ok(bytes) if kind == PreviewKind::Word => {
+                    let decoded = executor.spawn(async move { document_lines(&bytes) }).await;
+                    let state = decoded.map_or_else(
+                        || PreviewState::Note(DOCUMENT_FAILED_NOTE.into()),
+                        |lines| PreviewState::Document(Arc::new(lines)),
+                    );
+                    let _ = cell.update_in(cx, |cell, _, cx| {
+                        cell.work = Work::Idle;
+                        if !cell
+                            .preview
+                            .as_ref()
+                            .is_some_and(|preview| preview.file.id == id)
+                        {
+                            cx.notify();
+                            return;
+                        }
+                        if let Some(preview) = cell.preview.as_mut() {
+                            preview.state = state;
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+                Ok(bytes) if kind == PreviewKind::Sheet => {
+                    let decoded = executor.spawn(async move { sheet_lines(&bytes) }).await;
+                    let state = decoded.map_or_else(
+                        || PreviewState::Note(DOCUMENT_FAILED_NOTE.into()),
+                        |lines| PreviewState::Document(Arc::new(lines)),
+                    );
                     let _ = cell.update_in(cx, |cell, _, cx| {
                         cell.work = Work::Idle;
                         if !cell
@@ -1395,23 +1664,115 @@ impl FilesCell {
         cx.notify();
     }
 
-    fn seek_audio(&mut self, fraction: f64, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(audio) = self.audio_session() else {
+    fn video_session(&self) -> Option<Arc<VideoSession>> {
+        match self.preview.as_ref()?.state {
+            PreviewState::Video(ref video) => Some(video.clone()),
+            _ => None,
+        }
+    }
+
+    fn toggle_video(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(video) = self.video_session() else {
             return;
         };
-        let fraction = fraction.clamp(0., 1.);
-        audio.seek_secs(fraction * audio.duration_secs());
-        if audio.is_playing() {
-            self.start_audio_tick(w, cx);
+        if video.is_playing() {
+            video.pause();
+        } else {
+            if video.phase() == VideoPhase::Ended {
+                video.seek_secs(0.);
+            }
+            video.play();
+        }
+        if video.is_playing() {
+            self.start_video_tick(w, cx);
         }
         cx.notify();
     }
 
-    fn set_audio_volume(&mut self, volume: f64, cx: &mut Context<Self>) {
-        let Some(audio) = self.audio_session() else {
+    fn toggle_video_mute(&mut self, cx: &mut Context<Self>) {
+        let Some(video) = self.video_session() else {
             return;
         };
-        audio.set_volume(volume.clamp(0., 1.) as f32);
+        video.toggle_mute();
+        cx.notify();
+    }
+
+    fn seek_video(&mut self, fraction: f64, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(video) = self.video_session() else {
+            return;
+        };
+        let fraction = fraction.clamp(0., 1.);
+        video.seek_secs(fraction * video.duration_secs());
+        if video.is_playing() {
+            self.start_video_tick(w, cx);
+        } else {
+            self.refresh_video_frame(w, cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows the frame at the paused playhead after a scrub, like the reference's
+    /// native controls. The decode runs off the UI thread and the epoch stops a
+    /// later scrub from painting an older frame.
+    fn refresh_video_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(video) = self.video_session() else {
+            return;
+        };
+        if video.is_playing() {
+            return;
+        }
+        self.media_epoch = self.media_epoch.wrapping_add(1);
+        let epoch = self.media_epoch;
+        let clip = video.clip();
+        let start = video.position_secs();
+        self.video_request = Some(cx.spawn_in(w, async move |cell, cx| {
+            let executor = cx.background_executor().clone();
+            let frame = executor
+                .spawn(async move {
+                    let mut reader = VideoReader::new(clip, start)?;
+                    reader.next_frame().transpose()
+                })
+                .await;
+            let _ = cell.update_in(cx, |cell, _, cx| {
+                if cell.media_epoch != epoch {
+                    return;
+                }
+                if let Some(video) = cell.video_session() {
+                    match frame {
+                        Ok(Some(frame)) => video.set_frame(frame),
+                        Ok(None) => (),
+                        Err(error) => video.fail(error),
+                    }
+                }
+                cell.video_request = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn seek_media(&mut self, fraction: f64, w: &mut Window, cx: &mut Context<Self>) {
+        if self.audio_session().is_some() {
+            let Some(audio) = self.audio_session() else {
+                return;
+            };
+            let fraction = fraction.clamp(0., 1.);
+            audio.seek_secs(fraction * audio.duration_secs());
+            if audio.is_playing() {
+                self.start_audio_tick(w, cx);
+            }
+            cx.notify();
+        } else {
+            self.seek_video(fraction, w, cx);
+        }
+    }
+
+    fn set_media_volume(&mut self, volume: f64, cx: &mut Context<Self>) {
+        if let Some(audio) = self.audio_session() {
+            audio.set_volume(volume.clamp(0., 1.) as f32);
+        } else if let Some(video) = self.video_session() {
+            video.set_volume(volume.clamp(0., 1.) as f32);
+        }
         cx.notify();
     }
 
@@ -1458,6 +1819,164 @@ impl FilesCell {
         }));
     }
 
+    /// Plays the video frame by frame. Decoding and the container reads happen on
+    /// the background executor; the UI thread only paints the returned frame and
+    /// moves the shared playhead. The loop stops on pause, end or close.
+    fn start_video_tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(video) = self.video_session() else {
+            return;
+        };
+        self.media_epoch = self.media_epoch.wrapping_add(1);
+        let epoch = self.media_epoch;
+        let start = video.position_secs();
+        let clip = video.clip();
+        self.video_request = Some(cx.spawn_in(w, async move |cell, cx| {
+            let executor = cx.background_executor().clone();
+            let reader = executor
+                .spawn(async move { VideoReader::new(clip, start) })
+                .await;
+            let Ok(mut reader) = reader else {
+                let _ = cell.update_in(cx, |cell, _, cx| {
+                    if cell.media_epoch != epoch {
+                        return;
+                    }
+                    if let Some(video) = cell.video_session() {
+                        video.fail(VIDEO_FAILED_NOTE.into());
+                    }
+                    cell.video_request = None;
+                    cx.notify();
+                });
+                return;
+            };
+            let origin = web_time::Instant::now();
+            loop {
+                let alive = cell
+                    .read_with(cx, |cell, _| {
+                        cell.media_epoch == epoch
+                            && cell.video_session().is_some_and(|video| video.is_playing())
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+                let (returned, next) = executor
+                    .spawn(async move {
+                        let next = reader.next_frame();
+                        (reader, next)
+                    })
+                    .await;
+                reader = returned;
+                let Some(next) = next else {
+                    let _ = cell.update_in(cx, |cell, w, cx| {
+                        if cell.media_epoch != epoch {
+                            return;
+                        }
+                        if let Some(video) = cell.video_session() {
+                            video.finish();
+                            cell.audio_position
+                                .update(cx, |slider, cx| slider.set_value(1f32, w, cx));
+                        }
+                        cell.video_request = None;
+                        cx.notify();
+                    });
+                    break;
+                };
+                let frame = match next {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        let _ = cell.update_in(cx, |cell, _, cx| {
+                            if cell.media_epoch != epoch {
+                                return;
+                            }
+                            if let Some(video) = cell.video_session() {
+                                video.fail(error);
+                            }
+                            cell.video_request = None;
+                            cx.notify();
+                        });
+                        break;
+                    }
+                };
+                let due = frame.pts_secs;
+                loop {
+                    let clock = cell
+                        .read_with(cx, |cell, _| {
+                            if cell.media_epoch != epoch
+                                || !cell.video_session().is_some_and(|video| video.is_playing())
+                            {
+                                return None;
+                            }
+                            cell.video_session().map(|video| {
+                                video.poll_audio();
+                                match video.audio_session() {
+                                    Some(audio) if audio.phase() == AudioPhase::Playing => {
+                                        Some(audio.position_secs())
+                                    }
+                                    _ => None,
+                                }
+                            })
+                        })
+                        .ok()
+                        .flatten();
+                    let Some(clock) = clock else {
+                        break;
+                    };
+                    let now = clock.unwrap_or_else(|| origin.elapsed().as_secs_f64() + start);
+                    if now + 0.005 >= due {
+                        break;
+                    }
+                    executor.timer(Duration::from_millis(8)).await;
+                }
+                let alive = cell
+                    .read_with(cx, |cell, _| {
+                        cell.media_epoch == epoch
+                            && cell.video_session().is_some_and(|video| video.is_playing())
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+                let late = cell
+                    .read_with(cx, |cell, _| {
+                        cell.video_session().is_some_and(|video| {
+                            video.has_audio()
+                                && video.phase() == VideoPhase::Playing
+                                && video.position_secs() > due + 0.2
+                        })
+                    })
+                    .unwrap_or(false);
+                if late {
+                    continue;
+                }
+                let _ = cell.update_in(cx, |cell, w, cx| {
+                    if cell.media_epoch != epoch {
+                        return;
+                    }
+                    let Some(video) = cell.video_session() else {
+                        return;
+                    };
+                    let duration = video.duration_secs();
+                    let fraction = if duration > 0. {
+                        (frame.pts_secs / duration).clamp(0., 1.)
+                    } else {
+                        0.
+                    };
+                    video.set_frame(frame);
+                    if !cell.audio_scrub {
+                        cell.audio_position
+                            .update(cx, |slider, cx| slider.set_value(fraction as f32, w, cx));
+                    }
+                    cx.notify();
+                });
+            }
+            let _ = cell.update_in(cx, |cell, _, _| {
+                if cell.media_epoch == epoch {
+                    cell.video_request = None;
+                }
+            });
+        }));
+    }
+
     fn pdf_page_index(&self) -> Option<usize> {
         match self.preview.as_ref()?.state {
             PreviewState::Pdf(ref pdf) => Some(pdf.page_index),
@@ -1484,7 +2003,13 @@ impl FilesCell {
 
     /// Replace the displayed PDF page after rendering it off the UI thread. The
     /// document bytes and password stay in the state so navigation does not refetch.
-    fn show_pdf_page(&mut self, index: usize, rotation: u16, w: &mut Window, cx: &mut Context<Self>) {
+    fn show_pdf_page(
+        &mut self,
+        index: usize,
+        rotation: u16,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.work != Work::Idle {
             return;
         }
@@ -1723,8 +2248,14 @@ impl FilesCell {
             let next = files.get(ix + 1).map(|file| file.id);
             let image = matches!(preview.state, PreviewState::Image(_));
             let text = matches!(preview.state, PreviewState::Text(_));
-            let pdf = matches!(preview.state, PreviewState::Pdf(_) | PreviewState::PdfLocked(_));
+            let pdf = matches!(
+                preview.state,
+                PreviewState::Pdf(_) | PreviewState::PdfLocked(_)
+            );
             let audio = matches!(preview.state, PreviewState::Audio(_));
+            let video = matches!(preview.state, PreviewState::Video(_));
+            let document = matches!(preview.state, PreviewState::Document(_));
+            let archive = matches!(preview.state, PreviewState::Archive(_));
             body = body.child(
                 div()
                     .flex()
@@ -1839,6 +2370,8 @@ impl FilesCell {
                                 cell.zoom = 1.;
                                 cell.audio_scrub = false;
                                 cell.audio_request = None;
+                                cell.video_request = None;
+                                cell.media_epoch = cell.media_epoch.wrapping_add(1);
                                 cell.audio_position
                                     .update(cx, |slider, cx| slider.set_value(0f32, w, cx));
                                 cell.audio_volume
@@ -1977,6 +2510,246 @@ impl FilesCell {
                         )
                         .into_any_element()
                 }
+                PreviewState::Video(video) => {
+                    let playing = video.is_playing();
+                    let muted = video.muted();
+                    let failed = matches!(video.phase(), VideoPhase::Failed);
+                    let has_audio = video.has_audio();
+                    let duration_secs = video.duration_secs();
+                    let position = media::format_media_time(video.position_secs());
+                    let duration = media::format_media_time(duration_secs);
+                    // The reference keeps the last decoded picture after a
+                    // playback failure and shows its fallback text only when no
+                    // frame was ever available.
+                    let picture = match video.frame() {
+                        Some(image) => img(ImageSource::Render(image))
+                            .object_fit(ObjectFit::Contain)
+                            .max_w_full()
+                            .max_h_full()
+                            .into_any_element(),
+                        None if failed => div()
+                            .id("column-file-video-fallback")
+                            .role(Role::Status)
+                            .aria_label(VIDEO_FALLBACK_NOTE)
+                            .test_support()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(VIDEO_FALLBACK_NOTE)
+                            .into_any_element(),
+                        None => div()
+                            .id("column-file-video-preparing")
+                            .role(Role::Status)
+                            .test_support()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Preparing video…")
+                            .into_any_element(),
+                    };
+                    div()
+                        .id("column-file-preview-video")
+                        .role(Role::Group)
+                        .aria_label("Video preview")
+                        .test_support()
+                        .w_full()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .when_some(video.error(), |view, _error| {
+                            view.child(
+                                div()
+                                    .id("column-file-video-note")
+                                    .role(Role::Alert)
+                                    .aria_label(VIDEO_FAILED_NOTE)
+                                    .test_support()
+                                    .text_color(cx.theme().danger)
+                                    .child(VIDEO_FAILED_NOTE),
+                            )
+                        })
+                        .child(
+                            // The reference sizes the video to the preview box
+                            // (max 100% in both axes); the frame owns the space
+                            // above the controls instead of a fixed height.
+                            div()
+                                .id("column-file-video-frame")
+                                .test_support()
+                                .w_full()
+                                .flex_1()
+                                .min_h_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .overflow_hidden()
+                                .child(picture),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    Button::new("column-file-video-play")
+                                        .icon(if playing {
+                                            IconName::Pause
+                                        } else {
+                                            IconName::Play
+                                        })
+                                        .accessibility_label(if playing { "Pause" } else { "Play" })
+                                        .disabled(failed)
+                                        .when(touch, |button| button.min_h(rems(2.75)))
+                                        .on_click(cx.listener(|cell, _, w, cx| {
+                                            cell.toggle_video(w, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("column-file-video-time")
+                                        .role(Role::Status)
+                                        .aria_label(format!("{position} / {duration}"))
+                                        .test_support()
+                                        .flex_shrink_0()
+                                        .text_sm()
+                                        .child(format!("{position} / {duration}")),
+                                )
+                                .child(
+                                    div()
+                                        .id("column-file-video-seek")
+                                        .test_support()
+                                        .flex_1()
+                                        .min_w(px(120.))
+                                        .child(
+                                            Slider::new(&self.audio_position)
+                                                .accessibility_label("Playback position")
+                                                .disabled(failed || duration_secs <= 0.)
+                                                .w_full()
+                                                .when(touch, |slider| slider.h(rems(2.75))),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("column-file-video-mute")
+                                        .label(if muted { "Unmute" } else { "Mute" })
+                                        .accessibility_label(if muted { "Unmute" } else { "Mute" })
+                                        .disabled(failed || !has_audio)
+                                        .when(touch, |button| button.min_h(rems(2.75)))
+                                        .on_click(cx.listener(|cell, _, _, cx| {
+                                            cell.toggle_video_mute(cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("column-file-video-volume")
+                                        .test_support()
+                                        .w(px(88.))
+                                        .flex_shrink_0()
+                                        .child(
+                                            Slider::new(&self.audio_volume)
+                                                .accessibility_label("Volume")
+                                                .disabled(failed || !has_audio)
+                                                .w_full()
+                                                .when(touch, |slider| slider.h(rems(2.75))),
+                                        ),
+                                ),
+                        )
+                        .into_any_element()
+                }
+                PreviewState::Document(lines) => div()
+                    .id("column-file-preview-document")
+                    .role(Role::Group)
+                    .aria_label("Document preview")
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(lines.iter().map(|line| {
+                        div()
+                            .min_w_0()
+                            .text_sm()
+                            .whitespace_normal()
+                            .child(line.clone())
+                    }))
+                    .into_any_element(),
+                PreviewState::Archive(archive) => {
+                    let shown = archive.entries.len();
+                    let total = archive.total;
+                    div()
+                        .id("column-file-preview-archive")
+                        .test_support()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!(
+                                    "{total} stored {} · nothing is extracted",
+                                    if total == 1 { "entry" } else { "entries" }
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("column-file-archive-list")
+                                .role(Role::List)
+                                .aria_label(format!(
+                                    "{total} stored {}",
+                                    if total == 1 { "entry" } else { "entries" }
+                                ))
+                                .test_support()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .children(archive.entries.iter().enumerate().map(
+                                    |(index, entry)| {
+                                        let name = if entry.directory {
+                                            format!("{}/", entry.name)
+                                        } else {
+                                            entry.name.clone()
+                                        };
+                                        let size = if entry.directory {
+                                            String::new()
+                                        } else {
+                                            format_file_size(entry.size)
+                                        };
+                                        div()
+                                            .id(format!("column-file-archive-entry-{index}"))
+                                            .role(Role::ListItem)
+                                            .test_support()
+                                            .aria_label(if size.is_empty() {
+                                                name.clone()
+                                            } else {
+                                                format!("{name} · {size}")
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .py_1()
+                                            .border_b_1()
+                                            .border_color(cx.theme().border)
+                                            .child(div().flex_1().min_w_0().truncate().child(name))
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(size),
+                                            )
+                                    },
+                                )),
+                        )
+                        .when(shown < total, |view| {
+                            view.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!(
+                                        "Showing the first {shown} of {total} entries."
+                                    )),
+                            )
+                        })
+                        .into_any_element()
+                }
                 PreviewState::Pdf(pdf) => {
                     let index = pdf.page_index;
                     let count = pdf.page_count;
@@ -1991,9 +2764,11 @@ impl FilesCell {
                         PdfFit::Width => page_image.w_full(),
                         PdfFit::Zoom(value) => {
                             let factor = value as f32 / 100.;
-                            page_image
-                                .w(px(pdf.page_width * 4. / 3. * factor))
-                                .h(px(pdf.page_height * 4. / 3. * factor))
+                            page_image.w(px(pdf.page_width * 4. / 3. * factor)).h(px(pdf
+                                .page_height
+                                * 4.
+                                / 3.
+                                * factor))
                         }
                     };
                     let rendering = matches!(self.work, Work::Preview);
@@ -2204,9 +2979,10 @@ impl FilesCell {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .when(text || pdf || audio, |content| {
-                        content.items_stretch().justify_start()
-                    })
+                    .when(
+                        text || pdf || audio || video || document || archive,
+                        |content| content.items_stretch().justify_start(),
+                    )
                     .child(content),
             );
             return body.into_any_element();
@@ -2935,7 +3711,7 @@ mod tests {
         );
         assert_eq!(
             preview_kind("application/octet-stream", "archive.zip"),
-            PreviewKind::None
+            PreviewKind::Archive
         );
     }
 
@@ -2967,7 +3743,7 @@ mod tests {
         );
         assert_eq!(
             preview_plan("application/octet-stream", "archive.zip", 5),
-            LoadPlan::Note(UNAVAILABLE_NOTE)
+            LoadPlan::Read(PreviewKind::Archive)
         );
     }
 
@@ -3373,10 +4149,7 @@ mod tests {
             w.render_frame(cx);
             assert!(w.find("column-file-pdf-toolbar").visible());
             assert!(w.find("column-file-preview-pdf-page").visible());
-            assert_eq!(
-                w.find("column-file-pdf-page-number").label(),
-                Some("1 / 2")
-            );
+            assert_eq!(w.find("column-file-pdf-page-number").label(), Some("1 / 2"));
             w.click("column-file-pdf-next-page", cx);
         })
         .unwrap();
@@ -3385,20 +4158,17 @@ mod tests {
             let cell = table.read(cx).columns.files[&ids()].clone();
             w.render_frame(cx);
             assert_eq!(cell.read(cx).pdf_page_index(), Some(1));
-            assert_eq!(
-                w.find("column-file-pdf-page-number").label(),
-                Some("2 / 2")
-            );
-            assert_eq!(
-                w.find("column-file-pdf-next-page").disabled(),
-                Some(true)
-            );
+            assert_eq!(w.find("column-file-pdf-page-number").label(), Some("2 / 2"));
+            assert_eq!(w.find("column-file-pdf-next-page").disabled(), Some(true));
             w.click("column-file-pdf-fit-width", cx);
             assert_eq!(
-                cell.read(cx).preview.as_ref().map(|preview| match &preview.state {
-                    PreviewState::Pdf(pdf) => pdf.fit,
-                    _ => PdfFit::Page,
-                }),
+                cell.read(cx)
+                    .preview
+                    .as_ref()
+                    .map(|preview| match &preview.state {
+                        PreviewState::Pdf(pdf) => pdf.fit,
+                        _ => PdfFit::Page,
+                    }),
                 Some(PdfFit::Width)
             );
         })
@@ -3510,6 +4280,140 @@ mod tests {
         assert!(craft_audio::decode(PDF_RED_PAGE, Some("wav")).is_err());
     }
 
+    /// A real 2 s 320x180 H.264 Constrained Baseline 4:2:0 MP4 with AAC audio.
+    const VIDEO_SAMPLE: &[u8] = include_bytes!("../../tests/fixtures/video-sample.mp4");
+
+    #[test]
+    fn files_video_is_a_read_preview_within_the_shared_size_limit() {
+        assert_eq!(
+            preview_plan("video/mp4", "clip.mp4", 100),
+            LoadPlan::Read(PreviewKind::Video)
+        );
+        assert_eq!(
+            preview_plan("application/octet-stream", "clip.mp4", 100),
+            LoadPlan::Read(PreviewKind::Video)
+        );
+        assert_eq!(
+            preview_plan("video/mp4", "clip.mp4", MAX_PREVIEW_BYTES + 1),
+            LoadPlan::Note(TOO_LARGE_NOTE)
+        );
+    }
+
+    #[test]
+    fn files_video_fixture_demuxes_decodes_every_frame_and_its_soundtrack() {
+        let clip = VideoClip::open(VIDEO_SAMPLE.to_vec(), "video-sample.mp4")
+            .expect("the fixture demuxes");
+        assert_eq!((clip.width(), clip.height()), (320, 180));
+        assert!((clip.duration_secs() - 2.).abs() < 0.05);
+        assert_eq!(clip.sample_count(), 48);
+
+        let audio = clip.audio_clip().expect("the fixture has an AAC track");
+        assert_eq!(audio.channels(), 1);
+        assert!((audio.duration_secs() - 2.).abs() < 0.1);
+
+        let mut reader = VideoReader::new(clip, 0.).expect("a reader");
+        let mut frames = 0;
+        let mut first = None;
+        while let Some(frame) = reader.next_frame() {
+            let frame = frame.expect("each frame decodes");
+            assert_eq!((frame.width, frame.height), (320, 180));
+            assert_eq!(
+                frame.image.as_bytes(0).expect("one frame").len(),
+                320 * 180 * 4
+            );
+            first.get_or_insert(frame.pts_secs);
+            frames += 1;
+        }
+        assert_eq!(frames, 48);
+        assert!(first.unwrap() < 0.05);
+    }
+
+    #[test]
+    fn files_video_seek_starts_at_the_requested_time() {
+        let clip = VideoClip::open(VIDEO_SAMPLE.to_vec(), "video-sample.mp4")
+            .expect("the fixture demuxes");
+        let mut reader = VideoReader::new(clip, 1.).expect("a reader");
+        let frame = reader
+            .next_frame()
+            .expect("a frame after the seek")
+            .expect("it decodes");
+        assert!((frame.pts_secs - 1.).abs() < 0.05);
+    }
+
+    #[test]
+    fn files_video_rejects_bytes_that_are_not_an_mp4() {
+        assert!(VideoClip::open(PNG_1X1.to_vec(), "clip.mp4").is_err());
+        assert!(VideoClip::open(VIDEO_SAMPLE.to_vec(), "clip.webm").is_err());
+    }
+
+    const WORD_SAMPLE: &[u8] = include_bytes!("../../tests/fixtures/word-sample.docx");
+    const SHEET_SAMPLE: &[u8] = include_bytes!("../../tests/fixtures/sheet-sample.xlsx");
+    const ARCHIVE_SAMPLE: &[u8] = include_bytes!("../../tests/fixtures/archive-sample.zip");
+
+    #[test]
+    fn files_office_and_archive_types_are_read_previews() {
+        assert_eq!(
+            preview_kind(
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "report.docx"
+            ),
+            PreviewKind::Word
+        );
+        assert_eq!(
+            preview_plan("application/octet-stream", "report.docx", 100),
+            LoadPlan::Read(PreviewKind::Word)
+        );
+        assert_eq!(
+            preview_plan(
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "prices.xlsx",
+                100
+            ),
+            LoadPlan::Read(PreviewKind::Sheet)
+        );
+        assert_eq!(
+            preview_plan("application/zip", "bundle.zip", 100),
+            LoadPlan::Read(PreviewKind::Archive)
+        );
+        assert_eq!(
+            preview_plan("application/zip", "bundle.zip", MAX_PREVIEW_BYTES + 1),
+            LoadPlan::Note(TOO_LARGE_NOTE)
+        );
+    }
+
+    #[test]
+    fn files_word_fixture_reads_its_paragraphs_without_running_anything() {
+        let lines = document_lines(WORD_SAMPLE).expect("the fixture reads");
+        assert_eq!(lines, ["Hello WordCraft", "Second paragraph"]);
+        assert!(document_lines(PNG_1X1).is_none());
+    }
+
+    #[test]
+    fn files_sheet_fixture_reads_the_first_sheet_rows() {
+        let lines = sheet_lines(SHEET_SAMPLE).expect("the fixture reads");
+        assert_eq!(lines[0], "Sheet: Prices");
+        assert!(lines.iter().any(|line| line.contains("Tea")));
+        assert!(lines.iter().any(|line| line.contains("2.5")));
+        assert!(lines.iter().any(|line| line.contains("Coffee")));
+        assert!(sheet_lines(PNG_1X1).is_none());
+    }
+
+    #[test]
+    fn files_archive_fixture_lists_stored_entries_without_extracting() {
+        let archive = archive_preview(ARCHIVE_SAMPLE).expect("the fixture lists");
+        assert_eq!(archive.total, 2);
+        assert_eq!(archive.entries.len(), 2);
+        assert_eq!(archive.entries[0].name, "readme.txt");
+        assert!(!archive.entries[0].directory);
+        assert!(
+            archive
+                .entries
+                .iter()
+                .any(|entry| entry.name == "folder/data.bin")
+        );
+        assert!(archive_preview(PNG_1X1).is_none());
+    }
+
     struct TestOut(std::rc::Rc<std::cell::Cell<bool>>);
 
     impl crate::media::AudioOut for TestOut {
@@ -3538,6 +4442,245 @@ mod tests {
         fn is_finished(&self) -> bool {
             false
         }
+    }
+
+    #[gpui_kit::test]
+    fn files_video_preview_plays_from_the_play_command(cx: &mut TestAppContext) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(window, |_, w, cx| {
+            let mut read = snapshot();
+            read.cells[0].value = CellValue::Files(1);
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.click(trigger(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            let clip = VideoClip::open(VIDEO_SAMPLE.to_vec(), "video-sample.mp4")
+                .expect("the fixture demuxes");
+            let first = VideoReader::new(clip.clone(), 0.)
+                .expect("a reader")
+                .next_frame()
+                .expect("a frame")
+                .expect("it decodes");
+            cell.update(cx, |cell, cx| {
+                let page = page_of("video-sample.mp4", VIDEO_SAMPLE.len() as u64, "video/mp4");
+                let file = page.files[0].clone();
+                cell.page = Some(page);
+                cell.preview = Some(Preview {
+                    file,
+                    state: PreviewState::Video(Arc::new(VideoSession::new(
+                        clip,
+                        None,
+                        Some(first),
+                    ))),
+                });
+                cell.loading = false;
+                cell.error = None;
+                cell.work = Work::Idle;
+                cx.notify();
+            });
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            w.render_frame(cx);
+            assert!(w.find("column-file-preview-video").visible());
+            assert!(w.find("column-file-video-frame").visible());
+            assert_eq!(
+                w.find("column-file-video-time").label(),
+                Some("0:00 / 0:02")
+            );
+            // The controls follow the reference player's left-to-right order:
+            // play, elapsed time, seek, mute, volume.
+            let play = w.find("column-file-video-play").bounds().left();
+            let time = w.find("column-file-video-time").bounds().left();
+            let seek = w.find("column-file-video-seek").bounds().left();
+            let mute = w.find("column-file-video-mute").bounds().left();
+            let volume = w.find("column-file-video-volume").bounds().left();
+            assert!(play < time && time < seek && seek < mute && mute < volume);
+            // A clip with no audio track cannot be muted or have its volume changed.
+            assert_eq!(w.find("column-file-video-mute").disabled(), Some(true));
+            w.click("column-file-video-play", cx);
+            w.render_frame(cx);
+            assert!(cell.read(cx).video_session().unwrap().is_playing());
+            w.click("column-file-video-play", cx);
+            w.render_frame(cx);
+            assert!(!cell.read(cx).video_session().unwrap().is_playing());
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let paused_frame = cx
+            .update_window(window, |_, w, cx| {
+                let cell = table.read(cx).columns.files[&ids()].clone();
+                let paused = cell
+                    .read(cx)
+                    .video_session()
+                    .unwrap()
+                    .frame()
+                    .expect("a paused frame");
+                cell.update(cx, |cell, cx| cell.seek_video(0.5, w, cx));
+                w.render_frame(cx);
+                paused
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            w.render_frame(cx);
+            let video = cell.read(cx).video_session().unwrap();
+            let frame = video.frame().expect("the seeked frame");
+            // A scrub while paused decodes and paints the frame at the new
+            // playhead instead of leaving the old picture on screen.
+            assert!(!Arc::ptr_eq(&paused_frame, &frame));
+            assert!(video.position_secs() > 0.5);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn files_video_failure_shows_the_reference_note_and_disables_the_controls(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(window, |_, w, cx| {
+            let mut read = snapshot();
+            read.cells[0].value = CellValue::Files(1);
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.click(trigger(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            let clip = VideoClip::open(VIDEO_SAMPLE.to_vec(), "video-sample.mp4")
+                .expect("the fixture demuxes");
+            cell.update(cx, |cell, cx| {
+                let page = page_of("video-sample.mp4", VIDEO_SAMPLE.len() as u64, "video/mp4");
+                let file = page.files[0].clone();
+                let video = VideoSession::new(clip, None, None);
+                // The decoder's own text stays out of the UI; the reference
+                // always shows its fixed browser note.
+                video.fail("h264: malformed slice".into());
+                cell.page = Some(page);
+                cell.preview = Some(Preview {
+                    file,
+                    state: PreviewState::Video(Arc::new(video)),
+                });
+                cell.loading = false;
+                cell.error = None;
+                cell.work = Work::Idle;
+                cx.notify();
+            });
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("column-file-video-note").label(),
+                Some(VIDEO_FAILED_NOTE)
+            );
+            assert_eq!(
+                w.find("column-file-video-fallback").label(),
+                Some(VIDEO_FALLBACK_NOTE)
+            );
+            assert_eq!(w.find("column-file-video-play").disabled(), Some(true));
+            assert_eq!(w.find("column-file-video-mute").disabled(), Some(true));
+            let cell = cell.read(cx);
+            assert_eq!(
+                w.find(("slider", cell.audio_position.entity_id()))
+                    .disabled(),
+                Some(true)
+            );
+            assert_eq!(
+                w.find(("slider", cell.audio_volume.entity_id())).disabled(),
+                Some(true)
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn files_archive_and_document_previews_expose_their_structure(cx: &mut TestAppContext) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(window, |_, w, cx| {
+            let mut read = snapshot();
+            read.cells[0].value = CellValue::Files(1);
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.click(trigger(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            cell.update(cx, |cell, cx| {
+                let page = page_of("bundle.zip", ARCHIVE_SAMPLE.len() as u64, "application/zip");
+                let file = page.files[0].clone();
+                cell.page = Some(page);
+                cell.preview = Some(Preview {
+                    file,
+                    state: PreviewState::Archive(Arc::new(
+                        archive_preview(ARCHIVE_SAMPLE).expect("the fixture lists"),
+                    )),
+                });
+                cell.loading = false;
+                cell.error = None;
+                cell.work = Work::Idle;
+                cx.notify();
+            });
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            w.render_frame(cx);
+            assert!(w.find("column-file-preview-archive").visible());
+            assert_eq!(w.find("column-file-archive-list").role(), Some(Role::List));
+            assert_eq!(
+                w.find("column-file-archive-entry-0").role(),
+                Some(Role::ListItem)
+            );
+            assert_eq!(
+                w.find("column-file-archive-entry-0").label(),
+                Some("readme.txt · 23 B")
+            );
+            cell.update(cx, |cell, cx| {
+                let page = page_of(
+                    "report.docx",
+                    WORD_SAMPLE.len() as u64,
+                    "application/octet-stream",
+                );
+                let file = page.files[0].clone();
+                cell.page = Some(page);
+                cell.preview = Some(Preview {
+                    file,
+                    state: PreviewState::Document(Arc::new(
+                        document_lines(WORD_SAMPLE).expect("the fixture reads"),
+                    )),
+                });
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.find("column-file-preview-document").visible());
+            assert_eq!(
+                w.find("column-file-preview-document").role(),
+                Some(Role::Group)
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
