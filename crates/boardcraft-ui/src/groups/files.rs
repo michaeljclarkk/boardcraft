@@ -5,7 +5,8 @@ use boardcraft_mobile_edit_client::{
     UploadColumnFile,
 };
 use gpui_kit::{
-    AnyElement, Image, ImageFormat, ObjectFit, RenderImage, ScrollHandle, StyledImage, SvgRenderer,
+    AnyElement, Image, ImageFormat, ImageSource, ObjectFit, RenderImage, ScrollHandle, StyledImage,
+    SvgRenderer,
     base::Selectable,
     component::{
         Icon,
@@ -129,12 +130,39 @@ enum LoadPlan {
     Read(PreviewKind),
 }
 
+/// One still picture: GPUI's encoded `Image` for its own decoders, or a raster
+/// the shared preview built from shell- or craft-libs-decoded pixels.
+#[derive(Clone, Debug)]
+enum PreviewImage {
+    Encoded(Arc<Image>),
+    Raster(Arc<RenderImage>),
+}
+
+impl PartialEq for PreviewImage {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Encoded(left), Self::Encoded(right)) => Arc::ptr_eq(left, right),
+            (Self::Raster(left), Self::Raster(right)) => Arc::ptr_eq(left, right),
+            _ => false,
+        }
+    }
+}
+
+impl PreviewImage {
+    fn source(&self) -> ImageSource {
+        match self {
+            Self::Encoded(image) => ImageSource::Image(image.clone()),
+            Self::Raster(image) => ImageSource::Render(image.clone()),
+        }
+    }
+}
+
 /// One small preview body. The retained fetch/transport error stays on the
 /// cell so an empty note is the only body while an error banner is shown.
 #[derive(Clone, Debug, PartialEq)]
 enum PreviewState {
     Loading,
-    Image(Arc<Image>),
+    Image(PreviewImage),
     Pdf(Arc<PdfPreview>),
     PdfLocked(Arc<PdfLocked>),
     Text(String),
@@ -358,13 +386,39 @@ fn loaded_preview(
             };
             let image = Image::from_bytes(format, bytes);
             if image.to_image_data(svg).is_ok() {
-                PreviewState::Image(Arc::new(image))
+                PreviewState::Image(PreviewImage::Encoded(Arc::new(image)))
             } else {
                 PreviewState::Note(IMAGE_FAILED_NOTE.into())
             }
         }
         _ => PreviewState::Note(UNAVAILABLE_NOTE.into()),
     }
+}
+
+/// Decode a still AVIF with craft-libs' pure-Rust AV1 decoder on a native shell.
+/// The browser registers its own decoder, so there is no fallback there.
+#[cfg(not(target_family = "wasm"))]
+fn decode_avif_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let image = craft_image_codecs::decode_as(craft_image_codecs::Format::Avif, bytes).ok()?;
+    let (width, height) = image.dimensions();
+    Some((width, height, image.to_rgba8()))
+}
+
+/// Build the GPUI raster every still picture renders through. Straight-alpha
+/// RGBA8 is swizzled to the BGRA bytes GPUI's static image path expects; the
+/// pixels stay straight-alpha, exactly as GPUI's own decoder leaves them.
+fn raster_image(width: u32, height: u32, mut rgba: Vec<u8>) -> Option<Arc<RenderImage>> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    if width == 0 || height == 0 || rgba.len() != expected {
+        return None;
+    }
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let buffer = RgbaImage::from_raw(width, height, rgba)?;
+    Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
 }
 
 fn pdf_failure(error: craft_pdf::OpenError, password: &str) -> PdfFailure {
@@ -1080,6 +1134,49 @@ impl FilesCell {
                         .await;
                     Some((bytes, render))
                 }
+                Ok(bytes) if kind == PreviewKind::Image && content_type == "image/avif" => {
+                    let decoded = match binding.decode_image(&content_type, bytes.clone()) {
+                        Some(future) => future.await.ok(),
+                        None => {
+                            #[cfg(not(target_family = "wasm"))]
+                            let fallback = executor
+                                .spawn(async move { decode_avif_rgba(&bytes) })
+                                .await;
+                            #[cfg(target_family = "wasm")]
+                            let fallback: Option<(u32, u32, Vec<u8>)> = {
+                                let _ = bytes;
+                                None
+                            };
+                            fallback.and_then(|(width, height, rgba)| {
+                                session::DecodedImage::new(width, height, rgba)
+                            })
+                        }
+                    }
+                    .and_then(|image| {
+                        let (width, height, rgba) = image.into_parts();
+                        raster_image(width, height, rgba)
+                    });
+                    let state = match decoded {
+                        Some(image) => PreviewState::Image(PreviewImage::Raster(image)),
+                        None => PreviewState::Note(IMAGE_FAILED_NOTE.into()),
+                    };
+                    let _ = cell.update_in(cx, |cell, _, cx| {
+                        cell.work = Work::Idle;
+                        if !cell
+                            .preview
+                            .as_ref()
+                            .is_some_and(|preview| preview.file.id == id)
+                        {
+                            cx.notify();
+                            return;
+                        }
+                        if let Some(preview) = cell.preview.as_mut() {
+                            preview.state = state;
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
                 Ok(bytes) => {
                     let state = loaded_preview(kind, &content_type, bytes, svg);
                     let _ = cell.update_in(cx, |cell, _, cx| {
@@ -1583,7 +1680,7 @@ impl FilesCell {
                     .into_any_element(),
                 PreviewState::Image(image) => {
                     let zoom = self.zoom;
-                    let image = img(image.clone()).object_fit(ObjectFit::Contain);
+                    let image = img(image.source()).object_fit(ObjectFit::Contain);
                     let image = if (zoom - 1.).abs() < f32::EPSILON {
                         image.max_w_full().max_h_full()
                     } else {
@@ -2911,6 +3008,50 @@ mod tests {
         );
     }
 
+    /// A real 96x64 lossy AVIF: red/green on the top half, blue/yellow below.
+    const AVIF_SAMPLE: &[u8] = include_bytes!("../../tests/fixtures/avif-sample.avif");
+
+    #[test]
+    fn files_avif_fixture_decodes_to_the_expected_size_and_a_raster() {
+        let (width, height, rgba) = decode_avif_rgba(AVIF_SAMPLE).expect("the fixture decodes");
+        assert_eq!((width, height), (96, 64));
+        assert_eq!(rgba.len(), 96 * 64 * 4);
+        assert!(
+            rgba.iter().any(|byte| *byte != 0),
+            "the fixture decodes real pixels"
+        );
+        let image = raster_image(width, height, rgba).expect("a full pixel buffer rasterizes");
+        assert_eq!(image.size(0).width.0, 96);
+        assert_eq!(image.size(0).height.0, 64);
+        assert!(
+            !image.as_bytes(0).expect("one frame").is_empty(),
+            "the raster keeps its BGRA frame"
+        );
+    }
+
+    #[test]
+    fn files_avif_rejects_bytes_that_are_not_a_picture() {
+        assert!(decode_avif_rgba(&[0, 1, 2]).is_none());
+        assert!(decode_avif_rgba(PNG_1X1).is_none());
+    }
+
+    #[test]
+    fn files_image_raster_swizzles_straight_rgba_to_bgra() {
+        let image = raster_image(1, 1, vec![255, 0, 0, 255]).expect("one red pixel");
+        assert_eq!(
+            image.as_bytes(0).expect("one frame"),
+            &[0, 0, 255, 255],
+            "a straight-alpha red pixel becomes BGRA, never premultiplied"
+        );
+    }
+
+    #[test]
+    fn files_image_raster_rejects_a_buffer_that_cannot_hold_the_pixels() {
+        assert!(raster_image(1, 1, vec![0, 1, 2]).is_none());
+        assert!(raster_image(2, 2, vec![0; 15]).is_none());
+        assert!(raster_image(0, 1, Vec::new()).is_none());
+    }
+
     #[gpui_kit::test]
     fn files_pdf_preview_shows_page_controls_and_navigates(cx: &mut TestAppContext) {
         let (window, table) = super::super::columns::tests::visit(cx);
@@ -3008,7 +3149,7 @@ mod tests {
                 cell.page = Some(page);
                 cell.preview = Some(Preview {
                     file,
-                    state: PreviewState::Image(image.clone()),
+                    state: PreviewState::Image(PreviewImage::Encoded(image.clone())),
                 });
                 cell.loading = false;
                 cell.error = None;

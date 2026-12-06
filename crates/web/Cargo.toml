@@ -21,7 +21,8 @@ web-sys = { workspace = true, features = [
     "AbortController", "AbortSignal", "Blob", "BlobPropertyBag", "BroadcastChannel", "Document",
     "DomException", "Element", "Event", "EventTarget", "Headers", "HtmlAnchorElement",
     "HtmlElement", "IdbDatabase", "IdbFactory", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest",
-    "IdbTransaction", "IdbTransactionMode", "MediaQueryList", "Request", "RequestCredentials",
+    "IdbTransaction", "IdbTransactionMode", "ImageBitmap", "ImageData", "MediaQueryList",
+    "OffscreenCanvas", "OffscreenCanvasRenderingContext2d", "Request", "RequestCredentials",
     "RequestInit", "RequestMode", "RequestRedirect", "Response", "Url", "Window", "History",
     "Location",
 ] }

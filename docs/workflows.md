@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-06 — AVIF preview in the Files manager
+
+The reference treats `image/avif` as a preview image and shows it through the same `<img>` branch, intrinsic 100% and 25% zoom controls as PNG. The port classified AVIF but always showed the image-failure note: GPUI's `ImageFormat` has no AVIF variant, and `image` 0.25's `avif` feature is only the `ravif` encoder — decoding needs `image`'s `avif-native` feature and libdav1d, a C library excluded by the pure-Rust direction.
+
+The shared preview now has `PreviewImage::{Encoded, Raster}` behind the existing `PreviewState::Image`, so the image toolbar, zoom and `column-file-preview-image` behaviour are unchanged. `image/avif` still reads under the 20 MiB limit. On Windows and Android the shared code decodes off the UI thread through `craft-image-codecs` from `craft-libs` at `9888a585552d872ec94734daf064f96a0a25c41e` with `avif-decode` (pure-Rust AV1, native targets only), then swizzles straight RGBA8 to GPUI's BGRA frame. The browser shell registers a `Session::with_image_decoder` adapter that uses the browser's own AVIF codec through `createImageBitmap` and `OffscreenCanvas` and returns straight RGBA8; this is a decoder adapter, not a second view layer. `craft-image-codecs` deliberately leaves AVIF decode off wasm because a decoder panic aborts instead of becoming an error. A decode failure uses the reference's image-failure note.
+
+Live on Review `9556925d-ab54-4ad5-b093-a1356a437836`, item `Review`, Files column `584baec8-…`: `sample.avif` (332 B, 96×64, red/green over blue/yellow) was uploaded through the Windows manager, and all three clients read the same file. Windows showed the 96×64 quadrants at 100%, enlarged to 150% and 75%, and reduced to 50%; Chrome showed 100%, 150%, 75% and 50% on the rebuilt bundle; `Tuesday_Test_Pixel_16G` showed 100%, 150%, 75% and 50% with the toolbar wrapped over two touch rows. Back to files reopened the list, and the same phone then opened `preview-two-pages.pdf` at `1 / 2` with Page 1, so the PDF path still works. Chrome logged no decode or image error.
+
+Checks: `cargo test -p boardcraft-ui files_` — 27 passed, including the real 96×64 AVIF fixture, straight-RGBA-to-BGRA swizzle, malformed AVIF/PNG rejection and the existing AVIF failure note and size prechecks. The decoder uses a committed fixture; an invalid picture is refused rather than panicking. Desktop debug build, pinned-nightly WebAssembly build and a signed x86_64 Android APK passed. UI agent `ses_db65a2ba3ffe51T2BvQzU47lUC`; cross-platform agent `ses_db65a2ba1ffe4T935SDdlxmxe8y`.
+
+Open: animated AVIF (image sequences) and HDR/ICC colour management are not covered by the fixture; the decode-failure banner was unit-tested, not produced by an uploaded corrupt file; the browser path depends on the browser's AVIF codec rather than the Rust AV1 decoder, and is bounded by its bitmap size. The preview still lives inside the Files manager dialog. Columns 73→74%.
+
 ## 2026-12-06 — PDF preview in the Files manager
 
 The reference preview hands a PDF to Chromium's built-in viewer in an iframe; the port had only the unsupported-type note because no Rust PDF renderer existed. The owner approved the storytold pure-Rust stack for this work.
