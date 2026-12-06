@@ -17,6 +17,11 @@ craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "9888a58555
 # Raw RGBA/BGRA frames for GPUI's RenderImage (the same crate GPUI decodes with).
 image = { version = "0.25", default-features = false }
 
+# AVIF still pictures through craft-libs' pure-Rust AV1 decoder. The decoder is
+# native-only; the browser shell decodes AVIF through its own image decoder.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e", features = ["avif-decode"] }
+
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 

@@ -43,6 +43,9 @@ vello_common = { git = "https://github.com/storytold/craft-libs", rev = "9888a58
 [profile.dev]
 debug = 0
 
+[profile.dev.package.craft-video]
+opt-level = 3
+
 [profile.dev.package.gpui-pre]
 opt-level = 3
 

@@ -28,6 +28,9 @@ vello_common = { git = "https://github.com/storytold/craft-libs", rev = "9888a58
 # Keep cold GPUI builds manageable on a developer workstation.
 debug = "line-tables-only"
 
+[profile.dev.package.craft-video]
+opt-level = 3
+
 [profile.dev.package.gpui-pre]
 opt-level = 3
 

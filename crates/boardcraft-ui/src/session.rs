@@ -51,6 +51,10 @@ pub type FilePickFuture = LocalBoxFuture<'static, Result<Option<Vec<SelectedFile
 /// The shell writes one accepted file where the person chooses. A cancelled
 /// save dialog is `Ok(())`; only a real failure carries copy for the banner.
 pub type FileSaveFuture = LocalBoxFuture<'static, Result<(), String>>;
+/// The shell decodes one still picture to straight-alpha RGBA8. The browser
+/// supplies its own AVIF decoder here; native shells leave it unset and the
+/// shared preview uses the pure-Rust decoder.
+pub type ImageDecodeFuture = LocalBoxFuture<'static, Result<DecodedImage, String>>;
 type SelectedFileRead = dyn Fn(u64) -> LocalBoxFuture<'static, Result<Vec<u8>, String>>;
 
 #[derive(Clone)]
@@ -118,6 +122,31 @@ impl FileDownload {
     }
     pub fn into_parts(self) -> (String, String, Vec<u8>) {
         (self.name, self.content_type, self.bytes)
+    }
+}
+
+/// Straight-alpha RGBA8 pixels returned by a shell's still-image decoder.
+/// The shared Files preview swizzles them to GPUI's BGRA frame itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedImage {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+impl DecodedImage {
+    /// Rejects a buffer that could not describe the declared pixels.
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        let expected = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        (width > 0 && height > 0 && rgba.len() == expected).then_some(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+    pub fn into_parts(self) -> (u32, u32, Vec<u8>) {
+        (self.width, self.height, self.rgba)
     }
 }
 
@@ -397,6 +426,7 @@ pub struct Session {
     external_url_launcher: Option<Rc<ExternalUrlLauncher>>,
     file_picker: Option<Rc<FilePicker>>,
     file_saver: Option<Rc<FileSaver>>,
+    image_decoder: Option<Rc<ImageDecoder>>,
 }
 
 type LocalClock = dyn Fn() -> Option<(u8, u8, UserTimeFormat)>;
@@ -411,6 +441,7 @@ type ExternalUrlOpener = dyn Fn(&str, ExternalUrlTarget);
 type ExternalUrlLauncher = dyn Fn(String) -> LocalBoxFuture<'static, Result<bool, ()>>;
 type FilePicker = dyn Fn(&mut gpui_kit::App) -> FilePickFuture;
 type FileSaver = dyn Fn(&mut gpui_kit::App, FileDownload) -> FileSaveFuture;
+type ImageDecoder = dyn Fn(String, Vec<u8>) -> ImageDecodeFuture;
 
 /// The browser context requested by the shared external-resource control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -655,6 +686,7 @@ impl Session {
             external_url_launcher: None,
             file_picker: None,
             file_saver: None,
+            image_decoder: None,
         }
     }
 
@@ -743,6 +775,26 @@ impl Session {
             Some(save) => save(cx, download),
             None => Box::pin(async { Err("Saving is unavailable on this device.".into()) }),
         }
+    }
+
+    /// Supplies the shell's still-image decoder. The browser registers the
+    /// platform image decoder; requesting one without a shell decoder is
+    /// `None` so the shared preview can choose its own native decoder.
+    pub fn with_image_decoder(
+        mut self,
+        decode: impl Fn(String, Vec<u8>) -> ImageDecodeFuture + 'static,
+    ) -> Self {
+        self.image_decoder = Some(Rc::new(decode));
+        self
+    }
+    pub(crate) fn decode_image(
+        &self,
+        content_type: &str,
+        bytes: Vec<u8>,
+    ) -> Option<ImageDecodeFuture> {
+        self.image_decoder
+            .as_ref()
+            .map(|decode| decode(content_type.to_owned(), bytes))
     }
 
     pub(crate) fn has_local_clock(&self) -> bool {

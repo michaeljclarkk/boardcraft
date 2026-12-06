@@ -11,6 +11,8 @@ mod file_picker;
 #[cfg(target_family = "wasm")]
 mod file_saver;
 #[cfg(target_family = "wasm")]
+mod image_decoder;
+#[cfg(target_family = "wasm")]
 mod session;
 #[cfg(target_family = "wasm")]
 mod shell;

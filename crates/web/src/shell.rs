@@ -310,6 +310,7 @@ impl Shell {
         let session = Session::new(adapter.clone())
             .with_file_picker(crate::file_picker::pick)
             .with_file_saver(crate::file_saver::save)
+            .with_image_decoder(crate::image_decoder::decode)
             .with_local_clock(local_clock)
             .with_local_offset(local_offset)
             .with_local_offset_at(local_offset_at)
