@@ -308,6 +308,7 @@ fn auto_number_settings_round_trip_through_the_shared_column_operations() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     let created = client.create_column(f.board, &draft).unwrap();
     let definition = created
@@ -431,6 +432,7 @@ fn dependency_reuses_protected_connections_and_preserves_edges_on_cycle() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     assert_eq!(
         editor.create_column(f.board, &draft),
@@ -681,6 +683,7 @@ fn mirror_reads_and_edits_only_authorized_linked_targets() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     let blank = client.save_column(f.board, &draft).unwrap();
     let definition = blank.columns.iter().find(|column| column.id == id).unwrap();
@@ -1289,6 +1292,7 @@ fn extraction_suggests_without_writing_and_requires_current_revisions_to_save() 
             mode: ExtractionMode::NamedField,
             instructions: String::new(),
         }),
+        labels: None,
     };
     assert_eq!(
         client.save_column(f.board, &draft),
@@ -1477,6 +1481,7 @@ fn time_tracking_preserves_history_revisions_and_rule_messages() {
                 formula: None,
                 mirror: None,
                 extraction: None,
+                labels: None,
             },
         )
         .unwrap();
@@ -1710,6 +1715,7 @@ fn formula_save_preserves_scope_results_and_exact_graphql_rejections() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     let created = client.create_column(f.board, &draft).unwrap();
     let source_cell = created
@@ -2145,6 +2151,7 @@ fn archive_restore_advances_board_audit_and_preserves_item_history() {
                     formula: None,
                     mirror: None,
                     extraction: None,
+                    labels: None,
                 },
             )
             .unwrap()
@@ -2333,6 +2340,7 @@ fn manual_group_moves_refresh_audit_without_appearing_in_item_activity() {
                     formula: None,
                     mirror: None,
                     extraction: None,
+                    labels: None,
                 },
             )
             .unwrap()
@@ -2503,7 +2511,6 @@ fn status_completion_selection_round_trips_without_changing_labels_or_cells() {
             .collect::<Vec<_>>(),
         choices
             .iter()
-            .filter(|label| label.key != "empty")
             .map(|label| (&label.key, &label.label))
             .collect::<Vec<_>>()
     );
@@ -2525,6 +2532,7 @@ fn status_completion_selection_round_trips_without_changing_labels_or_cells() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     let selected = client.create_column(f.board, &draft).unwrap();
     let mut expected = column.clone();
@@ -2656,6 +2664,7 @@ fn progress_tracking_round_trips_weights_and_bounded_derived_values() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     let weights = |a, b| {
         Some(ProgressTrackingSettings {
@@ -2863,6 +2872,7 @@ fn audit_columns_project_viewer_local_stamps_and_keep_legacy_text() {
                     formula: None,
                     mirror: None,
                     extraction: None,
+                    labels: None,
                 },
             )
             .unwrap()

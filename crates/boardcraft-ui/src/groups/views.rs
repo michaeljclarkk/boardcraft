@@ -1204,6 +1204,7 @@ mod tests {
                 key: "done".into(),
                 label: "Done".into(),
                 color: "#00c875".into(),
+                state: 0,
             }],
             cells: vec![
                 StatusCell {

@@ -47,6 +47,7 @@ fn connection_text_conversion_preserves_notes_matches_and_manual_clears() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     let text = c.create_column(SELECTED, &input).unwrap();
     let source = [
@@ -582,6 +583,7 @@ fn connections_http_native_browser_visibility_conflicts_and_retained_removal() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     let table = c.create_column(SELECTED, &create).unwrap();
     let definition = table
@@ -833,6 +835,7 @@ fn button_settings_native_browser_http_round_trip_and_validation() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     let created = c.create_column(SELECTED, &create).unwrap();
     assert_eq!(
@@ -908,6 +911,7 @@ fn button_settings_native_browser_http_round_trip_and_validation() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     let reply = browser_transport::send(
         web.port,
@@ -2572,6 +2576,7 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
                 key: review_key.clone(),
                 label: "Approved for review".into(),
                 color: "#2468AC".into(),
+                state: 0,
             };
             let patch = |choice: &StatusChoice| StatusLabelEdit {
                 label: Some(choice.label.clone()),
@@ -2656,6 +2661,7 @@ fn native_and_browser_status_save_reads_the_changed_cell_on_a_large_board() {
                 key: format!("l-{}", Uuid::new_v4()),
                 label: "Pending confirmation".into(),
                 color: "#112233".into(),
+                state: 0,
             };
             let added = native
                 .save_status_label(SELECTED, secondary, &new_choice.key, &patch(&new_choice))
@@ -3081,6 +3087,7 @@ fn typed_text_column_create_edit_clear_reopen_and_atomic_failures() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -3299,6 +3306,7 @@ fn typed_long_text_columns_preserve_raw_strings_limits_and_reopened_reads() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -3467,6 +3475,7 @@ fn typed_number_columns_keep_exact_values_history_effects_and_clear_after_reopen
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     let created = c.create_column(SELECTED, &input).unwrap();
     assert_eq!(c.create_column(SELECTED, &input).unwrap(), created);
@@ -3723,6 +3732,7 @@ fn typed_number_scale_only_ack_differs_from_durable_read_and_drives_effects_once
             formula: None,
             mirror: None,
             extraction: None,
+            labels: None,
         },
     )
     .unwrap();
@@ -3948,6 +3958,7 @@ fn typed_rating_columns_keep_stars_scale_history_and_reopened_values() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -4183,6 +4194,7 @@ fn typed_hour_preserves_minutes_null_noops_history_effects_and_atomic_reopen() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -4369,6 +4381,7 @@ fn typed_country_pair_preserves_code_name_events_errors_and_atomic_reopen() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -4577,6 +4590,7 @@ fn typed_week_preserves_monday_keys_events_and_atomic_reopen() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -4765,6 +4779,7 @@ fn typed_phone_pair_preserves_raw_country_events_errors_and_atomic_reopen() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -4978,6 +4993,7 @@ fn typed_email_pair_keeps_nullable_labels_exact_events_errors_and_atomic_reopen(
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -5209,6 +5225,7 @@ fn typed_link_pairs_preserve_raw_fields_noops_activity_events_and_atomic_reopen(
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -5429,6 +5446,7 @@ fn typed_color_picker_preserves_case_events_history_and_atomic_reopened_values()
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -5671,6 +5689,7 @@ fn typed_checkbox_columns_keep_false_null_history_and_atomic_effects_after_reope
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -6014,6 +6033,7 @@ fn typed_date_columns_preserve_optional_seconds_history_effects_and_recovery() {
         formula: None,
         mirror: None,
         extraction: None,
+        labels: None,
     };
     assert_eq!(
         c.create_column(SELECTED, &input),
@@ -8997,6 +9017,7 @@ fn typed_text_and_automation_routes_save_list_toggle_archive_and_record_runs() {
             formula: None,
             mirror: None,
             extraction: None,
+            labels: None,
         },
     )
     .unwrap();

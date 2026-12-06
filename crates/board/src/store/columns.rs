@@ -609,6 +609,19 @@ pub struct StatusCompletionLabel {
     pub key: String,
     pub label: String,
     pub is_done: bool,
+    /// 0 active, 1 archived, 2 deleted.
+    pub state: i16,
+}
+
+/// One label supplied when a Status column is created or its labels are saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColumnLabelInput {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub position: i64,
+    pub state: i16,
+    pub is_done: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -717,6 +730,8 @@ pub struct CreateColumn {
     pub mirror: Option<MirrorSettings>,
     pub extraction: Option<ExtractionSettings>,
     pub done_status_labels: Option<Vec<String>>,
+    /// Labels for a new Status column. `None` uses the product defaults.
+    pub labels: Option<Vec<ColumnLabelInput>>,
 }
 
 impl CreateColumn {
@@ -1134,6 +1149,114 @@ fn read_column_table(
     })
 }
 
+/// Replace or merge the user labels of one Status column. The synthetic
+/// `empty` label describes a cleared cell and is never shown in this editor;
+/// removed labels are archived so existing cells keep their name and colour.
+fn write_status_labels(
+    db: &mut impl GenericClient,
+    column: Uuid,
+    labels: &[ColumnLabelInput],
+    replace: bool,
+) -> Result<(), ColumnError> {
+    if replace {
+        db.execute(
+            "DELETE FROM status_labels WHERE column_id=$1 AND key<>'empty'",
+            &[&column],
+        )?;
+        db.execute(
+            "UPDATE status_labels SET position=32767 WHERE column_id=$1 AND key='empty'",
+            &[&column],
+        )?;
+    } else {
+        db.execute(
+            "UPDATE status_labels SET position=position+20000
+             WHERE column_id=$1 AND key<>'empty' AND position<32767",
+            &[&column],
+        )?;
+        db.execute(
+            "UPDATE status_labels SET position=32767 WHERE column_id=$1 AND key='empty'",
+            &[&column],
+        )?;
+    }
+    for (index, label) in labels.iter().enumerate() {
+        let position = i16::try_from(index).map_err(|_| ColumnError::Invalid)?;
+        db.execute(
+            "INSERT INTO status_labels(column_id,key,label,color,position,is_done,state)
+             VALUES ($1,$2,$3,$4,$5,COALESCE($6,false),$7)
+             ON CONFLICT(column_id,key) DO UPDATE SET label=excluded.label,color=excluded.color,
+               position=excluded.position,is_done=excluded.is_done,state=excluded.state",
+            &[
+                &column,
+                &label.id,
+                &label.name,
+                &label.color,
+                &position,
+                &label.is_done,
+                &label.state,
+            ],
+        )?;
+    }
+    if !replace {
+        let keys: Vec<&str> = labels.iter().map(|label| label.id.as_str()).collect();
+        db.execute(
+            "UPDATE status_labels SET state=2
+             WHERE column_id=$1 AND key<>'empty' AND state=0 AND NOT (key=ANY($2))",
+            &[&column, &keys],
+        )?;
+    }
+    Ok(())
+}
+
+fn write_dropdown_labels(
+    db: &mut impl GenericClient,
+    column: Uuid,
+    labels: &[ColumnLabelInput],
+) -> Result<(), ColumnError> {
+    for (index, label) in labels.iter().enumerate() {
+        let position = i16::try_from(index).map_err(|_| ColumnError::Invalid)?;
+        db.execute(
+            "INSERT INTO dropdown_options(column_id,id,name,color,position,archived)
+             VALUES($1,$2,$3,$4,$5,$6)",
+            &[
+                &column,
+                &label.id,
+                &label.name,
+                &label.color,
+                &position,
+                &(label.state != 0),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn valid_column_labels(kind: ColumnKind, labels: &[ColumnLabelInput]) -> bool {
+    matches!(kind, ColumnKind::Status | ColumnKind::Dropdown)
+        && labels.len() <= 250
+        && labels.iter().all(|label| {
+            !label.id.is_empty()
+                && label.id.len() <= 128
+                && label.id != "empty"
+                && label
+                    .id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                && label.name.encode_utf16().count() <= 160
+                && label.color.len() == 7
+                && label.color.starts_with('#')
+                && label.color[1..]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit())
+                && (0..=2).contains(&label.state)
+        })
+        && labels
+            .iter()
+            .map(|label| label.id.as_str())
+            .collect::<HashSet<_>>()
+            .len()
+            == labels.len()
+}
+
 fn valid_button_settings(button: &ButtonColumnSettings) -> bool {
     let text = button.text.trim();
     !text.is_empty()
@@ -1256,7 +1379,8 @@ pub fn create_column(
                 | ColumnKind::Rating
                 | ColumnKind::Checkbox
                 | ColumnKind::Date
-        ) || (input.column_revision > 0 && input.kind == ColumnKind::Status))
+                | ColumnKind::Status
+        ))
         || input.column_revision < 0
         || input.button.as_ref().is_some_and(|button| {
             input.kind != ColumnKind::Button || !valid_button_settings(button)
@@ -1274,6 +1398,10 @@ pub fn create_column(
             .done_status_labels
             .as_ref()
             .is_some_and(|labels| input.kind != ColumnKind::Status || labels.len() > 250)
+        || input
+            .labels
+            .as_ref()
+            .is_some_and(|labels| !valid_column_labels(input.kind, labels))
     {
         return Err(ColumnError::Invalid);
     }
@@ -1327,6 +1455,35 @@ pub fn create_column(
         if let Some(settings) = &input.extraction {
             extraction::validate_settings(db, board, input.id, settings)?;
             extraction::write_settings(db, board, input.id, settings)?;
+        }
+        if let Some(labels) = &input.labels {
+            match input.kind {
+                ColumnKind::Status => write_status_labels(db, input.id, labels, false)?,
+                ColumnKind::Dropdown => {
+                    db.execute(
+                        "UPDATE dropdown_options SET archived=true WHERE column_id=$1",
+                        &[&input.id],
+                    )?;
+                    for (index, label) in labels.iter().enumerate() {
+                        db.execute(
+                            "INSERT INTO dropdown_options(column_id,id,name,color,position,archived)
+                             VALUES($1,$2,$3,$4,$5,$6)
+                             ON CONFLICT(column_id,id) DO UPDATE SET name=excluded.name,
+                               color=excluded.color,position=excluded.position,
+                               archived=excluded.archived",
+                            &[
+                                &input.id,
+                                &label.id,
+                                &label.name,
+                                &label.color,
+                                &(i16::try_from(index).map_err(|_| ColumnError::Invalid)?),
+                                &(label.state != 0),
+                            ],
+                        )?;
+                    }
+                }
+                _ => {}
+            }
         }
         if let Some(done) = &input.done_status_labels {
             let valid: i64 = db
@@ -1434,6 +1591,13 @@ pub fn create_column(
           &progress_sources,&progress_weights,
           &input.formula.as_ref().map(|settings| settings.expression.as_str()),
           &input.formula.as_ref().map(|settings| settings.scope.key())])?;
+    if let Some(labels) = &input.labels {
+        match input.kind {
+            ColumnKind::Status => write_status_labels(db, input.id, labels, true)?,
+            ColumnKind::Dropdown => write_dropdown_labels(db, input.id, labels)?,
+            _ => {}
+        }
+    }
     if let Some(settings) = &input.mirror {
         mirror::write_settings(db, board, input.id, settings)?;
     }
@@ -1733,7 +1897,7 @@ fn read_column_definitions(
         if !status_ids.is_empty() {
             let mut choices = HashMap::<Uuid, Vec<StatusCompletionLabel>>::new();
             for row in db.query(
-                "SELECT column_id,key,label,is_done FROM status_labels
+                "SELECT column_id,key,label,is_done,state FROM status_labels
                  WHERE column_id=ANY($1) ORDER BY column_id,position",
                 &[&status_ids],
             )? {
@@ -1744,6 +1908,7 @@ fn read_column_definitions(
                         key: row.get(1),
                         label: row.get(2),
                         is_done: row.get(3),
+                        state: row.get(4),
                     });
             }
             for column in &mut definitions {

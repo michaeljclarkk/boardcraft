@@ -77,7 +77,13 @@ impl RenderOnce for StatusPalette {
         } else {
             21.
         };
-        let mut choices: Vec<_> = self.choices.iter().map(Some).collect();
+        // Archived labels stay readable in cells but never appear as choices.
+        let mut choices: Vec<_> = self
+            .choices
+            .iter()
+            .filter(|choice| choice.state == 0)
+            .map(Some)
+            .collect();
         if !self.choices.iter().any(|choice| choice.key == "empty") {
             choices.push(None);
         }

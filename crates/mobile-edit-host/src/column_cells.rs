@@ -365,6 +365,19 @@ pub(super) fn route(
                     .map(to_progress_tracking)
                     .transpose()?,
                 done_status_labels: input.done_status_labels,
+                labels: input.labels.map(|labels| {
+                    labels
+                        .into_iter()
+                        .map(|label| store::ColumnLabelInput {
+                            id: label.id,
+                            name: label.name,
+                            color: label.color,
+                            position: label.position,
+                            state: label.state,
+                            is_done: label.is_done,
+                        })
+                        .collect()
+                }),
                 formula: input.formula.map(to_formula_settings),
                 mirror: input.mirror.map(to_mirror_settings),
                 extraction: input.extraction.map(to_extraction_settings),
@@ -1020,6 +1033,7 @@ fn from_status_completion(labels: Vec<store::StatusCompletionLabel>) -> Vec<Stat
             key: label.key,
             label: label.label,
             is_done: label.is_done,
+            state: label.state,
         })
         .collect()
 }

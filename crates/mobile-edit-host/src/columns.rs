@@ -139,6 +139,7 @@ pub(super) fn project_status(table: columns::Table) -> StatusTable {
                 key: choice.key,
                 label: choice.label,
                 color: choice.color,
+                state: choice.state,
             })
             .collect(),
         cells: table.cells.into_iter().map(cell).collect(),
@@ -194,6 +195,7 @@ fn labels_route(
                 key: saved.choice.key,
                 label: saved.choice.label,
                 color: saved.choice.color,
+                state: saved.choice.state,
             },
             revisions: Some(StatusLabelRevisions {
                 previous_board_revision: saved.previous_board_revision,
@@ -210,6 +212,7 @@ fn labels_route(
                 key: c.key,
                 label: c.label,
                 color: c.color,
+                state: c.state,
             })
             .collect();
         serde_json::to_vec(&StatusLabels {

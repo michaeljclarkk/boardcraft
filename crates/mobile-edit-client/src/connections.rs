@@ -485,6 +485,7 @@ mod tests {
                     key: "done".into(),
                     label: "Finished".into(),
                     color: "#00c875".into(),
+                    state: 0,
                 }],
             }],
             vec![],

@@ -402,6 +402,7 @@ fn item_import_validates_exact_cells_and_commits_one_batch_with_durable_identity
             mirror: None,
             extraction: None,
             done_status_labels: None,
+            labels: None,
         },
     )
     .unwrap();
@@ -723,6 +724,7 @@ fn extraction_suggests_without_writing_and_requires_current_revisions_to_save() 
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     store::create_column(&mut tx, board, &notes).unwrap();
     let mut extract = store::CreateColumn {
@@ -895,6 +897,7 @@ fn extraction_reads_doc_blocks_and_text_files_and_reports_unconfigured_ai() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     store::create_column(
         &mut tx,
@@ -1045,6 +1048,7 @@ fn time_tracking_sums_fractional_periods_before_rounding_after_reconnect() {
             mirror: None,
             extraction: None,
             done_status_labels: None,
+            labels: None,
         },
     )
     .unwrap();
@@ -1151,6 +1155,7 @@ fn dependency_edges_reject_transitive_and_concurrent_cycles() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     store::create_column(&mut tx, board, &new_dependency(column, board_revision)).unwrap();
     tx.commit().unwrap();
@@ -1304,6 +1309,7 @@ fn connections_settings_selection_noops_conflicts_unavailable_and_rollback() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let allowed = [board.as_uuid(), other.as_uuid()];
     let mut rejected = db.transaction().unwrap();
@@ -2071,6 +2077,7 @@ fn hour_upgrade_preserves_minute_text_and_atomic_history() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -2377,6 +2384,7 @@ fn phone_upgrade_keeps_raw_number_country_and_atomic_history() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -2742,6 +2750,7 @@ fn email_upgrade_preserves_nullable_labels_nfc_and_atomic_history() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -3137,6 +3146,7 @@ fn link_upgrade_retains_exact_pairs_nullable_history_and_atomic_recovery() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -3584,6 +3594,7 @@ fn color_picker_upgrade_exact_case_and_failed_transactions_preserve_cells() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -3970,6 +3981,7 @@ fn rating_upgrade_validates_whole_stars_and_preserves_existing_cells() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -4233,6 +4245,7 @@ fn rating_scale_acknowledgements_and_failed_commits_preserve_durable_values() {
             mirror: None,
             extraction: None,
             done_status_labels: None,
+            labels: None,
         },
     )
     .unwrap();
@@ -4504,6 +4517,7 @@ fn long_text_upgrade_multiline_and_empty_values_preserve_cells_and_history() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -4716,6 +4730,7 @@ fn long_text_utf16_history_boundaries_and_commit_failures_are_atomic() {
             mirror: None,
             extraction: None,
             done_status_labels: None,
+            labels: None,
         },
     )
     .unwrap();
@@ -5226,6 +5241,7 @@ fn date_pair_calendar_history_reconnect_and_rollback_are_atomic() {
                 mirror: None,
                 extraction: None,
                 done_status_labels: None,
+                labels: None,
             },
         )
         .unwrap();
@@ -5478,6 +5494,7 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &input).unwrap();
@@ -5981,6 +5998,7 @@ fn checkbox_upgrade_preserves_populated_scalars_and_records_nullable_values_atom
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     let input = definition(checkbox, "Checkbox", 1, 3);
@@ -6270,6 +6288,7 @@ fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &input).unwrap();
@@ -6526,6 +6545,7 @@ fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     store::create_column(&mut tx, board, &update).unwrap();
     store::create_column(&mut tx, board, &input).unwrap(); // old creation never overwrites the update
@@ -6769,6 +6789,7 @@ fn country_upgrade_preserves_pairs_and_atomic_history() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -7349,6 +7370,7 @@ fn button_click_receipts_replay_without_repeating_effects_or_revisions() {
             mirror: None,
             extraction: None,
             done_status_labels: None,
+            labels: None,
         },
     )
     .unwrap();
@@ -7630,6 +7652,7 @@ fn week_requires_monday_and_preserves_date_history_atomically() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -7792,6 +7815,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -7854,6 +7878,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &settings).unwrap();
@@ -7896,6 +7921,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
                 mirror: None,
                 extraction: None,
                 done_status_labels: None,
+                labels: None,
             }
         ),
         Err(ColumnError::Conflict)
@@ -7919,6 +7945,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
                 mirror: None,
                 extraction: None,
                 done_status_labels: None,
+                labels: None,
             }
         ),
         Err(ColumnError::Missing)
@@ -7942,6 +7969,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
                 mirror: None,
                 extraction: None,
                 done_status_labels: None,
+                labels: None,
             }
         ),
         Err(ColumnError::Invalid)
@@ -7973,6 +8001,7 @@ fn column_settings_update_title_width_and_revision_without_touching_cells() {
             mirror: None,
             extraction: None,
             done_status_labels: None,
+            labels: None,
         },
     )
     .unwrap();
@@ -8031,6 +8060,7 @@ fn column_reorder_swaps_positions_and_rejects_stale_or_partial_lists() {
                 mirror: None,
                 extraction: None,
                 done_status_labels: None,
+                labels: None,
             },
         )
         .unwrap();
@@ -8139,6 +8169,7 @@ fn column_delete_hides_the_column_and_keeps_values_and_history_for_restore() {
             mirror: None,
             extraction: None,
             done_status_labels: None,
+            labels: None,
         },
     )
     .unwrap();
@@ -8338,6 +8369,7 @@ fn location_keeps_exact_address_coordinates_and_atomic_history() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -8484,6 +8516,7 @@ fn timeline_keeps_start_end_and_atomic_history() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -8614,6 +8647,7 @@ fn world_clock_keeps_recognized_zones_and_atomic_history() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -8728,6 +8762,7 @@ fn doc_keeps_title_and_content_and_atomic_history() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -8851,6 +8886,7 @@ fn vote_keeps_voters_and_atomic_history() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -8962,6 +8998,7 @@ fn item_id_columns_read_the_item_identity_and_reject_writes() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -9067,6 +9104,7 @@ fn audit_columns_read_creation_and_last_update_and_reject_writes() {
             mirror: None,
             extraction: None,
             done_status_labels: None,
+            labels: None,
         };
         let mut tx = db.transaction().unwrap();
         store::create_column(&mut tx, board, &definition).unwrap();
@@ -9187,6 +9225,7 @@ fn progress_tracking_keeps_weights_and_projects_only_active_done_labels() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -9280,6 +9319,7 @@ fn progress_tracking_keeps_weights_and_projects_only_active_done_labels() {
         mirror: None,
         extraction: None,
         done_status_labels: Some(vec!["done".into(), "done".into()]),
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     assert!(matches!(
@@ -9468,6 +9508,7 @@ fn auto_number_settings_rank_active_siblings_before_paging() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -9627,6 +9668,7 @@ fn button_reads_settings_and_rejects_writes() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -9671,6 +9713,7 @@ fn button_reads_settings_and_rejects_writes() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &update).unwrap();
@@ -9704,6 +9747,7 @@ fn button_reads_settings_and_rejects_writes() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &preserve).unwrap();
@@ -9750,6 +9794,7 @@ fn button_reads_settings_and_rejects_writes() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &boundary_update).unwrap();
@@ -9808,6 +9853,7 @@ fn button_reads_settings_and_rejects_writes() {
             mirror: None,
             extraction: None,
             done_status_labels: None,
+            labels: None,
         };
         let mut tx = db.transaction().unwrap();
         assert!(matches!(
@@ -9838,6 +9884,7 @@ fn button_reads_settings_and_rejects_writes() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     assert!(matches!(
@@ -9866,6 +9913,7 @@ fn button_reads_settings_and_rejects_writes() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     assert!(matches!(
@@ -9968,6 +10016,7 @@ fn tags_keep_freeform_values_clear_noops_validation_and_atomic_history() {
             mirror: None,
             extraction: None,
             done_status_labels: None,
+            labels: None,
         },
     )
     .unwrap();
@@ -10196,6 +10245,7 @@ fn dropdown_keeps_selected_options_and_atomic_history() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -10309,6 +10359,7 @@ fn dropdown_options_save_rewrites_archives_and_keeps_cells() {
             mirror: None,
             extraction: None,
             done_status_labels: None,
+            labels: None,
         },
     )
     .unwrap();
@@ -10456,6 +10507,7 @@ fn people_keeps_assigned_members_and_atomic_history() {
         mirror: None,
         extraction: None,
         done_status_labels: None,
+        labels: None,
     };
     let mut tx = db.transaction().unwrap();
     store::create_column(&mut tx, board, &definition).unwrap();
@@ -10823,4 +10875,241 @@ fn monday_import_set_resolution_waits_for_every_member_and_records_attention() {
         .unwrap()
         .get(0);
     assert!(reason.is_some());
+}
+
+#[test]
+fn status_column_creation_saves_labels_and_archived_labels_stay_readable() {
+    use boardcraft_board::store::{CellValue, ColumnKind, CreateColumn};
+    let config = test_config();
+    let schema = format!("status_create_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let item = ItemId::new(Uuid::new_v4()).unwrap();
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Review").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let column = Uuid::new_v4();
+    let baseline = store::read_column_structure(&mut db, board).unwrap();
+    let labels = |working_state: i16| {
+        vec![
+            store::ColumnLabelInput {
+                id: "working".into(),
+                name: "Working on it".into(),
+                color: "#579bfc".into(),
+                position: 0,
+                state: working_state,
+                is_done: Some(false),
+            },
+            store::ColumnLabelInput {
+                id: "done".into(),
+                name: "Done".into(),
+                color: "#00c875".into(),
+                position: 1,
+                state: 0,
+                is_done: Some(true),
+            },
+            store::ColumnLabelInput {
+                id: "stuck".into(),
+                name: "Stuck".into(),
+                color: "#fdab3d".into(),
+                position: 2,
+                state: 0,
+                is_done: Some(false),
+            },
+        ]
+    };
+    let mut tx = db.transaction().unwrap();
+    store::create_column(
+        &mut tx,
+        board,
+        &CreateColumn {
+            id: column,
+            board_revision: baseline.board_revision,
+            column_revision: 0,
+            title: "Phase".into(),
+            kind: ColumnKind::Status,
+            position: baseline.columns.len() as i64,
+            width: 160,
+            button: None,
+            auto_number: None,
+            progress_tracking: None,
+            formula: None,
+            mirror: None,
+            extraction: None,
+            done_status_labels: None,
+            labels: Some(labels(0)),
+        },
+    )
+    .unwrap();
+    store::save_cell(
+        &mut tx,
+        board,
+        column,
+        item,
+        1,
+        CellValue::Status(Some("working".into())),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+
+    let read = store::read_columns(&mut db, board).unwrap();
+    let created = read
+        .columns
+        .iter()
+        .find(|entry| entry.id == column)
+        .unwrap();
+    let keys: Vec<_> = created
+        .status_completion
+        .iter()
+        .map(|label| label.key.as_str())
+        .collect();
+    assert_eq!(keys, ["working", "done", "stuck", "empty"]);
+    assert!(
+        created
+            .status_completion
+            .iter()
+            .find(|label| label.key == "done")
+            .unwrap()
+            .is_done
+    );
+
+    // Archiving keeps the label and the cell value readable.
+    let mut tx = db.transaction().unwrap();
+    store::create_column(
+        &mut tx,
+        board,
+        &CreateColumn {
+            id: column,
+            board_revision: read.board_revision,
+            column_revision: created.revision,
+            title: "Phase".into(),
+            kind: ColumnKind::Status,
+            position: created.position,
+            width: 160,
+            button: None,
+            auto_number: None,
+            progress_tracking: None,
+            formula: None,
+            mirror: None,
+            extraction: None,
+            done_status_labels: None,
+            labels: Some(labels(1)),
+        },
+    )
+    .unwrap();
+    let archived = boardcraft_board::columns::save_status_label(
+        &mut tx,
+        board,
+        column,
+        "working",
+        Some("Renamed".into()),
+        None,
+    );
+    assert!(matches!(
+        archived,
+        Err(boardcraft_board::columns::Error::Invalid)
+    ));
+    tx.commit().unwrap();
+
+    let read = boardcraft_board::columns::read_status_labels(
+        &mut db.transaction().unwrap(),
+        board,
+        column,
+    );
+    let read = read.unwrap();
+    let working = read.iter().find(|choice| choice.key == "working").unwrap();
+    assert_eq!(
+        (working.label.as_str(), working.state),
+        ("Working on it", 1)
+    );
+    let read = store::read_columns(&mut db, board).unwrap();
+    let created = read
+        .columns
+        .iter()
+        .find(|entry| entry.id == column)
+        .unwrap();
+    assert_eq!(
+        created
+            .status_completion
+            .iter()
+            .find(|label| label.key == "working")
+            .unwrap()
+            .state,
+        1
+    );
+}
+
+#[test]
+fn dropdown_column_creation_saves_initial_options() {
+    use boardcraft_board::store::{ColumnKind, CreateColumn};
+    let config = test_config();
+    let schema = format!("dropdown_create_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let mut seed = Board::new(board);
+    seed.add_item(ItemId::new(Uuid::new_v4()).unwrap(), "Review")
+        .unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let baseline = store::read_column_structure(&mut db, board).unwrap();
+    let column = Uuid::new_v4();
+    let mut tx = db.transaction().unwrap();
+    let result = store::create_column(
+        &mut tx,
+        board,
+        &CreateColumn {
+            id: column,
+            board_revision: baseline.board_revision,
+            column_revision: 0,
+            title: "Options".into(),
+            kind: ColumnKind::Dropdown,
+            position: baseline.columns.len() as i64,
+            width: 160,
+            button: None,
+            auto_number: None,
+            progress_tracking: None,
+            formula: None,
+            mirror: None,
+            extraction: None,
+            done_status_labels: None,
+            labels: Some(vec![
+                store::ColumnLabelInput {
+                    id: format!("l-{}", Uuid::new_v4()),
+                    name: "Option 1".into(),
+                    color: "#579BFC".into(),
+                    position: 0,
+                    state: 0,
+                    is_done: None,
+                },
+                store::ColumnLabelInput {
+                    id: format!("l-{}", Uuid::new_v4()),
+                    name: "Option 2".into(),
+                    color: "#00C875".into(),
+                    position: 1,
+                    state: 1,
+                    is_done: None,
+                },
+            ]),
+        },
+    );
+    assert!(result.is_ok(), "{result:?}");
+    tx.commit().unwrap();
+    let read = store::read_columns(&mut db, board).unwrap();
+    let created = read
+        .columns
+        .iter()
+        .find(|entry| entry.id == column)
+        .unwrap();
+    assert_eq!(created.labels.len(), 2);
+    assert!(!created.labels[0].archived);
+    assert!(created.labels[1].archived);
 }

@@ -408,6 +408,9 @@ pub struct StatusCompletionLabel {
     pub key: String,
     pub label: String,
     pub is_done: bool,
+    /// 0 active, 1 archived, 2 deleted.
+    #[serde(default)]
+    pub state: i16,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1533,6 +1536,20 @@ impl ColumnTable {
     }
 }
 
+/// One label saved with a new Status column. Archived labels stay in cells.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColumnLabelInput {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub position: i64,
+    #[serde(default)]
+    pub state: i16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_done: Option<bool>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateColumn {
@@ -1556,6 +1573,8 @@ pub struct CreateColumn {
     pub progress_tracking: Option<ProgressTrackingSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done_status_labels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<ColumnLabelInput>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formula: Option<FormulaSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1930,6 +1949,7 @@ mod tests {
             formula: None,
             mirror: None,
             extraction: None,
+            labels: None,
         }
         .with_button(settings.clone());
         assert_eq!(request.button, Some(settings));

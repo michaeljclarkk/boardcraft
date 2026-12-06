@@ -304,6 +304,7 @@ mod tests {
                 key: "l-review".into(),
                 label: "Needs review".into(),
                 color: "#ffcb00".into(),
+                state: 0,
             });
             table.update(cx, |table, cx| table.status.accept(accepted, cx));
             w.render_frame(cx);
@@ -365,6 +366,7 @@ mod tests {
                 key: key.into(),
                 label: label.into(),
                 color: color.into(),
+                state: 0,
             })
             .collect(),
             cells: [59, 61]
@@ -601,6 +603,7 @@ mod tests {
                     key: "working".into(),
                     label: "High".into(),
                     color: "#e2445c".into(),
+                    state: 0,
                 }];
                 table
                     .status
