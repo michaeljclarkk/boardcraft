@@ -2860,6 +2860,33 @@ mod tests {
         );
     }
 
+    const PDF_RED_PAGE: &[u8] = concat!(
+        "%PDF-1.7\n",
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+        "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >> endobj\n",
+        "4 0 obj << /Length 26 >> stream\n",
+        "1 0 0 rg 0 0 100 100 re f\n",
+        "endstream endobj\n",
+        "trailer << /Root 1 0 R >>\n",
+        "%%EOF\n",
+    )
+    .as_bytes();
+
+    #[test]
+    fn files_pdf_raster_keeps_red_in_gpui_bgra_order() {
+        let page = render_pdf_page(PDF_RED_PAGE, 0, 0, "").unwrap();
+        let width = page.image.size(0).width.0 as usize;
+        let height = page.image.size(0).height.0 as usize;
+        let bytes = page.image.as_bytes(0).unwrap();
+        let offset = ((height / 2) * width + width / 2) * 4;
+        assert_eq!(
+            &bytes[offset..offset + 3],
+            &[0, 0, 255],
+            "GPUI's RenderImage receives BGRA bytes, so a red PDF pixel is 0,0,255"
+        );
+    }
+
     #[test]
     fn files_pdf_zoom_steps_clamp_between_fifty_and_four_hundred_percent() {
         assert_eq!(pdf_zoom_out(100), 75);
