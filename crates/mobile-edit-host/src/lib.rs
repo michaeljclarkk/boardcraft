@@ -640,6 +640,9 @@ fn operation(
         _ if navigation && path.starts_with("/navigation/tags/") => {
             column_cells::tags(db, req, &path, actor())
         }
+        "/navigation/status-defaults" if navigation => {
+            columns::status_defaults_route(db, req, actor()).map_err(ApiError::from)
+        }
         _ if navigation && path.starts_with("/navigation/status/") => {
             columns::route(db, req, &path, actor(), hub).map_err(ApiError::from)
         }

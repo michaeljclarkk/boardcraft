@@ -547,6 +547,16 @@ impl BoardTransport for BrowserSessionTransport {
             session::save_status_label(&s.binding, board, column, &key, &edit, &s.executor).await
         })
     }
+    fn read_status_defaults(&self) -> BoardFuture<StatusDefaults> {
+        let s = self.clone();
+        Box::pin(async move { session::read_status_defaults(&s.binding, &s.executor).await })
+    }
+    fn save_status_defaults(&self, input: SaveStatusDefaults) -> BoardFuture<StatusDefaults> {
+        let s = self.clone();
+        Box::pin(
+            async move { session::save_status_defaults(&s.binding, &input, &s.executor).await },
+        )
+    }
     fn list_views(&self, board: Uuid) -> BoardFuture<Vec<SavedView>> {
         let s = self.clone();
         Box::pin(async move { session::list_views(&s.binding, board, &s.executor).await })

@@ -455,6 +455,9 @@ fn build(
             &[],
             Some(json!({"boardId": board, "columnId": column})),
         ),
+        ("GET", ["navigation", "status-defaults"]) => {
+            call("accountStatusDefaults", "query", &[], &[], None)
+        }
         ("GET", ["navigation", "tags", board]) => call(
             "boardTagSuggestions",
             "query",
@@ -874,6 +877,15 @@ fn build(
                 "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
             })),
         ),
+        ("PUT", ["navigation", "status-defaults"]) => call(
+            "saveAccountStatusDefaults",
+            "mutation",
+            &[("input", "String!")],
+            &[],
+            Some(json!({
+                "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
+            })),
+        ),
         ("PUT", ["navigation", "connections", board, column, item]) => call(
             "saveBoardConnections",
             "mutation",
@@ -1181,6 +1193,9 @@ fn selection_for(field: &str) -> Option<&'static str> {
         ),
         "statusTable" => Some(STATUS_TABLE),
         "statusLabels" => Some(STATUS_LABELS),
+        "accountStatusDefaults" | "saveAccountStatusDefaults" => {
+            Some("{revision labels{id name color}}")
+        }
         "saveStatusCell" => Some(STATUS_CELL),
         "saveCell" => Some(
             "{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on ProgressTrackingCellValue{basisPoints} ... on FormulaCellValue{numberText error applicable} ... on MirrorCellValue{kind values{itemId boardId itemName columnId text color done} numberResult doneOnly issue} ... on TimeTrackingCellValue{completedSeconds runningSince runningId} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}",

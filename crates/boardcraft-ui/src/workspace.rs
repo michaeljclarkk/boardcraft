@@ -26,8 +26,9 @@ use boardcraft_mobile_edit_client::{
     DirectoryUser, EditError, GlobalSearchInput, GlobalSearchPage, GlobalSearchResult, HomeData,
     HomeDestination, MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences, NotificationInbox,
     NotificationSettings, PersonalProfile, QuickSearchKind, QuickSearchPage, QuickSearchRow,
-    SaveMyWorkPreferences, SaveNotificationSettings, SaveProfileTitle, SavedGlobalSearch,
-    SearchHome, SearchMode, SearchResultKind, SearchScopeChoicePage, ThemeState, WorkspaceDetails,
+    SaveMyWorkPreferences, SaveNotificationSettings, SaveProfileTitle, SaveStatusDefaults,
+    SavedGlobalSearch, SearchHome, SearchMode, SearchResultKind, SearchScopeChoicePage, ThemeState,
+    WorkspaceDetails,
 };
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -1892,6 +1893,123 @@ impl Workspace {
         cx.notify();
     }
 
+    fn accept_status_defaults(
+        &mut self,
+        defaults: boardcraft_mobile_edit_client::StatusDefaults,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.status_default_inputs = defaults
+            .labels
+            .iter()
+            .map(|label| {
+                let name = label.name.clone();
+                cx.new(|cx| InputState::new(window, cx).default_value(name))
+            })
+            .collect();
+        self.settings.status_defaults = Some(defaults);
+    }
+
+    fn reload_status_defaults(
+        &mut self,
+        discard: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.status_defaults_loading || self.settings.status_defaults_saving {
+            return;
+        }
+        if !discard
+            && self
+                .settings
+                .status_defaults
+                .as_ref()
+                .is_some_and(|_| self.settings.status_defaults_dirty(cx))
+        {
+            return;
+        }
+        self.settings.status_defaults_loading = true;
+        self.settings.status_defaults_message = "Loading default labels…".into();
+        let generation = self.settings_generation;
+        let session = self.session.clone();
+        cx.spawn(async move |view, cx| {
+            let result = session.status_defaults().await;
+            _ = view.update_in(cx, |view, window, cx| {
+                if view.settings_generation != generation {
+                    return;
+                }
+                view.settings.status_defaults_loading = false;
+                match result {
+                    Ok(defaults) => {
+                        view.accept_status_defaults(defaults, window, cx);
+                        view.settings.status_defaults_message.clear();
+                    }
+                    Err(error) => {
+                        if matches!(error, EditError::SessionRejected) {
+                            cx.emit(WorkspaceEvent::SessionRejected);
+                        }
+                        view.settings.status_defaults_message =
+                            format!("Default labels could not load. {}", settings_reason(&error));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn save_status_defaults(&mut self, cx: &mut Context<Self>) {
+        if self.settings.status_defaults_saving {
+            return;
+        }
+        let Some(accepted) = self.settings.status_defaults.clone() else {
+            return;
+        };
+        let labels = self.settings.status_default_labels(cx);
+        if labels.iter().any(|label| label.name.is_empty()) {
+            self.settings.status_defaults_message = "Every default label needs a name.".into();
+            cx.notify();
+            return;
+        }
+        let input = SaveStatusDefaults {
+            expected_revision: accepted.revision,
+            labels,
+        };
+        self.settings.status_defaults_saving = true;
+        self.settings.status_defaults_message.clear();
+        let generation = self.settings_generation;
+        let session = self.session.clone();
+        cx.spawn(async move |view, cx| {
+            let result = session.save_status_defaults(input).await;
+            _ = view.update_in(cx, |view, window, cx| {
+                if view.settings_generation != generation {
+                    return;
+                }
+                view.settings.status_defaults_saving = false;
+                match result {
+                    Ok(saved) => {
+                        view.accept_status_defaults(saved, window, cx);
+                        view.settings.status_defaults_message =
+                            "Default status labels saved.".into();
+                    }
+                    Err(error) => {
+                        if matches!(error, EditError::SessionRejected) {
+                            cx.emit(WorkspaceEvent::SessionRejected);
+                        }
+                        view.settings.status_defaults_message = format!(
+                            "Default labels were not saved. Your edits are kept. {}",
+                            settings_reason(&error)
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// The screen's one dispatch point. Dialogs that need a decision are opened
     /// here, not inside the renderer.
     fn settings_event(
@@ -1937,6 +2055,31 @@ impl Workspace {
                 }
                 cx.notify();
             }
+            SettingsEvent::OpenStatusDefaults => {
+                self.settings.section = SettingsSection::StatusDefaults;
+                if self.settings.status_defaults.is_none() && !self.settings.status_defaults_loading
+                {
+                    self.reload_status_defaults(false, window, cx);
+                }
+                cx.notify();
+            }
+            SettingsEvent::RetryStatusDefaults => {
+                let discard = self.settings.status_defaults_dirty(cx);
+                self.reload_status_defaults(discard, window, cx);
+            }
+            SettingsEvent::MoveStatusDefault { index, delta } => {
+                let inputs = &mut self.settings.status_default_inputs;
+                let next = if *delta < 0 {
+                    index.checked_sub(1)
+                } else {
+                    index.checked_add(1).filter(|next| *next < inputs.len())
+                };
+                if let Some(next) = next {
+                    inputs.swap(*index, next);
+                }
+                cx.notify();
+            }
+            SettingsEvent::SaveStatusDefaults => self.save_status_defaults(cx),
             SettingsEvent::RetryProfile => self.load_settings(cx),
             SettingsEvent::ProfileTitle(event) => self.update_profile_title(event, window, cx),
             SettingsEvent::RetryNotifications | SettingsEvent::ReloadNotifications => {

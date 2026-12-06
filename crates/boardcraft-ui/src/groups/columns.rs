@@ -14,8 +14,8 @@ use super::*;
 use boardcraft_mobile_edit_client::{
     AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellValue, ColumnKind, ColumnLabelInput,
     ColumnSaveError, ColumnState, ColumnTable, CreateColumn, DropdownOption, ReorderColumns,
-    SaveDropdownOptions, SetColumnState, StatusCompletionLabel, TableWindow, TypedCell,
-    UserDateFormat,
+    SaveDropdownOptions, SetColumnState, StatusCompletionLabel, StatusDefaultLabel, TableWindow,
+    TypedCell, UserDateFormat,
 };
 use gpui_kit::{
     AnyElement, Hsla, ScrollHandle, StyleRefinement,
@@ -4111,33 +4111,63 @@ const STRUCTURE_COLORS: [&str; 12] = [
 
 fn label_defaults(
     kind: ColumnKind,
+    account: Option<&[StatusDefaultLabel]>,
     w: &mut Window,
     cx: &mut Context<ColumnEditor>,
 ) -> Vec<LabelDraft> {
-    let entries: Vec<(&str, &str, bool)> = match kind {
-        ColumnKind::Status => vec![
-            ("working", "Working on it", false),
-            ("done", "Done", true),
-            ("stuck", "Stuck", false),
+    let entries: Vec<(String, String, String, bool)> = match kind {
+        ColumnKind::Status => account
+            .filter(|labels| !labels.is_empty())
+            .map(|labels| {
+                labels
+                    .iter()
+                    .map(|label| {
+                        (
+                            label.id.clone(),
+                            label.name.clone(),
+                            label.color.clone(),
+                            label.id == "done",
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_else(|| {
+                vec![
+                    (
+                        "working".into(),
+                        "Working on it".into(),
+                        "#579bfc".into(),
+                        false,
+                    ),
+                    ("done".into(), "Done".into(), "#00c875".into(), true),
+                    ("stuck".into(), "Stuck".into(), "#fdab3d".into(), false),
+                ]
+            }),
+        ColumnKind::Dropdown => vec![
+            (String::new(), "Option 1".into(), String::new(), false),
+            (String::new(), "Option 2".into(), String::new(), false),
         ],
-        ColumnKind::Dropdown => vec![("", "Option 1", false), ("", "Option 2", false)],
         _ => return Vec::new(),
     };
     entries
         .into_iter()
         .enumerate()
-        .map(|(index, (id, name, is_done))| {
-            let color = STRUCTURE_COLORS[index % STRUCTURE_COLORS.len()];
+        .map(|(index, (id, name, color, is_done))| {
+            let color = if color.is_empty() {
+                STRUCTURE_COLORS[index % STRUCTURE_COLORS.len()].to_owned()
+            } else {
+                color
+            };
             LabelDraft {
                 id: if id.is_empty() {
                     format!("l-{}", Uuid::new_v4())
                 } else {
-                    id.to_string()
+                    id
                 },
                 name: cx.new(|cx| InputState::new(w, cx).default_value(name)),
                 color: cx.new(|cx| {
                     ColorPickerState::new(w, cx).default_value(
-                        Hsla::parse_hex(color)
+                        Hsla::parse_hex(&color)
                             .unwrap_or_else(|_| Hsla::parse_hex("#579bfc").unwrap()),
                     )
                 }),
@@ -4451,7 +4481,40 @@ impl ColumnEditor {
         let changed = self.kind != kind;
         self.kind = kind;
         if !self.editing && changed {
-            self.label_drafts = label_defaults(kind, w, cx);
+            self.label_drafts = label_defaults(kind, None, w, cx);
+            if kind == ColumnKind::Status {
+                // The reference seeds a new Status column from the account's
+                // default labels. Keep the built-in reference labels while the
+                // read is in flight and if the account template is unavailable.
+                let (binding, executor) = (self.binding.clone(), cx.background_executor().clone());
+                self.request = Some(cx.spawn_in(w, async move |editor, cx| {
+                    let defaults = session::read_status_defaults(&binding, &executor).await;
+                    let _ = editor.update_in(cx, |editor, w, cx| {
+                        let untouched = editor.label_drafts.len() == 3
+                            && editor
+                                .label_drafts
+                                .iter()
+                                .zip(["working", "done", "stuck"])
+                                .all(|(draft, id)| draft.id == id)
+                            && editor
+                                .label_drafts
+                                .iter()
+                                .zip(["Working on it", "Done", "Stuck"])
+                                .all(|(draft, name)| draft.name.read(cx).value() == name);
+                        if editor.kind == ColumnKind::Status && !editor.editing && untouched {
+                            if let Ok(defaults) = defaults {
+                                editor.label_drafts = label_defaults(
+                                    ColumnKind::Status,
+                                    Some(&defaults.labels),
+                                    w,
+                                    cx,
+                                );
+                            }
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
         }
         if kind == ColumnKind::ProgressTracking && self.progress.is_none() {
             let mut progress = ProgressDraft::default();

@@ -9,16 +9,17 @@
 use crate::groups::date_caption;
 use crate::home::{Palette, initials};
 use boardcraft_mobile_edit_client::{
-    NotificationSettings, PersonalProfile, SaveNotificationSettings, ThemeState, UserPresentation,
+    NotificationSettings, PersonalProfile, SaveNotificationSettings, StatusDefaultLabel,
+    StatusDefaults, ThemeState, UserPresentation,
 };
 use gpui_kit::{
-    App, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    App, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Pixels, RenderOnce, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, TestSupportExt, Window,
     assets::IconName,
     base::{Disableable, FocusTrapElement},
     component::{
-        ActiveTheme, Placement, Sizable, Theme, WindowExt,
+        ActiveTheme, Colorize, Placement, Sizable, Theme, WindowExt,
         button::{Button, ButtonVariants},
         input::{Input, InputState},
         switch::Switch,
@@ -45,6 +46,7 @@ pub(crate) enum SettingsSection {
     Language,
     Notifications,
     Password,
+    StatusDefaults,
 }
 
 /// Notification settings has two pages: the root toggles and the mobile
@@ -131,6 +133,11 @@ pub(crate) struct Settings {
     pub advanced: bool,
     pub page: NotificationsPage,
     pub theme: Option<ThemeState>,
+    pub status_defaults: Option<StatusDefaults>,
+    pub status_default_inputs: Vec<Entity<InputState>>,
+    pub status_defaults_loading: bool,
+    pub status_defaults_saving: bool,
+    pub status_defaults_message: String,
 }
 
 impl Default for Settings {
@@ -149,6 +156,11 @@ impl Default for Settings {
             advanced: false,
             page: NotificationsPage::Root,
             theme: None,
+            status_defaults: None,
+            status_default_inputs: Vec::new(),
+            status_defaults_loading: false,
+            status_defaults_saving: false,
+            status_defaults_message: String::new(),
         }
     }
 }
@@ -182,6 +194,43 @@ impl Settings {
         self.draft = NotificationDraft::from_accepted(&accepted);
         self.accepted = Some(accepted);
     }
+
+    pub(crate) fn status_default_names(&self, cx: &App) -> Vec<String> {
+        self.status_default_inputs
+            .iter()
+            .map(|input| input.read(cx).value().trim().to_owned())
+            .collect()
+    }
+
+    pub(crate) fn status_defaults_dirty(&self, cx: &App) -> bool {
+        let Some(accepted) = &self.status_defaults else {
+            return false;
+        };
+        let names = self.status_default_names(cx);
+        names.len() != accepted.labels.len()
+            || names
+                .iter()
+                .zip(&accepted.labels)
+                .any(|(name, label)| name != &label.name)
+    }
+
+    /// The accepted template's ids and colours with the visible names/order.
+    pub(crate) fn status_default_labels(&self, cx: &App) -> Vec<StatusDefaultLabel> {
+        let names = self.status_default_names(cx);
+        let accepted = self.status_defaults.as_ref().map_or(&[][..], |d| &d.labels);
+        names
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let template = accepted.get(index);
+                StatusDefaultLabel {
+                    id: template.map_or_else(|| format!("label-{index}"), |label| label.id.clone()),
+                    name,
+                    color: template.map_or_else(|| "#c4c4c4".into(), |label| label.color.clone()),
+                }
+            })
+            .collect()
+    }
 }
 
 /// What the screen asks its owner to do. Draft changes carry the whole draft, so
@@ -194,7 +243,11 @@ pub(crate) enum SettingsEvent {
     OpenLanguage,
     OpenNotifications,
     OpenPassword,
+    OpenStatusDefaults,
     RetryProfile,
+    RetryStatusDefaults,
+    MoveStatusDefault { index: usize, delta: isize },
+    SaveStatusDefaults,
     ProfileTitle(ProfileTitleEvent),
     RetryNotifications,
     ReloadNotifications,
@@ -290,6 +343,7 @@ impl RenderOnce for SettingsContent {
             SettingsSection::Language => self.language().into_any_element(),
             SettingsSection::Notifications => self.notifications(cx).into_any_element(),
             SettingsSection::Password => self.account().into_any_element(),
+            SettingsSection::StatusDefaults => self.status_defaults_page(cx).into_any_element(),
         });
         page.into_any_element()
     }
@@ -304,15 +358,16 @@ impl SettingsContent {
     ) -> impl IntoElement {
         let section = self.settings.section;
         let title_focus = ProfileTitleFocus::for_window(window, cx);
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let width = window.viewport_size().width;
         let narrow = width <= px(700.);
         let content = match section {
-            SettingsSection::Notifications => self.desktop_notifications(theme).into_any_element(),
-            SettingsSection::Language => desktop_language(theme).into_any_element(),
+            SettingsSection::Notifications => self.desktop_notifications(&theme).into_any_element(),
+            SettingsSection::Language => desktop_language(&theme).into_any_element(),
             SettingsSection::Password => desktop_password().into_any_element(),
+            SettingsSection::StatusDefaults => self.status_defaults_page(cx).into_any_element(),
             _ => self
-                .desktop_profile(theme, width, &title_focus)
+                .desktop_profile(&theme, width, &title_focus)
                 .into_any_element(),
         };
         let on_backdrop = self.on_event.clone();
@@ -399,7 +454,7 @@ impl SettingsContent {
                             .flex_1()
                             .min_h_0()
                             .when(narrow, |body| body.flex_col())
-                            .child(self.desktop_navigation(theme, narrow))
+                            .child(self.desktop_navigation(&theme, narrow))
                             .child(
                                 div()
                                     .flex()
@@ -425,7 +480,7 @@ impl SettingsContent {
                                     .children(
                                         (section == SettingsSection::Notifications
                                             && self.settings.accepted.is_some())
-                                        .then(|| self.desktop_notification_footer(theme, narrow)),
+                                        .then(|| self.desktop_notification_footer(&theme, narrow)),
                                     ),
                             ),
                     )
@@ -445,7 +500,7 @@ impl SettingsContent {
     }
 
     fn desktop_navigation(&self, theme: &Theme, narrow: bool) -> impl IntoElement {
-        let destinations = [
+        let mut destinations = vec![
             (
                 SettingsSection::Profile,
                 SettingsEvent::OpenProfile,
@@ -475,6 +530,20 @@ impl SettingsContent {
                 IconName::Lock,
             ),
         ];
+        if self
+            .settings
+            .profile
+            .as_ref()
+            .is_some_and(|profile| profile.role == "owner")
+        {
+            destinations.push((
+                SettingsSection::StatusDefaults,
+                SettingsEvent::OpenStatusDefaults,
+                "desktop-profile-status-defaults",
+                "Default status labels",
+                IconName::ListFilter,
+            ));
+        }
         div()
             .id("desktop-profile-navigation")
             .test_support()
@@ -495,39 +564,43 @@ impl SettingsContent {
                     .border_r_1()
                     .p_6()
             })
-            .children(destinations.map(|(section, event, id, label, icon)| {
-                let selected = self.settings.section == section;
-                self.desktop_button(id, event)
-                    .accessibility_label(label)
-                    .ghost()
-                    .toggled(selected)
-                    .px_2()
-                    .when(selected, |button| button.bg(theme.list_active))
-                    .when(narrow, |button| button.h_10().icon(icon).label(label))
-                    .when(!narrow, |button| {
-                        button.w_full().child(
-                            div()
-                                .flex()
-                                .flex_1()
-                                .min_w_0()
-                                .items_center()
-                                .gap_2()
-                                .text_sm()
-                                .text_color(theme.foreground)
-                                .child(
+            .children(
+                destinations
+                    .into_iter()
+                    .map(|(section, event, id, label, icon)| {
+                        let selected = self.settings.section == section;
+                        self.desktop_button(id, event)
+                            .accessibility_label(label)
+                            .ghost()
+                            .toggled(selected)
+                            .px_2()
+                            .when(selected, |button| button.bg(theme.list_active))
+                            .when(narrow, |button| button.h_10().icon(icon).label(label))
+                            .when(!narrow, |button| {
+                                button.w_full().child(
                                     div()
-                                        .text_size(px(16.))
-                                        .text_color(if selected {
-                                            theme.info
-                                        } else {
-                                            theme.muted_foreground
-                                        })
-                                        .child(icon),
+                                        .flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap_2()
+                                        .text_sm()
+                                        .text_color(theme.foreground)
+                                        .child(
+                                            div()
+                                                .text_size(px(16.))
+                                                .text_color(if selected {
+                                                    theme.info
+                                                } else {
+                                                    theme.muted_foreground
+                                                })
+                                                .child(icon),
+                                        )
+                                        .child(label),
                                 )
-                                .child(label),
-                        )
-                    })
-            }))
+                            })
+                    }),
+            )
     }
 
     fn desktop_profile(
@@ -998,6 +1071,173 @@ impl SettingsContent {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .child(column)
+    }
+
+    fn status_defaults_page(&self, cx: &mut App) -> impl IntoElement {
+        let p = self.palette;
+        let check = self.settings.status_defaults.as_ref();
+        let mut rows = div().flex().flex_col().gap(px(10.));
+        for (index, input) in self.settings.status_default_inputs.iter().enumerate() {
+            let color = check
+                .and_then(|defaults| defaults.labels.get(index))
+                .map_or("#c4c4c4", |label| label.color.as_str());
+            let swatch =
+                Hsla::parse_hex(color).unwrap_or_else(|_| Hsla::parse_hex("#c4c4c4").unwrap());
+            let run_up = self.on_event.clone();
+            let run_down = self.on_event.clone();
+            rows = rows.child(
+                div()
+                    .id(SharedString::from(format!("status-default-row-{index}")))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().size(px(20.)).rounded(px(10.)).bg(swatch))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(input)
+                                .id(SharedString::from(format!("status-default-name-{index}")))
+                                .aria_label(format!("Default label {} name", index + 1))
+                                .disabled(
+                                    self.settings.status_defaults_loading
+                                        || self.settings.status_defaults_saving,
+                                ),
+                        ),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("status-default-up-{index}")))
+                            .label("↑")
+                            .accessibility_label(format!("Move default label {} up", index + 1))
+                            .disabled(
+                                index == 0
+                                    || self.settings.status_defaults_loading
+                                    || self.settings.status_defaults_saving,
+                            )
+                            .on_click(move |_, window, cx| {
+                                if let Some(run) = &run_up {
+                                    run(
+                                        &SettingsEvent::MoveStatusDefault { index, delta: -1 },
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("status-default-down-{index}")))
+                            .label("↓")
+                            .accessibility_label(format!("Move default label {} down", index + 1))
+                            .disabled(
+                                index + 1 >= self.settings.status_default_inputs.len()
+                                    || self.settings.status_defaults_loading
+                                    || self.settings.status_defaults_saving,
+                            )
+                            .on_click(move |_, window, cx| {
+                                if let Some(run) = &run_down {
+                                    run(
+                                        &SettingsEvent::MoveStatusDefault { index, delta: 1 },
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }),
+                    ),
+            );
+        }
+        let dirty = self.settings.status_defaults_dirty(cx);
+        let save = self.on_event.clone();
+        let retry = self.on_event.clone();
+        scroll_page(
+            self.scroll.clone(),
+            div()
+                .id("status-defaults-page")
+                .test_support()
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .px(px(24.))
+                .pt(px(8.))
+                .pb(px(32.))
+                .child(
+                    div()
+                        .text_size(px(22.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.foreground)
+                        .child("Default status labels"),
+                )
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .text_color(p.secondary)
+                        .child(
+                            "Rename and reorder the labels that appear when someone adds a Status column. Existing columns and imported labels keep their own settings.",
+                        ),
+                )
+                .when(!self.settings.status_defaults_message.is_empty(), |page| {
+                    let saved = self.settings.status_defaults_message
+                        == "Default status labels saved.";
+                    page.child(
+                        div()
+                            .id("status-defaults-status")
+                            .role(if self.settings.status_defaults_loading || saved {
+                                Role::Status
+                            } else {
+                                Role::Alert
+                            })
+                            .text_size(px(13.))
+                            .text_color(if saved {
+                                p.accent
+                            } else if self.settings.status_defaults_loading {
+                                p.secondary
+                            } else {
+                                p.art_red
+                            })
+                            .child(self.settings.status_defaults_message.clone()),
+                    )
+                })
+                .child(rows)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            Button::new("status-defaults-save")
+                                .label(if self.settings.status_defaults_saving {
+                                    "Saving…"
+                                } else {
+                                    "Save defaults"
+                                })
+                                .disabled(
+                                    !dirty
+                                        || self.settings.status_defaults_loading
+                                        || self.settings.status_defaults_saving,
+                                )
+                                .on_click(move |_, window, cx| {
+                                    if let Some(run) = &save {
+                                        run(&SettingsEvent::SaveStatusDefaults, window, cx);
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new("status-defaults-reload")
+                                .label(if dirty {
+                                    "Discard edits and reload"
+                                } else {
+                                    "Reload labels"
+                                })
+                                .disabled(
+                                    self.settings.status_defaults_loading
+                                        || self.settings.status_defaults_saving,
+                                )
+                                .on_click(move |_, window, cx| {
+                                    if let Some(run) = &retry {
+                                        run(&SettingsEvent::RetryStatusDefaults, window, cx);
+                                    }
+                                }),
+                        ),
+                ),
+        )
     }
 
     fn profile(&self) -> impl IntoElement {
@@ -1692,6 +1932,7 @@ fn header(
         SettingsSection::Profile => "Profile",
         SettingsSection::Account => "Account settings",
         SettingsSection::Language => "Choose Language",
+        SettingsSection::StatusDefaults => "Default status labels",
         _ => "",
     };
     let run = on_event.clone();
@@ -1838,6 +2079,20 @@ fn settings_card(content: &SettingsContent, _cx: &mut App) -> impl IntoElement {
         ),
     ] {
         card = card.child(row(content, id, title, detail, glyph, event));
+    }
+    if settings
+        .profile
+        .as_ref()
+        .is_some_and(|profile| profile.role == "owner")
+    {
+        card = card.child(row(
+            content,
+            "mobile-app-status-defaults",
+            "Default status labels",
+            Some("Owner"),
+            IconName::ListFilter,
+            SettingsEvent::OpenStatusDefaults,
+        ));
     }
     card = card.child(theme_row(content));
     for (id, title, detail, glyph) in [
@@ -2350,6 +2605,7 @@ mod tests {
                                 profile: Some(PersonalProfile {
                                     name: "Test Reader".into(),
                                     title: title.map(str::to_owned),
+                                    role: "owner".into(),
                                     revision: 3,
                                     ..Default::default()
                                 }),
@@ -2382,6 +2638,7 @@ mod tests {
                 "desktop-profile-notifications",
                 "desktop-profile-language",
                 "desktop-profile-password",
+                "desktop-profile-status-defaults",
             ] {
                 let button = window.find(id).bounds();
                 assert!(button.left() >= nav.left() && button.right() <= nav.right());
@@ -2394,6 +2651,11 @@ mod tests {
             window.press("shift-tab", cx);
             assert_eq!(
                 window.find("desktop-profile-edit-title").focused(),
+                Some(true)
+            );
+            window.press("shift-tab", cx);
+            assert_eq!(
+                window.find("desktop-profile-status-defaults").focused(),
                 Some(true)
             );
             window.press("shift-tab", cx);

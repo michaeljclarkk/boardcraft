@@ -1124,6 +1124,40 @@ pub(super) async fn save_status_label(
     saved.checked_choice(key, edit)
 }
 
+pub(super) async fn read_status_defaults(
+    binding: &str,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<boardcraft_mobile_edit_client::StatusDefaults, EditError> {
+    let (defaults, _) = request::<boardcraft_mobile_edit_client::StatusDefaults>(
+        binding,
+        "GET",
+        "/navigation/status-defaults",
+        None,
+        executor,
+    )
+    .await?;
+    if defaults.revision < 1 {
+        return Err(EditError::Transport);
+    }
+    Ok(defaults)
+}
+
+pub(super) async fn save_status_defaults(
+    binding: &str,
+    input: &boardcraft_mobile_edit_client::SaveStatusDefaults,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<boardcraft_mobile_edit_client::StatusDefaults, EditError> {
+    let (defaults, _) = request::<boardcraft_mobile_edit_client::StatusDefaults>(
+        binding,
+        "PUT",
+        "/navigation/status-defaults",
+        body(input)?,
+        executor,
+    )
+    .await?;
+    input.clone().checked(&defaults)
+}
+
 pub(super) async fn list_views(
     binding: &str,
     board: Uuid,

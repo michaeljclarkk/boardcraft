@@ -2,6 +2,7 @@
     package="dev.boardcraft.kitfixture" android:versionCode="2" android:versionName="0.1-dev2">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <application android:label="Boardcraft"
         android:debuggable="true" android:extractNativeLibs="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">

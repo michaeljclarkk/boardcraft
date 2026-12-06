@@ -8,13 +8,14 @@ use boardcraft_mobile_edit_client::{
     UploadColumnFile,
 };
 use gpui_kit::{
-    AnyElement, Image, ImageFormat, ImageSource, ObjectFit, RenderImage, ScrollHandle, StyledImage,
+    AnyElement, Image, ImageFormat, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, Pixels, Point, RenderImage, ScrollEvent, ScrollHandle, StyledImage,
     SvgRenderer,
     base::Selectable,
     component::{
         Icon,
         button::ButtonVariants,
-        input::{Input, InputState},
+        input::{Input, InputEvent, InputState},
         slider::{Slider, SliderEvent, SliderState, SliderValue},
     },
     img, px, rems,
@@ -104,6 +105,17 @@ const PDF_FAILED_NOTE: &str =
     "This PDF could not be read. Download the original to open it in another app.";
 const PDF_PAGE_FAILED_NOTE: &str =
     "This PDF page could not be displayed. Download the original to open it in another app.";
+// Continuous view keeps a page window in memory rather than every page raster.
+const PDF_CACHED_PAGES: usize = 8;
+// Thumbnails are small, but a thousand of them still add up; the reference lists
+// every page and renders the first screenful before the rest settle.
+const PDF_THUMB_LIMIT: usize = 300;
+// Search is a navigation aid, not a text dump: the extractor reads the first pages
+// of a very long document and stops, like the reference viewer's page cap.
+const PDF_SEARCH_PAGE_LIMIT: usize = 2_000;
+const PDF_SEARCH_UNAVAILABLE_NOTE: &str = "Search is unavailable for this PDF.";
+const PDF_SEARCH_NO_MATCH_NOTE: &str = "No matches";
+const PDF_SEARCH_RUNNING_NOTE: &str = "Reading the PDF text…";
 const DATABASE_NOTE: &str = "Interactive database preview is available for board attachments. Download this private file to open it.";
 const UNAVAILABLE_NOTE: &str =
     "Preview is unavailable for this file type. Download the original to open it.";
@@ -194,17 +206,44 @@ enum PdfFit {
     Zoom(u32),
 }
 
-/// One rasterized page plus the document bytes kept for page navigation and rotation.
-#[derive(Debug)]
+/// One page in the continuous PDF view. The raster and thumbnail are produced on
+/// the background executor; geometry is in PDF points after rotation.
+#[derive(Clone, Debug)]
+struct PdfPage {
+    width: f32,
+    height: f32,
+    image: Option<Arc<RenderImage>>,
+    thumb: Option<Arc<RenderImage>>,
+    failed: bool,
+}
+
+impl PartialEq for PdfPage {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && self.failed == other.failed
+            && match (&self.image, &other.image) {
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                (None, None) => true,
+                _ => false,
+            }
+            && match (&self.thumb, &other.thumb) {
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+/// One continuous PDF document: every page keeps its geometry, while only a
+/// bounded window holds a full-size raster. Navigation, fit, rotation and search
+/// are view state over the same retained bytes.
+#[derive(Clone, Debug)]
 struct PdfPreview {
     bytes: Arc<Vec<u8>>,
     password: String,
-    page_count: usize,
+    pages: Vec<PdfPage>,
     page_index: usize,
-    image: Arc<RenderImage>,
-    /// Rotated page size in PDF points (1/72 inch).
-    page_width: f32,
-    page_height: f32,
     fit: PdfFit,
     /// Clockwise extra rotation: 0, 90, 180 or 270.
     rotation: u16,
@@ -216,8 +255,121 @@ impl PartialEq for PdfPreview {
             && self.page_index == other.page_index
             && self.fit == other.fit
             && self.rotation == other.rotation
-            && Arc::ptr_eq(&self.image, &other.image)
+            && self.pages == other.pages
     }
+}
+
+impl PdfPreview {
+    fn new(bytes: Arc<Vec<u8>>, password: String, render: PdfRender) -> Self {
+        let count = render.page_count.max(1);
+        let mut pages = vec![
+            PdfPage {
+                width: render.page_width,
+                height: render.page_height,
+                image: None,
+                thumb: None,
+                failed: false,
+            };
+            count
+        ];
+        if let Some(first) = pages.first_mut() {
+            first.image = Some(render.image);
+        }
+        Self {
+            bytes,
+            password,
+            pages,
+            page_index: 0,
+            fit: PdfFit::Page,
+            rotation: 0,
+        }
+    }
+
+    fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// Record a rendered page and keep the full-size cache bounded. Rasters away
+    /// from the visible page are dropped first so the pages around the viewport
+    /// stay sharp.
+    fn insert_page(&mut self, index: usize, render: PdfRender) {
+        let Some(page) = self.pages.get_mut(index) else {
+            return;
+        };
+        page.width = render.page_width;
+        page.height = render.page_height;
+        page.image = Some(render.image);
+        page.failed = false;
+        self.trim_cache();
+    }
+
+    fn insert_thumb(&mut self, index: usize, thumb: Arc<RenderImage>) {
+        if let Some(page) = self.pages.get_mut(index) {
+            page.thumb = Some(thumb);
+        }
+    }
+
+    fn mark_failed(&mut self, index: usize) {
+        if let Some(page) = self.pages.get_mut(index) {
+            page.failed = true;
+            page.image = None;
+        }
+    }
+
+    fn trim_cache(&mut self) {
+        let mut loaded: Vec<usize> = self
+            .pages
+            .iter()
+            .enumerate()
+            .filter_map(|(index, page)| page.image.is_some().then_some(index))
+            .collect();
+        while loaded.len() > PDF_CACHED_PAGES {
+            let Some((position, _)) = loaded
+                .iter()
+                .enumerate()
+                .filter(|(_, index)| **index != self.page_index)
+                .max_by_key(|(_, index)| index.abs_diff(self.page_index))
+            else {
+                break;
+            };
+            let index = loaded.remove(position);
+            self.pages[index].image = None;
+        }
+    }
+
+    /// Rotating the document invalidates every raster and thumbnail; the
+    /// geometry flips immediately so the placeholders keep the right shape.
+    fn set_rotation(&mut self, rotation: u16) {
+        let rotation = rotation % 360;
+        if self.rotation == rotation {
+            return;
+        }
+        self.rotation = rotation;
+        let quarter_turn = rotation % 180 == 90;
+        for page in &mut self.pages {
+            if quarter_turn {
+                std::mem::swap(&mut page.width, &mut page.height);
+            }
+            page.image = None;
+            page.thumb = None;
+            page.failed = false;
+        }
+    }
+}
+
+/// One ordered search occurrence. Jumping selects `page`; the count is
+/// `index + 1` of the full match list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PdfMatch {
+    page: usize,
+}
+
+/// The picture-in-picture surface shows the same `VideoSession` frame as the
+/// preview, so it never decodes twice. `offset` moves the panel from its
+/// bottom-right resting place.
+struct PipVideo {
+    video: Arc<VideoSession>,
+    offset: (f32, f32),
 }
 
 /// A protected document whose bytes are retained so the entered password can open it.
@@ -516,11 +668,49 @@ fn rotate_bgra(pixels: &[u8], width: u32, height: u32, rotation: u16) -> (Vec<u8
 
 /// Parse and rasterize one PDF page into a GPUI image. `rotation` is extra clockwise
 /// rotation; the page's own `/Rotate` is already applied by the shared renderer.
+///
+/// Link hit-testing is deliberately absent: this pinned craft-pdf revision does
+/// not expose page annotations or link targets to a reader (only `safe_url` for
+/// files it writes), and the shared preview has no URL-opening adapter. Inventing
+/// a second content-stream parser here would duplicate the PDF reader, so links
+/// stay inert until craft-pdf surfaces annotations.
 fn render_pdf_page(
     bytes: &[u8],
     page_index: usize,
     rotation: u16,
     password: &str,
+) -> Result<PdfRender, PdfFailure> {
+    pdf_page_raster(
+        bytes,
+        page_index,
+        rotation,
+        password,
+        PDF_TARGET_WIDTH,
+        PDF_MAX_HEIGHT,
+        PDF_MAX_SCALE,
+    )
+}
+
+/// The continuous view's thumbnail raster: the same parse and page pipeline at a
+/// small target width, never scaled up past a screen thumbnail's density.
+fn render_pdf_thumbnail(
+    bytes: &[u8],
+    page_index: usize,
+    rotation: u16,
+    password: &str,
+) -> Result<Arc<RenderImage>, PdfFailure> {
+    pdf_page_raster(bytes, page_index, rotation, password, 120., 200., 0.5)
+        .map(|render| render.image)
+}
+
+fn pdf_page_raster(
+    bytes: &[u8],
+    page_index: usize,
+    rotation: u16,
+    password: &str,
+    target_width: f32,
+    max_height: f32,
+    max_scale: f32,
 ) -> Result<PdfRender, PdfFailure> {
     let pdf = craft_pdf::open_slice(bytes, (!password.is_empty()).then_some(password))
         .map_err(|error| pdf_failure(error, password))?;
@@ -534,9 +724,9 @@ fn render_pdf_page(
     if !(page_width.is_finite() && page_height.is_finite() && page_width > 0. && page_height > 0.) {
         return Err(PdfFailure::Unreadable);
     }
-    let scale = (PDF_TARGET_WIDTH / page_width)
-        .min(PDF_MAX_HEIGHT / page_height)
-        .min(PDF_MAX_SCALE)
+    let scale = (target_width / page_width)
+        .min(max_height / page_height)
+        .min(max_scale)
         .max(0.1);
     let options = craft_pdf::raster::Options {
         scale: [scale, scale],
@@ -571,6 +761,100 @@ fn render_pdf_page(
     })
 }
 
+/// Ordered occurrences of `query` across the extracted page text. Only the page
+/// is retained: the count and navigation are the reference viewer's search; the
+/// glyph runs do not expose a reliable per-word rectangle for an overlay.
+fn find_pdf_matches(pages: &[String], query: &str) -> Vec<PdfMatch> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut matches = Vec::new();
+    for (page, text) in pages.iter().enumerate() {
+        let haystack = text.to_lowercase();
+        for _ in haystack.match_indices(&needle) {
+            matches.push(PdfMatch { page });
+        }
+    }
+    matches
+}
+
+/// A text device over craft-pdf's interpreter. It records the Unicode value the
+/// font's mapping gives each drawn glyph; no drawing, colour or image work is
+/// done, so extraction stays cheap off the UI thread.
+#[derive(Default)]
+struct PdfTextDevice {
+    text: String,
+}
+
+impl craft_pdf::interpret::Device<'_> for PdfTextDevice {
+    fn set_soft_mask(&mut self, _: Option<craft_pdf::interpret::SoftMask<'_>>) {}
+    fn set_blend_mode(&mut self, _: craft_pdf::interpret::BlendMode) {}
+    fn draw_path(
+        &mut self,
+        _: &kurbo::BezPath,
+        _: kurbo::Affine,
+        _: &craft_pdf::interpret::Paint<'_>,
+        _: &craft_pdf::interpret::PathDrawMode,
+    ) {
+    }
+    fn push_clip_path(&mut self, _: &craft_pdf::interpret::ClipPath) {}
+    fn push_transparency_group(
+        &mut self,
+        _: f32,
+        _: Option<craft_pdf::interpret::SoftMask<'_>>,
+        _: craft_pdf::interpret::BlendMode,
+    ) {
+    }
+    fn draw_glyph(
+        &mut self,
+        glyph: &craft_pdf::interpret::font::Glyph<'_>,
+        _: kurbo::Affine,
+        _: kurbo::Affine,
+        _: &craft_pdf::interpret::Paint<'_>,
+        _: &craft_pdf::interpret::GlyphDrawMode,
+    ) {
+        use hayro_cmap::BfString;
+        if let Some(value) = glyph.as_unicode() {
+            match value {
+                BfString::Char(value) => self.text.push(value),
+                BfString::String(value) => self.text.push_str(&value),
+            }
+        }
+    }
+    fn draw_image(&mut self, _: craft_pdf::interpret::Image<'_, '_>, _: kurbo::Affine) {}
+    fn pop_clip_path(&mut self) {}
+    fn pop_transparency_group(&mut self) {}
+}
+
+/// Extract each page's glyph text on the calling (background) thread. The first
+/// `PDF_SEARCH_PAGE_LIMIT` pages are read so a pathological document cannot keep
+/// the search busy forever.
+fn extract_pdf_text(bytes: &[u8], password: &str) -> Result<Vec<String>, PdfFailure> {
+    use craft_pdf::interpret::{
+        Context as PdfContext, InterpreterCache, InterpreterSettings, RectExt, TransformExt,
+    };
+    let pdf = craft_pdf::open_slice(bytes, (!password.is_empty()).then_some(password))
+        .map_err(|error| pdf_failure(error, password))?;
+    let mut text = Vec::new();
+    for page in pdf.pages().iter().take(PDF_SEARCH_PAGE_LIMIT) {
+        let cache = InterpreterCache::new();
+        let mut context = PdfContext::new(
+            page.initial_transform(true).to_kurbo(),
+            page.media_box().to_kurbo(),
+            &cache,
+            page.xref(),
+            InterpreterSettings::default(),
+        );
+        let mut device = PdfTextDevice::default();
+        // A page that fails to interpret contributes no searchable text, exactly
+        // like a page whose fonts carry no Unicode mapping.
+        let _ = craft_pdf::interpret_page(page, &mut context, &mut device);
+        text.push(device.text);
+    }
+    Ok(text)
+}
+
 fn pdf_message(failure: PdfFailure) -> &'static str {
     match failure {
         PdfFailure::PasswordRequired => PDF_PASSWORD_NOTE,
@@ -588,7 +872,7 @@ fn pdf_zoom_in(zoom: u32) -> u32 {
     zoom.saturating_add(PDF_ZOOM_STEP).min(PDF_MAX_ZOOM)
 }
 
-fn format_file_size(bytes: u64) -> String {
+pub(crate) fn format_file_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if bytes < 1024 * 1024 {
@@ -707,13 +991,13 @@ fn format_zoom(zoom: f32) -> String {
     format!("{}%", (zoom * 100.).round() as u32)
 }
 
-pub(super) enum FilesEvent {
+pub(crate) enum FilesEvent {
     Changed,
     AccessLost(EditError),
 }
 impl EventEmitter<FilesEvent> for FilesCell {}
 
-pub(super) struct FilesCell {
+pub(crate) struct FilesCell {
     binding: session::Session,
     board: Uuid,
     column: Uuid,
@@ -727,6 +1011,12 @@ pub(super) struct FilesCell {
     presentation: UiPresentation,
     focus: FocusHandle,
     open: bool,
+    /// A preview opened directly (item Files, updates) has no manager dialog
+    /// behind it: closing returns to the caller and there is no Back to files.
+    standalone: bool,
+    /// A directly opened preview waits for the file page (Previous/Next) before
+    /// loading the selected file.
+    pending_preview: Option<Uuid>,
     work: Work,
     loading: bool,
     generation: u64,
@@ -735,6 +1025,23 @@ pub(super) struct FilesCell {
     preview: Option<Preview>,
     zoom: f32,
     pdf_password: Entity<InputState>,
+    pdf_search: Entity<InputState>,
+    /// Extracted glyph text per page; `None` until the background device runs.
+    pdf_text: Option<Arc<Vec<String>>>,
+    pdf_text_error: bool,
+    pdf_text_request: Option<Task<()>>,
+    pdf_matches: Vec<PdfMatch>,
+    pdf_match_index: Option<usize>,
+    /// Bumped whenever a PDF preview is replaced or rotated, so late background
+    /// page/thumbnail/text results never paint a stale document.
+    pdf_epoch: u64,
+    pdf_scroll: ScrollHandle,
+    pdf_thumbs_open: bool,
+    pdf_request: Option<Task<()>>,
+    pdf_thumbs_request: Option<Task<()>>,
+    video_fullscreen: bool,
+    pip: Option<PipVideo>,
+    pip_drag: Option<(Point<Pixels>, (f32, f32))>,
     audio_position: Entity<SliderState>,
     audio_volume: Entity<SliderState>,
     audio_scrub: bool,
@@ -757,6 +1064,7 @@ pub(super) struct FilesCell {
     storage: Option<Task<()>>,
     _focus_events: Vec<Subscription>,
     _password_events: Vec<Subscription>,
+    _search_events: Vec<Subscription>,
     _audio_events: Vec<Subscription>,
 }
 
@@ -765,7 +1073,7 @@ impl FilesCell {
         clippy::too_many_arguments,
         reason = "Initializes explicit cell identity, display context and GPUI focus ownership"
     )]
-    pub(super) fn new(
+    pub(crate) fn new(
         binding: session::Session,
         actor: Uuid,
         board: Uuid,
@@ -794,6 +1102,12 @@ impl FilesCell {
                 let password = cell.pdf_password.read(cx).value().to_string();
                 cell.unlock_pdf(password, w, cx);
             }
+        });
+        let pdf_search = cx.new(|cx| InputState::new(w, cx).placeholder("Search document"));
+        let search_events = cx.subscribe_in(&pdf_search, w, |cell, _, event, w, cx| match event {
+            InputEvent::Change => cell.refresh_pdf_search(w, cx),
+            InputEvent::PressEnter { .. } => cell.step_pdf_match(1, w, cx),
+            _ => (),
         });
         let audio_position = cx.new(|_| {
             SliderState::new()
@@ -852,6 +1166,8 @@ impl FilesCell {
             presentation: UiPresentation::default(),
             focus,
             open: false,
+            standalone: false,
+            pending_preview: None,
             work: Work::Idle,
             loading: false,
             generation: 0,
@@ -860,6 +1176,20 @@ impl FilesCell {
             preview: None,
             zoom: 1.,
             pdf_password,
+            pdf_search,
+            pdf_text: None,
+            pdf_text_error: false,
+            pdf_text_request: None,
+            pdf_matches: Vec::new(),
+            pdf_match_index: None,
+            pdf_epoch: 0,
+            pdf_scroll: ScrollHandle::new(),
+            pdf_thumbs_open: true,
+            pdf_request: None,
+            pdf_thumbs_request: None,
+            video_fullscreen: false,
+            pip: None,
+            pip_drag: None,
             audio_position,
             audio_volume,
             audio_scrub: false,
@@ -885,6 +1215,7 @@ impl FilesCell {
             storage: None,
             _focus_events: vec![focused, blurred],
             _password_events: vec![password_events],
+            _search_events: vec![search_events],
             _audio_events: audio_events,
         }
     }
@@ -903,7 +1234,7 @@ impl FilesCell {
         self.name = name.into();
         cx.notify();
     }
-    pub(super) fn configure(
+    pub(crate) fn configure(
         &mut self,
         presentation: UiPresentation,
         editable: bool,
@@ -956,29 +1287,88 @@ impl FilesCell {
             cx.emit(FilesEvent::AccessLost(error));
         }
     }
+    /// Every PDF surface (page cache window, thumbnails, search and text) is
+    /// replaced with the next document. Bumping the epoch makes late background
+    /// results drop instead of painting into the new preview.
+    fn reset_pdf_view(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.pdf_epoch = self.pdf_epoch.wrapping_add(1);
+        self.pdf_request = None;
+        self.pdf_thumbs_request = None;
+        self.pdf_text_request = None;
+        self.pdf_text = None;
+        self.pdf_text_error = false;
+        self.pdf_matches.clear();
+        self.pdf_match_index = None;
+        self.pdf_thumbs_open = !self.presentation.is_touch();
+        self.pdf_search
+            .update(cx, |input, cx| input.set_value("", w, cx));
+        self.pdf_password
+            .update(cx, |input, cx| input.set_value("", w, cx));
+    }
+
+    /// Fullscreen and picture-in-picture belong to one video preview. Closing or
+    /// replacing the preview drops both surfaces and stops their frame loop.
+    fn reset_video_surfaces(&mut self) {
+        self.video_fullscreen = false;
+        self.pip = None;
+        self.pip_drag = None;
+    }
+
     fn open(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.open || self.blocked || !self.available {
             return;
         }
         self.open = true;
+        self.standalone = false;
+        self.pending_preview = None;
         self.offset = 0;
         self.preview = None;
         self.error = None;
+        self.reset_pdf_view(w, cx);
+        self.reset_video_surfaces();
         self.load(w, cx);
         if !self.loaded {
             self.recover(w, cx);
         }
+        self.show_dialog(w, cx);
+        cx.notify();
+    }
+    /// Open the shared preview dialog directly for one file. The Files manager is
+    /// not shown first, so item Files, update and search surfaces reuse the exact
+    /// same renderer, zoom, PDF, media and Download behaviour as the board cell.
+    pub(crate) fn open_file(&mut self, file: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+        if self.open || self.blocked || !self.available {
+            return;
+        }
+        self.open = true;
+        self.standalone = true;
+        self.pending_preview = Some(file);
+        self.offset = 0;
+        self.preview = None;
+        self.error = None;
+        self.reset_pdf_view(w, cx);
+        self.reset_video_surfaces();
+        self.load(w, cx);
+        self.show_dialog(w, cx);
+        cx.notify();
+    }
+    fn show_dialog(&self, w: &mut Window, cx: &mut Context<Self>) {
         let owner = cx.weak_entity();
         w.open_dialog(cx, move |dialog, w, cx| {
             let close = owner.clone();
             let cancel = owner.clone();
-            let Some((title, busy, content)) = owner
+            let Some((title, busy, standalone, content)) = owner
                 .update(cx, |cell, cx| {
                     let title = cell.preview.as_ref().map_or_else(
                         || format!("{} · Files", cell.title),
                         |preview| preview.file.name.clone(),
                     );
-                    (title, cell.pending(), cell.render_manager(w, cx))
+                    (
+                        title,
+                        cell.pending(),
+                        cell.standalone,
+                        cell.render_manager(w, cx),
+                    )
                 })
                 .ok()
             else {
@@ -987,9 +1377,15 @@ impl FilesCell {
             let touch = owner
                 .read_with(cx, |cell, _| cell.presentation.is_touch())
                 .unwrap_or(false);
-            let width = (w.viewport_size().width - w.rem_size() * if touch { 2. } else { 6.25 })
-                .min(w.rem_size() * 73.75)
-                .max(w.rem_size() * 16.);
+            // The reference's standalone FilePreview is min(1050px, 100vw - 24px);
+            // its Files manager is the wider structure dialog.
+            let rem = w.rem_size();
+            let width = if standalone {
+                (w.viewport_size().width - rem * if touch { 1.5 } else { 1.5 }).min(rem * 65.625)
+            } else {
+                (w.viewport_size().width - rem * if touch { 2. } else { 6.25 }).min(rem * 73.75)
+            }
+            .max(rem * 16.);
             dialog
                 .title(
                     div()
@@ -1013,16 +1409,22 @@ impl FilesCell {
                 .on_close(move |_, w, cx| {
                     let _ = close.update(cx, |cell, cx| {
                         cell.open = false;
+                        cell.standalone = false;
+                        cell.pending_preview = None;
                         cell.preview = None;
                         cell.zoom = 1.;
                         cell.video_request = None;
+                        cell.pdf_request = None;
+                        cell.pdf_thumbs_request = None;
+                        cell.pdf_text_request = None;
+                        cell.pdf_epoch = cell.pdf_epoch.wrapping_add(1);
+                        cell.reset_video_surfaces();
                         cell.media_epoch = cell.media_epoch.wrapping_add(1);
                         cell.focus.focus(w, cx);
                         cx.notify();
                     });
                 })
         });
-        cx.notify();
     }
     pub(super) fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.open {
@@ -1031,14 +1433,39 @@ impl FilesCell {
         if self.pending() {
             return true;
         }
-        if self.preview.take().is_some() {
+        // Escape restores a fullscreen video to the in-dialog preview before it
+        // closes the preview or the manager.
+        if self.video_fullscreen {
+            self.video_fullscreen = false;
+            cx.notify();
+            return true;
+        }
+        if self.pip.take().is_some() {
+            self.pip_drag = None;
+            cx.notify();
+            return true;
+        }
+        if !self.standalone && self.preview.take().is_some() {
             self.video_request = None;
             self.media_epoch = self.media_epoch.wrapping_add(1);
+            self.reset_pdf_view(w, cx);
+            self.video_fullscreen = false;
+            self.pip_drag = None;
+            // A floating video outlives the manager view, so its frame loop keeps
+            // running after Back to files; everything else stops with the preview.
+            if self.pip.as_ref().is_some_and(|pip| pip.video.is_playing()) {
+                self.start_video_tick(w, cx);
+            }
             cx.notify();
             return true;
         }
         self.open = false;
+        self.standalone = false;
+        self.pending_preview = None;
+        self.preview = None;
         self.reader = None;
+        self.reset_video_surfaces();
+        self.pdf_epoch = self.pdf_epoch.wrapping_add(1);
         self.generation += 1;
         w.close_dialog(cx);
         self.focus.focus(w, cx);
@@ -1063,7 +1490,7 @@ impl FilesCell {
         self.reader = Some(cx.spawn_in(w, async move |cell, cx| {
             let result =
                 session::read_files(&binding, board, column, item, offset, &executor).await;
-            let _ = cell.update_in(cx, |cell, _, cx| {
+            let _ = cell.update_in(cx, |cell, w, cx| {
                 if cell.generation != generation {
                     return;
                 }
@@ -1073,6 +1500,9 @@ impl FilesCell {
                         cell.count = page.total_count;
                         cell.page = Some(page);
                         cell.error = None;
+                        if let Some(file) = cell.pending_preview.take() {
+                            cell.preview(file, w, cx);
+                        }
                     }
                     Err(error) => cell.fail(error, cx),
                 }
@@ -1309,6 +1739,8 @@ impl FilesCell {
         self.audio_request = None;
         self.video_request = None;
         self.media_epoch = self.media_epoch.wrapping_add(1);
+        self.reset_pdf_view(w, cx);
+        self.reset_video_surfaces();
         self.audio_position
             .update(cx, |slider, cx| slider.set_value(0f32, w, cx));
         self.audio_volume
@@ -1602,17 +2034,11 @@ impl FilesCell {
                 };
                 if let Some(preview) = cell.preview.as_mut() {
                     preview.state = match render {
-                        Ok(render) => PreviewState::Pdf(Arc::new(PdfPreview {
+                        Ok(render) => PreviewState::Pdf(Arc::new(PdfPreview::new(
                             bytes,
-                            password: String::new(),
-                            page_count: render.page_count,
-                            page_index: 0,
-                            image: render.image,
-                            page_width: render.page_width,
-                            page_height: render.page_height,
-                            fit: PdfFit::Page,
-                            rotation: 0,
-                        })),
+                            String::new(),
+                            render,
+                        ))),
                         Err(PdfFailure::PasswordRequired) => {
                             PreviewState::PdfLocked(Arc::new(PdfLocked {
                                 bytes,
@@ -1632,6 +2058,15 @@ impl FilesCell {
                         .update(cx, |input, cx| input.set_value("", w, cx));
                     let focus = cell.pdf_password.read(cx).focus_handle(cx);
                     focus.focus(w, cx);
+                }
+                if matches!(
+                    cell.preview.as_ref().map(|preview| &preview.state),
+                    Some(PreviewState::Pdf(_))
+                ) {
+                    // The next pages and every thumbnail continue off the UI
+                    // thread now that the first page has painted.
+                    cell.ensure_pdf_pages(0, w, cx);
+                    cell.ensure_pdf_thumbnails(w, cx);
                 }
                 cx.notify();
             });
@@ -1665,9 +2100,76 @@ impl FilesCell {
     }
 
     fn video_session(&self) -> Option<Arc<VideoSession>> {
-        match self.preview.as_ref()?.state {
-            PreviewState::Video(ref video) => Some(video.clone()),
-            _ => None,
+        match self.preview.as_ref().map(|preview| &preview.state) {
+            Some(PreviewState::Video(video)) => Some(video.clone()),
+            _ => self.pip.as_ref().map(|pip| pip.video.clone()),
+        }
+    }
+
+    /// Expand the video to the in-dialog fullscreen surface. The same session and
+    /// controls drive it, so play, seek, volume and mute behave identically.
+    fn toggle_video_fullscreen(&mut self, cx: &mut Context<Self>) {
+        if self.video_session().is_none() {
+            return;
+        }
+        self.video_fullscreen = !self.video_fullscreen;
+        if self.video_fullscreen {
+            self.pip = None;
+            self.pip_drag = None;
+        }
+        cx.notify();
+    }
+
+    /// Float the same decoded frame in a draggable panel. The session is retained
+    /// after Back to files, so the files manager stays usable while the video plays.
+    fn toggle_video_pip(&mut self, cx: &mut Context<Self>) {
+        let Some(video) = self.video_session() else {
+            return;
+        };
+        if self.pip.is_some() {
+            self.pip = None;
+            self.pip_drag = None;
+        } else {
+            self.pip = Some(PipVideo {
+                video,
+                offset: (0., 0.),
+            });
+            self.video_fullscreen = false;
+        }
+        cx.notify();
+    }
+
+    fn begin_pip_drag(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        if self.pip.is_none() {
+            return;
+        }
+        let offset = self.pip.as_ref().map_or((0., 0.), |pip| pip.offset);
+        self.pip_drag = Some((event.position, offset));
+        cx.notify();
+    }
+
+    fn drag_pip(&mut self, event: &MouseMoveEvent, w: &Window, cx: &mut Context<Self>) {
+        let Some((origin, base)) = self.pip_drag else {
+            return;
+        };
+        let delta = event.position - origin;
+        // The panel rests at the bottom-right. Dragging moves it left and up so
+        // its header and controls stay inside the dialog viewport.
+        let available_w = (f32::from(w.viewport_size().width) - 320.).max(0.);
+        let available_h = (f32::from(w.viewport_size().height) - 340.).max(0.);
+        let (x, y) = (
+            (base.0 + f32::from(delta.x)).clamp(-available_w, 0.),
+            (base.1 + f32::from(delta.y)).clamp(-available_h, 0.),
+        );
+        if let Some(pip) = self.pip.as_mut() {
+            pip.offset = (x, y);
+            cx.notify();
+        }
+    }
+
+    fn end_pip_drag(&mut self, cx: &mut Context<Self>) {
+        if self.pip_drag.take().is_some() {
+            cx.notify();
         }
     }
 
@@ -2001,8 +2503,9 @@ impl FilesCell {
         }
     }
 
-    /// Replace the displayed PDF page after rendering it off the UI thread. The
-    /// document bytes and password stay in the state so navigation does not refetch.
+    /// Jump the continuous view to one page. Navigation itself is synchronous so
+    /// the page number, thumbnail highlight and search count agree immediately;
+    /// the rasters around the new page are produced on the background executor.
     fn show_pdf_page(
         &mut self,
         index: usize,
@@ -2010,7 +2513,240 @@ impl FilesCell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.work != Work::Idle {
+        let (index, rotation_changed) = {
+            let Some(preview) = self.preview.as_mut() else {
+                return;
+            };
+            let PreviewState::Pdf(pdf) = &mut preview.state else {
+                return;
+            };
+            let pdf = Arc::make_mut(pdf);
+            let rotation = rotation % 360;
+            let rotation_changed = pdf.rotation != rotation;
+            if rotation_changed {
+                pdf.set_rotation(rotation);
+            }
+            let count = pdf.pages.len();
+            if count == 0 {
+                return;
+            }
+            pdf.page_index = index.min(count - 1);
+            (pdf.page_index, rotation_changed)
+        };
+        if rotation_changed {
+            self.pdf_epoch = self.pdf_epoch.wrapping_add(1);
+            self.pdf_request = None;
+            self.pdf_thumbs_request = None;
+            self.ensure_pdf_thumbnails(w, cx);
+        }
+        self.ensure_pdf_pages(index, w, cx);
+        self.pdf_scroll.scroll_to_top_of_item(index);
+        cx.notify();
+    }
+
+    /// Render the visible page plus its neighbours off the UI thread. A new
+    /// navigation cancels the previous window's task so the viewport wins.
+    fn ensure_pdf_pages(&mut self, center: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let (bytes, password, rotation, wanted) = {
+            let Some(preview) = self.preview.as_ref() else {
+                return;
+            };
+            let PreviewState::Pdf(pdf) = &preview.state else {
+                return;
+            };
+            let count = pdf.pages.len();
+            if count == 0 {
+                return;
+            }
+            let center = center.min(count - 1);
+            let mut wanted = Vec::new();
+            for index in [
+                center.saturating_sub(1),
+                center,
+                (center + 1).min(count - 1),
+            ] {
+                if !wanted.contains(&index)
+                    && pdf
+                        .pages
+                        .get(index)
+                        .is_some_and(|page| page.image.is_none() && !page.failed)
+                {
+                    wanted.push(index);
+                }
+            }
+            (
+                pdf.bytes.clone(),
+                pdf.password.clone(),
+                pdf.rotation,
+                wanted,
+            )
+        };
+        if wanted.is_empty() {
+            return;
+        }
+        // Dropping an in-flight task cancels the window whose page is no longer
+        // visible; the executor stops producing frames for it.
+        self.pdf_request = None;
+        let epoch = self.pdf_epoch;
+        self.pdf_request = Some(cx.spawn_in(w, async move |cell, cx| {
+            let executor = cx.background_executor().clone();
+            for index in wanted {
+                let bytes = bytes.clone();
+                let password = password.clone();
+                let result = executor
+                    .spawn(async move { render_pdf_page(&bytes, index, rotation, &password) })
+                    .await;
+                let alive = cell
+                    .update_in(cx, |cell, _, cx| {
+                        if cell.pdf_epoch != epoch {
+                            return false;
+                        }
+                        let Some(preview) = cell.preview.as_mut() else {
+                            return false;
+                        };
+                        let PreviewState::Pdf(pdf) = &mut preview.state else {
+                            return false;
+                        };
+                        let pdf = Arc::make_mut(pdf);
+                        match result {
+                            Ok(render) => pdf.insert_page(index, render),
+                            Err(_) => pdf.mark_failed(index),
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    return;
+                }
+            }
+            let _ = cell.update_in(cx, |cell, _, cx| {
+                if cell.pdf_epoch == epoch {
+                    cell.pdf_request = None;
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Build the thumbnail strip for every listed page in one background pass.
+    /// Thumbnails stay after their full page raster is evicted from the cache.
+    fn ensure_pdf_thumbnails(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let (bytes, password, rotation, wanted) = {
+            let Some(preview) = self.preview.as_ref() else {
+                return;
+            };
+            let PreviewState::Pdf(pdf) = &preview.state else {
+                return;
+            };
+            let wanted: Vec<usize> = pdf
+                .pages
+                .iter()
+                .enumerate()
+                .take(PDF_THUMB_LIMIT)
+                .filter_map(|(index, page)| page.thumb.is_none().then_some(index))
+                .collect();
+            (
+                pdf.bytes.clone(),
+                pdf.password.clone(),
+                pdf.rotation,
+                wanted,
+            )
+        };
+        if wanted.is_empty() {
+            return;
+        }
+        self.pdf_thumbs_request = None;
+        let epoch = self.pdf_epoch;
+        self.pdf_thumbs_request = Some(cx.spawn_in(w, async move |cell, cx| {
+            let executor = cx.background_executor().clone();
+            for index in wanted {
+                let bytes = bytes.clone();
+                let password = password.clone();
+                let result = executor
+                    .spawn(async move { render_pdf_thumbnail(&bytes, index, rotation, &password) })
+                    .await;
+                let alive = cell
+                    .update_in(cx, |cell, _, cx| {
+                        if cell.pdf_epoch != epoch {
+                            return false;
+                        }
+                        let Some(preview) = cell.preview.as_mut() else {
+                            return false;
+                        };
+                        let PreviewState::Pdf(pdf) = &mut preview.state else {
+                            return false;
+                        };
+                        if let Ok(thumb) = result {
+                            Arc::make_mut(pdf).insert_thumb(index, thumb);
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    return;
+                }
+            }
+            let _ = cell.update_in(cx, |cell, _, _| {
+                if cell.pdf_epoch == epoch {
+                    cell.pdf_thumbs_request = None;
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Fit and zoom keep the same page in view when the panels resize.
+    fn set_pdf_fit(&mut self, fit: PdfFit, cx: &mut Context<Self>) {
+        let mut index = 0;
+        if let Some(preview) = self.preview.as_mut()
+            && let PreviewState::Pdf(pdf) = &mut preview.state
+        {
+            let pdf = Arc::make_mut(pdf);
+            pdf.fit = fit;
+            index = pdf.page_index;
+        }
+        self.pdf_scroll.scroll_to_top_of_item(index);
+        cx.notify();
+    }
+
+    /// Recompute the match list for the current query. The first non-empty query
+    /// starts glyph extraction on the background executor; while it runs the
+    /// viewer shows a progress status instead of a wrong count.
+    fn refresh_pdf_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let query = self.pdf_search.read(cx).value().trim().to_string();
+        if query.is_empty() {
+            self.pdf_matches.clear();
+            self.pdf_match_index = None;
+            cx.notify();
+            return;
+        }
+        if self.pdf_text.is_none() && !self.pdf_text_error {
+            self.start_pdf_text(w, cx);
+        }
+        let Some(text) = self.pdf_text.clone() else {
+            self.pdf_matches.clear();
+            self.pdf_match_index = None;
+            cx.notify();
+            return;
+        };
+        self.pdf_matches = find_pdf_matches(&text, &query);
+        self.pdf_match_index = (!self.pdf_matches.is_empty()).then_some(0);
+        if let Some(first) = self.pdf_matches.first() {
+            let page = first.page;
+            let rotation = self.pdf_rotation().unwrap_or(0);
+            self.show_pdf_page(page, rotation, w, cx);
+        }
+        cx.notify();
+    }
+
+    /// Extract every page's glyph text on the background executor. The password
+    /// (if any) stays in the retained document state; the extraction result only
+    /// holds searchable text, never the secret.
+    fn start_pdf_text(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.pdf_text.is_some() || self.pdf_text_error || self.pdf_text_request.is_some() {
             return;
         }
         let Some(preview) = self.preview.as_ref() else {
@@ -2021,64 +2757,44 @@ impl FilesCell {
         };
         let bytes = pdf.bytes.clone();
         let password = pdf.password.clone();
-        let fit = pdf.fit;
-        let executor = cx.background_executor().clone();
-        self.work = Work::Preview;
-        self.error = None;
-        self.request = Some(cx.spawn_in(w, async move |cell, cx| {
+        let epoch = self.pdf_epoch;
+        self.pdf_text_request = Some(cx.spawn_in(w, async move |cell, cx| {
+            let executor = cx.background_executor().clone();
             let result = executor
-                .spawn(async move { render_pdf_page(&bytes, index, rotation, &password) })
+                .spawn(async move { extract_pdf_text(&bytes, &password) })
                 .await;
-            let _ = cell.update_in(cx, |cell, _, cx| {
-                cell.work = Work::Idle;
-                let Some(preview) = cell.preview.as_mut() else {
-                    cx.notify();
+            let _ = cell.update_in(cx, |cell, w, cx| {
+                cell.pdf_text_request = None;
+                if cell.pdf_epoch != epoch {
                     return;
-                };
-                let PreviewState::Pdf(current) = &preview.state else {
-                    cx.notify();
-                    return;
-                };
-                match result {
-                    Ok(render) => {
-                        preview.state = PreviewState::Pdf(Arc::new(PdfPreview {
-                            bytes: current.bytes.clone(),
-                            password: current.password.clone(),
-                            page_count: render.page_count,
-                            page_index: index.min(render.page_count.saturating_sub(1)),
-                            image: render.image,
-                            page_width: render.page_width,
-                            page_height: render.page_height,
-                            fit,
-                            rotation: rotation % 360,
-                        }));
-                    }
-                    Err(failure) => cell.error = Some(pdf_message(failure).into()),
                 }
+                match result {
+                    Ok(text) => cell.pdf_text = Some(Arc::new(text)),
+                    Err(_) => cell.pdf_text_error = true,
+                }
+                cell.refresh_pdf_search(w, cx);
                 cx.notify();
             });
         }));
         cx.notify();
     }
 
-    fn set_pdf_fit(&mut self, fit: PdfFit, cx: &mut Context<Self>) {
-        let Some(preview) = self.preview.as_mut() else {
+    /// Previous/Next match wraps through the ordered occurrences and selects the
+    /// page each one belongs to.
+    fn step_pdf_match(&mut self, delta: isize, w: &mut Window, cx: &mut Context<Self>) {
+        let len = self.pdf_matches.len();
+        if len == 0 {
             return;
+        }
+        let next = match self.pdf_match_index {
+            Some(index) => (index as isize + delta).rem_euclid(len as isize) as usize,
+            None if delta < 0 => len - 1,
+            None => 0,
         };
-        let PreviewState::Pdf(pdf) = &preview.state else {
-            return;
-        };
-        preview.state = PreviewState::Pdf(Arc::new(PdfPreview {
-            bytes: pdf.bytes.clone(),
-            password: pdf.password.clone(),
-            page_count: pdf.page_count,
-            page_index: pdf.page_index,
-            image: pdf.image.clone(),
-            page_width: pdf.page_width,
-            page_height: pdf.page_height,
-            fit,
-            rotation: pdf.rotation,
-        }));
+        self.pdf_match_index = Some(next);
+        let page = self.pdf_matches[next].page;
+        let rotation = self.pdf_rotation().unwrap_or(0);
+        self.show_pdf_page(page, rotation, w, cx);
         cx.notify();
     }
 
@@ -2119,17 +2835,11 @@ impl FilesCell {
                     return;
                 };
                 preview.state = match result {
-                    Ok(render) => PreviewState::Pdf(Arc::new(PdfPreview {
-                        bytes: locked.bytes.clone(),
+                    Ok(render) => PreviewState::Pdf(Arc::new(PdfPreview::new(
+                        locked.bytes.clone(),
                         password,
-                        page_count: render.page_count,
-                        page_index: 0,
-                        image: render.image,
-                        page_width: render.page_width,
-                        page_height: render.page_height,
-                        fit: PdfFit::Page,
-                        rotation: 0,
-                    })),
+                        render,
+                    ))),
                     Err(PdfFailure::WrongPassword | PdfFailure::PasswordRequired) => {
                         PreviewState::PdfLocked(Arc::new(PdfLocked {
                             bytes: locked.bytes.clone(),
@@ -2149,6 +2859,10 @@ impl FilesCell {
                 if retry {
                     let focus = cell.pdf_password.read(cx).focus_handle(cx);
                     focus.focus(w, cx);
+                }
+                if unlocked {
+                    cell.ensure_pdf_pages(0, w, cx);
+                    cell.ensure_pdf_thumbnails(w, cx);
                 }
                 cx.notify();
             });
@@ -2204,6 +2918,300 @@ impl FilesCell {
         }));
         cx.notify();
     }
+
+    /// The decoded video frame, with the reference's fallback only when nothing
+    /// was ever decoded. Shared by the inline preview, fullscreen and PiP.
+    fn video_picture(&self, video: &VideoSession, cx: &Context<Self>) -> AnyElement {
+        let failed = matches!(video.phase(), VideoPhase::Failed);
+        match video.frame() {
+            Some(image) => img(ImageSource::Render(image))
+                .object_fit(ObjectFit::Contain)
+                .max_w_full()
+                .max_h_full()
+                .into_any_element(),
+            None if failed => div()
+                .id("column-file-video-fallback")
+                .role(Role::Status)
+                .aria_label(VIDEO_FALLBACK_NOTE)
+                .test_support()
+                .text_color(cx.theme().muted_foreground)
+                .child(VIDEO_FALLBACK_NOTE)
+                .into_any_element(),
+            None => div()
+                .id("column-file-video-preparing")
+                .role(Role::Status)
+                .test_support()
+                .text_color(cx.theme().muted_foreground)
+                .child("Preparing video…")
+                .into_any_element(),
+        }
+    }
+
+    /// Play, time, seek, mute and volume in the reference player's order. The
+    /// same controls drive the inline, fullscreen and picture-in-picture surfaces.
+    fn video_controls(
+        &self,
+        video: &VideoSession,
+        touch: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let playing = video.is_playing();
+        let muted = video.muted();
+        let failed = matches!(video.phase(), VideoPhase::Failed);
+        let has_audio = video.has_audio();
+        let duration_secs = video.duration_secs();
+        let position = media::format_media_time(video.position_secs());
+        let duration = media::format_media_time(duration_secs);
+        div()
+            .flex()
+            .flex_wrap()
+            .flex_shrink_0()
+            .items_center()
+            .gap_3()
+            // The decoded frame fills the flexible row above; keep the controls
+            // above it in hit-testing so their pointer/keyboard targets win.
+            .occlude()
+            .child(
+                Button::new("column-file-video-play")
+                    .icon(if playing {
+                        IconName::Pause
+                    } else {
+                        IconName::Play
+                    })
+                    .accessibility_label(if playing { "Pause" } else { "Play" })
+                    .disabled(failed)
+                    .when(touch, |button| button.min_h(rems(2.75)))
+                    .on_click(cx.listener(|cell, _, w, cx| {
+                        cell.toggle_video(w, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("column-file-video-time")
+                    .role(Role::Status)
+                    .aria_label(format!("{position} / {duration}"))
+                    .test_support()
+                    .flex_shrink_0()
+                    .text_sm()
+                    .child(format!("{position} / {duration}")),
+            )
+            .child(
+                div()
+                    .id("column-file-video-seek")
+                    .test_support()
+                    .flex_1()
+                    .min_w(px(120.))
+                    .child(
+                        Slider::new(&self.audio_position)
+                            .accessibility_label("Playback position")
+                            .disabled(failed || duration_secs <= 0.)
+                            .w_full()
+                            .when(touch, |slider| slider.h(rems(2.75))),
+                    ),
+            )
+            .child(
+                Button::new("column-file-video-mute")
+                    .label(if muted { "Unmute" } else { "Mute" })
+                    .accessibility_label(if muted { "Unmute" } else { "Mute" })
+                    .disabled(failed || !has_audio)
+                    .when(touch, |button| button.min_h(rems(2.75)))
+                    .on_click(cx.listener(|cell, _, _, cx| {
+                        cell.toggle_video_mute(cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("column-file-video-volume")
+                    .test_support()
+                    .w(px(88.))
+                    .flex_shrink_0()
+                    .child(
+                        Slider::new(&self.audio_volume)
+                            .accessibility_label("Volume")
+                            .disabled(failed || !has_audio)
+                            .w_full()
+                            .when(touch, |slider| slider.h(rems(2.75))),
+                    ),
+            )
+            .child(
+                Button::new("column-file-video-fullscreen")
+                    .label(if self.video_fullscreen {
+                        "Exit fullscreen"
+                    } else {
+                        "Fullscreen"
+                    })
+                    .accessibility_label("Fullscreen video")
+                    .disabled(failed)
+                    .when(touch, |button| button.min_h(rems(2.75)))
+                    .on_click(cx.listener(|cell, _, _, cx| {
+                        cell.toggle_video_fullscreen(cx);
+                    })),
+            )
+            .child(
+                Button::new("column-file-video-pip")
+                    .label(if self.pip.is_some() {
+                        "Close picture in picture"
+                    } else {
+                        "Picture in picture"
+                    })
+                    .accessibility_label("Picture in picture")
+                    .disabled(failed && self.pip.is_none())
+                    .when(touch, |button| button.min_h(rems(2.75)))
+                    .on_click(cx.listener(|cell, _, _, cx| {
+                        cell.toggle_video_pip(cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// The floating video surface. It stays available after Back to files so the
+    /// manager remains usable while the same `VideoSession` keeps playing.
+    fn render_pip(&self, touch: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pip = self.pip.as_ref()?;
+        let offset = pip.offset;
+        let video = pip.video.clone();
+        let playing = video.is_playing();
+        let muted = video.muted();
+        let failed = matches!(video.phase(), VideoPhase::Failed);
+        let has_audio = video.has_audio();
+        let frame = self.video_picture(&video, cx);
+        let header = div()
+            .id("column-file-pip-header")
+            .test_support()
+            .aria_label("Picture in picture video")
+            .flex()
+            .items_center()
+            .gap_2()
+            .pb_1()
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|cell, event: &MouseDownEvent, _, cx| {
+                    cell.begin_pip_drag(event, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Picture in picture"),
+            )
+            .child(
+                Button::new("column-file-pip-close")
+                    .label("Close")
+                    .accessibility_label("Close picture in picture")
+                    .small()
+                    .when(touch, |button| button.min_h(rems(2.75)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|cell, _, _, cx| {
+                        cell.pip = None;
+                        cell.pip_drag = None;
+                        cx.notify();
+                    })),
+            );
+        let controls = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                Button::new("column-file-pip-play")
+                    .icon(if playing {
+                        IconName::Pause
+                    } else {
+                        IconName::Play
+                    })
+                    .accessibility_label(if playing { "Pause" } else { "Play" })
+                    .disabled(failed)
+                    .when(touch, |button| button.min_h(rems(2.75)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|cell, _, w, cx| cell.toggle_video(w, cx))),
+            )
+            .child(
+                div()
+                    .id("column-file-pip-seek")
+                    .test_support()
+                    .flex_1()
+                    .min_w(px(72.))
+                    .child(
+                        Slider::new(&self.audio_position)
+                            .accessibility_label("Playback position")
+                            .disabled(failed || video.duration_secs() <= 0.)
+                            .w_full()
+                            .when(touch, |slider| slider.h(rems(2.75))),
+                    ),
+            );
+        let audio = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                Button::new("column-file-pip-mute")
+                    .label(if muted { "Unmute" } else { "Mute" })
+                    .accessibility_label(if muted { "Unmute" } else { "Mute" })
+                    .disabled(failed || !has_audio)
+                    .when(touch, |button| button.min_h(rems(2.75)))
+                    .on_click(cx.listener(|cell, _, _, cx| {
+                        cell.toggle_video_mute(cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("column-file-pip-volume")
+                    .test_support()
+                    .flex_1()
+                    .min_w(px(64.))
+                    .child(
+                        Slider::new(&self.audio_volume)
+                            .accessibility_label("Volume")
+                            .disabled(failed || !has_audio)
+                            .w_full()
+                            .when(touch, |slider| slider.h(rems(2.75))),
+                    ),
+            );
+        Some(
+            div()
+                .id("column-file-pip")
+                .role(Role::Group)
+                .aria_label("Picture in picture video")
+                .test_support()
+                .absolute()
+                .right(px(12. - offset.0))
+                .bottom(px(12. - offset.1))
+                .w(if touch { px(240.) } else { px(280.) })
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().background)
+                .occlude()
+                .child(header)
+                .child(
+                    div()
+                        .id("column-file-pip-frame")
+                        .test_support()
+                        .w_full()
+                        .h(px(if touch { 135. } else { 158. }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .overflow_hidden()
+                        .bg(cx.theme().muted)
+                        .child(frame),
+                )
+                .child(controls)
+                .child(audio)
+                .into_any_element(),
+        )
+    }
+
     fn render_manager(&self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.pending();
         let touch = self.presentation.is_touch();
@@ -2218,11 +3226,20 @@ impl FilesCell {
             .max_h((w.viewport_size().height - w.rem_size() * 10.).max(w.rem_size() * 8.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.name.clone()),
-            );
+            .on_mouse_move(
+                cx.listener(|cell, event: &MouseMoveEvent, w, cx| cell.drag_pip(event, w, cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|cell, _: &MouseUpEvent, _, cx| cell.end_pip_drag(cx)),
+            )
+            .when(!self.standalone, |body| {
+                body.child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(self.name.clone()),
+                )
+            });
         if let Some(error) = &self.error {
             body = body.child(
                 div()
@@ -2252,6 +3269,9 @@ impl FilesCell {
                 preview.state,
                 PreviewState::Pdf(_) | PreviewState::PdfLocked(_)
             );
+            // Only the continuous viewer owns its own page scroller; the locked
+            // password form and every other body keep the shared scroll area.
+            let continuous_pdf = matches!(preview.state, PreviewState::Pdf(_));
             let audio = matches!(preview.state, PreviewState::Audio(_));
             let video = matches!(preview.state, PreviewState::Video(_));
             let document = matches!(preview.state, PreviewState::Document(_));
@@ -2359,28 +3379,36 @@ impl FilesCell {
                             .when(touch, |button| button.min_h(rems(2.75)))
                             .on_click(cx.listener(move |cell, _, w, cx| cell.preview(id, w, cx))),
                     )
-                    .child(
-                        Button::new("column-files-back")
-                            .label("Back to files")
-                            .disabled(busy)
-                            .when(touch, |button| button.min_h(rems(2.75)))
-                            .on_click(cx.listener(|cell, _, w, cx| {
-                                cell.preview = None;
-                                cell.error = None;
-                                cell.zoom = 1.;
-                                cell.audio_scrub = false;
-                                cell.audio_request = None;
-                                cell.video_request = None;
-                                cell.media_epoch = cell.media_epoch.wrapping_add(1);
-                                cell.audio_position
-                                    .update(cx, |slider, cx| slider.set_value(0f32, w, cx));
-                                cell.audio_volume
-                                    .update(cx, |slider, cx| slider.set_value(1f32, w, cx));
-                                cell.pdf_password
-                                    .update(cx, |input, cx| input.set_value("", w, cx));
-                                cx.notify();
-                            })),
-                    ),
+                    .when(!self.standalone, |toolbar| {
+                        toolbar.child(
+                            Button::new("column-files-back")
+                                .label("Back to files")
+                                .disabled(busy)
+                                .when(touch, |button| button.min_h(rems(2.75)))
+                                .on_click(cx.listener(|cell, _, w, cx| {
+                                    cell.preview = None;
+                                    cell.error = None;
+                                    cell.zoom = 1.;
+                                    cell.audio_scrub = false;
+                                    cell.audio_request = None;
+                                    cell.video_request = None;
+                                    cell.media_epoch = cell.media_epoch.wrapping_add(1);
+                                    cell.audio_position
+                                        .update(cx, |slider, cx| slider.set_value(0f32, w, cx));
+                                    cell.audio_volume
+                                        .update(cx, |slider, cx| slider.set_value(1f32, w, cx));
+                                    cell.reset_pdf_view(w, cx);
+                                    cell.video_fullscreen = false;
+                                    cell.pip_drag = None;
+                                    // A picture-in-picture video belongs to the
+                                    // manager too, so it keeps playing here.
+                                    if cell.pip.as_ref().is_some_and(|pip| pip.video.is_playing()) {
+                                        cell.start_video_tick(w, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             );
             let content = match &preview.state {
                 PreviewState::Loading => div()
@@ -2511,145 +3539,104 @@ impl FilesCell {
                         .into_any_element()
                 }
                 PreviewState::Video(video) => {
-                    let playing = video.is_playing();
-                    let muted = video.muted();
-                    let failed = matches!(video.phase(), VideoPhase::Failed);
-                    let has_audio = video.has_audio();
-                    let duration_secs = video.duration_secs();
-                    let position = media::format_media_time(video.position_secs());
-                    let duration = media::format_media_time(duration_secs);
-                    // The reference keeps the last decoded picture after a
-                    // playback failure and shows its fallback text only when no
-                    // frame was ever available.
-                    let picture = match video.frame() {
-                        Some(image) => img(ImageSource::Render(image))
-                            .object_fit(ObjectFit::Contain)
-                            .max_w_full()
-                            .max_h_full()
-                            .into_any_element(),
-                        None if failed => div()
-                            .id("column-file-video-fallback")
-                            .role(Role::Status)
-                            .aria_label(VIDEO_FALLBACK_NOTE)
+                    let picture = self.video_picture(video, cx);
+                    let controls = self.video_controls(video, touch, cx);
+                    if self.video_fullscreen {
+                        // Fullscreen is an in-dialog surface over the preview
+                        // body: the same frame and controls fill it, and Escape
+                        // or Close restores the normal preview.
+                        div()
+                            .id("column-file-video-fullscreen-surface")
+                            .role(Role::Group)
+                            .aria_label("Fullscreen video")
                             .test_support()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(VIDEO_FALLBACK_NOTE)
-                            .into_any_element(),
-                        None => div()
-                            .id("column-file-video-preparing")
-                            .role(Role::Status)
-                            .test_support()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Preparing video…")
-                            .into_any_element(),
-                    };
-                    div()
-                        .id("column-file-preview-video")
-                        .role(Role::Group)
-                        .aria_label("Video preview")
-                        .test_support()
-                        .w_full()
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .when_some(video.error(), |view, _error| {
-                            view.child(
-                                div()
-                                    .id("column-file-video-note")
-                                    .role(Role::Alert)
-                                    .aria_label(VIDEO_FAILED_NOTE)
-                                    .test_support()
-                                    .text_color(cx.theme().danger)
-                                    .child(VIDEO_FAILED_NOTE),
-                            )
-                        })
-                        .child(
-                            // The reference sizes the video to the preview box
-                            // (max 100% in both axes); the frame owns the space
-                            // above the controls instead of a fixed height.
-                            div()
-                                .id("column-file-video-frame")
-                                .test_support()
-                                .w_full()
-                                .flex_1()
-                                .min_h_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .overflow_hidden()
-                                .child(picture),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_3()
-                                .child(
-                                    Button::new("column-file-video-play")
-                                        .icon(if playing {
-                                            IconName::Pause
-                                        } else {
-                                            IconName::Play
-                                        })
-                                        .accessibility_label(if playing { "Pause" } else { "Play" })
-                                        .disabled(failed)
-                                        .when(touch, |button| button.min_h(rems(2.75)))
-                                        .on_click(cx.listener(|cell, _, w, cx| {
-                                            cell.toggle_video(w, cx);
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .id("column-file-video-time")
-                                        .role(Role::Status)
-                                        .aria_label(format!("{position} / {duration}"))
-                                        .test_support()
-                                        .flex_shrink_0()
-                                        .text_sm()
-                                        .child(format!("{position} / {duration}")),
-                                )
-                                .child(
-                                    div()
-                                        .id("column-file-video-seek")
-                                        .test_support()
-                                        .flex_1()
-                                        .min_w(px(120.))
-                                        .child(
-                                            Slider::new(&self.audio_position)
-                                                .accessibility_label("Playback position")
-                                                .disabled(failed || duration_secs <= 0.)
-                                                .w_full()
-                                                .when(touch, |slider| slider.h(rems(2.75))),
-                                        ),
-                                )
-                                .child(
-                                    Button::new("column-file-video-mute")
-                                        .label(if muted { "Unmute" } else { "Mute" })
-                                        .accessibility_label(if muted { "Unmute" } else { "Mute" })
-                                        .disabled(failed || !has_audio)
+                            .w_full()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .p_2()
+                            .rounded_md()
+                            .bg(cx.theme().background)
+                            .child(
+                                div().flex().items_center().justify_end().child(
+                                    Button::new("column-file-video-fullscreen-close")
+                                        .label("Close fullscreen")
+                                        .accessibility_label("Close fullscreen video")
                                         .when(touch, |button| button.min_h(rems(2.75)))
                                         .on_click(cx.listener(|cell, _, _, cx| {
-                                            cell.toggle_video_mute(cx);
+                                            cell.toggle_video_fullscreen(cx);
                                         })),
-                                )
-                                .child(
-                                    div()
-                                        .id("column-file-video-volume")
-                                        .test_support()
-                                        .w(px(88.))
-                                        .flex_shrink_0()
-                                        .child(
-                                            Slider::new(&self.audio_volume)
-                                                .accessibility_label("Volume")
-                                                .disabled(failed || !has_audio)
-                                                .w_full()
-                                                .when(touch, |slider| slider.h(rems(2.75))),
-                                        ),
                                 ),
-                        )
-                        .into_any_element()
+                            )
+                            .child(
+                                div()
+                                    .id("column-file-video-frame")
+                                    .test_support()
+                                    .w_full()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .overflow_hidden()
+                                    .child(picture),
+                            )
+                            .when_some(video.error(), |view, _error| {
+                                view.child(
+                                    div()
+                                        .id("column-file-video-note")
+                                        .role(Role::Alert)
+                                        .aria_label(VIDEO_FAILED_NOTE)
+                                        .test_support()
+                                        .text_color(cx.theme().danger)
+                                        .child(VIDEO_FAILED_NOTE),
+                                )
+                            })
+                            .child(controls)
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("column-file-preview-video")
+                            .role(Role::Group)
+                            .aria_label("Video preview")
+                            .test_support()
+                            .w_full()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .when_some(video.error(), |view, _error| {
+                                view.child(
+                                    div()
+                                        .id("column-file-video-note")
+                                        .role(Role::Alert)
+                                        .aria_label(VIDEO_FAILED_NOTE)
+                                        .test_support()
+                                        .text_color(cx.theme().danger)
+                                        .child(VIDEO_FAILED_NOTE),
+                                )
+                            })
+                            .child(
+                                // The reference sizes the video to the preview box
+                                // (max 100% in both axes); the frame owns the
+                                // space above the controls instead of a fixed
+                                // height.
+                                div()
+                                    .id("column-file-video-frame")
+                                    .test_support()
+                                    .w_full()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .overflow_hidden()
+                                    .child(picture),
+                            )
+                            .child(controls)
+                            .into_any_element()
+                    }
                 }
                 PreviewState::Document(lines) => div()
                     .id("column-file-preview-document")
@@ -2752,32 +3739,267 @@ impl FilesCell {
                 }
                 PreviewState::Pdf(pdf) => {
                     let index = pdf.page_index;
-                    let count = pdf.page_count;
+                    let count = pdf.page_count();
                     let rotation = pdf.rotation;
                     let zoom = match pdf.fit {
                         PdfFit::Zoom(value) => value,
                         PdfFit::Page | PdfFit::Width => 100,
                     };
-                    let page_image = img(pdf.image.clone()).object_fit(ObjectFit::Contain);
-                    let page_image = match pdf.fit {
-                        PdfFit::Page => page_image.max_w_full().max_h_full(),
-                        PdfFit::Width => page_image.w_full(),
-                        PdfFit::Zoom(value) => {
-                            let factor = value as f32 / 100.;
-                            page_image.w(px(pdf.page_width * 4. / 3. * factor)).h(px(pdf
-                                .page_height
-                                * 4.
-                                / 3.
-                                * factor))
-                        }
+                    let query = self.pdf_search.read(cx).value().trim().to_string();
+                    let search_label = if query.is_empty() {
+                        String::new()
+                    } else if self.pdf_text_error {
+                        PDF_SEARCH_UNAVAILABLE_NOTE.to_string()
+                    } else if self.pdf_text.is_none() {
+                        PDF_SEARCH_RUNNING_NOTE.to_string()
+                    } else if self.pdf_matches.is_empty() {
+                        PDF_SEARCH_NO_MATCH_NOTE.to_string()
+                    } else {
+                        format!(
+                            "{} of {}",
+                            self.pdf_match_index
+                                .map_or(1, |match_index| match_index + 1),
+                            self.pdf_matches.len()
+                        )
                     };
-                    let rendering = matches!(self.work, Work::Preview);
-                    div()
-                        .w_full()
+                    let has_matches = !self.pdf_matches.is_empty();
+                    let rem = w.rem_size();
+                    let view_width = f32::from(
+                        (w.viewport_size().width - rem * if touch { 3. } else { 15. })
+                            .max(rem * 16.),
+                    );
+                    let view_height =
+                        f32::from((w.viewport_size().height * 0.65 - rem * 10.).max(rem * 10.));
+                    let page_size = |page: &PdfPage| {
+                        let natural_w = (page.width * 4. / 3.).max(1.);
+                        let natural_h = (page.height * 4. / 3.).max(1.);
+                        let factor = match pdf.fit {
+                            PdfFit::Page => (view_width / natural_w).min(view_height / natural_h),
+                            PdfFit::Width => view_width / natural_w,
+                            PdfFit::Zoom(value) => value as f32 / 100.,
+                        };
+                        (natural_w * factor, natural_h * factor)
+                    };
+                    let mut page_elements = Vec::with_capacity(count);
+                    for (page_index, page) in pdf.pages.iter().enumerate() {
+                        let (width, height) = page_size(page);
+                        let mut panel = div()
+                            .id(format!("column-file-pdf-page-{page_index}"))
+                            .test_support()
+                            .flex_shrink_0()
+                            .w(px(width))
+                            .h(px(height))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .bg(cx.theme().background);
+                        if let Some(image) = &page.image {
+                            let id = if page_index == 0 {
+                                "column-file-preview-pdf-page".to_string()
+                            } else {
+                                format!("column-file-pdf-page-image-{page_index}")
+                            };
+                            panel = panel.child(
+                                img(image.clone())
+                                    .object_fit(ObjectFit::Contain)
+                                    .max_w_full()
+                                    .max_h_full()
+                                    .id(id)
+                                    .test_support(),
+                            );
+                        } else if page.failed {
+                            panel = panel.child(
+                                div()
+                                    .id(format!("column-file-pdf-page-failed-{page_index}"))
+                                    .role(Role::Status)
+                                    .test_support()
+                                    .p_2()
+                                    .text_xs()
+                                    .text_center()
+                                    .text_color(cx.theme().danger)
+                                    .child(PDF_PAGE_FAILED_NOTE),
+                            );
+                        } else {
+                            panel = panel.child(
+                                div()
+                                    .id(format!("column-file-pdf-page-loading-{page_index}"))
+                                    .role(Role::Status)
+                                    .aria_label(PDF_RENDERED_NOTE)
+                                    .test_support()
+                                    .p_2()
+                                    .text_xs()
+                                    .text_center()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(PDF_RENDERED_NOTE),
+                            );
+                        }
+                        page_elements.push(panel.into_any_element());
+                    }
+                    let mut thumb_buttons = Vec::with_capacity(count);
+                    for (page_index, page) in pdf.pages.iter().enumerate() {
+                        let selected = page_index == index;
+                        let mut thumb = div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_1()
+                            .w_full()
+                            .when(touch, |thumb| thumb.w(px(80.)));
+                        thumb = if let Some(image) = &page.thumb {
+                            thumb.child(
+                                img(image.clone())
+                                    .object_fit(ObjectFit::Contain)
+                                    .max_w_full()
+                                    .max_h(px(88.)),
+                            )
+                        } else {
+                            thumb.child(
+                                div()
+                                    .w_full()
+                                    .h(px(if touch { 48. } else { 60. }))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!("{}", page_index + 1)),
+                            )
+                        };
+                        thumb = thumb.child(
+                            div()
+                                .text_xs()
+                                .text_color(if selected {
+                                    cx.theme().primary
+                                } else {
+                                    cx.theme().muted_foreground
+                                })
+                                .child(format!("{}", page_index + 1)),
+                        );
+                        thumb_buttons.push(
+                            Button::new(format!("column-file-pdf-thumb-{page_index}"))
+                                .selected(selected)
+                                .toggled(selected)
+                                .accessibility_label(format!(
+                                    "Page {} of {}",
+                                    page_index + 1,
+                                    count
+                                ))
+                                .when(touch, |button| button.min_h(rems(2.75)))
+                                .on_click(cx.listener(move |cell, _, w, cx| {
+                                    let rotation = cell.pdf_rotation().unwrap_or(0);
+                                    cell.show_pdf_page(page_index, rotation, w, cx);
+                                }))
+                                .child(thumb)
+                                .into_any_element(),
+                        );
+                    }
+                    let pages_view = div()
+                        .id("column-file-pdf-pages")
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_y_scroll()
+                        .overflow_x_scroll()
+                        .track_scroll(&self.pdf_scroll)
+                        .on_scroll(cx.listener(|cell, _event: &ScrollEvent, w, cx| {
+                            let top = cell.pdf_scroll.top_item();
+                            let changed = if let Some(preview) = cell.preview.as_mut()
+                                && let PreviewState::Pdf(pdf) = &mut preview.state
+                            {
+                                let count = pdf.pages.len();
+                                if count > 0 && top < count && pdf.page_index != top {
+                                    Arc::make_mut(pdf).page_index = top;
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                            if changed {
+                                cell.ensure_pdf_pages(top, w, cx);
+                                cx.notify();
+                            }
+                        }))
                         .flex()
                         .flex_col()
                         .items_center()
                         .gap_3()
+                        .children(page_elements);
+                    let viewer = if touch {
+                        let strip = div()
+                            .id("column-file-pdf-thumbnails")
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .gap_2()
+                            .overflow_x_scroll()
+                            .children(thumb_buttons);
+                        let toggle = Button::new("column-file-pdf-thumbnails-toggle")
+                            .label("Pages")
+                            .accessibility_label("Show page thumbnails")
+                            .selected(self.pdf_thumbs_open)
+                            .toggled(self.pdf_thumbs_open)
+                            .min_h(rems(2.75))
+                            .on_click(cx.listener(|cell, _, _, cx| {
+                                cell.pdf_thumbs_open = !cell.pdf_thumbs_open;
+                                cx.notify();
+                            }));
+                        div()
+                            .w_full()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(toggle)
+                                    .when(self.pdf_thumbs_open, |row| row.child(strip)),
+                            )
+                            .child(pages_view)
+                    } else {
+                        let sidebar = div()
+                            .id("column-file-pdf-thumbnails")
+                            .test_support()
+                            .w(px(140.))
+                            .flex_shrink_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_1()
+                            .overflow_y_scroll()
+                            .children(thumb_buttons);
+                        div()
+                            .w_full()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .gap_3()
+                            .child(sidebar)
+                            .child(pages_view)
+                    };
+                    let rendering = matches!(self.work, Work::Preview);
+                    div()
+                        .w_full()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
                         .child(
                             div()
                                 .id("column-file-pdf-toolbar")
@@ -2895,6 +4117,57 @@ impl FilesCell {
                                         .on_click(cx.listener(move |cell, _, w, cx| {
                                             cell.show_pdf_page(index, (rotation + 90) % 360, w, cx);
                                         })),
+                                )
+                                .child(
+                                    div()
+                                        .id("column-file-pdf-search-row")
+                                        .test_support()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Input::new(&self.pdf_search)
+                                                .id("column-file-pdf-search")
+                                                .aria_label("Search PDF")
+                                                .disabled(busy)
+                                                .w(px(180.))
+                                                .when(touch, |input| input.min_h(rems(2.75))),
+                                        )
+                                        .child(
+                                            Button::new("column-file-pdf-search-previous")
+                                                .label("Previous match")
+                                                .accessibility_label("Previous match")
+                                                .disabled(busy || !has_matches)
+                                                .when(touch, |button| button.min_h(rems(2.75)))
+                                                .on_click(cx.listener(|cell, _, w, cx| {
+                                                    cell.step_pdf_match(-1, w, cx);
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("column-file-pdf-search-count")
+                                                .role(Role::Status)
+                                                .aria_label(search_label.clone())
+                                                .test_support()
+                                                .text_xs()
+                                                .text_color(if self.pdf_text_error {
+                                                    cx.theme().danger
+                                                } else {
+                                                    cx.theme().muted_foreground
+                                                })
+                                                .child(search_label),
+                                        )
+                                        .child(
+                                            Button::new("column-file-pdf-search-next")
+                                                .label("Next match")
+                                                .accessibility_label("Next match")
+                                                .disabled(busy || !has_matches)
+                                                .when(touch, |button| button.min_h(rems(2.75)))
+                                                .on_click(cx.listener(|cell, _, w, cx| {
+                                                    cell.step_pdf_match(1, w, cx);
+                                                })),
+                                        ),
                                 ),
                         )
                         .when(rendering, |view| {
@@ -2909,12 +4182,7 @@ impl FilesCell {
                                     .child(PDF_RENDERED_NOTE),
                             )
                         })
-                        .child(
-                            page_image
-                                .id("column-file-preview-pdf-page")
-                                .test_support()
-                                .flex_shrink_0(),
-                        )
+                        .child(viewer)
                         .into_any_element()
                 }
                 PreviewState::PdfLocked(locked) => {
@@ -2973,8 +4241,10 @@ impl FilesCell {
                         .min(gpui_kit::px(620.))
                         .max(gpui_kit::px(220.)))
                     .p_4()
-                    .overflow_y_scroll()
-                    .overflow_x_scroll()
+                    .when(!continuous_pdf, |content| {
+                        content.overflow_y_scroll().overflow_x_scroll()
+                    })
+                    .when(continuous_pdf, |content| content.overflow_hidden().p_0())
                     .flex()
                     .flex_col()
                     .items_center()
@@ -2985,6 +4255,45 @@ impl FilesCell {
                     )
                     .child(content),
             );
+            if let Some(pip) = self.render_pip(touch, cx) {
+                body = body.child(pip);
+            }
+            return body.into_any_element();
+        }
+        if self.standalone {
+            // A directly opened preview is never the Files manager: hold the
+            // preview surface while the page (Previous/Next) is being read.
+            let mut body = div()
+                .id("column-file-preview-loading")
+                .role(if self.error.is_some() {
+                    Role::Alert
+                } else {
+                    Role::Status
+                })
+                .test_support()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(if let Some(error) = &self.error {
+                    error.clone()
+                } else {
+                    "Loading file preview…".to_owned()
+                });
+            if self.error.is_some() {
+                body = body.child(
+                    Button::new("column-file-preview-close-loading")
+                        .label("Close")
+                        .on_click(cx.listener(|cell, _, w, cx| {
+                            cell.open = false;
+                            cell.standalone = false;
+                            cell.pending_preview = None;
+                            cell.error = None;
+                            w.close_dialog(cx);
+                            cell.focus.focus(w, cx);
+                            cx.notify();
+                        })),
+                );
+            }
             return body.into_any_element();
         }
         if self.loading {
@@ -3171,6 +4480,9 @@ impl FilesCell {
                     ),
             );
             body = body.child(upload);
+        }
+        if let Some(pip) = self.render_pip(touch, cx) {
+            body = body.child(pip);
         }
         body.into_any_element()
     }
@@ -4047,6 +5359,89 @@ mod tests {
     }
 
     #[test]
+    fn files_pdf_page_cache_keeps_a_bounded_window_around_the_visible_page() {
+        let render = render_pdf_page(PDF_TWO_PAGES, 0, 0, "").expect("page one renders");
+        let mut preview = PdfPreview::new(Arc::new(PDF_TWO_PAGES.to_vec()), String::new(), render);
+        assert_eq!(preview.page_count(), 2);
+        assert!(preview.pages[0].image.is_some());
+        assert!(
+            preview.pages[1].image.is_none(),
+            "continuous pages start unrendered until the viewer asks for them"
+        );
+        let second = render_pdf_page(PDF_TWO_PAGES, 1, 90, "").expect("page two renders");
+        preview.page_index = 1;
+        preview.insert_page(1, second);
+        assert!(preview.pages[1].image.is_some());
+        assert!(
+            (preview.pages[1].width - 200.).abs() < 0.01,
+            "the slot takes the rotated page geometry"
+        );
+
+        // Twenty loaded pages trim down to the cache cap, nearest the viewport.
+        let mut pages = Vec::new();
+        for _ in 0..20 {
+            pages.push(PdfPage {
+                width: 300.,
+                height: 200.,
+                image: raster_image(1, 1, vec![255, 0, 0, 255]),
+                thumb: None,
+                failed: false,
+            });
+        }
+        let mut bounded = PdfPreview {
+            bytes: Arc::new(PDF_TWO_PAGES.to_vec()),
+            password: String::new(),
+            pages,
+            page_index: 10,
+            fit: PdfFit::Page,
+            rotation: 0,
+        };
+        bounded.trim_cache();
+        assert_eq!(
+            bounded
+                .pages
+                .iter()
+                .filter(|page| page.image.is_some())
+                .count(),
+            PDF_CACHED_PAGES
+        );
+        assert!(bounded.pages[10].image.is_some());
+        assert!(bounded.pages[0].image.is_none());
+    }
+
+    #[test]
+    fn files_pdf_search_lists_each_occurrence_case_insensitively() {
+        let pages = vec![
+            "Page 1 hello".to_string(),
+            "HELLO Page 2".to_string(),
+            "nothing".to_string(),
+        ];
+        assert_eq!(
+            find_pdf_matches(&pages, "hello"),
+            vec![PdfMatch { page: 0 }, PdfMatch { page: 1 }]
+        );
+        assert_eq!(find_pdf_matches(&pages, "PAGE").len(), 2);
+        assert!(find_pdf_matches(&pages, "   ").is_empty());
+        assert!(find_pdf_matches(&pages, "absent").is_empty());
+    }
+
+    #[test]
+    fn files_pdf_text_extraction_reads_glyphs_page_by_page() {
+        let pages = extract_pdf_text(PDF_TWO_PAGES, "").expect("the fixture opens");
+        assert_eq!(pages.len(), 2);
+        assert!(
+            pages[0].contains("Page 1"),
+            "the first page's glyph text is searchable: {:?}",
+            pages[0]
+        );
+        assert!(
+            pages[1].contains("Page 2"),
+            "the second page's glyph text is searchable: {:?}",
+            pages[1]
+        );
+    }
+
+    #[test]
     fn files_pdf_is_a_read_preview_within_the_shared_size_limit() {
         assert_eq!(
             preview_plan("application/pdf", "doc.pdf", 100),
@@ -4129,17 +5524,11 @@ mod tests {
                 cell.page = Some(page);
                 cell.preview = Some(Preview {
                     file,
-                    state: PreviewState::Pdf(Arc::new(PdfPreview {
-                        bytes: bytes.clone(),
-                        password: String::new(),
-                        page_count: render.page_count,
-                        page_index: 0,
-                        image: render.image,
-                        page_width: render.page_width,
-                        page_height: render.page_height,
-                        fit: PdfFit::Page,
-                        rotation: 0,
-                    })),
+                    state: PreviewState::Pdf(Arc::new(PdfPreview::new(
+                        bytes.clone(),
+                        String::new(),
+                        render,
+                    ))),
                 });
                 cell.loading = false;
                 cell.error = None;
@@ -4171,6 +5560,76 @@ mod tests {
                     }),
                 Some(PdfFit::Width)
             );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn files_pdf_search_selects_the_page_of_the_first_match(cx: &mut TestAppContext) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let bytes = Arc::new(PDF_TWO_PAGES.to_vec());
+        let render = render_pdf_page(&bytes, 0, 0, "").unwrap();
+        cx.update_window(window, |_, w, cx| {
+            let mut read = snapshot();
+            read.cells[0].value = CellValue::Files(1);
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.click(trigger(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            cell.update(cx, |cell, cx| {
+                let page = page_of("doc.pdf", bytes.len() as u64, "application/pdf");
+                let file = page.files[0].clone();
+                cell.page = Some(page);
+                cell.preview = Some(Preview {
+                    file,
+                    state: PreviewState::Pdf(Arc::new(PdfPreview::new(
+                        bytes.clone(),
+                        String::new(),
+                        render,
+                    ))),
+                });
+                cell.loading = false;
+                cell.error = None;
+                cell.work = Work::Idle;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.click("column-file-pdf-search", cx);
+            w.input("Page 2", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("column-file-pdf-search-count").label(),
+                Some("1 of 1")
+            );
+            assert_eq!(w.find("column-file-pdf-page-number").label(), Some("2 / 2"));
+            assert_eq!(cell.read(cx).pdf_page_index(), Some(1));
+            // A no-match query keeps the viewer intact and reports the state.
+            cell.update(cx, |cell, cx| {
+                cell.pdf_search
+                    .update(cx, |input, cx| input.set_value("absent", w, cx));
+                cell.refresh_pdf_search(w, cx);
+                cx.notify();
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("column-file-pdf-search-count").label(),
+                Some(PDF_SEARCH_NO_MATCH_NOTE)
+            );
+            assert!(w.find("column-file-pdf-pages").visible());
         })
         .unwrap();
     }
@@ -4539,6 +5998,117 @@ mod tests {
             // playhead instead of leaving the old picture on screen.
             assert!(!Arc::ptr_eq(&paused_frame, &frame));
             assert!(video.position_secs() > 0.5);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn files_video_fullscreen_expands_and_escape_restores_the_preview(cx: &mut TestAppContext) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(window, |_, w, cx| {
+            let mut read = snapshot();
+            read.cells[0].value = CellValue::Files(1);
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.click(trigger(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            let clip = VideoClip::open(VIDEO_SAMPLE.to_vec(), "video-sample.mp4")
+                .expect("the fixture demuxes");
+            let first = VideoReader::new(clip.clone(), 0.)
+                .expect("a reader")
+                .next_frame()
+                .expect("a frame")
+                .expect("it decodes");
+            cell.update(cx, |cell, cx| {
+                let page = page_of("video-sample.mp4", VIDEO_SAMPLE.len() as u64, "video/mp4");
+                let file = page.files[0].clone();
+                cell.page = Some(page);
+                cell.preview = Some(Preview {
+                    file,
+                    state: PreviewState::Video(Arc::new(VideoSession::new(
+                        clip,
+                        None,
+                        Some(first),
+                    ))),
+                });
+                cell.loading = false;
+                cell.error = None;
+                cell.work = Work::Idle;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.click("column-file-video-fullscreen", cx);
+            w.render_frame(cx);
+            assert!(cell.read(cx).video_fullscreen);
+            assert!(w.find("column-file-video-fullscreen-surface").visible());
+            w.press("escape", cx);
+            w.render_frame(cx);
+            assert!(!cell.read(cx).video_fullscreen);
+            assert!(w.find("column-file-preview-video").visible());
+            assert!(w.try_find("column-file-video-fullscreen-surface").is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn files_video_picture_in_picture_floats_over_the_files_manager(cx: &mut TestAppContext) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(window, |_, w, cx| {
+            let mut read = snapshot();
+            read.cells[0].value = CellValue::Files(1);
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.click(trigger(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            let clip = VideoClip::open(VIDEO_SAMPLE.to_vec(), "video-sample.mp4")
+                .expect("the fixture demuxes");
+            let first = VideoReader::new(clip.clone(), 0.)
+                .expect("a reader")
+                .next_frame()
+                .expect("a frame")
+                .expect("it decodes");
+            cell.update(cx, |cell, cx| {
+                let page = page_of("video-sample.mp4", VIDEO_SAMPLE.len() as u64, "video/mp4");
+                let file = page.files[0].clone();
+                cell.page = Some(page);
+                cell.preview = Some(Preview {
+                    file,
+                    state: PreviewState::Video(Arc::new(VideoSession::new(
+                        clip,
+                        None,
+                        Some(first),
+                    ))),
+                });
+                cell.loading = false;
+                cell.error = None;
+                cell.work = Work::Idle;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.click("column-file-video-pip", cx);
+            w.render_frame(cx);
+            assert!(cell.read(cx).pip.is_some());
+            assert!(w.find("column-file-pip").visible());
+            // Back to files leaves the floating panel and the manager usable.
+            w.click("column-files-back", cx);
+            w.render_frame(cx);
+            assert!(cell.read(cx).pip.is_some());
+            assert!(w.find("column-file-pip").visible());
+            assert!(w.find("column-files-total").visible());
+            w.click("column-file-pip-close", cx);
+            w.render_frame(cx);
+            assert!(cell.read(cx).pip.is_none());
+            assert!(w.try_find("column-file-pip").is_none());
         })
         .unwrap();
     }

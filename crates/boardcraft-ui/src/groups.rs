@@ -41,7 +41,7 @@ mod columns;
 pub(crate) use columns::extraction::MAX_TEXT as MAX_EXTRACTION_TEXT;
 mod connections;
 mod editor;
-mod files;
+pub(crate) mod files;
 mod gestures;
 mod labels;
 mod progress_tracking;

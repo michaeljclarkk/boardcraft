@@ -1,12 +1,48 @@
 use crate::{ApiResult, access, read_json};
-use boardcraft_board::{BoardId, ItemId, columns};
+use boardcraft_board::{BoardId, ItemId, columns, store};
 use boardcraft_mobile_edit_client::{
-    SavedStatusLabel, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabelRevisions,
-    StatusLabels, StatusTable,
+    SaveStatusDefaults, SavedStatusLabel, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit,
+    StatusLabelRevisions, StatusLabels, StatusTable,
 };
 use postgres::Client;
 use tiny_http::Method;
 use uuid::Uuid;
+
+pub(super) fn status_defaults_route(
+    db: &mut Client,
+    req: &mut dyn crate::wire::WireRequest,
+    actor: Result<access::Actor, u16>,
+) -> ApiResult {
+    let actor = actor?;
+    let write = match req.method() {
+        &Method::Get => None,
+        &Method::Put => Some(read_json::<SaveStatusDefaults>(req)?),
+        _ => return Err(404),
+    };
+    let mut tx = db.transaction().map_err(|_| 503u16)?;
+    let account = actor.resolve(&mut tx)?;
+    if write.is_some() && account.role != boardcraft_account::Role::Owner {
+        return Err(403);
+    }
+    let defaults = if let Some(input) = write {
+        let labels: Vec<store::StatusDefaultLabel> = input
+            .labels
+            .into_iter()
+            .map(|label| store::StatusDefaultLabel::new(label.id, label.name, label.color))
+            .collect();
+        store::save_status_defaults(&mut tx, input.expected_revision, &labels).map_err(|error| {
+            match error {
+                store::StatusDefaultsError::Conflict => 409u16,
+                store::StatusDefaultsError::Invalid => 422u16,
+            }
+        })?
+    } else {
+        store::read_status_defaults(&mut tx).map_err(|_| 503u16)?
+    };
+    tx.commit().map_err(|_| 503u16)?;
+    let body = serde_json::to_vec(&defaults).map_err(|_| 500u16)?;
+    Ok((body, None))
+}
 
 pub(super) fn route(
     db: &mut Client,
