@@ -12,6 +12,17 @@ rpassword = "7.5.5"
 
 [patch.crates-io]
 gpui-pre-web = { path = "crates/web/.deps/gpui-pre-web" }
+# Shared pure-Rust PDF reader/rasterizer. Consumers pin the same craft-libs revision as the
+# vendored Hayro forks the crate's README names.
+hayro = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+# The vendored hayro rasterizer calls coverage hooks that live in craft-libs' vello fork.
+vello_cpu = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+vello_common = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
 
 [profile.dev]
 # Keep cold GPUI builds manageable on a developer workstation.
