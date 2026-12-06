@@ -20,7 +20,7 @@ does not claim full port parity or identical desktop/mobile feature availability
 ## Prepare and package
 
 Use Git, Rust with `x86_64-linux-android`, JDK 21 (including `javac --release 8`),
-Android SDK platform 35/build-tools 35.0.0 and an installed NDK with API 28 x86_64
+Android SDK platform 36/build-tools 36.1.0 and an installed NDK with API 28 x86_64
 compilers. Configure `ANDROID_HOME`, `JAVA_HOME` and these process variables:
 
 - `CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER` and `CC_x86_64_linux_android`: the NDK's
