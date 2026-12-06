@@ -19,13 +19,13 @@ does not claim full port parity or identical desktop/mobile feature availability
 
 ## Prepare and package
 
-Use Git, Rust with `x86_64-linux-android`, JDK 21 (including `javac --release 8`),
-Android SDK platform 36/build-tools 36.1.0 and an installed NDK with API 28 x86_64
+Use Git, Rust with `x86_64-linux-android` or `aarch64-linux-android`, JDK 21 (including `javac --release 8`),
+Android SDK platform 36/build-tools 36.1.0 and an installed NDK with API 29 x86_64
 compilers. Configure `ANDROID_HOME`, `JAVA_HOME` and these process variables:
 
 - `CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER` and `CC_x86_64_linux_android`: the NDK's
-  `toolchains/llvm/prebuilt/windows-x86_64/bin/x86_64-linux-android28-clang.cmd`.
-- `CXX_x86_64_linux_android`: the adjacent `x86_64-linux-android28-clang++.cmd`.
+  `toolchains/llvm/prebuilt/windows-x86_64/bin/x86_64-linux-android29-clang.cmd`.
+- `CXX_x86_64_linux_android`: the adjacent `x86_64-linux-android29-clang++.cmd`.
 - `AR_x86_64_linux_android`: the adjacent `llvm-ar.exe`.
 
 ```text
@@ -33,7 +33,12 @@ cargo run --locked --manifest-path tools/android/Cargo.toml -- prepare-mobile
 cargo run --locked --manifest-path tools/android/Cargo.toml -- test-prepare-mobile
 cargo build --locked --manifest-path android/Cargo.toml --target x86_64-linux-android --lib
 cargo run --locked --manifest-path tools/android/Cargo.toml -- build-debug --output-apk <new-absolute-path>
+cargo run --locked --manifest-path tools/android/Cargo.toml -- build-debug --abi arm64 --output-apk <new-absolute-path>
 ```
+
+`build-debug` defaults to `x86_64`; `--abi arm64` builds `arm64-v8a` for a physical
+device. Both ABIs link with 16 KB page alignment and `zipalign -P 16` so Android 16
+does not put the app into compatibility mode.
 
 The [preparation recipe](patches/README.md) validates the complete pinned source
 and rejects tampering. Packaging reuses one ignored development signing key,

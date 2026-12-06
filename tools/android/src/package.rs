@@ -17,11 +17,16 @@ const DEFAULT_SIGNING_KEY: &str = ".private/boardcraft-phone-debug.p12";
 const SIGNING_ALIAS: &str = "fixture";
 const SIGNING_PASSWORD: &str = "android";
 
-pub(crate) fn build(root: &Path, output: &Path) -> Result<()> {
+pub(crate) fn build(root: &Path, output: &Path, abi: &str) -> Result<()> {
     ensure!(
         output.is_absolute() && !output.exists(),
         "output-apk must be a new absolute file path"
     );
+    let (target, lib_abi) = match abi {
+        "x86_64" => ("x86_64-linux-android", "x86_64"),
+        "arm64" | "arm64-v8a" => ("aarch64-linux-android", "arm64-v8a"),
+        _ => anyhow::bail!("unsupported ABI {abi}; use x86_64 or arm64"),
+    };
     let parent = output.parent().context("APK parent directory")?;
     ensure!(parent.is_dir(), "APK output parent must already exist");
     let _lease = process::build_lock(root)?;
@@ -36,11 +41,18 @@ pub(crate) fn build(root: &Path, output: &Path) -> Result<()> {
             "android/Cargo.toml",
             "--locked",
             "--target",
-            "x86_64-linux-android",
+            target,
             "--lib",
             "--message-format=json-render-diagnostics",
         ],
     );
+    // Android 16 requires native load segments to support 16 KB pages. Keep the
+    // ELF alignment explicit so every packaged ABI passes the platform check.
+    let mut rustflags = std::env::var("RUSTFLAGS").unwrap_or_default();
+    if !rustflags.contains("max-page-size=16384") {
+        rustflags.push_str(" -C link-arg=-Wl,-z,max-page-size=16384");
+    }
+    command.env("RUSTFLAGS", rustflags.trim());
     // Compiler diagnostics are separate from the JSON artifact stream.
     let output_json = text(&mut command, Duration::from_secs(3600))?;
     let (library, proxy) = artifacts(&output_json)?;
@@ -51,7 +63,7 @@ pub(crate) fn build(root: &Path, output: &Path) -> Result<()> {
         .prefix("boardcraft-apk-")
         .tempdir_in(parent)?;
     let payload = work.path().join("payload");
-    let lib = payload.join("lib/x86_64");
+    let lib = payload.join(format!("lib/{lib_abi}"));
     fs::create_dir_all(&lib)?;
     fs::copy(library, lib.join("libboardcraft_kit_fixture.so"))?;
     let classes = work.path().join("classes");
@@ -73,7 +85,7 @@ pub(crate) fn build(root: &Path, output: &Path) -> Result<()> {
     ensure!(!bytecode.is_empty(), "no upstream IME bytecode produced");
     checked(
         Command::new(tools.join("d8.bat"))
-            .args(["--min-api", "28", "--lib"])
+            .args(["--min-api", "29", "--lib"])
             .arg(&platform)
             .arg("--output")
             .arg(&payload)
@@ -125,7 +137,7 @@ pub(crate) fn build(root: &Path, output: &Path) -> Result<()> {
     published.as_file().sync_all()?;
     published.persist_noclobber(output).map_err(|e| e.error)?;
     work.close()?;
-    println!("Built signed x86_64 Android debug APK");
+    println!("Built signed {lib_abi} Android debug APK");
     Ok(())
 }
 

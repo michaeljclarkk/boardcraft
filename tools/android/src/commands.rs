@@ -25,6 +25,9 @@ enum Command {
     BuildDebug {
         #[arg(long)]
         output_apk: PathBuf,
+        /// Device ABI: x86_64 (default) or arm64.
+        #[arg(long, default_value = "x86_64")]
+        abi: String,
     },
     /// Refuse shared/remote adb and validate the already booted dedicated AVD.
     CheckDevice,
@@ -37,7 +40,7 @@ pub fn run() -> Result<()> {
     match cli.command {
         Command::PrepareMobile => prepare::prepare(&root.join("android")),
         Command::TestPrepareMobile => prepare::verify_preparation(&root.join("android")),
-        Command::BuildDebug { output_apk } => package::build(&root, &output_apk),
+        Command::BuildDebug { output_apk, abi } => package::build(&root, &output_apk, &abi),
         Command::CheckDevice => device::Device::from_env()?.validate(),
     }
 }
