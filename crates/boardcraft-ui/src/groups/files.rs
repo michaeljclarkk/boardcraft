@@ -5,10 +5,16 @@ use boardcraft_mobile_edit_client::{
     UploadColumnFile,
 };
 use gpui_kit::{
-    AnyElement, Image, ImageFormat, ObjectFit, ScrollHandle, StyledImage, SvgRenderer,
-    component::{Icon, button::ButtonVariants},
-    img, rems,
+    AnyElement, Image, ImageFormat, ObjectFit, RenderImage, ScrollHandle, StyledImage, SvgRenderer,
+    base::Selectable,
+    component::{
+        Icon,
+        button::ButtonVariants,
+        input::{Input, InputState},
+    },
+    img, px, rems,
 };
+use image::{Frame, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -77,6 +83,22 @@ const TEXT_PREVIEW_BYTES: u64 = 1024 * 1024;
 const MIN_ZOOM: f32 = 0.5;
 const MAX_ZOOM: f32 = 3.;
 const ZOOM_STEP: f32 = 0.25;
+// Render PDF pages at a resolution that stays sharp at the largest preview zoom while
+// respecting craft-pdf's per-side and total-pixel limits.
+const PDF_TARGET_WIDTH: f32 = 1400.;
+const PDF_MAX_HEIGHT: f32 = 2400.;
+const PDF_MAX_SCALE: f32 = 3.;
+const PDF_MIN_ZOOM: u32 = 50;
+const PDF_MAX_ZOOM: u32 = 400;
+const PDF_ZOOM_STEP: u32 = 25;
+const PDF_RENDERED_NOTE: &str = "Rendering the PDF page…";
+const PDF_PASSWORD_NOTE: &str = "This PDF is password protected. Enter its password to preview it.";
+const PDF_WRONG_PASSWORD_NOTE: &str =
+    "That password did not open this PDF. Try again or download the original.";
+const PDF_FAILED_NOTE: &str =
+    "This PDF could not be read. Download the original to open it in another app.";
+const PDF_PAGE_FAILED_NOTE: &str =
+    "This PDF page could not be displayed. Download the original to open it in another app.";
 const DATABASE_NOTE: &str = "Interactive database preview is available for board attachments. Download this private file to open it.";
 const UNAVAILABLE_NOTE: &str =
     "Preview is unavailable for this file type. Download the original to open it.";
@@ -113,8 +135,75 @@ enum LoadPlan {
 enum PreviewState {
     Loading,
     Image(Arc<Image>),
+    Pdf(Arc<PdfPreview>),
+    PdfLocked(Arc<PdfLocked>),
     Text(String),
     Note(String),
+}
+
+/// How a PDF page is sized inside the preview body. `Zoom` is a percentage of the
+/// page's natural size, matching the built-in viewer Tuesday embeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PdfFit {
+    Page,
+    Width,
+    Zoom(u32),
+}
+
+/// One rasterized page plus the document bytes kept for page navigation and rotation.
+#[derive(Debug)]
+struct PdfPreview {
+    bytes: Arc<Vec<u8>>,
+    password: String,
+    page_count: usize,
+    page_index: usize,
+    image: Arc<RenderImage>,
+    /// Rotated page size in PDF points (1/72 inch).
+    page_width: f32,
+    page_height: f32,
+    fit: PdfFit,
+    /// Clockwise extra rotation: 0, 90, 180 or 270.
+    rotation: u16,
+}
+
+impl PartialEq for PdfPreview {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.bytes, &other.bytes)
+            && self.page_index == other.page_index
+            && self.fit == other.fit
+            && self.rotation == other.rotation
+            && Arc::ptr_eq(&self.image, &other.image)
+    }
+}
+
+/// A protected document whose bytes are retained so the entered password can open it.
+#[derive(Debug)]
+struct PdfLocked {
+    bytes: Arc<Vec<u8>>,
+    failed: bool,
+}
+
+impl PartialEq for PdfLocked {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.bytes, &other.bytes) && self.failed == other.failed
+    }
+}
+
+/// A rasterized page before it is wrapped in shared preview state.
+#[derive(Debug)]
+struct PdfRender {
+    image: Arc<RenderImage>,
+    page_count: usize,
+    page_width: f32,
+    page_height: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PdfFailure {
+    PasswordRequired,
+    WrongPassword,
+    Unreadable,
+    Render,
 }
 
 struct Preview {
@@ -222,7 +311,8 @@ fn preview_plan(content_type: &str, name: &str, size: u64) -> LoadPlan {
     }
     match preview_kind(content_type, name) {
         PreviewKind::Database => LoadPlan::Note(DATABASE_NOTE),
-        PreviewKind::Pdf | PreviewKind::Audio | PreviewKind::Video | PreviewKind::None => {
+        PreviewKind::Pdf => LoadPlan::Read(PreviewKind::Pdf),
+        PreviewKind::Audio | PreviewKind::Video | PreviewKind::None => {
             LoadPlan::Note(UNAVAILABLE_NOTE)
         }
         PreviewKind::Text if size > TEXT_PREVIEW_BYTES => LoadPlan::Note(TEXT_LIMIT_NOTE),
@@ -277,6 +367,120 @@ fn loaded_preview(
     }
 }
 
+fn pdf_failure(error: craft_pdf::OpenError, password: &str) -> PdfFailure {
+    match error {
+        craft_pdf::OpenError::Load(craft_pdf::syntax::LoadPdfError::Decryption(_)) => {
+            if password.is_empty() {
+                PdfFailure::PasswordRequired
+            } else {
+                PdfFailure::WrongPassword
+            }
+        }
+        _ => PdfFailure::Unreadable,
+    }
+}
+
+/// Rotate premultiplied BGRA pixels clockwise by 90, 180 or 270 degrees.
+fn rotate_bgra(pixels: &[u8], width: u32, height: u32, rotation: u16) -> (Vec<u8>, u32, u32) {
+    if rotation % 360 == 0 {
+        return (pixels.to_vec(), width, height);
+    }
+    let (w, h) = (width as usize, height as usize);
+    let (new_w, new_h) = if rotation % 180 == 90 { (h, w) } else { (w, h) };
+    let mut out = vec![0u8; pixels.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = match rotation % 360 {
+                90 => (h - 1 - y, x),
+                180 => (w - 1 - x, h - 1 - y),
+                _ => (y, w - 1 - x),
+            };
+            let src = (y * w + x) * 4;
+            let dst = (dy * new_w + dx) * 4;
+            out[dst..dst + 4].copy_from_slice(&pixels[src..src + 4]);
+        }
+    }
+    (out, new_w as u32, new_h as u32)
+}
+
+/// Parse and rasterize one PDF page into a GPUI image. `rotation` is extra clockwise
+/// rotation; the page's own `/Rotate` is already applied by the shared renderer.
+fn render_pdf_page(
+    bytes: &[u8],
+    page_index: usize,
+    rotation: u16,
+    password: &str,
+) -> Result<PdfRender, PdfFailure> {
+    let pdf = craft_pdf::open_slice(bytes, (!password.is_empty()).then_some(password))
+        .map_err(|error| pdf_failure(error, password))?;
+    let pages = pdf.pages();
+    let page_count = pages.len();
+    if page_count == 0 {
+        return Err(PdfFailure::Unreadable);
+    }
+    let page = &pages[page_index.min(page_count - 1)];
+    let (page_width, page_height) = page.render_dimensions();
+    if !(page_width.is_finite()
+        && page_height.is_finite()
+        && page_width > 0.
+        && page_height > 0.)
+    {
+        return Err(PdfFailure::Unreadable);
+    }
+    let scale = (PDF_TARGET_WIDTH / page_width)
+        .min(PDF_MAX_HEIGHT / page_height)
+        .min(PDF_MAX_SCALE)
+        .max(0.1);
+    let options = craft_pdf::raster::Options {
+        scale: [scale, scale],
+        background: [255; 4],
+        ..Default::default()
+    };
+    let raster = craft_pdf::raster::render(
+        page,
+        &craft_pdf::raster::RenderCache::new(),
+        &Default::default(),
+        &options,
+    )
+    .map_err(|_| PdfFailure::Render)?;
+    let mut pixels = raster.bytes().to_vec();
+    // craft-pdf returns premultiplied RGBA8; GPUI's image cache expects BGRA bytes.
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let (pixels, width, height) = rotate_bgra(&pixels, raster.width, raster.height, rotation);
+    let buffer = RgbaImage::from_raw(width, height, pixels).ok_or(PdfFailure::Render)?;
+    let image = Arc::new(RenderImage::new(vec![Frame::new(buffer)]));
+    let (page_width, page_height) = if rotation % 180 == 90 {
+        (page_height, page_width)
+    } else {
+        (page_width, page_height)
+    };
+    Ok(PdfRender {
+        image,
+        page_count,
+        page_width,
+        page_height,
+    })
+}
+
+fn pdf_message(failure: PdfFailure) -> &'static str {
+    match failure {
+        PdfFailure::PasswordRequired => PDF_PASSWORD_NOTE,
+        PdfFailure::WrongPassword => PDF_WRONG_PASSWORD_NOTE,
+        PdfFailure::Unreadable => PDF_FAILED_NOTE,
+        PdfFailure::Render => PDF_PAGE_FAILED_NOTE,
+    }
+}
+
+fn pdf_zoom_out(zoom: u32) -> u32 {
+    zoom.saturating_sub(PDF_ZOOM_STEP).max(PDF_MIN_ZOOM)
+}
+
+fn pdf_zoom_in(zoom: u32) -> u32 {
+    zoom.saturating_add(PDF_ZOOM_STEP).min(PDF_MAX_ZOOM)
+}
+
 fn format_file_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
@@ -326,6 +530,7 @@ pub(super) struct FilesCell {
     page: Option<FilePage>,
     preview: Option<Preview>,
     zoom: f32,
+    pdf_password: Entity<InputState>,
     downloading: bool,
     error: Option<String>,
     pending_files: Vec<PendingFile>,
@@ -341,6 +546,7 @@ pub(super) struct FilesCell {
     download_request: Option<Task<()>>,
     storage: Option<Task<()>>,
     _focus_events: Vec<Subscription>,
+    _password_events: Vec<Subscription>,
 }
 
 impl FilesCell {
@@ -367,6 +573,17 @@ impl FilesCell {
         let blurred = w.on_focus_out(&focus, cx, move |_, _, cx| {
             let _ = owner.update(cx, |_, cx| cx.notify());
         });
+        let pdf_password = cx.new(|cx| {
+            InputState::new(w, cx)
+                .placeholder("PDF password")
+                .masked(true)
+        });
+        let password_events = cx.subscribe_in(&pdf_password, w, |cell, _, event, w, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let password = cell.pdf_password.read(cx).value().to_string();
+                cell.unlock_pdf(password, w, cx);
+            }
+        });
         Self {
             binding,
             board,
@@ -391,6 +608,7 @@ impl FilesCell {
             page: None,
             preview: None,
             zoom: 1.,
+            pdf_password,
             downloading: false,
             error: None,
             pending_files: Vec::new(),
@@ -409,6 +627,7 @@ impl FilesCell {
             download_request: None,
             storage: None,
             _focus_events: vec![focused, blurred],
+            _password_events: vec![password_events],
         }
     }
     pub(super) fn sync(
@@ -852,7 +1071,57 @@ impl FilesCell {
         );
         self.request = Some(cx.spawn_in(w, async move |cell, cx| {
             let bytes = session::read_file(&binding, board, column, item, id, &executor).await;
-            let _ = cell.update_in(cx, |cell, _, cx| {
+            let rendered = match bytes {
+                Ok(bytes) if kind == PreviewKind::Pdf => {
+                    let bytes = Arc::new(bytes);
+                    let render_bytes = bytes.clone();
+                    let render = executor
+                        .spawn(async move { render_pdf_page(&render_bytes, 0, 0, "") })
+                        .await;
+                    Some((bytes, render))
+                }
+                Ok(bytes) => {
+                    let state = loaded_preview(kind, &content_type, bytes, svg);
+                    let _ = cell.update_in(cx, |cell, _, cx| {
+                        cell.work = Work::Idle;
+                        if !cell
+                            .preview
+                            .as_ref()
+                            .is_some_and(|preview| preview.file.id == id)
+                        {
+                            cx.notify();
+                            return;
+                        }
+                        if let Some(preview) = cell.preview.as_mut() {
+                            preview.state = state;
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+                Err(error) => {
+                    let _ = cell.update_in(cx, |cell, _, cx| {
+                        cell.work = Work::Idle;
+                        if !cell
+                            .preview
+                            .as_ref()
+                            .is_some_and(|preview| preview.file.id == id)
+                        {
+                            cx.notify();
+                            return;
+                        }
+                        // The reference clears the loaded body and keeps the
+                        // error banner plus Retry; an empty note is no body.
+                        if let Some(preview) = cell.preview.as_mut() {
+                            preview.state = PreviewState::Note(String::new());
+                        }
+                        cell.fail(error, cx);
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let _ = cell.update_in(cx, |cell, w, cx| {
                 cell.work = Work::Idle;
                 if !cell
                     .preview
@@ -862,27 +1131,221 @@ impl FilesCell {
                     cx.notify();
                     return;
                 }
-                match bytes {
-                    Ok(bytes) => {
-                        let state = loaded_preview(kind, &content_type, bytes, svg);
-                        if let Some(preview) = cell.preview.as_mut() {
-                            preview.state = state;
+                let Some((bytes, render)) = rendered else {
+                    cx.notify();
+                    return;
+                };
+                if let Some(preview) = cell.preview.as_mut() {
+                    preview.state = match render {
+                        Ok(render) => PreviewState::Pdf(Arc::new(PdfPreview {
+                            bytes,
+                            password: String::new(),
+                            page_count: render.page_count,
+                            page_index: 0,
+                            image: render.image,
+                            page_width: render.page_width,
+                            page_height: render.page_height,
+                            fit: PdfFit::Page,
+                            rotation: 0,
+                        })),
+                        Err(PdfFailure::PasswordRequired) => {
+                            PreviewState::PdfLocked(Arc::new(PdfLocked {
+                                bytes,
+                                failed: false,
+                            }))
                         }
-                    }
-                    Err(error) => {
-                        // The reference clears the loaded body and keeps the
-                        // error banner plus Retry; an empty note is no body.
-                        if let Some(preview) = cell.preview.as_mut() {
-                            preview.state = PreviewState::Note(String::new());
-                        }
-                        cell.fail(error, cx);
-                    }
+                        Err(failure) => PreviewState::Note(pdf_message(failure).into()),
+                    };
+                }
+                // A protected document always starts from an empty, focused
+                // password prompt rather than a stale attempt for another file.
+                if matches!(
+                    cell.preview.as_ref().map(|preview| &preview.state),
+                    Some(PreviewState::PdfLocked(_))
+                ) {
+                    cell.pdf_password
+                        .update(cx, |input, cx| input.set_value("", w, cx));
+                    let focus = cell.pdf_password.read(cx).focus_handle(cx);
+                    focus.focus(w, cx);
                 }
                 cx.notify();
             });
         }));
         cx.notify();
     }
+    fn pdf_page_index(&self) -> Option<usize> {
+        match self.preview.as_ref()?.state {
+            PreviewState::Pdf(ref pdf) => Some(pdf.page_index),
+            _ => None,
+        }
+    }
+
+    fn pdf_rotation(&self) -> Option<u16> {
+        match self.preview.as_ref()?.state {
+            PreviewState::Pdf(ref pdf) => Some(pdf.rotation),
+            _ => None,
+        }
+    }
+
+    fn pdf_zoom(&self) -> Option<u32> {
+        match self.preview.as_ref()?.state {
+            PreviewState::Pdf(ref pdf) => match pdf.fit {
+                PdfFit::Zoom(value) => Some(value),
+                PdfFit::Page | PdfFit::Width => Some(100),
+            },
+            _ => None,
+        }
+    }
+
+    /// Replace the displayed PDF page after rendering it off the UI thread. The
+    /// document bytes and password stay in the state so navigation does not refetch.
+    fn show_pdf_page(&mut self, index: usize, rotation: u16, w: &mut Window, cx: &mut Context<Self>) {
+        if self.work != Work::Idle {
+            return;
+        }
+        let Some(preview) = self.preview.as_ref() else {
+            return;
+        };
+        let PreviewState::Pdf(pdf) = &preview.state else {
+            return;
+        };
+        let bytes = pdf.bytes.clone();
+        let password = pdf.password.clone();
+        let fit = pdf.fit;
+        let executor = cx.background_executor().clone();
+        self.work = Work::Preview;
+        self.error = None;
+        self.request = Some(cx.spawn_in(w, async move |cell, cx| {
+            let result = executor
+                .spawn(async move { render_pdf_page(&bytes, index, rotation, &password) })
+                .await;
+            let _ = cell.update_in(cx, |cell, _, cx| {
+                cell.work = Work::Idle;
+                let Some(preview) = cell.preview.as_mut() else {
+                    cx.notify();
+                    return;
+                };
+                let PreviewState::Pdf(current) = &preview.state else {
+                    cx.notify();
+                    return;
+                };
+                match result {
+                    Ok(render) => {
+                        preview.state = PreviewState::Pdf(Arc::new(PdfPreview {
+                            bytes: current.bytes.clone(),
+                            password: current.password.clone(),
+                            page_count: render.page_count,
+                            page_index: index.min(render.page_count.saturating_sub(1)),
+                            image: render.image,
+                            page_width: render.page_width,
+                            page_height: render.page_height,
+                            fit,
+                            rotation: rotation % 360,
+                        }));
+                    }
+                    Err(failure) => cell.error = Some(pdf_message(failure).into()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn set_pdf_fit(&mut self, fit: PdfFit, cx: &mut Context<Self>) {
+        let Some(preview) = self.preview.as_mut() else {
+            return;
+        };
+        let PreviewState::Pdf(pdf) = &preview.state else {
+            return;
+        };
+        preview.state = PreviewState::Pdf(Arc::new(PdfPreview {
+            bytes: pdf.bytes.clone(),
+            password: pdf.password.clone(),
+            page_count: pdf.page_count,
+            page_index: pdf.page_index,
+            image: pdf.image.clone(),
+            page_width: pdf.page_width,
+            page_height: pdf.page_height,
+            fit,
+            rotation: pdf.rotation,
+        }));
+        cx.notify();
+    }
+
+    fn unlock_pdf(&mut self, password: String, w: &mut Window, cx: &mut Context<Self>) {
+        if self.work != Work::Idle {
+            return;
+        }
+        // An empty prompt is not a password attempt; keep the prompt as-is.
+        if password.is_empty() {
+            let focus = self.pdf_password.read(cx).focus_handle(cx);
+            focus.focus(w, cx);
+            return;
+        }
+        let Some(preview) = self.preview.as_ref() else {
+            return;
+        };
+        let PreviewState::PdfLocked(locked) = &preview.state else {
+            return;
+        };
+        let bytes = locked.bytes.clone();
+        self.work = Work::Preview;
+        self.error = None;
+        let executor = cx.background_executor().clone();
+        self.request = Some(cx.spawn_in(w, async move |cell, cx| {
+            let attempt = password.clone();
+            let render_bytes = bytes.clone();
+            let result = executor
+                .spawn(async move { render_pdf_page(&render_bytes, 0, 0, &attempt) })
+                .await;
+            let _ = cell.update_in(cx, |cell, w, cx| {
+                cell.work = Work::Idle;
+                let Some(preview) = cell.preview.as_mut() else {
+                    cx.notify();
+                    return;
+                };
+                let PreviewState::PdfLocked(locked) = &preview.state else {
+                    cx.notify();
+                    return;
+                };
+                preview.state = match result {
+                    Ok(render) => PreviewState::Pdf(Arc::new(PdfPreview {
+                        bytes: locked.bytes.clone(),
+                        password,
+                        page_count: render.page_count,
+                        page_index: 0,
+                        image: render.image,
+                        page_width: render.page_width,
+                        page_height: render.page_height,
+                        fit: PdfFit::Page,
+                        rotation: 0,
+                    })),
+                    Err(PdfFailure::WrongPassword | PdfFailure::PasswordRequired) => {
+                        PreviewState::PdfLocked(Arc::new(PdfLocked {
+                            bytes: locked.bytes.clone(),
+                            failed: true,
+                        }))
+                    }
+                    Err(failure) => PreviewState::Note(pdf_message(failure).into()),
+                };
+                // The entered secret does not outlive the attempt. A failed
+                // attempt clears the masked field and returns focus to it.
+                let retry = matches!(&preview.state, PreviewState::PdfLocked(_));
+                let unlocked = matches!(&preview.state, PreviewState::Pdf(_));
+                if retry || unlocked {
+                    cell.pdf_password
+                        .update(cx, |input, cx| input.set_value("", w, cx));
+                }
+                if retry {
+                    let focus = cell.pdf_password.read(cx).focus_handle(cx);
+                    focus.focus(w, cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn download(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.downloading {
             return;
@@ -975,6 +1438,7 @@ impl FilesCell {
             let next = files.get(ix + 1).map(|file| file.id);
             let image = matches!(preview.state, PreviewState::Image(_));
             let text = matches!(preview.state, PreviewState::Text(_));
+            let pdf = matches!(preview.state, PreviewState::Pdf(_) | PreviewState::PdfLocked(_));
             body = body.child(
                 div()
                     .flex()
@@ -1007,6 +1471,7 @@ impl FilesCell {
                             .label("Download")
                             .icon(gpui_kit::assets::IconName::Download)
                             .disabled(self.downloading)
+                            .when(touch, |button| button.min_h(rems(2.75)))
                             .on_click(cx.listener(|cell, _, w, cx| cell.download(w, cx))),
                     )
                     .when(image, |toolbar| {
@@ -1016,6 +1481,7 @@ impl FilesCell {
                                     .label("−")
                                     .accessibility_label("Zoom out")
                                     .disabled(busy || self.zoom <= MIN_ZOOM)
+                                    .when(touch, |button| button.min_h(rems(2.75)))
                                     .on_click(cx.listener(|cell, _, _, cx| {
                                         cell.zoom = zoom_out(cell.zoom);
                                         cx.notify();
@@ -1026,6 +1492,7 @@ impl FilesCell {
                                     .label(format_zoom(self.zoom))
                                     .accessibility_label("Reset image zoom")
                                     .disabled(busy)
+                                    .when(touch, |button| button.min_h(rems(2.75)))
                                     .on_click(cx.listener(|cell, _, _, cx| {
                                         cell.zoom = 1.;
                                         cx.notify();
@@ -1036,6 +1503,7 @@ impl FilesCell {
                                     .label("+")
                                     .accessibility_label("Zoom in")
                                     .disabled(busy || self.zoom >= MAX_ZOOM)
+                                    .when(touch, |button| button.min_h(rems(2.75)))
                                     .on_click(cx.listener(|cell, _, _, cx| {
                                         cell.zoom = zoom_in(cell.zoom);
                                         cx.notify();
@@ -1048,6 +1516,7 @@ impl FilesCell {
                                 Button::new("column-file-preview-previous")
                                     .label("Previous file")
                                     .disabled(busy || previous.is_none())
+                                    .when(touch, |button| button.min_h(rems(2.75)))
                                     .on_click(cx.listener(move |cell, _, w, cx| {
                                         if let Some(id) = previous {
                                             cell.preview(id, w, cx);
@@ -1058,6 +1527,7 @@ impl FilesCell {
                                 Button::new("column-file-preview-next")
                                     .label("Next file")
                                     .disabled(busy || next.is_none())
+                                    .when(touch, |button| button.min_h(rems(2.75)))
                                     .on_click(cx.listener(move |cell, _, w, cx| {
                                         if let Some(id) = next {
                                             cell.preview(id, w, cx);
@@ -1069,16 +1539,20 @@ impl FilesCell {
                         Button::new("column-file-preview-retry")
                             .label("Reload preview")
                             .disabled(busy)
+                            .when(touch, |button| button.min_h(rems(2.75)))
                             .on_click(cx.listener(move |cell, _, w, cx| cell.preview(id, w, cx))),
                     )
                     .child(
                         Button::new("column-files-back")
                             .label("Back to files")
                             .disabled(busy)
-                            .on_click(cx.listener(|cell, _, _, cx| {
+                            .when(touch, |button| button.min_h(rems(2.75)))
+                            .on_click(cx.listener(|cell, _, w, cx| {
                                 cell.preview = None;
                                 cell.error = None;
                                 cell.zoom = 1.;
+                                cell.pdf_password
+                                    .update(cx, |input, cx| input.set_value("", w, cx));
                                 cx.notify();
                             })),
                     ),
@@ -1128,6 +1602,217 @@ impl FilesCell {
                         .flex_shrink_0()
                         .into_any_element()
                 }
+                PreviewState::Pdf(pdf) => {
+                    let index = pdf.page_index;
+                    let count = pdf.page_count;
+                    let rotation = pdf.rotation;
+                    let zoom = match pdf.fit {
+                        PdfFit::Zoom(value) => value,
+                        PdfFit::Page | PdfFit::Width => 100,
+                    };
+                    let page_image = img(pdf.image.clone()).object_fit(ObjectFit::Contain);
+                    let page_image = match pdf.fit {
+                        PdfFit::Page => page_image.max_w_full().max_h_full(),
+                        PdfFit::Width => page_image.w_full(),
+                        PdfFit::Zoom(value) => {
+                            let factor = value as f32 / 100.;
+                            page_image
+                                .w(px(pdf.page_width * 4. / 3. * factor))
+                                .h(px(pdf.page_height * 4. / 3. * factor))
+                        }
+                    };
+                    let rendering = matches!(self.work, Work::Preview);
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .id("column-file-pdf-toolbar")
+                                .role(Role::Toolbar)
+                                .aria_label("PDF preview tools")
+                                .test_support()
+                                .w_full()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_center()
+                                .gap_2()
+                                .child(
+                                    Button::new("column-file-pdf-previous-page")
+                                        .label("‹")
+                                        .accessibility_label("Previous page")
+                                        .disabled(busy || index == 0)
+                                        .when(touch, |button| button.min_h(rems(2.75)))
+                                        .on_click(cx.listener(|cell, _, w, cx| {
+                                            let Some(index) = cell.pdf_page_index() else {
+                                                return;
+                                            };
+                                            let rotation = cell.pdf_rotation().unwrap_or(0);
+                                            cell.show_pdf_page(
+                                                index.saturating_sub(1),
+                                                rotation,
+                                                w,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("column-file-pdf-page-number")
+                                        .role(Role::Status)
+                                        .aria_label(format!("{} / {}", index + 1, count))
+                                        .test_support()
+                                        .text_sm()
+                                        .child(format!("{} / {}", index + 1, count)),
+                                )
+                                .child(
+                                    Button::new("column-file-pdf-next-page")
+                                        .label("›")
+                                        .accessibility_label("Next page")
+                                        .disabled(busy || index + 1 >= count)
+                                        .when(touch, |button| button.min_h(rems(2.75)))
+                                        .on_click(cx.listener(|cell, _, w, cx| {
+                                            let Some(index) = cell.pdf_page_index() else {
+                                                return;
+                                            };
+                                            let rotation = cell.pdf_rotation().unwrap_or(0);
+                                            cell.show_pdf_page(index + 1, rotation, w, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("column-file-pdf-zoom-out")
+                                        .label("−")
+                                        .accessibility_label("Zoom out")
+                                        .disabled(busy || zoom <= PDF_MIN_ZOOM)
+                                        .when(touch, |button| button.min_h(rems(2.75)))
+                                        .on_click(cx.listener(|cell, _, _, cx| {
+                                            let next = pdf_zoom_out(cell.pdf_zoom().unwrap_or(100));
+                                            cell.set_pdf_fit(PdfFit::Zoom(next), cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("column-file-pdf-zoom-reset")
+                                        .label(format!("{zoom}%"))
+                                        .accessibility_label("Reset PDF zoom")
+                                        .disabled(busy)
+                                        .when(touch, |button| button.min_h(rems(2.75)))
+                                        .on_click(cx.listener(|cell, _, _, cx| {
+                                            cell.set_pdf_fit(PdfFit::Zoom(100), cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("column-file-pdf-zoom-in")
+                                        .label("+")
+                                        .accessibility_label("Zoom in")
+                                        .disabled(busy || zoom >= PDF_MAX_ZOOM)
+                                        .when(touch, |button| button.min_h(rems(2.75)))
+                                        .on_click(cx.listener(|cell, _, _, cx| {
+                                            let next = pdf_zoom_in(cell.pdf_zoom().unwrap_or(100));
+                                            cell.set_pdf_fit(PdfFit::Zoom(next), cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("column-file-pdf-fit-page")
+                                        .label("Fit page")
+                                        .disabled(busy)
+                                        .selected(pdf.fit == PdfFit::Page)
+                                        .toggled(pdf.fit == PdfFit::Page)
+                                        .when(touch, |button| button.min_h(rems(2.75)))
+                                        .on_click(cx.listener(|cell, _, _, cx| {
+                                            cell.set_pdf_fit(PdfFit::Page, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("column-file-pdf-fit-width")
+                                        .label("Fit width")
+                                        .disabled(busy)
+                                        .selected(pdf.fit == PdfFit::Width)
+                                        .toggled(pdf.fit == PdfFit::Width)
+                                        .when(touch, |button| button.min_h(rems(2.75)))
+                                        .on_click(cx.listener(|cell, _, _, cx| {
+                                            cell.set_pdf_fit(PdfFit::Width, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("column-file-pdf-rotate")
+                                        .label("Rotate")
+                                        .accessibility_label("Rotate PDF page clockwise")
+                                        .disabled(busy)
+                                        .when(touch, |button| button.min_h(rems(2.75)))
+                                        .on_click(cx.listener(move |cell, _, w, cx| {
+                                            cell.show_pdf_page(index, (rotation + 90) % 360, w, cx);
+                                        })),
+                                ),
+                        )
+                        .when(rendering, |view| {
+                            view.child(
+                                div()
+                                    .id("column-file-pdf-rendering")
+                                    .role(Role::Status)
+                                    .aria_label(PDF_RENDERED_NOTE)
+                                    .test_support()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(PDF_RENDERED_NOTE),
+                            )
+                        })
+                        .child(
+                            page_image
+                                .id("column-file-preview-pdf-page")
+                                .test_support()
+                                .flex_shrink_0(),
+                        )
+                        .into_any_element()
+                }
+                PreviewState::PdfLocked(locked) => {
+                    let failed = locked.failed;
+                    div()
+                        .w_full()
+                        .max_w(px(420.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .id("column-file-pdf-password-note")
+                                .role(if failed { Role::Alert } else { Role::Status })
+                                .test_support()
+                                .text_center()
+                                .text_color(if failed {
+                                    cx.theme().danger
+                                } else {
+                                    cx.theme().muted_foreground
+                                })
+                                .child(if failed {
+                                    PDF_WRONG_PASSWORD_NOTE
+                                } else {
+                                    PDF_PASSWORD_NOTE
+                                }),
+                        )
+                        .child(
+                            Input::new(&self.pdf_password)
+                                .id("column-file-pdf-password")
+                                .aria_label("PDF password")
+                                .disabled(busy)
+                                .w_full()
+                                .when(touch, |input| input.large().min_h(rems(3.25))),
+                        )
+                        .child(
+                            Button::new("column-file-pdf-unlock")
+                                .label("Open PDF")
+                                .disabled(busy)
+                                .when(touch, |button| button.large().min_h(rems(2.75)))
+                                .on_click(cx.listener(|cell, _, w, cx| {
+                                    let password = cell.pdf_password.read(cx).value().to_string();
+                                    cell.unlock_pdf(password, w, cx);
+                                })),
+                        )
+                        .into_any_element()
+                }
             };
             body = body.child(
                 div()
@@ -1144,7 +1829,9 @@ impl FilesCell {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .when(text, |content| content.items_stretch().justify_start())
+                    .when(text || pdf, |content| {
+                        content.items_stretch().justify_start()
+                    })
                     .child(content),
             );
             return body.into_any_element();
@@ -2136,6 +2823,140 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert_eq!(calls.get(), 2);
+    }
+
+    const PDF_TWO_PAGES: &[u8] = concat!(
+        "%PDF-1.7\n",
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        "2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj\n",
+        "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 6 0 R >> >> /Contents 5 0 R >> endobj\n",
+        "4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 6 0 R >> >> /Contents 7 0 R >> endobj\n",
+        "5 0 obj << /Length 38 >> stream\n",
+        "BT /F1 24 Tf 40 120 Td (Page 1) Tj ET\n",
+        "endstream endobj\n",
+        "6 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+        "7 0 obj << /Length 38 >> stream\n",
+        "BT /F1 24 Tf 40 120 Td (Page 2) Tj ET\n",
+        "endstream endobj\n",
+        "trailer << /Root 1 0 R >>\n",
+        "%%EOF\n",
+    )
+    .as_bytes();
+
+    #[test]
+    fn files_pdf_renders_pages_and_rotates_the_page_geometry() {
+        let first = render_pdf_page(PDF_TWO_PAGES, 0, 0, "").unwrap();
+        assert_eq!(first.page_count, 2);
+        assert!((first.page_width - 300.).abs() < 0.01);
+        assert!((first.page_height - 200.).abs() < 0.01);
+        assert!(first.image.size(0).width.0 > 0);
+        let rotated = render_pdf_page(PDF_TWO_PAGES, 0, 90, "").unwrap();
+        assert!((rotated.page_width - 200.).abs() < 0.01);
+        assert!((rotated.page_height - 300.).abs() < 0.01);
+        assert_eq!(
+            rotated.image.size(0).width,
+            first.image.size(0).height,
+            "a quarter turn swaps the raster axes"
+        );
+    }
+
+    #[test]
+    fn files_pdf_zoom_steps_clamp_between_fifty_and_four_hundred_percent() {
+        assert_eq!(pdf_zoom_out(100), 75);
+        assert_eq!(pdf_zoom_out(50), 50);
+        assert_eq!(pdf_zoom_in(100), 125);
+        assert_eq!(pdf_zoom_in(400), 400);
+    }
+
+    #[test]
+    fn files_pdf_is_a_read_preview_within_the_shared_size_limit() {
+        assert_eq!(
+            preview_plan("application/pdf", "doc.pdf", 100),
+            LoadPlan::Read(PreviewKind::Pdf)
+        );
+        assert_eq!(
+            preview_plan("application/pdf", "doc.pdf", MAX_PREVIEW_BYTES + 1),
+            LoadPlan::Note(TOO_LARGE_NOTE)
+        );
+        assert_eq!(
+            preview_plan("application/octet-stream", "sheet.pdf", 100),
+            LoadPlan::Read(PreviewKind::Pdf)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn files_pdf_preview_shows_page_controls_and_navigates(cx: &mut TestAppContext) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let bytes = Arc::new(PDF_TWO_PAGES.to_vec());
+        let render = render_pdf_page(&bytes, 0, 0, "").unwrap();
+        cx.update_window(window, |_, w, cx| {
+            let mut read = snapshot();
+            read.cells[0].value = CellValue::Files(1);
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.click(trigger(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            cell.update(cx, |cell, cx| {
+                let page = page_of("doc.pdf", bytes.len() as u64, "application/pdf");
+                let file = page.files[0].clone();
+                cell.page = Some(page);
+                cell.preview = Some(Preview {
+                    file,
+                    state: PreviewState::Pdf(Arc::new(PdfPreview {
+                        bytes: bytes.clone(),
+                        password: String::new(),
+                        page_count: render.page_count,
+                        page_index: 0,
+                        image: render.image,
+                        page_width: render.page_width,
+                        page_height: render.page_height,
+                        fit: PdfFit::Page,
+                        rotation: 0,
+                    })),
+                });
+                cell.loading = false;
+                cell.error = None;
+                cell.work = Work::Idle;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.find("column-file-pdf-toolbar").visible());
+            assert!(w.find("column-file-preview-pdf-page").visible());
+            assert_eq!(
+                w.find("column-file-pdf-page-number").label(),
+                Some("1 / 2")
+            );
+            w.click("column-file-pdf-next-page", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            w.render_frame(cx);
+            assert_eq!(cell.read(cx).pdf_page_index(), Some(1));
+            assert_eq!(
+                w.find("column-file-pdf-page-number").label(),
+                Some("2 / 2")
+            );
+            assert_eq!(
+                w.find("column-file-pdf-next-page").disabled(),
+                Some(true)
+            );
+            w.click("column-file-pdf-fit-width", cx);
+            assert_eq!(
+                cell.read(cx).preview.as_ref().map(|preview| match &preview.state {
+                    PreviewState::Pdf(pdf) => pdf.fit,
+                    _ => PdfFit::Page,
+                }),
+                Some(PdfFit::Width)
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

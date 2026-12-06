@@ -1,5 +1,21 @@
 # Workflow and gap register
 
+## 2026-12-06 — PDF preview in the Files manager
+
+The reference preview hands a PDF to Chromium's built-in viewer in an iframe; the port had only the unsupported-type note because no Rust PDF renderer existed. The owner approved the storytold pure-Rust stack for this work.
+
+`crates/boardcraft-ui` now depends on `craft-pdf` from `https://github.com/storytold/craft-libs` at `9888a585552d872ec94734daf064f96a0a25c41e` with the `raster` feature, plus `image` 0.25 `default-features = false` for GPUI's raw frame. The root and Android manifests pin the matching `hayro`, `hayro-interpret`, `hayro-syntax`, `hayro-jbig2`, `hayro-cmap`, `hayro-postscript`, `vello_cpu` and `vello_common` patches; the reader needs the vendored vello coverage hooks as well as the Hayro entries. `craft-pdf` is pure Rust and builds for Windows, `wasm32-unknown-unknown` and the Android NDK.
+
+One shared state machine in `groups/files.rs` now has `Pdf` and `PdfLocked` alongside `Loading`, `Image`, `Text` and `Note`. `preview_plan` reads `application/pdf` (or the `.pdf` extension fallback) under the existing 20 MiB limit. The render helper opens the bytes, rasterizes the requested page at no more than 1400×2400 with a white background, converts premultiplied RGBA8 to GPUI's BGRA and builds one `RenderImage` per render. Page navigation and rotation re-render from the retained bytes; zoom and fit only relayout the image. The render runs on the shell's background executor where one exists; the browser runs it inline on the single WASM thread. A `PasswordProtected` open keeps the bytes in `PdfLocked`, shows a masked password field and an `Open PDF` button, and clears the field after an attempt.
+
+The inner PDF toolbar is `‹ N / M › − percent + Fit page Fit width Rotate`, touch-sized on the phone and wrapping to two rows. The outer reference toolbar is unchanged: `N of M · size`, Download, image zoom only for images, Previous/Next file, Reload preview and Back to files. `Back to files` and a successful unlock clear the retained password.
+
+Live on Review `9556925d-ab54-4ad5-b093-a1356a437836`, item `Review`, Files column `584baec8-…`: `preview-two-pages.pdf` (649 B, 300×200 pt, text "Page 1"/"Page 2") was uploaded through the Windows manager. Windows showed `1 of 4 · 649 B`, page `1 / 2` and Page 1; Next showed Page 2 and disabled Next; two zoom steps showed 150%; Fit width filled the content width; Rotate produced the portrait page with rotated text. Chrome repeated page 1/2, 150%, Fit width and Rotate on the rebuilt WebAssembly bundle after the host restart. `Tuesday_Test_Pixel_16G` (`emulator-5556`) opened the same file from the phone board, showed Page 1, paged to `2 / 2`, zoomed to 150% and rotated, with the PDF controls wrapped onto two touch rows. All three kept Download, Previous/Next and Back enabled as before and showed no error banner.
+
+Checks: `cargo test -p boardcraft-ui files_` — 22 passed, including a two-page PDF render/rotation check and a PDF toolbar page-navigation/fit check. `cargo check -p boardcraft-web --target wasm32-unknown-unknown` on pinned nightly `2026-10-31` passed; the desktop debug build and a signed x86_64 Android APK passed. UI agent `ses_db68f9104ffexoVY5DgHR5K8gX`; cross-platform agent `ses_db6929e01ffeZ1BN23sQUXxMnS`.
+
+Open: no page thumbnail rail, text selection/search, link hit-testing, print or continuous multi-page scroll, so this is not parity with all of Chromium's PDF toolbar. The preview still lives inside the Files manager dialog rather than Tuesday's standalone 1050 px preview. No encrypted PDF fixture was uploaded, so the password prompt is implemented and unit-reachable but not live-observed. Very large pages may hit the renderer's output cap and show the page-failure note. AVIF, audio, video and LiteDB remain unrendered. Columns 72→73%.
+
 ## 2026-12-06 — Status creation and label archive/restore
 
 A new Status column could not be created: `create_column` accepted Status only when `column_revision > 0`, so the picker had no Status entry and the store rejected the reference's new-column label list. The new-column and Dropdown label editor also had the wrong shape: Dropdown options used name/hex fields with an archived checkbox and Remove, and no editor offered the reference's Move up or Archive/Restore row.
