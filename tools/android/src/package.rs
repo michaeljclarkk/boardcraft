@@ -45,8 +45,8 @@ pub(crate) fn build(root: &Path, output: &Path) -> Result<()> {
     let output_json = text(&mut command, Duration::from_secs(3600))?;
     let (library, proxy) = artifacts(&output_json)?;
     let sdk = sdk()?;
-    let platform = sdk.join("platforms/android-35/android.jar");
-    let tools = sdk.join("build-tools/35.0.0");
+    let platform = sdk.join("platforms/android-36/android.jar");
+    let tools = sdk.join("build-tools/36.1.0");
     let work = tempfile::Builder::new()
         .prefix("boardcraft-apk-")
         .tempdir_in(parent)?;
