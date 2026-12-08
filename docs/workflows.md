@@ -19,7 +19,7 @@ Windows: the rebuilt `boardcraft-desktop browse 127.0.0.1:5085` signed in as `ad
 
 Owner direction: Chromium's built-in PDF frame is a browser facility. Print, internal `/Dest` jumps and codecs beyond the shipped H.264 8-bit 4:2:0 are therefore out of the Rust viewer's scope, not Columns gaps.
 
-Open: the Mirror popover for `Collect vendor quotes` reports `No visible linked values.` while the cell summary reads `6` (the read exposes `number_result` with no visible text rows); a cross-client Mirror refresh was not exercised; Tuesday's exact phone label-row density/wrapping is not compared; the desktop items above. UI subagent `ses_daa5737b0ffeSGVexhVNYOj2ig`. Columns 91 -> 97%. [Area](../areas/columns.md)
+Open: an external write (GraphQL `saveCell` from a native bearer session) raised Draft project brief's Estimate from 4 to 5; the open Chrome board updated that cell and its Formula to `5.50` without reload, but the Collect vendor quotes Mirror summary stayed `6` until a full reload read `7`, so mirror cells do not refresh when a mirrored source changes elsewhere; today's items were not re-observed on Windows because Computer Use could not launch; Tuesday's exact phone label-row density/wrapping is not compared; the desktop items above. UI subagent `ses_daa5737b0ffeSGVexhVNYOj2ig`. Columns 91 -> 97%. [Area](../areas/columns.md)
 
 ## 2026-12-08 - Button live automation run
 
