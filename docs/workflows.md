@@ -4,7 +4,7 @@
 
 The rebuilt Review board gained `Due` (Date, position 15) and `Days left` (Formula, expression `DAYS(TODAY(), {Due})`, All items, position 16) through the shared `saveColumn` operation. Saving the Date cell as `2026-12-20` and reading the board on Windows showed `Due: 20 Dec, 2026`, the group summary `20 Dec, 2026`, and `Days left: -12` (TODAY minus the due date). The empty groups show `–` for both.
 
-Chrome had the new columns but its window was repeatedly minimized before it could be panned; the Pixel was not panned to the far-right columns. The browser/phone readback and the exact formula display format remain open, so the Columns percentage stays at 90%.
+Chrome panned to the far-right columns and read the same `Due: 20 Dec, 2026` and `Days left: -12`, along with `Auto number T-1`, `Button Approve` and the empty Dependency `-`. The Pixel was repeatedly minimized before it could be panned to those columns. The phone readback and the exact formula display format remain open, so the Columns percentage stays at 90%.
 
 ## 2026-12-08 - Button and Auto number settings
 
