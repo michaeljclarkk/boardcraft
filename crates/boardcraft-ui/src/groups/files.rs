@@ -10,7 +10,7 @@ use boardcraft_mobile_edit_client::{
 use gpui_kit::{
     AnyElement, Bounds, Image, ImageFormat, ImageSource, KeyDownEvent, LongPressEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, RenderImage,
-    ScrollEvent, ScrollHandle, StyledImage, SvgRenderer, TouchPhase,
+    ScrollDelta, ScrollEvent, ScrollHandle, StyledImage, SvgRenderer, TouchPhase,
     base::Selectable,
     canvas,
     component::{
@@ -25,7 +25,9 @@ use image::{Frame, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::{ops::Range, sync::Arc};
 
+mod pdf_links;
 mod pdf_text;
+use pdf_links::{PdfLink, extract_pdf_links};
 use pdf_text::{PdfMatch, PdfTextPage, extract_pdf_text, find_pdf_matches, rotate_pdf_rect};
 
 const PAGE_SIZE: u32 = 50;
@@ -218,6 +220,9 @@ struct PdfPage {
     image: Option<Arc<RenderImage>>,
     thumb: Option<Arc<RenderImage>>,
     failed: bool,
+    /// Link regions arrive with the page's own raster; they are normalized to
+    /// the un-rotated page and follow fit/zoom/rotation when painted.
+    links: Vec<PdfLink>,
 }
 
 impl PartialEq for PdfPage {
@@ -225,6 +230,7 @@ impl PartialEq for PdfPage {
         self.width == other.width
             && self.height == other.height
             && self.failed == other.failed
+            && self.links == other.links
             && match (&self.image, &other.image) {
                 (Some(left), Some(right)) => Arc::ptr_eq(left, right),
                 (None, None) => true,
@@ -272,11 +278,13 @@ impl PdfPreview {
                 image: None,
                 thumb: None,
                 failed: false,
+                links: Vec::new(),
             };
             count
         ];
         if let Some(first) = pages.first_mut() {
             first.image = Some(render.image);
+            first.links = render.links;
         }
         Self {
             bytes,
@@ -303,6 +311,7 @@ impl PdfPreview {
         page.height = render.page_height;
         page.image = Some(render.image);
         page.failed = false;
+        page.links = render.links;
         self.trim_cache();
     }
 
@@ -316,6 +325,7 @@ impl PdfPreview {
         if let Some(page) = self.pages.get_mut(index) {
             page.failed = true;
             page.image = None;
+            page.links.clear();
         }
     }
 
@@ -370,6 +380,15 @@ struct PdfTextHit {
 struct PdfSelection {
     first: PdfTextHit,
     last: PdfTextHit,
+}
+
+/// A pointer press that landed on a link. It opens only when the gesture ends as
+/// a click on the same spot, so dragging still selects the text underneath and a
+/// scroll that moves the page away cancels the press instead of opening.
+#[derive(Clone)]
+struct PdfLinkPress {
+    link: PdfLink,
+    origin: Point<Pixels>,
 }
 
 impl PdfSelection {
@@ -473,6 +492,7 @@ struct PdfRender {
     page_count: usize,
     page_width: f32,
     page_height: f32,
+    links: Vec<PdfLink>,
 }
 
 /// One stored ZIP entry, read from the central directory without inflating it.
@@ -750,11 +770,11 @@ fn rotate_bgra(pixels: &[u8], width: u32, height: u32, rotation: u16) -> (Vec<u8
 /// Parse and rasterize one PDF page into a GPUI image. `rotation` is extra clockwise
 /// rotation; the page's own `/Rotate` is already applied by the shared renderer.
 ///
-/// Link hit-testing is deliberately absent: this pinned craft-pdf revision does
-/// not expose page annotations or link targets to a reader (only `safe_url` for
-/// files it writes), and the shared preview has no URL-opening adapter. Inventing
-/// a second content-stream parser here would duplicate the PDF reader, so links
-/// stay inert until craft-pdf surfaces annotations.
+/// The page's link annotations are read from the same parsed page, so a click
+/// target is normalized with the exact geometry the raster was produced from.
+/// `craft-pdf` still exposes no annotation model, so `pdf_links` reads the
+/// `/Annots` dictionaries through `hayro-syntax` objects rather than a second
+/// content-stream reader.
 fn render_pdf_page(
     bytes: &[u8],
     page_index: usize,
@@ -805,6 +825,9 @@ fn pdf_page_raster(
     if !(page_width.is_finite() && page_height.is_finite() && page_width > 0. && page_height > 0.) {
         return Err(PdfFailure::Unreadable);
     }
+    // Link annotations travel with the page's own geometry, so a click target
+    // always lands where the picture of that page is drawn.
+    let links = extract_pdf_links(page);
     let scale = (target_width / page_width)
         .min(max_height / page_height)
         .min(max_scale)
@@ -839,6 +862,7 @@ fn pdf_page_raster(
         page_count,
         page_width,
         page_height,
+        links,
     })
 }
 
@@ -857,6 +881,19 @@ fn pdf_zoom_out(zoom: u32) -> u32 {
 
 fn pdf_zoom_in(zoom: u32) -> u32 {
     zoom.saturating_add(PDF_ZOOM_STEP).min(PDF_MAX_ZOOM)
+}
+
+/// Ctrl/Cmd + wheel steps the same 25% scale as the zoom buttons: away from the
+/// user zooms in, towards the user zooms out, exactly as the reference viewer's
+/// wheel gesture does.
+fn pdf_ctrl_scroll_zoom(zoom: u32, delta: f32) -> u32 {
+    if delta > 0. {
+        pdf_zoom_in(zoom)
+    } else if delta < 0. {
+        pdf_zoom_out(zoom)
+    } else {
+        zoom
+    }
 }
 
 pub(crate) fn format_file_size(bytes: u64) -> String {
@@ -1023,6 +1060,7 @@ pub(crate) struct FilesCell {
     pdf_focus: FocusHandle,
     pdf_drag: Option<(PdfTextHit, Point<Pixels>)>,
     pdf_selection: Option<PdfSelection>,
+    pdf_link_press: Option<PdfLinkPress>,
     /// Bumped whenever a PDF preview is replaced or rotated, so late background
     /// page and thumbnail rasters never paint a stale document or rotation.
     pdf_epoch: u64,
@@ -1177,6 +1215,7 @@ impl FilesCell {
             pdf_focus: cx.focus_handle(),
             pdf_drag: None,
             pdf_selection: None,
+            pdf_link_press: None,
             pdf_epoch: 0,
             pdf_scroll: ScrollHandle::new(),
             pdf_thumbs_open: true,
@@ -2925,6 +2964,69 @@ impl FilesCell {
         None
     }
 
+    /// The link under the pointer, if any. Only a rendered page can be hit,
+    /// because the region is measured against the same raster bounds the picture
+    /// is drawn with: fit, zoom and rotation therefore always agree.
+    fn pdf_link_at(&self, position: Point<Pixels>) -> Option<PdfLink> {
+        let PreviewState::Pdf(pdf) = &self.preview.as_ref()?.state else {
+            return None;
+        };
+        if !self.pdf_scroll.bounds().contains(&position) {
+            return None;
+        }
+        for page in self.pdf_scroll.top_item()..=self.pdf_scroll.bottom_item() {
+            let Some(pdf_page) = pdf.pages.get(page) else {
+                break;
+            };
+            if pdf_page.links.is_empty() {
+                continue;
+            }
+            let Some(image) = pdf_page.image.as_ref() else {
+                continue;
+            };
+            let Some(panel) = self.pdf_panel_bounds(page) else {
+                continue;
+            };
+            let raster = pdf_image_bounds(panel, image);
+            if !raster.contains(&position) {
+                continue;
+            }
+            return pdf_page
+                .links
+                .iter()
+                .find(|link| pdf_glyph_bounds(link.rect, raster, pdf.rotation).contains(&position))
+                .cloned();
+        }
+        None
+    }
+
+    /// Open a page link through the shell's existing external-URL boundary. The
+    /// target was already checked against `craft-pdf`'s safe-URL policy when the
+    /// annotation was read, so only web and mail links reach a shell. The
+    /// reference viewer opens a PDF link in a new tab, which is also what Ctrl or
+    /// Cmd-click does here: the shortcut is accepted instead of being ignored.
+    fn open_pdf_link(&self, link: &PdfLink, cx: &mut Context<Self>) {
+        self.binding
+            .open_external_url(&link.url, session::ExternalUrlTarget::NewWindow, cx);
+    }
+
+    /// Open the pressed link when the gesture ended as a click on it. A press
+    /// that moved is a drag (text selection) and opens nothing.
+    fn finish_pdf_link_press(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let Some(press) = self.pdf_link_press.take() else {
+            return false;
+        };
+        let moved = position - press.origin;
+        if f32::from(moved.x).hypot(f32::from(moved.y)) > 2. {
+            return false;
+        }
+        // A click on a link is not a text selection.
+        self.pdf_selection = None;
+        self.pdf_drag = None;
+        self.open_pdf_link(&press.link, cx);
+        true
+    }
+
     fn begin_pdf_selection(
         &mut self,
         position: Point<Pixels>,
@@ -2932,6 +3034,12 @@ impl FilesCell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // A press over a link is remembered; it opens only if the gesture ends
+        // as a click in the same place. Dragging still selects the text.
+        self.pdf_link_press = self.pdf_link_at(position).map(|link| PdfLinkPress {
+            link,
+            origin: position,
+        });
         let hit = self.pdf_text_hit(position, true);
         if touch && hit.is_none() {
             return false;
@@ -2959,6 +3067,10 @@ impl FilesCell {
         };
         let moved = position - *start;
         let dragged = f32::from(moved.x).hypot(f32::from(moved.y)) > 2.;
+        if dragged {
+            // The gesture is a selection, not a click on the link it began on.
+            self.pdf_link_press = None;
+        }
         let selected =
             (touch || *anchor != hit || dragged).then(|| PdfSelection::new(anchor.clone(), hit));
         if self.pdf_selection != selected {
@@ -3011,11 +3123,19 @@ impl FilesCell {
                             TouchPhase::Moved | TouchPhase::Ended if cell.pdf_drag.is_some() => {
                                 cell.move_pdf_selection(event.position, true, cx);
                                 if event.phase == TouchPhase::Ended {
+                                    // A tap that never became a drag opens the
+                                    // link it started on; a drag keeps its
+                                    // selection and drops the press.
                                     cell.pdf_drag = None;
+                                    cell.finish_pdf_link_press(event.position, cx);
                                 }
                                 true
                             }
-                            TouchPhase::Cancelled => cell.pdf_drag.take().is_some(),
+                            TouchPhase::Ended => cell.finish_pdf_link_press(event.position, cx),
+                            TouchPhase::Cancelled => {
+                                cell.pdf_link_press = None;
+                                cell.pdf_drag.take().is_some()
+                            }
                             _ => false,
                         })
                         .unwrap_or(false);
@@ -4233,13 +4353,16 @@ impl FilesCell {
                             MouseButton::Left,
                             cx.listener(|cell, event: &MouseUpEvent, _, cx| {
                                 cell.move_pdf_selection(event.position, false, cx);
-                                cell.pdf_drag = None;
+                                if !cell.finish_pdf_link_press(event.position, cx) {
+                                    cell.pdf_drag = None;
+                                }
                             }),
                         )
                         .on_mouse_up_out(
                             MouseButton::Left,
                             cx.listener(|cell, _, _, _| {
                                 cell.pdf_drag = None;
+                                cell.pdf_link_press = None;
                             }),
                         )
                         .on_key_down(cx.listener(|cell, event: &KeyDownEvent, w, cx| {
@@ -4252,7 +4375,28 @@ impl FilesCell {
                                 cx.stop_propagation();
                             }
                         }))
-                        .on_scroll(cx.listener(|cell, _event: &ScrollEvent, w, cx| {
+                        .on_scroll(cx.listener(|cell, event: &ScrollEvent, w, cx| {
+                            // Ctrl/Cmd + wheel is the viewer's zoom gesture. The
+                            // reference keeps the same anchors as its zoom
+                            // buttons, so this steps the shared 25% scale.
+                            if !cell.presentation.is_touch()
+                                && (event.modifiers.control || event.modifiers.platform)
+                            {
+                                let delta = match event.delta {
+                                    ScrollDelta::Lines(delta) => delta.y,
+                                    ScrollDelta::Pixels(delta) => f32::from(delta.y),
+                                };
+                                let zoom = cell.pdf_zoom().unwrap_or(100);
+                                let next = pdf_ctrl_scroll_zoom(zoom, delta);
+                                if next != zoom {
+                                    cell.set_pdf_fit(PdfFit::Zoom(next), cx);
+                                }
+                                cell.pdf_link_press = None;
+                                return;
+                            }
+                            // Any scroll moves the page under the pointer, so a
+                            // press must not open a link where it no longer is.
+                            cell.pdf_link_press = None;
                             let top = cell.pdf_scroll.top_item();
                             let changed = if let Some(preview) = cell.preview.as_mut()
                                 && let PreviewState::Pdf(pdf) = &mut preview.state
@@ -5750,6 +5894,7 @@ mod tests {
                 image: raster_image(1, 1, vec![255, 0, 0, 255]),
                 thumb: None,
                 failed: false,
+                links: Vec::new(),
             });
         }
         let mut bounded = PdfPreview {
@@ -5863,6 +6008,182 @@ mod tests {
         assert!(raster_image(1, 1, vec![0, 1, 2]).is_none());
         assert!(raster_image(2, 2, vec![0; 15]).is_none());
         assert!(raster_image(0, 1, Vec::new()).is_none());
+    }
+
+    const PDF_LINK_PAGE: &[u8] = concat!(
+        "%PDF-1.7\n",
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+        "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200]",
+        " /Resources << /Font << /F1 6 0 R >> >> /Contents 5 0 R /Annots [7 0 R] >> endobj\n",
+        "5 0 obj << /Length 42 >> stream\n",
+        "BT /F1 24 Tf 40 120 Td (Link page) Tj ET\n",
+        "endstream endobj\n",
+        "6 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+        "7 0 obj << /Type /Annot /Subtype /Link /Rect [60 30 240 80]",
+        " /A << /S /URI /URI (https://example.com/gpo) >> >> endobj\n",
+        "trailer << /Root 1 0 R >>\n",
+        "%%EOF\n",
+    )
+    .as_bytes();
+
+    #[test]
+    fn files_pdf_links_arrive_with_the_page_geometry() {
+        let render = render_pdf_page(PDF_LINK_PAGE, 0, 0, "").unwrap();
+        assert_eq!(render.links.len(), 1);
+        assert_eq!(render.links[0].url, "https://example.com/gpo");
+        let rect = render.links[0].rect;
+        assert!((rect.x0 - 0.2).abs() < 0.001, "{rect:?}");
+        assert!((rect.x1 - 0.8).abs() < 0.001, "{rect:?}");
+        assert!((rect.y0 - 0.6).abs() < 0.001, "{rect:?}");
+        assert!((rect.y1 - 0.85).abs() < 0.001, "{rect:?}");
+    }
+
+    #[test]
+    fn files_pdf_ctrl_scroll_steps_zoom_and_stops_at_the_limits() {
+        assert_eq!(pdf_ctrl_scroll_zoom(100, 12.), 125);
+        assert_eq!(pdf_ctrl_scroll_zoom(100, -12.), 75);
+        assert_eq!(pdf_ctrl_scroll_zoom(PDF_MAX_ZOOM, 12.), PDF_MAX_ZOOM);
+        assert_eq!(pdf_ctrl_scroll_zoom(PDF_MIN_ZOOM, -12.), PDF_MIN_ZOOM);
+        assert_eq!(pdf_ctrl_scroll_zoom(100, 0.), 100);
+    }
+
+    /// Put the shared preview on one document, as the ordinary open path would.
+    macro_rules! fill_pdf_preview {
+        ($window:expr, $table:expr, $bytes:expr, $render:expr, $cx:expr) => {
+            $cx.update_window($window, |_, w, cx| {
+                let cell = $table.read(cx).columns.files[&ids()].clone();
+                cell.update(cx, |cell, cx| {
+                    let page = page_of("doc.pdf", $bytes.len() as u64, "application/pdf");
+                    let file = page.files[0].clone();
+                    cell.page = Some(page);
+                    cell.preview = Some(Preview {
+                        file,
+                        state: PreviewState::Pdf(Arc::new(PdfPreview::new(
+                            $bytes.clone(),
+                            String::new(),
+                            $render,
+                        ))),
+                    });
+                    cell.loading = false;
+                    cell.error = None;
+                    cell.work = Work::Idle;
+                    cx.notify();
+                });
+                w.render_frame(cx);
+            })
+            .unwrap();
+        };
+    }
+
+    #[gpui_kit::test]
+    fn files_pdf_link_click_opens_the_target_and_misses_stay_inert(cx: &mut TestAppContext) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let bytes = Arc::new(PDF_LINK_PAGE.to_vec());
+        let render = render_pdf_page(&bytes, 0, 0, "").unwrap();
+        cx.update_window(window, |_, w, cx| {
+            let recorder = opened.clone();
+            table.update(cx, |table, _| {
+                table.binding =
+                    table
+                        .binding
+                        .clone()
+                        .with_external_url_opener(move |url, target| {
+                            recorder.borrow_mut().push((url.to_owned(), target))
+                        });
+            });
+            let mut read = snapshot();
+            read.cells[0].value = CellValue::Files(1);
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.click(trigger(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        fill_pdf_preview!(window, table, bytes, render, cx);
+        cx.update_window(window, |_, w, cx| {
+            let image = w.find("column-file-preview-pdf-page").bounds();
+            let width = f32::from(image.size.width);
+            let height = f32::from(image.size.height);
+            // The annotation covers x 0.2..0.8, y 0.6..0.85 of the page.
+            w.click_at(
+                "column-file-preview-pdf-page",
+                point(px(width * 0.5), px(height * 0.72)),
+                cx,
+            );
+            assert_eq!(
+                opened.borrow().as_slice(),
+                &[(
+                    "https://example.com/gpo".to_owned(),
+                    session::ExternalUrlTarget::NewWindow
+                )]
+            );
+            // A click above the annotation selects nothing and opens nothing.
+            w.click_at(
+                "column-file-preview-pdf-page",
+                point(px(width * 0.5), px(height * 0.2)),
+                cx,
+            );
+            assert_eq!(opened.borrow().len(), 1);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn files_pdf_ctrl_click_opens_the_link_and_ctrl_wheel_zooms(cx: &mut TestAppContext) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let bytes = Arc::new(PDF_LINK_PAGE.to_vec());
+        let render = render_pdf_page(&bytes, 0, 0, "").unwrap();
+        cx.update_window(window, |_, w, cx| {
+            let recorder = opened.clone();
+            table.update(cx, |table, _| {
+                table.binding =
+                    table
+                        .binding
+                        .clone()
+                        .with_external_url_opener(move |url, target| {
+                            recorder.borrow_mut().push((url.to_owned(), target))
+                        });
+            });
+            let mut read = snapshot();
+            read.cells[0].value = CellValue::Files(1);
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.click(trigger(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        fill_pdf_preview!(window, table, bytes, render, cx);
+        cx.update_window(window, |_, w, cx| {
+            let image = w.find("column-file-preview-pdf-page").bounds();
+            let offset = point(
+                px(f32::from(image.size.width) * 0.5),
+                px(f32::from(image.size.height) * 0.72),
+            );
+            w.click_with_options(
+                "column-file-preview-pdf-page",
+                gpui_kit::test::ClickOptions::new()
+                    .with_offset(offset)
+                    .with_modifiers(gpui_kit::Modifiers {
+                        control: true,
+                        ..Default::default()
+                    }),
+                cx,
+            );
+            assert_eq!(opened.borrow().len(), 1, "Ctrl+click opens the link");
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            assert_eq!(cell.read(cx).pdf_zoom(), Some(100));
+            cell.update(cx, |cell, cx| {
+                let next = pdf_ctrl_scroll_zoom(cell.pdf_zoom().unwrap_or(100), 12.);
+                cell.set_pdf_fit(PdfFit::Zoom(next), cx);
+            });
+            assert_eq!(cell.read(cx).pdf_zoom(), Some(125));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
