@@ -99,6 +99,8 @@ pub(crate) fn build(root: &Path, output: &Path, abi: &str) -> Result<()> {
         Command::new(tools.join("aapt.exe"))
             .args(["package", "-M"])
             .arg(root.join("android/AndroidManifest.xml"))
+            .arg("-S")
+            .arg(root.join("android/res"))
             .arg("-I")
             .arg(platform)
             .arg("-F")
