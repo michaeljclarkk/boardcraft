@@ -118,6 +118,19 @@ fn build(
             &[],
             Some(json!({"workspaceId": workspace})),
         ),
+        ("POST", ["navigation", "workspaces", workspace, "boards"]) => {
+            let input = typed_input(body, &[("workspace_id", "workspaceId")])?;
+            if input["input"]["workspaceId"].as_str() != Some(*workspace) {
+                return Err(EditError::InvalidDraft);
+            }
+            call(
+                "createBoard",
+                "mutation",
+                &[("input", "CreateBoardInput!")],
+                &[],
+                Some(input),
+            )
+        }
         ("GET", ["navigation", "home"]) => call("home", "query", &[], &[], None),
         ("GET", ["navigation", "my-work"]) => call(
             "myWork",
@@ -1129,7 +1142,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
     const AUTOMATION_HISTORY: &str = "{runs{id idempotencyKey ruleId ruleName ruleRevision itemId itemRevision actorId outcome triggerSnapshot actionSnapshot createdAt} hasMore}";
     const NOTIFICATION: &str = "{id boardId itemId automationId kind title message boardName itemName automationName createdAt createdAtIso readAt seenAt}";
     const INBOX: &str = "{unread notifications{id boardId itemId automationId kind title message boardName itemName automationName createdAt createdAtIso readAt seenAt}}";
-    const HOME: &str = "{personName unread favorites{boardId name workspaceName favorite} recent{boardId name workspaceName favorite} workspaces{id name} theme{mode background homeBackground surface raised foreground secondary accent selected outline link favorites favoriteStar art artPanel artRow artGreen artAmber artRed}}";
+    const HOME: &str = "{personName canCreateBoard unread favorites{boardId name workspaceName favorite} recent{boardId name workspaceName favorite} workspaces{id name} theme{mode background homeBackground surface raised foreground secondary accent selected outline link favorites favoriteStar art artPanel artRow artGreen artAmber artRed}}";
     const THEME_STATE: &str = "{preference palette{mode background homeBackground surface raised foreground secondary accent selected outline link favorites favoriteStar art artPanel artRow artGreen artAmber artRed}}";
     const PROFILE: &str = "{id revision name email role title phone mobilePhone location birthday workAnniversary avatarDataUrl}";
     const NOTIFICATION_SETTINGS: &str = "{revision email pushEnabled emailEnabled mentions assignments replies reactions automations deliveryStatus}";
@@ -1161,6 +1174,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
             Some(ITEM_IMPORT)
         }
         "workspaceDetails" => Some(WORKSPACE_DETAILS),
+        "createBoard" => Some("{id workspaceId name}"),
         "home" => Some(HOME),
         "theme" | "setThemePreference" => Some(THEME_STATE),
         "personalProfile" | "saveProfileTitle" => Some(PROFILE),
@@ -1881,8 +1895,9 @@ impl Query {
 mod tests {
     use super::{Call, decode, decode_status_label_save, translate};
     use crate::{
-        ButtonOutcome, CreatedMyWorkItem, EditError, MyWorkBucketKind, MyWorkData, MyWorkInput,
-        QuickSearchKind, QuickSearchPage, StatusLabelRevisions, quick_search_path,
+        BoardSummary, ButtonOutcome, CreateBoard, CreatedMyWorkItem, EditError, MyWorkBucketKind,
+        MyWorkData, MyWorkInput, QuickSearchKind, QuickSearchPage, StatusLabelRevisions,
+        quick_search_path,
     };
     use serde_json::{Value, json};
     use uuid::Uuid;
@@ -1994,6 +2009,34 @@ mod tests {
         let (page, _) = decode::<MyWorkData>(&call, &response).unwrap();
         assert_eq!(page.buckets[0].kind, MyWorkBucketKind::NextWeek);
         assert_eq!(page.buckets[0].total_count, 60);
+    }
+
+    #[test]
+    fn create_board_keeps_the_workspace_and_retry_identity() {
+        let input = CreateBoard {
+            id: Uuid::from_u128(6),
+            workspace_id: Uuid::from_u128(7),
+            name: "Release".into(),
+        };
+        let body = serde_json::to_value(&input).unwrap();
+        let path = format!("/navigation/workspaces/{}/boards", input.workspace_id);
+        let call = translate("POST", &path, Some(&body)).unwrap();
+        assert_eq!(
+            call.document,
+            "mutation($input: CreateBoardInput!){createBoard(input:$input){id workspaceId name}}"
+        );
+        let receipt =
+            json!({"id": input.id, "workspaceId": input.workspace_id, "name": input.name});
+        assert_eq!(call.variables, json!({"input": receipt}));
+        assert_eq!(
+            translate("POST", &path, Some(&body)).unwrap().variables,
+            call.variables
+        );
+        let response = json!({"data": {"createBoard": receipt}});
+        let (board, _) = decode::<BoardSummary>(&call, &response).unwrap();
+        assert_eq!(board.id, input.id);
+        assert_eq!(board.workspace_id, input.workspace_id);
+        assert_eq!(board.name, input.name);
     }
 
     #[test]

@@ -22,13 +22,13 @@ use crate::{
     tab_bar::{ShellTab, ShellTabBar},
 };
 use boardcraft_mobile_edit_client::{
-    ActivityEntry, BoardSummary, ChangeEvent, ChangeKind, CreateMyWorkItem, CreatedMyWorkItem,
-    DirectoryUser, EditError, GlobalSearchInput, GlobalSearchPage, GlobalSearchResult, HomeData,
-    HomeDestination, MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences, NotificationInbox,
-    NotificationSettings, PersonalProfile, QuickSearchKind, QuickSearchPage, QuickSearchRow,
-    SaveMyWorkPreferences, SaveNotificationSettings, SaveProfileTitle, SaveStatusDefaults,
-    SavedGlobalSearch, SearchHome, SearchMode, SearchResultKind, SearchScopeChoicePage,
-    ThemePalette, ThemeState, WorkspaceDetails,
+    ActivityEntry, BoardSummary, ChangeEvent, ChangeKind, CreateBoard, CreateMyWorkItem,
+    CreatedMyWorkItem, DirectoryUser, EditError, GlobalSearchInput, GlobalSearchPage,
+    GlobalSearchResult, HomeData, HomeDestination, MyWorkData, MyWorkGroup, MyWorkInput,
+    MyWorkPreferences, NotificationInbox, NotificationSettings, PersonalProfile, QuickSearchKind,
+    QuickSearchPage, QuickSearchRow, SaveMyWorkPreferences, SaveNotificationSettings,
+    SaveProfileTitle, SaveStatusDefaults, SavedGlobalSearch, SearchHome, SearchMode,
+    SearchResultKind, SearchScopeChoicePage, ThemePalette, ThemeState, WorkspaceDetails,
 };
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -53,6 +53,7 @@ use uuid::Uuid;
 pub(crate) mod desktop;
 mod item_import;
 mod mobile_browse;
+mod new_board;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests;
 
@@ -120,6 +121,9 @@ pub trait WorkspaceTransport {
         true
     }
     fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>>;
+    fn create_board(&self, _: CreateBoard) -> WorkspaceFuture<BoardSummary> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn workspace_details(&self, _: Uuid) -> WorkspaceFuture<WorkspaceDetails> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -290,6 +294,7 @@ pub struct Workspace {
     destination: Option<BoardDestination>,
     table: Option<Entity<Table>>,
     item_import: Option<item_import::ItemImportDialog>,
+    new_board: Option<Entity<new_board::NewBoardDialog>>,
     page: Page,
     message: String,
     pending: bool,
@@ -359,6 +364,7 @@ impl Workspace {
             NavigationEvent::Open(board) => {
                 view.navigate((*board).map(BoardDestination::board), w, cx)
             }
+            NavigationEvent::NewBoard(workspace) => view.open_new_board(*workspace, w, cx),
             NavigationEvent::Refresh => view.refresh(w, cx),
             NavigationEvent::Manage(workspace) => view.manage_workspace(*workspace, w, cx),
             NavigationEvent::BrowseWorkspaces => view.browse_workspaces(w, cx),
@@ -492,6 +498,7 @@ impl Workspace {
             destination,
             table: None,
             item_import: None,
+            new_board: None,
             page: Page::Loading,
             message: String::new(),
             pending: false,
@@ -974,6 +981,10 @@ impl Workspace {
         if blocked {
             return;
         }
+        if self.new_board_is_saving(cx) {
+            return;
+        }
+        self.dismiss_new_board(window, cx);
         if self
             .item_import
             .as_ref()
@@ -2442,6 +2453,9 @@ impl Workspace {
     }
 
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.dismiss_new_board(window, cx) {
+            return true;
+        }
         if self.dismiss_item_import(window, cx) {
             return true;
         }

@@ -100,7 +100,7 @@ pub use status::{
 pub use table_command::{RootAction, SelectionAction, TableCommand};
 pub use table_contract::MainTableGroup;
 pub use views::{SavedView, ViewFilters};
-pub use workspace::{WorkspaceAsset, WorkspaceCollaborator, WorkspaceDetails};
+pub use workspace::{CreateBoard, WorkspaceAsset, WorkspaceCollaborator, WorkspaceDetails};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedItem {
@@ -438,6 +438,13 @@ impl EditClient {
             None,
         )?;
         Ok(details)
+    }
+
+    pub fn create_board(&self, input: &CreateBoard) -> Result<BoardSummary, EditError> {
+        let path = format!("/navigation/workspaces/{}/boards", input.workspace_id);
+        let body = serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?;
+        let (board, _) = self.gql_as("POST", &path, Some(body))?;
+        Ok(board)
     }
 
     /// Tuesday mobile's Home read: person, unread count, favorites, recents, workspaces.

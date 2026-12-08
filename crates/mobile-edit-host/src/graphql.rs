@@ -1307,6 +1307,15 @@ struct Mutation;
 
 #[graphql_object(context = GraphqlContext)]
 impl Mutation {
+    fn create_board(
+        context: &GraphqlContext,
+        input: GqlCreateBoard,
+    ) -> FieldResult<GqlCreatedBoard> {
+        let path = format!("/navigation/workspaces/{}/boards", input.workspace_id);
+        let body = serde_json::to_value(input).map_err(|_| internal())?;
+        payload(context.call(Method::Post, path, Some(&body))?)
+    }
+
     /// Create (`itemId` omitted) or rename one item.
     fn save_item(
         context: &GraphqlContext,

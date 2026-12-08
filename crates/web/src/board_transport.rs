@@ -616,6 +616,17 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
             .await
         })
     }
+    fn create_board(
+        &self,
+        input: CreateBoard,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardSummary> {
+        let s = self.clone();
+        Box::pin(async move {
+            let path = format!("/navigation/workspaces/{}/boards", input.workspace_id);
+            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
+            session::navigation_request(&s.binding, "POST", &path, Some(body), &s.executor).await
+        })
+    }
     fn global_search(
         &self,
         input: GlobalSearchInput,

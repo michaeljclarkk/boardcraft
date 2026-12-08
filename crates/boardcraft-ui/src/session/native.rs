@@ -10,10 +10,10 @@ use crate::{
 };
 use boardcraft_mobile_edit_client::{
     ActivityEntry, ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardSummary,
-    ButtonOutcome, CellEdit, ColumnTable, CreateColumn, CreateMyWorkItem, CreatedMyWorkItem,
-    DirectoryUser, EditClient, EditError, FileEntry, FilePage, GroupSelection, MY_WORK_WEB_PATH,
-    MainTableRead, MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences, NameEdit,
-    NotificationInbox, PersonalProfile, QuickSearchKind, QuickSearchPage, RangeSelection,
+    ButtonOutcome, CellEdit, ColumnTable, CreateBoard, CreateColumn, CreateMyWorkItem,
+    CreatedMyWorkItem, DirectoryUser, EditClient, EditError, FileEntry, FilePage, GroupSelection,
+    MY_WORK_WEB_PATH, MainTableRead, MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences,
+    NameEdit, NotificationInbox, PersonalProfile, QuickSearchKind, QuickSearchPage, RangeSelection,
     RecoveryRequest, RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions,
     SaveMyWorkPreferences, SaveProfileTitle, SaveStatusDefaults, SavedItem, SavedStatusLabel,
     SavedView, SetColumnState, StatusCell, StatusDefaults, StatusEdit, StatusLabelEdit,
@@ -760,6 +760,9 @@ impl WorkspaceTransport for NativeSessionTransport {
     }
     fn workspace_details(&self, workspace: Uuid) -> WorkspaceFuture<WorkspaceDetails> {
         self.request(move |client| client.workspace_details(workspace))
+    }
+    fn create_board(&self, input: CreateBoard) -> WorkspaceFuture<BoardSummary> {
+        self.request(move |client| client.create_board(&input))
     }
     fn quick_search(&self, query: String, offset: usize) -> WorkspaceFuture<QuickSearchPage> {
         self.request(move |client| client.quick_search(&query, offset))

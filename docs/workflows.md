@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-08 - Content → New board
+
+Windows and Chrome open **Create board** from the selected workspace's Content menu. Android reaches the same Rust dialog from Home → Workspaces → selected workspace → Content. Tuesday's board-overflow Workspaces shortcut is still open. The dialog retains the selected workspace, the draft and one board ID through a failed save. A successful receipt refreshes navigation and opens the created board.
+
+The Owner operation commits the board, its workspace policy and founding creator, and one empty green **New group** together. Boardcraft supplies the system **Item** column from the board model. The PostgreSQL-backed check rejected a blank name and a Member write, and a retry from a fresh connection returned the original board. On the persistent Review server, the native GraphQL operation created **New board verification** once, the retry returned the same ID, and a fresh browser binding listed it in Review.
+
+The Windows release opened that saved board. The screenshot showed it selected under Review, with **New group**, **No Items** and the **Item** heading. Tuesday was open in Chrome on its Main workspace. A matched-size capture of the two create dialogs and the Chrome and Android interactions are pending.
+
+The focused GPUI Kit check passed for the Content menu, autofocus, blank Enter, Cancel, saving state, retained input, retry, and opening the created board. The shared transport request and receipt check also passed.
+
+Parallel sessions were UI `/root/new_board_ui` and platform integration `/root/new_board_platform`.
+
 ## 2026-12-07 - Boardcraft appearance defaults
 
 The owner requested more vibrant Boardcraft themes. Appearance offers **Match system**, **Paper**, **Ink**, and **Dusk** on Windows, browser, and Android. Match system selects Paper for a light appearance and Ink for a dark one. Existing account preferences keep their stored identifiers, with `light` selecting Paper, `dark` selecting Ink, and `night` selecting Dusk. App and web retain their separate preferences.

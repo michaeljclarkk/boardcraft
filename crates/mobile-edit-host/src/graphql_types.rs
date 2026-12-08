@@ -115,6 +115,22 @@ pub(crate) struct GqlBoardRecord {
     pub state: GqlResourceState,
 }
 
+#[derive(Debug, GraphQLInputObject, Serialize)]
+#[graphql(name = "CreateBoardInput")]
+pub(crate) struct GqlCreateBoard {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "CreatedBoard")]
+pub(crate) struct GqlCreatedBoard {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, GraphQLObject)]
 #[graphql(name = "BoardGroup")]
 pub(crate) struct GqlBoardGroup {
@@ -316,6 +332,7 @@ pub(crate) struct GqlNotificationSettings {
 #[graphql(name = "Home")]
 pub(crate) struct GqlHome {
     pub person_name: String,
+    pub can_create_board: bool,
     pub unread: i32,
     pub favorites: Vec<GqlHomeDestination>,
     pub recent: Vec<GqlHomeDestination>,

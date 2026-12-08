@@ -1,13 +1,17 @@
-use boardcraft_mobile_edit_client::{WorkspaceAsset, WorkspaceCollaborator, WorkspaceDetails};
+use boardcraft_account::Role;
+use boardcraft_board::{BoardId, store};
+use boardcraft_mobile_edit_client::{
+    BoardSummary, CreateBoard, WorkspaceAsset, WorkspaceCollaborator, WorkspaceDetails,
+};
 use postgres::{Client, IsolationLevel, Transaction};
 use tiny_http::Method;
 use uuid::Uuid;
 
-use crate::{ApiResult, access, wire::WireRequest};
+use crate::{ApiResult, access, read_json, wire::WireRequest};
 
 pub(super) fn route(
     db: &mut Client,
-    request: &dyn WireRequest,
+    request: &mut dyn WireRequest,
     path: &str,
     actor: Result<access::Actor, u16>,
 ) -> ApiResult {
@@ -17,6 +21,12 @@ pub(super) fn route(
     ) {
         (&Method::Get, ["", "navigation", "workspaces", workspace, "details"]) => {
             Uuid::parse_str(workspace).map_err(|_| 404u16)?
+        }
+        (&Method::Post, ["", "navigation", "workspaces", workspace, "boards"]) => {
+            let workspace = Uuid::parse_str(workspace).map_err(|_| 404u16)?;
+            let input = read_json(request)?;
+            let board = create_board(db, actor?, workspace, input)?;
+            return Ok((serde_json::to_vec(&board).map_err(|_| 500u16)?, None));
         }
         _ => return Err(404),
     };
@@ -30,6 +40,61 @@ pub(super) fn route(
     let details = read_details(&mut tx, account.id, workspace)?;
     tx.commit().map_err(unavailable)?;
     Ok((serde_json::to_vec(&details).map_err(|_| 500u16)?, None))
+}
+
+fn create_board(
+    db: &mut Client,
+    actor: access::Actor,
+    workspace: Uuid,
+    input: CreateBoard,
+) -> Result<BoardSummary, u16> {
+    let mut tx = db.transaction().map_err(unavailable)?;
+    let account = actor.resolve(&mut tx)?;
+    if account.role != Role::Owner {
+        return Err(403);
+    }
+    let id = BoardId::new(input.id).ok_or(422u16)?;
+    let name = input.name.trim();
+    if input.workspace_id != workspace
+        || name.is_empty()
+        || name.contains('\0')
+        || name.encode_utf16().count() > 160
+    {
+        return Err(422);
+    }
+    // Hold the workspace and its grant through commit, including on retry.
+    let visible_workspace = format!(
+        "SELECT 1 FROM workspaces w WHERE w.id=$2 AND {} FOR SHARE",
+        access::workspace_visible("FOR SHARE")
+    );
+    tx.query_opt(&visible_workspace, &[&account.id, &workspace])
+        .map_err(unavailable)?
+        .ok_or(404u16)?;
+    let name = if store::create_empty_board(&mut tx, id).map_err(unavailable)? {
+        tx.execute(
+            "INSERT INTO board_policies
+             (board_id,workspace_id,name,position,kind,creator_id,active,created_at,modified_at)
+             VALUES ($1,$2,$3,0,'main',$4,true,now(),now())",
+            &[&input.id, &workspace, &name, &account.id],
+        )
+        .map_err(unavailable)?;
+        name.to_owned()
+    } else {
+        tx.query_opt(
+            "SELECT name FROM board_policies
+             WHERE board_id=$1 AND workspace_id=$2 AND creator_id=$3 AND kind='main' AND active",
+            &[&input.id, &workspace, &account.id],
+        )
+        .map_err(unavailable)?
+        .ok_or(409u16)?
+        .get(0)
+    };
+    tx.commit().map_err(unavailable)?;
+    Ok(BoardSummary {
+        id: input.id,
+        workspace_id: workspace,
+        name,
+    })
 }
 
 fn read_details(

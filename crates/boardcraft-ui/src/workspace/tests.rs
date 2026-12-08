@@ -84,6 +84,9 @@ impl WorkspaceTransport for Services {
 
 #[derive(Default)]
 struct AuxiliaryState {
+    create_board_requests: RefCell<Vec<CreateBoard>>,
+    created_board: RefCell<Option<BoardSummary>>,
+    create_board_pending: RefCell<Option<futures::channel::oneshot::Receiver<EditError>>>,
     notifications_calls: Cell<usize>,
     notifications_failures: Cell<usize>,
     mark_seen_calls: Cell<usize>,
@@ -121,6 +124,7 @@ impl WorkspaceTransport for AuxiliaryServices {
         let multiple = self.state.multiple_workspaces;
         let extra = self.state.extra_workspaces;
         let template = self.state.include_workspace_template;
+        let created = self.state.created_board.borrow().clone();
         Box::pin(async move {
             let mut boards = vec![BoardSummary {
                 id: Uuid::from_u128(201),
@@ -148,7 +152,29 @@ impl WorkspaceTransport for AuxiliaryServices {
                     name: "Review".into(),
                 });
             }
+            boards.extend(created);
             Ok(boards)
+        })
+    }
+
+    fn create_board(&self, input: CreateBoard) -> WorkspaceFuture<BoardSummary> {
+        self.state
+            .create_board_requests
+            .borrow_mut()
+            .push(input.clone());
+        let pending = self.state.create_board_pending.borrow_mut().take();
+        let state = self.state.clone();
+        Box::pin(async move {
+            if let Some(pending) = pending {
+                return Err(pending.await.unwrap());
+            }
+            let board = BoardSummary {
+                id: input.id,
+                workspace_id: input.workspace_id,
+                name: input.name,
+            };
+            state.created_board.replace(Some(board.clone()));
+            Ok(board)
         })
     }
 
@@ -346,6 +372,7 @@ impl WorkspaceTransport for AuxiliaryServices {
             }
             Ok(HomeData {
                 person_name: "Michael Clark".into(),
+                can_create_board: true,
                 unread: 2,
                 favorites: favorite.then(|| review.clone()).into_iter().collect(),
                 recent: vec![review],
@@ -1082,6 +1109,102 @@ fn desktop_workspace_switcher_opens_the_directory_and_board_content(cx: &mut Tes
             Some(Uuid::from_u128(201))
         )
     });
+}
+
+#[gpui_kit::test]
+fn new_board_keeps_the_selected_workspace_and_retries_the_same_id(cx: &mut TestAppContext) {
+    let state = Rc::new(AuxiliaryState {
+        multiple_workspaces: true,
+        ..Default::default()
+    });
+    let (window, visit) = visit_open(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        UiPresentation::Desktop,
+        None,
+        Rc::new(AuxiliaryServices::new(state.clone())),
+    );
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let workspace_id = Uuid::from_u128(2);
+    cx.update_window(window, |_, w, cx| {
+        workspace.update(cx, |view, cx| view.manage_workspace(workspace_id, w, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let open_dialog = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("workspace-add-content", cx);
+            w.render_frame(cx);
+            let button = w.find_by_label("New board");
+            let menu = button
+                .path()
+                .iter()
+                .rev()
+                .find(|id| matches!(id, gpui_kit::ElementId::View(_)))
+                .unwrap()
+                .clone();
+            w.within(menu)
+                .click(button.path().last().unwrap().clone(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    open_dialog(cx);
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("new-board-name").focused(), Some(true));
+        w.input("   ", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("new-board-create").disabled(), Some(true));
+        w.press("enter", cx);
+        w.click("new-board-cancel", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(state.create_board_requests.borrow().is_empty());
+    open_dialog(cx);
+    let (respond, pending) = futures::channel::oneshot::channel();
+    state.create_board_pending.replace(Some(pending));
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("new-board-name").value(), Some(""));
+        w.input("  Proofs  ", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("new-board-create").label(), Some("Saving…"));
+        assert_eq!(w.find("new-board-cancel").disabled(), Some(true));
+        w.press("escape", cx);
+        assert!(workspace.read(cx).new_board.is_some());
+    })
+    .unwrap();
+    respond.send(EditError::Transport).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("new-board-error").role(), Some(Role::Alert));
+        assert_eq!(w.find("new-board-name").value(), Some("  Proofs  "));
+        w.click("new-board-create", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let requests = state.create_board_requests.borrow();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].workspace_id, workspace_id);
+    assert_eq!(requests[0].id, requests[1].id);
+    assert_eq!(requests[1].name, "Proofs");
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("new-board-name").is_none());
+        assert_eq!(workspace.read(cx).displayed_board(), Some(requests[0].id));
+        assert!(w.try_find(format!("board-{}", requests[0].id)).is_some());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
