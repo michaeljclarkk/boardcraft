@@ -1,5 +1,11 @@
 # Workflow and gap register
 
+## 2026-12-08 - Button live automation run
+
+The rebuilt Review board gained an enabled rule **Button approves**: `button_clicked` on the Button column (`52a66e58-…`) with no conditions and one `change_status` action setting Status to `done`. Pressing the Button column through the shared client mutation (`pressColumnButton`, a fresh click id) returned `succeeded`. The automation history recorded one run named **Button approves** with outcome `succeeded`, action snapshot `Set Status to Done`, and the Status cell stored `done` at revision 18. Before the rule existed, the same UI button press produced no automation result.
+
+This closes the Button live-run gap; the rule is real board data. Columns 90 -> 91%.
+
 ## 2026-12-08 - Stale saved cell drafts after a successful save
 
 Restarting the rebuilt Windows client on the persistent Review board showed four red notices: `PDF match verification: A saved cell draft could not be read. Its saved contents have been kept.` The local recovery directory held valid JSON drafts for monday Doc, World clock, Timeline and Location with the pre-save revisions (9–12) while the accepted cells were at 10–13. Those four kinds were missing from the recovery whitelist, so a draft left behind by a successful save became permanently unreadable and had no Retry or Dismiss action.

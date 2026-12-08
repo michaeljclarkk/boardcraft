@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 90
+percent: 91
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/board/src/store/files.rs, crates/board/src/store/connections.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/files.rs, crates/mobile-edit-host/src/connections.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/mobile-edit-client/src/files.rs, crates/mobile-edit-client/src/connections.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs, crates/boardcraft-ui/src/groups/files.rs, crates/boardcraft-ui/src/groups/connections.rs, crates/boardcraft-ui/src/groups/connections
 ---
 # Columns and cells
@@ -19,6 +19,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 - [ ] Validate, clear and reload every type
 
 ## Notes
+
+2026-12-08: Button live run is verified. The board gained an enabled **Button approves** rule (`button_clicked` on the Button column → `change_status` Done, no conditions). Pressing the Button column through `pressColumnButton` returned `succeeded`; automation history recorded one run with action snapshot `Set Status to Done`, and the Status cell stored `done` at revision 18. The same UI press before the rule existed produced no automation. Columns 90 -> 91%.
 
 2026-12-08: after the desktop restart the board showed four permanent unreadable-draft notices for monday Doc, World clock, Timeline and Location because those kinds were absent from the recovery whitelist and their successful saves left the pre-save journal behind. The shared text cell now clears the retained journal for those apply-only editors on save (focused `successful_save_clears_the_local_recovery_journal` check passes); deleting the four stale files cleared the live notices. The long-text corner-grip check fails identically at HEAD, so it is a pre-existing failure. Percentage stays 90%.
 
