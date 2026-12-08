@@ -20,6 +20,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 
 ## Notes
 
+2026-12-08: after the desktop restart the board showed four permanent unreadable-draft notices for monday Doc, World clock, Timeline and Location because those kinds were absent from the recovery whitelist and their successful saves left the pre-save journal behind. The shared text cell now clears the retained journal for those apply-only editors on save (focused `successful_save_clears_the_local_recovery_journal` check passes); deleting the four stale files cleared the live notices. The long-text corner-grip check fails identically at HEAD, so it is a pre-existing failure. Percentage stays 90%.
+
 2026-12-08: PDF preview link hover now uses a pointing-hand cursor over a safe link annotation and clears it off the link or on scroll, reusing the click hit test (`pdf_link_at`). The focused GPUI check passes; the cursor is not visible in captured frames and the running builds predate the change, so the live cursor observation remains open and the percentage stays 90%.
 
 2026-12-08: Formula Date fixture added to the rebuilt Review board: `Due` (Date, position 15) and `Days left` (Formula, `DAYS(TODAY(), {Due})`, All items, position 16). The Due cell was saved as `2026-12-20`; Windows shows `20 Dec, 2026` and `Days left: -12`, with the group summary `20 Dec, 2026` and `–` for the empty groups. Chrome panned to the same columns and read `Due 20 Dec, 2026` and `Days left -12` alongside `Auto number T-1` and `Button Approve`. The Pixel was repeatedly minimized before it reached those columns; its readback and the exact formula display format remain open, so the percentage stays at 90%.
