@@ -177,11 +177,14 @@ fn field_row(
     compact: bool,
     cx: &App,
 ) -> AnyElement {
-    let accent = match icon {
-        None | Some(ColumnKind::Number) => cx.theme().warning,
-        Some(ColumnKind::Date | ColumnKind::Timeline) => cx.theme().primary,
-        Some(ColumnKind::Text | ColumnKind::ConnectBoards) => cx.theme().danger,
-        _ => cx.theme().success,
+    let theme = cx.theme();
+    let (accent, on_accent) = match icon {
+        None | Some(ColumnKind::Number) => (theme.warning, theme.warning_foreground),
+        Some(ColumnKind::Date | ColumnKind::Timeline) => (theme.primary, theme.primary_foreground),
+        Some(ColumnKind::Text | ColumnKind::ConnectBoards) => {
+            (theme.danger, theme.danger_foreground)
+        }
+        _ => (theme.success, theme.success_foreground),
     };
     div()
         .id(id)
@@ -208,13 +211,13 @@ fn field_row(
                         .flex_shrink_0()
                         .rounded_sm()
                         .bg(accent)
-                        .text_color(cx.theme().primary_foreground)
+                        .text_color(on_accent)
                         .child(match icon {
                             Some(kind) => Icon::new(field_icon(kind)).size_4().into_any_element(),
                             None => div()
                                 .size(rems(0.625))
                                 .rounded_full()
-                                .bg(cx.theme().primary_foreground)
+                                .bg(on_accent)
                                 .into_any_element(),
                         }),
                 )
@@ -387,7 +390,7 @@ impl Render for LinkedItemPreview {
                     && let Ok(color) = Hsla::parse_hex(&status.color)
                 {
                     // This is the configured status palette, not a hard-coded UI color.
-                    cell = cell.bg(color).text_color(cx.theme().primary_foreground);
+                    cell = cell.bg(color).text_color(gpui_kit::white());
                 }
                 if value.to_ascii_lowercase().starts_with("https://")
                     || value.to_ascii_lowercase().starts_with("http://")

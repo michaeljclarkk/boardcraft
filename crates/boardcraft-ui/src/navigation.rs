@@ -574,6 +574,11 @@ impl Navigation {
                             Button::new(SharedString::from(format!("board-{id}")))
                                 .ghost()
                                 .selected(active)
+                                .when(active, |button| {
+                                    button
+                                        .bg(cx.theme().sidebar_accent)
+                                        .text_color(cx.theme().sidebar_accent_foreground)
+                                })
                                 .disabled(disabled)
                                 .w_full()
                                 .accessibility_label(if active {

@@ -1176,7 +1176,7 @@ fn mobile_row(
             Button::new(SharedString::from(format!(
                 "mobile-notification-swipe-read-{id}"
             )))
-            .ghost()
+            .primary()
             .label(if unread {
                 "Mark as read"
             } else {
@@ -1189,8 +1189,6 @@ fn mobile_row(
             .h_full()
             .px(px(0.))
             .rounded(px(0.))
-            .bg(rgb(0x0073EA))
-            .text_color(rgb(0xFFFFFF))
             .text_size(px(15.))
             .on_click(move |_, window, cx| {
                 if let Some(swipe) = &band_swipe {

@@ -47,7 +47,7 @@ fn local_offset_at(instant_ms: i64) -> Option<i32> {
 }
 
 /// `prefers-color-scheme`, so an account's `system` theme follows the browser.
-fn platform_appearance() -> Option<bool> {
+pub(super) fn platform_appearance() -> Option<bool> {
     let query = web_sys::window()?
         .match_media("(prefers-color-scheme: light)")
         .ok()??;
