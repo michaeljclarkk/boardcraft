@@ -20,6 +20,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 
 ## Notes
 
+2026-12-08: PDF preview link hover now uses a pointing-hand cursor over a safe link annotation and clears it off the link or on scroll, reusing the click hit test (`pdf_link_at`). The focused GPUI check passes; the cursor is not visible in captured frames and the running builds predate the change, so the live cursor observation remains open and the percentage stays 90%.
+
 2026-12-08: Formula Date fixture added to the rebuilt Review board: `Due` (Date, position 15) and `Days left` (Formula, `DAYS(TODAY(), {Due})`, All items, position 16). The Due cell was saved as `2026-12-20`; Windows shows `20 Dec, 2026` and `Days left: -12`, with the group summary `20 Dec, 2026` and `–` for the empty groups. Chrome panned to the same columns and read `Due 20 Dec, 2026` and `Days left -12` alongside `Auto number T-1` and `Button Approve`. The Pixel was repeatedly minimized before it reached those columns; its readback and the exact formula display format remain open, so the percentage stays at 90%.
 
 2026-12-08: Button and Auto number settings are live. The Button column menu → Column settings showed `Button text` (`Click me`), `Button color` and `Configure button automation`; changing the text to `Approve` saved `button_text='Approve'` (column revision 2) and the cell re-read `Approve`. Invoking the button had no visible automation result because the fixture has no ButtonClicked rule. The Auto number column menu → Column settings showed `Number items` (`Within each group`), `Order` (`Ascending`) and `Prefix`; setting `T-` saved `auto_number_prefix='T-'` (column revision 2) and the cell re-read `T-1`. Columns 89 -> 90%.

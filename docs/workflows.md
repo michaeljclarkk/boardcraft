@@ -1,5 +1,9 @@
 # Workflow and gap register
 
+## 2026-12-08 - PDF link hover cursor
+
+The PDF preview's page surface now shows a pointing-hand cursor while the pointer is over a safe link annotation and clears it when the pointer leaves the link region or the pages scroll. It reuses `pdf_link_at`, the same hit test the click path uses, and only the rendered page carries the hover; a miss keeps the ordinary cursor. A focused GPUI check (`files_pdf_link_hover_uses_only_the_link_region`) moves over the annotation and outside it and passes. The cursor itself is not visible in Computer Use captures and the running desktop/browser builds predate the change, so a live cursor observation remains open; the percentage stays at 90%.
+
 ## 2026-12-08 - Formula Date comparison (Windows live, browser/phone pending)
 
 The rebuilt Review board gained `Due` (Date, position 15) and `Days left` (Formula, expression `DAYS(TODAY(), {Due})`, All items, position 16) through the shared `saveColumn` operation. Saving the Date cell as `2026-12-20` and reading the board on Windows showed `Due: 20 Dec, 2026`, the group summary `20 Dec, 2026`, and `Days left: -12` (TODAY minus the due date). The empty groups show `–` for both.
