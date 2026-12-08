@@ -1,5 +1,11 @@
 # Workflow and gap register
 
+## 2026-12-08 - Stale saved cell drafts after a successful save
+
+Restarting the rebuilt Windows client on the persistent Review board showed four red notices: `PDF match verification: A saved cell draft could not be read. Its saved contents have been kept.` The local recovery directory held valid JSON drafts for monday Doc, World clock, Timeline and Location with the pre-save revisions (9–12) while the accepted cells were at 10–13. Those four kinds were missing from the recovery whitelist, so a draft left behind by a successful save became permanently unreadable and had no Retry or Dismiss action.
+
+The shared text cell now clears its retained journal for the apply-only Doc, Timeline, Location and World clock editors when the save succeeds; the other editors keep their in-memory journal. The focused check `successful_save_clears_the_local_recovery_journal` passes, and deleting the four stale files cleared the live notices on the running Windows board. The existing `long_text_corner_grip_resizes_resets_and_rejects_stale_gestures_without_editing` check fails at HEAD without this change as well, so it is recorded as a pre-existing failure. Columns remains at 90%.
+
 ## 2026-12-08 - PDF link hover cursor
 
 The PDF preview's page surface now shows a pointing-hand cursor while the pointer is over a safe link annotation and clears it when the pointer leaves the link region or the pages scroll. It reuses `pdf_link_at`, the same hit test the click path uses, and only the rendered page carries the hover; a miss keeps the ordinary cursor. A focused GPUI check (`files_pdf_link_hover_uses_only_the_link_region`) moves over the annotation and outside it and passes. The cursor itself is not visible in Computer Use captures and the running desktop/browser builds predate the change, so a live cursor observation remains open; the percentage stays at 90%.

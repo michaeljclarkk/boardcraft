@@ -6378,7 +6378,23 @@ impl TextCell {
                 {
                     self.error = None;
                 }
-                self.retain(w, cx);
+                // A successful save already holds this value on the server. The
+                // apply-only Doc/Timeline/Location/World clock editors must not
+                // leave a stale draft that an older revision makes unreadable
+                // after a restart; the other editors keep their in-memory journal.
+                if matches!(
+                    self.kind,
+                    ColumnKind::Doc
+                        | ColumnKind::Timeline
+                        | ColumnKind::Location
+                        | ColumnKind::WorldClock
+                ) {
+                    self.unsubmitted = None;
+                    self.wanted = None;
+                    self.pump_storage(w, cx);
+                } else {
+                    self.retain(w, cx);
+                }
                 cx.emit(TextEvent::Saved);
             }
             Err(error) => {
@@ -24261,6 +24277,26 @@ mod tests {
         })
         .unwrap();
     }
+    #[gpui_kit::test]
+    fn successful_save_clears_the_local_recovery_journal(cx: &mut TestAppContext) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let (column, item) = ids();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&(column, item)].clone());
+        cx.update_window(window, |_, w, cx| {
+            w.click(trigger(item), cx);
+            w.input("Draft", cx);
+            let mut saved = cell.read(cx).accepted.clone().unwrap();
+            saved.revision += 1;
+            cell.update(cx, |cell, cx| {
+                cell.kind = ColumnKind::Doc;
+                cell.finish_save(Ok(saved), None, w, cx);
+            });
+            assert!(cell.read(cx).unsubmitted.is_none());
+            assert!(cell.read(cx).wanted.is_none());
+        })
+        .unwrap();
+    }
+
     #[gpui_kit::test]
     fn text_cell_fresh_draft_escape_and_retry_keep_the_original_failed_intent(
         cx: &mut TestAppContext,
