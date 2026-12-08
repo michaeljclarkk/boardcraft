@@ -451,8 +451,33 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let mut sources: std::collections::BTreeSet<_> = self
-            .columns
+        let mut sources = self.mirror_dependents(board, item, &[column]);
+        sources.extend(include);
+        self.refresh_mirror_sources(sources, w, cx)
+    }
+
+    /// Refresh mirrors that read one of `columns` on `item`. A peer's cell
+    /// change names no column on the wire, so the caller passes every column
+    /// it re-read for that item and this picks the mirror rows that read them.
+    pub(crate) fn refresh_mirror_dependents_for_columns(
+        &mut self,
+        board: Uuid,
+        item: Uuid,
+        columns: &[Uuid],
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let sources = self.mirror_dependents(board, item, columns);
+        self.refresh_mirror_sources(sources, w, cx)
+    }
+
+    fn mirror_dependents(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        columns: &[Uuid],
+    ) -> std::collections::BTreeSet<Uuid> {
+        self.columns
             .accepted
             .iter()
             .flat_map(|columns| &columns.cells)
@@ -461,14 +486,12 @@ impl Table {
                     value.values.iter().any(|target| {
                         target.board_id == board
                             && target.item_id == item
-                            && target.column_id == column
+                            && columns.contains(&target.column_id)
                     })
                 })
             })
             .map(|cell| cell.item_id)
-            .collect();
-        sources.extend(include);
-        self.refresh_mirror_sources(sources, w, cx)
+            .collect()
     }
 
     fn refresh_mirror_sources(
@@ -1272,6 +1295,19 @@ mod tests {
                 panel.value.as_ref().unwrap().values[0].text.as_deref(),
                 Some("8")
             );
+            {
+                let table = table.read(cx);
+                assert!(
+                    table
+                        .mirror_dependents(board, target, &[number])
+                        .contains(&source)
+                );
+                assert!(
+                    table
+                        .mirror_dependents(board, target, &[Uuid::nil()])
+                        .is_empty()
+                );
+            }
             table.update(cx, |table, cx| assert!(table.dismiss_top(w, cx)));
         })
         .unwrap();
