@@ -20,6 +20,8 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 
 ## Notes
 
+2026-12-08: Formula Date fixture added to the rebuilt Review board: `Due` (Date, position 15) and `Days left` (Formula, `DAYS(TODAY(), {Due})`, All items, position 16). The Due cell was saved as `2026-12-20`; Windows shows `20 Dec, 2026` and `Days left: -12`, with the group summary `20 Dec, 2026` and `–` for the empty groups. This is the Windows live comparison only; Chrome and Pixel readback and the exact formula display format remain open, so the percentage stays at 90%.
+
 2026-12-08: Button and Auto number settings are live. The Button column menu → Column settings showed `Button text` (`Click me`), `Button color` and `Configure button automation`; changing the text to `Approve` saved `button_text='Approve'` (column revision 2) and the cell re-read `Approve`. Invoking the button had no visible automation result because the fixture has no ButtonClicked rule. The Auto number column menu → Column settings showed `Number items` (`Within each group`), `Order` (`Ascending`) and `Prefix`; setting `T-` saved `auto_number_prefix='T-'` (column revision 2) and the cell re-read `T-1`. Columns 89 -> 90%.
 
 2026-12-08: Time tracking Remove is live on the rebuilt Review board. Windows started the timer on PDF match verification, ran it to `00:00:11`, paused it, opened `Time tracking history` (row `admin 8 December, 2026 at 16:17 – 16:18`) and selected Remove. The row disappeared, the cell returned to `00:00:00`, and `time_tracking_sessions` returned zero rows. Chrome reloaded and read `00:00:00`; the Pixel had read the same empty cell. The shared Remove action and its protected store/GraphQL checks already existed; this is the live acceptance. Columns 88 -> 89%.

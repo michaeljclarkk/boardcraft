@@ -1,5 +1,11 @@
 # Workflow and gap register
 
+## 2026-12-08 - Formula Date comparison (Windows live, browser/phone pending)
+
+The rebuilt Review board gained `Due` (Date, position 15) and `Days left` (Formula, expression `DAYS(TODAY(), {Due})`, All items, position 16) through the shared `saveColumn` operation. Saving the Date cell as `2026-12-20` and reading the board on Windows showed `Due: 20 Dec, 2026`, the group summary `20 Dec, 2026`, and `Days left: -12` (TODAY minus the due date). The empty groups show `–` for both.
+
+Chrome had the new columns but its window was repeatedly minimized before it could be panned; the Pixel was not panned to the far-right columns. The browser/phone readback and the exact formula display format remain open, so the Columns percentage stays at 90%.
+
 ## 2026-12-08 - Button and Auto number settings
 
 The Button column's `...` → **Column settings** dialog showed `Button text` (`Click me`), `Button color`, `Configure button automation`, Cancel and Save column. Changing the text to `Approve` and saving stored `button_text='Approve'` with column revision 2; the board cell re-read `Approve`. Invoking the button itself produced no visible automation result because the fixture has no ButtonClicked rule, so that run is still unobserved.
