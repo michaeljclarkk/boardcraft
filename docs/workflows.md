@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-08 - PDF text selection and match navigation
+
+The board Files manager and the item Files preview use the same Rust viewer. It retains glyph positions from the PDF reader, highlights the active match within its page, and wraps in both directions. Highlight and selection positions follow fit, zoom and rotation. Pointer drag and touch long press select text. Copy uses the existing Windows and browser GPUI clipboard and the Rust Android system clipboard adapter.
+
+The persistent Review board has **review-pdf-matches.pdf** on **PDF match verification**. It has two instances of “Page” on page 1 and one on page 2. A fresh authenticated read returned the same 862 bytes as the upload. A signed APK launched on the new Pixel 10 AVD, `Tuesday_Test_Pixel_16G` at `emulator-5556`, with port 5085 mapped to the persistent server. The Android screenshot showed sign-in. Live selection, system clipboard, zoom and rotation on Windows, Chrome and Android remain unverified.
+
+All nine focused PDF checks passed. The GPUI Kit check stepped between two highlights on page 1, moved across pages, wrapped in both directions, read the selected text back from the test clipboard after pointer drag and touch long press, and checked the highlight after zoom and rotation.
+
+Windows and the rebuilt Chrome bundle both opened Review on the same server after a restart. Both screenshots showed the PDF's Files cell and **New board verification** in the sidebar. The 1280 × 800 Tuesday screenshot showed Main workspace. The create-dialog comparison remains unverified.
+
+Parallel sessions were UI `/root/pdf_ui` and platform integration `/root/new_board_platform`.
+
 ## 2026-12-08 - Content → New board
 
 Windows and Chrome open **Create board** from the selected workspace's Content menu. Android reaches the same Rust dialog from Home → Workspaces → selected workspace → Content. Tuesday's board-overflow Workspaces shortcut is still open. The dialog retains the selected workspace, the draft and one board ID through a failed save. A successful receipt refreshes navigation and opens the created board.

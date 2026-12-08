@@ -8,21 +8,25 @@ use boardcraft_mobile_edit_client::{
     UploadColumnFile,
 };
 use gpui_kit::{
-    AnyElement, Image, ImageFormat, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, Pixels, Point, RenderImage, ScrollEvent, ScrollHandle, StyledImage,
-    SvgRenderer,
+    AnyElement, Bounds, Image, ImageFormat, ImageSource, KeyDownEvent, LongPressEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, RenderImage,
+    ScrollEvent, ScrollHandle, StyledImage, SvgRenderer, TouchPhase,
     base::Selectable,
+    canvas,
     component::{
         Icon,
         button::ButtonVariants,
         input::{Input, InputEvent, InputState},
         slider::{Slider, SliderEvent, SliderState, SliderValue},
     },
-    img, px, rems,
+    img, point, px, rems, size,
 };
 use image::{Frame, RgbaImage};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
+
+mod pdf_text;
+use pdf_text::{PdfMatch, PdfTextPage, extract_pdf_text, find_pdf_matches, rotate_pdf_rect};
 
 const PAGE_SIZE: u32 = 50;
 const MAX_PENDING: usize = 50;
@@ -110,8 +114,7 @@ const PDF_CACHED_PAGES: usize = 8;
 // Thumbnails are small, but a thousand of them still add up; the reference lists
 // every page and renders the first screenful before the rest settle.
 const PDF_THUMB_LIMIT: usize = 300;
-// Search is a navigation aid, not a text dump: the extractor reads the first pages
-// of a very long document and stops, like the reference viewer's page cap.
+// Bound the retained text and position data for very long documents.
 const PDF_SEARCH_PAGE_LIMIT: usize = 2_000;
 const PDF_SEARCH_UNAVAILABLE_NOTE: &str = "Search is unavailable for this PDF.";
 const PDF_SEARCH_NO_MATCH_NOTE: &str = "No matches";
@@ -357,11 +360,89 @@ impl PdfPreview {
     }
 }
 
-/// One ordered search occurrence. Jumping selects `page`; the count is
-/// `index + 1` of the full match list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PdfMatch {
+#[derive(Clone, PartialEq, Eq)]
+struct PdfTextHit {
     page: usize,
+    bytes: Range<usize>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct PdfSelection {
+    first: PdfTextHit,
+    last: PdfTextHit,
+}
+
+impl PdfSelection {
+    fn new(first: PdfTextHit, last: PdfTextHit) -> Self {
+        if (last.page, last.bytes.start) < (first.page, first.bytes.start) {
+            return Self {
+                first: last,
+                last: first,
+            };
+        }
+        Self { first, last }
+    }
+
+    fn bytes_on(&self, page: usize, text_len: usize) -> Option<Range<usize>> {
+        if !(self.first.page..=self.last.page).contains(&page) {
+            return None;
+        }
+        let start = if page == self.first.page {
+            self.first.bytes.start
+        } else {
+            0
+        };
+        let end = if page == self.last.page {
+            if page == self.first.page {
+                self.last.bytes.end.max(self.first.bytes.end)
+            } else {
+                self.last.bytes.end
+            }
+        } else {
+            text_len
+        };
+        Some(start..end)
+    }
+}
+
+fn pdf_image_bounds(panel: Bounds<Pixels>, image: &RenderImage) -> Bounds<Pixels> {
+    ObjectFit::Contain.get_bounds(panel.inset(px(1.)), image.size(0))
+}
+
+fn pdf_glyph_bounds(rect: kurbo::Rect, raster: Bounds<Pixels>, rotation: u16) -> Bounds<Pixels> {
+    let rect = rotate_pdf_rect(rect, rotation);
+    Bounds::new(
+        point(
+            raster.left() + raster.size.width * rect.x0 as f32,
+            raster.top() + raster.size.height * rect.y0 as f32,
+        ),
+        size(
+            raster.size.width * rect.width() as f32,
+            raster.size.height * rect.height() as f32,
+        ),
+    )
+}
+
+fn pdf_text_overlaps(glyph: &Range<usize>, range: &Range<usize>) -> bool {
+    glyph.end > range.start && glyph.start < range.end
+}
+
+fn pdf_word_at(text: &str, glyph: Range<usize>) -> Range<usize> {
+    let word_character = |c: char| c.is_alphanumeric() || c == '\'' || c == '’' || c == '_';
+    if !text[glyph.clone()].chars().all(word_character) {
+        return glyph;
+    }
+    let start = text[..glyph.start]
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| word_character(*c))
+        .last()
+        .map_or(glyph.start, |(index, _)| index);
+    let end = text[glyph.end..]
+        .char_indices()
+        .find(|(_, c)| !word_character(*c))
+        .map_or(text.len(), |(index, _)| glyph.end + index);
+    start..end
 }
 
 /// The picture-in-picture surface shows the same `VideoSession` frame as the
@@ -761,100 +842,6 @@ fn pdf_page_raster(
     })
 }
 
-/// Ordered occurrences of `query` across the extracted page text. Only the page
-/// is retained: the count and navigation are the reference viewer's search; the
-/// glyph runs do not expose a reliable per-word rectangle for an overlay.
-fn find_pdf_matches(pages: &[String], query: &str) -> Vec<PdfMatch> {
-    let needle = query.trim().to_lowercase();
-    if needle.is_empty() {
-        return Vec::new();
-    }
-    let mut matches = Vec::new();
-    for (page, text) in pages.iter().enumerate() {
-        let haystack = text.to_lowercase();
-        for _ in haystack.match_indices(&needle) {
-            matches.push(PdfMatch { page });
-        }
-    }
-    matches
-}
-
-/// A text device over craft-pdf's interpreter. It records the Unicode value the
-/// font's mapping gives each drawn glyph; no drawing, colour or image work is
-/// done, so extraction stays cheap off the UI thread.
-#[derive(Default)]
-struct PdfTextDevice {
-    text: String,
-}
-
-impl craft_pdf::interpret::Device<'_> for PdfTextDevice {
-    fn set_soft_mask(&mut self, _: Option<craft_pdf::interpret::SoftMask<'_>>) {}
-    fn set_blend_mode(&mut self, _: craft_pdf::interpret::BlendMode) {}
-    fn draw_path(
-        &mut self,
-        _: &kurbo::BezPath,
-        _: kurbo::Affine,
-        _: &craft_pdf::interpret::Paint<'_>,
-        _: &craft_pdf::interpret::PathDrawMode,
-    ) {
-    }
-    fn push_clip_path(&mut self, _: &craft_pdf::interpret::ClipPath) {}
-    fn push_transparency_group(
-        &mut self,
-        _: f32,
-        _: Option<craft_pdf::interpret::SoftMask<'_>>,
-        _: craft_pdf::interpret::BlendMode,
-    ) {
-    }
-    fn draw_glyph(
-        &mut self,
-        glyph: &craft_pdf::interpret::font::Glyph<'_>,
-        _: kurbo::Affine,
-        _: kurbo::Affine,
-        _: &craft_pdf::interpret::Paint<'_>,
-        _: &craft_pdf::interpret::GlyphDrawMode,
-    ) {
-        use hayro_cmap::BfString;
-        if let Some(value) = glyph.as_unicode() {
-            match value {
-                BfString::Char(value) => self.text.push(value),
-                BfString::String(value) => self.text.push_str(&value),
-            }
-        }
-    }
-    fn draw_image(&mut self, _: craft_pdf::interpret::Image<'_, '_>, _: kurbo::Affine) {}
-    fn pop_clip_path(&mut self) {}
-    fn pop_transparency_group(&mut self) {}
-}
-
-/// Extract each page's glyph text on the calling (background) thread. The first
-/// `PDF_SEARCH_PAGE_LIMIT` pages are read so a pathological document cannot keep
-/// the search busy forever.
-fn extract_pdf_text(bytes: &[u8], password: &str) -> Result<Vec<String>, PdfFailure> {
-    use craft_pdf::interpret::{
-        Context as PdfContext, InterpreterCache, InterpreterSettings, RectExt, TransformExt,
-    };
-    let pdf = craft_pdf::open_slice(bytes, (!password.is_empty()).then_some(password))
-        .map_err(|error| pdf_failure(error, password))?;
-    let mut text = Vec::new();
-    for page in pdf.pages().iter().take(PDF_SEARCH_PAGE_LIMIT) {
-        let cache = InterpreterCache::new();
-        let mut context = PdfContext::new(
-            page.initial_transform(true).to_kurbo(),
-            page.media_box().to_kurbo(),
-            &cache,
-            page.xref(),
-            InterpreterSettings::default(),
-        );
-        let mut device = PdfTextDevice::default();
-        // A page that fails to interpret contributes no searchable text, exactly
-        // like a page whose fonts carry no Unicode mapping.
-        let _ = craft_pdf::interpret_page(page, &mut context, &mut device);
-        text.push(device.text);
-    }
-    Ok(text)
-}
-
 fn pdf_message(failure: PdfFailure) -> &'static str {
     match failure {
         PdfFailure::PasswordRequired => PDF_PASSWORD_NOTE,
@@ -1026,14 +1013,18 @@ pub(crate) struct FilesCell {
     zoom: f32,
     pdf_password: Entity<InputState>,
     pdf_search: Entity<InputState>,
-    /// Extracted glyph text per page; `None` until the background device runs.
-    pdf_text: Option<Arc<Vec<String>>>,
+    /// Extracted glyph text and positions; `None` until the background device runs.
+    pdf_text: Option<Arc<Vec<PdfTextPage>>>,
     pdf_text_error: bool,
     pdf_text_request: Option<Task<()>>,
     pdf_matches: Vec<PdfMatch>,
     pdf_match_index: Option<usize>,
+    pdf_reveal_pending: bool,
+    pdf_focus: FocusHandle,
+    pdf_drag: Option<(PdfTextHit, Point<Pixels>)>,
+    pdf_selection: Option<PdfSelection>,
     /// Bumped whenever a PDF preview is replaced or rotated, so late background
-    /// page/thumbnail/text results never paint a stale document.
+    /// page and thumbnail rasters never paint a stale document or rotation.
     pdf_epoch: u64,
     pdf_scroll: ScrollHandle,
     pdf_thumbs_open: bool,
@@ -1182,6 +1173,10 @@ impl FilesCell {
             pdf_text_request: None,
             pdf_matches: Vec::new(),
             pdf_match_index: None,
+            pdf_reveal_pending: false,
+            pdf_focus: cx.focus_handle(),
+            pdf_drag: None,
+            pdf_selection: None,
             pdf_epoch: 0,
             pdf_scroll: ScrollHandle::new(),
             pdf_thumbs_open: true,
@@ -1299,6 +1294,9 @@ impl FilesCell {
         self.pdf_text_error = false;
         self.pdf_matches.clear();
         self.pdf_match_index = None;
+        self.pdf_reveal_pending = false;
+        self.pdf_drag = None;
+        self.pdf_selection = None;
         self.pdf_thumbs_open = !self.presentation.is_touch();
         self.pdf_search
             .update(cx, |input, cx| input.set_value("", w, cx));
@@ -1414,10 +1412,7 @@ impl FilesCell {
                         cell.preview = None;
                         cell.zoom = 1.;
                         cell.video_request = None;
-                        cell.pdf_request = None;
-                        cell.pdf_thumbs_request = None;
-                        cell.pdf_text_request = None;
-                        cell.pdf_epoch = cell.pdf_epoch.wrapping_add(1);
+                        cell.reset_pdf_view(w, cx);
                         cell.reset_video_surfaces();
                         cell.media_epoch = cell.media_epoch.wrapping_add(1);
                         cell.focus.focus(w, cx);
@@ -2067,6 +2062,7 @@ impl FilesCell {
                     // thread now that the first page has painted.
                     cell.ensure_pdf_pages(0, w, cx);
                     cell.ensure_pdf_thumbnails(w, cx);
+                    cell.start_pdf_text(w, cx);
                 }
                 cx.notify();
             });
@@ -2538,6 +2534,9 @@ impl FilesCell {
             self.pdf_request = None;
             self.pdf_thumbs_request = None;
             self.ensure_pdf_thumbnails(w, cx);
+            self.pdf_reveal_pending = self
+                .active_pdf_match()
+                .is_some_and(|occurrence| occurrence.page == index);
         }
         self.ensure_pdf_pages(index, w, cx);
         self.pdf_scroll.scroll_to_top_of_item(index);
@@ -2709,17 +2708,20 @@ impl FilesCell {
             index = pdf.page_index;
         }
         self.pdf_scroll.scroll_to_top_of_item(index);
+        self.pdf_reveal_pending = self
+            .active_pdf_match()
+            .is_some_and(|occurrence| occurrence.page == index);
         cx.notify();
     }
 
-    /// Recompute the match list for the current query. The first non-empty query
-    /// starts glyph extraction on the background executor; while it runs the
-    /// viewer shows a progress status instead of a wrong count.
+    /// Recompute the match list for the current query. While glyph extraction
+    /// runs, the viewer shows progress instead of a wrong count.
     fn refresh_pdf_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let query = self.pdf_search.read(cx).value().trim().to_string();
         if query.is_empty() {
             self.pdf_matches.clear();
             self.pdf_match_index = None;
+            self.pdf_reveal_pending = false;
             cx.notify();
             return;
         }
@@ -2738,6 +2740,9 @@ impl FilesCell {
             let page = first.page;
             let rotation = self.pdf_rotation().unwrap_or(0);
             self.show_pdf_page(page, rotation, w, cx);
+            self.pdf_reveal_pending = true;
+        } else {
+            self.pdf_reveal_pending = false;
         }
         cx.notify();
     }
@@ -2756,18 +2761,21 @@ impl FilesCell {
             return;
         };
         let bytes = pdf.bytes.clone();
+        let read_bytes = bytes.clone();
         let password = pdf.password.clone();
-        let epoch = self.pdf_epoch;
         self.pdf_text_request = Some(cx.spawn_in(w, async move |cell, cx| {
             let executor = cx.background_executor().clone();
             let result = executor
-                .spawn(async move { extract_pdf_text(&bytes, &password) })
+                .spawn(async move { extract_pdf_text(&read_bytes, &password) })
                 .await;
             let _ = cell.update_in(cx, |cell, w, cx| {
-                cell.pdf_text_request = None;
-                if cell.pdf_epoch != epoch {
+                if !matches!(
+                    cell.preview.as_ref().map(|preview| &preview.state),
+                    Some(PreviewState::Pdf(pdf)) if Arc::ptr_eq(&pdf.bytes, &bytes)
+                ) {
                     return;
                 }
+                cell.pdf_text_request = None;
                 match result {
                     Ok(text) => cell.pdf_text = Some(Arc::new(text)),
                     Err(_) => cell.pdf_text_error = true,
@@ -2795,7 +2803,282 @@ impl FilesCell {
         let page = self.pdf_matches[next].page;
         let rotation = self.pdf_rotation().unwrap_or(0);
         self.show_pdf_page(page, rotation, w, cx);
+        self.pdf_reveal_pending = true;
         cx.notify();
+    }
+
+    fn active_pdf_match(&self) -> Option<&PdfMatch> {
+        self.pdf_matches.get(self.pdf_match_index?)
+    }
+
+    fn pdf_panel_bounds(&self, page: usize) -> Option<Bounds<Pixels>> {
+        let mut panel = self.pdf_scroll.bounds_for_item(page)?;
+        panel.origin += self.pdf_scroll.offset();
+        Some(panel)
+    }
+
+    fn reveal_pdf_match(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.pdf_reveal_pending) {
+            return;
+        }
+        let Some(active) = self.active_pdf_match() else {
+            return;
+        };
+        let Some(text) = self
+            .pdf_text
+            .as_ref()
+            .and_then(|pages| pages.get(active.page))
+        else {
+            return;
+        };
+        let Some(panel) = self.pdf_panel_bounds(active.page) else {
+            return;
+        };
+        let Some(PreviewState::Pdf(pdf)) = self.preview.as_ref().map(|preview| &preview.state)
+        else {
+            return;
+        };
+        // Matching can jump to a page whose raster is still loading. The
+        // panel has the page's aspect ratio even before that image arrives.
+        let raster = pdf.pages[active.page]
+            .image
+            .as_ref()
+            .map_or(panel.inset(px(1.)), |image| pdf_image_bounds(panel, image));
+        let Some(highlight) = text
+            .glyphs
+            .iter()
+            .filter(|glyph| pdf_text_overlaps(&glyph.bytes, &active.bytes))
+            .map(|glyph| pdf_glyph_bounds(glyph.rect, raster, pdf.rotation))
+            .reduce(|bounds, next| bounds.union(&next))
+        else {
+            return;
+        };
+        let viewport = self.pdf_scroll.bounds();
+        let nudge = |min: Pixels, max: Pixels, view_min: Pixels, view_max: Pixels| {
+            if min < view_min || max - min > view_max - view_min {
+                view_min - min
+            } else {
+                (view_max - max).min(px(0.))
+            }
+        };
+        let delta = point(
+            nudge(
+                highlight.left(),
+                highlight.right(),
+                viewport.left(),
+                viewport.right(),
+            ),
+            nudge(
+                highlight.top(),
+                highlight.bottom(),
+                viewport.top(),
+                viewport.bottom(),
+            ),
+        );
+        if delta != Point::default() {
+            self.pdf_scroll.set_offset(self.pdf_scroll.offset() + delta);
+            cx.notify();
+        }
+    }
+
+    fn pdf_text_hit(&self, position: Point<Pixels>, starting: bool) -> Option<PdfTextHit> {
+        let pages = self.pdf_text.as_ref()?;
+        let PreviewState::Pdf(pdf) = &self.preview.as_ref()?.state else {
+            return None;
+        };
+        if !self.pdf_scroll.bounds().contains(&position) {
+            return None;
+        }
+        for page in self.pdf_scroll.top_item()..=self.pdf_scroll.bottom_item() {
+            let Some(text) = pages.get(page) else {
+                break;
+            };
+            let Some(image) = pdf.pages.get(page).and_then(|page| page.image.as_ref()) else {
+                continue;
+            };
+            let Some(panel) = self.pdf_panel_bounds(page) else {
+                continue;
+            };
+            let raster = pdf_image_bounds(panel, image);
+            if !raster.contains(&position) {
+                continue;
+            }
+            let (glyph, distance) = text
+                .glyphs
+                .iter()
+                .map(|glyph| {
+                    let bounds = pdf_glyph_bounds(glyph.rect, raster, pdf.rotation);
+                    let dx = (bounds.left() - position.x)
+                        .max(position.x - bounds.right())
+                        .max(px(0.));
+                    let dy = (bounds.top() - position.y)
+                        .max(position.y - bounds.bottom())
+                        .max(px(0.));
+                    (glyph, f32::from(dx).hypot(f32::from(dy)))
+                })
+                .min_by(|(_, left), (_, right)| left.total_cmp(right))?;
+            return (!starting || distance <= 8.).then(|| PdfTextHit {
+                page,
+                bytes: glyph.bytes.clone(),
+            });
+        }
+        None
+    }
+
+    fn begin_pdf_selection(
+        &mut self,
+        position: Point<Pixels>,
+        touch: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let hit = self.pdf_text_hit(position, true);
+        if touch && hit.is_none() {
+            return false;
+        }
+        self.pdf_focus.focus(w, cx);
+        self.pdf_selection = None;
+        self.pdf_drag = hit.map(|mut hit| {
+            if touch {
+                let text = &self.pdf_text.as_ref().expect("hit requires text")[hit.page].text;
+                hit.bytes = pdf_word_at(text, hit.bytes);
+                self.pdf_selection = Some(PdfSelection::new(hit.clone(), hit.clone()));
+            }
+            (hit, position)
+        });
+        cx.notify();
+        self.pdf_drag.is_some()
+    }
+
+    fn move_pdf_selection(&mut self, position: Point<Pixels>, touch: bool, cx: &mut Context<Self>) {
+        let Some((anchor, start)) = self.pdf_drag.as_ref() else {
+            return;
+        };
+        let Some(hit) = self.pdf_text_hit(position, false) else {
+            return;
+        };
+        let moved = position - *start;
+        let dragged = f32::from(moved.x).hypot(f32::from(moved.y)) > 2.;
+        let selected =
+            (touch || *anchor != hit || dragged).then(|| PdfSelection::new(anchor.clone(), hit));
+        if self.pdf_selection != selected {
+            self.pdf_selection = selected;
+            cx.notify();
+        }
+    }
+
+    fn copy_pdf_selection(&self, cx: &mut Context<Self>) -> bool {
+        let Some(selection) = &self.pdf_selection else {
+            return false;
+        };
+        let Some(pages) = self.pdf_text.as_ref() else {
+            return false;
+        };
+        let text = (selection.first.page..=selection.last.page)
+            .filter_map(|index| {
+                let page = pages.get(index)?;
+                page.text.get(selection.bytes_on(index, page.text.len())?)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.is_empty() {
+            return false;
+        }
+        self.binding.write_text_to_clipboard(text, cx)
+    }
+
+    fn pdf_page_events(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let owner = cx.weak_entity();
+        let reveal = self.pdf_reveal_pending;
+        canvas(
+            |_, _, _| (),
+            move |_, (), w, cx| {
+                if reveal {
+                    let owner = owner.clone();
+                    w.defer(cx, move |_, cx| {
+                        let _ = owner.update(cx, |cell, cx| cell.reveal_pdf_match(cx));
+                    });
+                }
+                w.on_mouse_event(move |event: &LongPressEvent, phase, w, cx| {
+                    if !phase.capture() {
+                        return;
+                    }
+                    let claimed = owner
+                        .update(cx, |cell, cx| match event.phase {
+                            TouchPhase::Started if !w.default_prevented() => {
+                                cell.begin_pdf_selection(event.start_position, true, w, cx)
+                            }
+                            TouchPhase::Moved | TouchPhase::Ended if cell.pdf_drag.is_some() => {
+                                cell.move_pdf_selection(event.position, true, cx);
+                                if event.phase == TouchPhase::Ended {
+                                    cell.pdf_drag = None;
+                                }
+                                true
+                            }
+                            TouchPhase::Cancelled => cell.pdf_drag.take().is_some(),
+                            _ => false,
+                        })
+                        .unwrap_or(false);
+                    if claimed {
+                        w.prevent_default();
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    fn pdf_page_highlights(
+        &self,
+        page: usize,
+        raster_size: gpui_kit::Size<Pixels>,
+        rotation: u16,
+    ) -> Vec<AnyElement> {
+        let Some(text) = self.pdf_text.as_ref().and_then(|pages| pages.get(page)) else {
+            return Vec::new();
+        };
+        let selection = self
+            .pdf_selection
+            .as_ref()
+            .and_then(|selection| selection.bytes_on(page, text.text.len()));
+        let active = self.active_pdf_match().filter(|active| active.page == page);
+        if selection.is_none() && active.is_none() {
+            return Vec::new();
+        }
+        let raster = Bounds::new(Point::default(), raster_size);
+        let mut first_active = true;
+        text.glyphs
+            .iter()
+            .filter_map(|glyph| {
+                let overlaps = |range: &Range<usize>| pdf_text_overlaps(&glyph.bytes, range);
+                let matching = active.is_some_and(|active| overlaps(&active.bytes));
+                if !matching && !selection.as_ref().is_some_and(overlaps) {
+                    return None;
+                }
+                let bounds = pdf_glyph_bounds(glyph.rect, raster, rotation);
+                let highlight = div()
+                    .absolute()
+                    .left(bounds.left())
+                    .top(bounds.top())
+                    .w(bounds.size.width)
+                    .h(bounds.size.height)
+                    .bg(gpui_kit::rgba(if matching {
+                        0xffb300a0
+                    } else {
+                        0x0073ea55
+                    }));
+                Some(if matching && std::mem::take(&mut first_active) {
+                    highlight
+                        .id("column-file-pdf-active-match")
+                        .test_support()
+                        .into_any_element()
+                } else {
+                    highlight.into_any_element()
+                })
+            })
+            .collect()
     }
 
     fn unlock_pdf(&mut self, password: String, w: &mut Window, cx: &mut Context<Self>) {
@@ -2863,6 +3146,7 @@ impl FilesCell {
                 if unlocked {
                     cell.ensure_pdf_pages(0, w, cx);
                     cell.ensure_pdf_thumbnails(w, cx);
+                    cell.start_pdf_text(w, cx);
                 }
                 cx.notify();
             });
@@ -3787,6 +4071,7 @@ impl FilesCell {
                             .id(format!("column-file-pdf-page-{page_index}"))
                             .test_support()
                             .flex_shrink_0()
+                            .mx_auto()
                             .w(px(width))
                             .h(px(height))
                             .flex()
@@ -3795,20 +4080,44 @@ impl FilesCell {
                             .overflow_hidden()
                             .border_1()
                             .border_color(cx.theme().border)
-                            .bg(cx.theme().background);
+                            .bg(cx.theme().background)
+                            .when(
+                                !touch
+                                    && page.image.is_some()
+                                    && self.pdf_text.as_ref().is_some_and(|pages| {
+                                        pages
+                                            .get(page_index)
+                                            .is_some_and(|page| !page.glyphs.is_empty())
+                                    }),
+                                |panel| panel.cursor_text(),
+                            );
                         if let Some(image) = &page.image {
+                            let panel_bounds =
+                                Bounds::new(Point::default(), size(px(width), px(height)));
+                            let raster = pdf_image_bounds(panel_bounds, image);
                             let id = if page_index == 0 {
                                 "column-file-preview-pdf-page".to_string()
                             } else {
                                 format!("column-file-pdf-page-image-{page_index}")
                             };
                             panel = panel.child(
-                                img(image.clone())
-                                    .object_fit(ObjectFit::Contain)
-                                    .max_w_full()
-                                    .max_h_full()
-                                    .id(id)
-                                    .test_support(),
+                                div()
+                                    .relative()
+                                    .flex_shrink_0()
+                                    .w(raster.size.width)
+                                    .h(raster.size.height)
+                                    .child(
+                                        img(image.clone())
+                                            .object_fit(ObjectFit::Fill)
+                                            .size_full()
+                                            .id(id)
+                                            .test_support(),
+                                    )
+                                    .children(self.pdf_page_highlights(
+                                        page_index,
+                                        raster.size,
+                                        rotation,
+                                    )),
                             );
                         } else if page.failed {
                             panel = panel.child(
@@ -3901,12 +4210,48 @@ impl FilesCell {
                     let pages_view = div()
                         .id("column-file-pdf-pages")
                         .test_support()
+                        .track_focus(&self.pdf_focus)
                         .flex_1()
                         .min_w_0()
+                        .w_full()
                         .h_full()
                         .overflow_y_scroll()
                         .overflow_x_scroll()
                         .track_scroll(&self.pdf_scroll)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|cell, event: &MouseDownEvent, w, cx| {
+                                cell.begin_pdf_selection(event.position, false, w, cx);
+                            }),
+                        )
+                        .on_mouse_move(cx.listener(|cell, event: &MouseMoveEvent, _, cx| {
+                            if event.dragging() {
+                                cell.move_pdf_selection(event.position, false, cx);
+                            }
+                        }))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|cell, event: &MouseUpEvent, _, cx| {
+                                cell.move_pdf_selection(event.position, false, cx);
+                                cell.pdf_drag = None;
+                            }),
+                        )
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|cell, _, _, _| {
+                                cell.pdf_drag = None;
+                            }),
+                        )
+                        .on_key_down(cx.listener(|cell, event: &KeyDownEvent, w, cx| {
+                            let key = &event.keystroke;
+                            if key.key == "c"
+                                && (key.modifiers.control || key.modifiers.platform)
+                                && cell.copy_pdf_selection(cx)
+                            {
+                                w.prevent_default();
+                                cx.stop_propagation();
+                            }
+                        }))
                         .on_scroll(cx.listener(|cell, _event: &ScrollEvent, w, cx| {
                             let top = cell.pdf_scroll.top_item();
                             let changed = if let Some(preview) = cell.preview.as_mut()
@@ -3929,9 +4274,18 @@ impl FilesCell {
                         }))
                         .flex()
                         .flex_col()
-                        .items_center()
                         .gap_3()
                         .children(page_elements);
+                    let pages_view = div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .h_full()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .child(pages_view)
+                        .child(self.pdf_page_events(cx));
                     let viewer = if touch {
                         let strip = div()
                             .id("column-file-pdf-thumbnails")
@@ -4166,6 +4520,16 @@ impl FilesCell {
                                                 .when(touch, |button| button.min_h(rems(2.75)))
                                                 .on_click(cx.listener(|cell, _, w, cx| {
                                                     cell.step_pdf_match(1, w, cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("column-file-pdf-copy-selection")
+                                                .label("Copy text")
+                                                .accessibility_label("Copy selected PDF text")
+                                                .disabled(busy || self.pdf_selection.is_none())
+                                                .when(touch, |button| button.min_h(rems(2.75)))
+                                                .on_click(cx.listener(|cell, _, _, cx| {
+                                                    cell.copy_pdf_selection(cx);
                                                 })),
                                         ),
                                 ),
@@ -5294,8 +5658,8 @@ mod tests {
         "2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj\n",
         "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 6 0 R >> >> /Contents 5 0 R >> endobj\n",
         "4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 6 0 R >> >> /Contents 7 0 R >> endobj\n",
-        "5 0 obj << /Length 38 >> stream\n",
-        "BT /F1 24 Tf 40 120 Td (Page 1) Tj ET\n",
+        "5 0 obj << /Length 60 >> stream\n",
+        "BT /F1 24 Tf 40 120 Td (Page 1) Tj 90 -65 Td (Page 1) Tj ET\n",
         "endstream endobj\n",
         "6 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
         "7 0 obj << /Length 38 >> stream\n",
@@ -5411,16 +5775,16 @@ mod tests {
 
     #[test]
     fn files_pdf_search_lists_each_occurrence_case_insensitively() {
-        let pages = vec![
-            "Page 1 hello".to_string(),
-            "HELLO Page 2".to_string(),
-            "nothing".to_string(),
-        ];
+        let pages = extract_pdf_text(PDF_TWO_PAGES, "").unwrap();
+        let matches = find_pdf_matches(&pages, "PAGE");
         assert_eq!(
-            find_pdf_matches(&pages, "hello"),
-            vec![PdfMatch { page: 0 }, PdfMatch { page: 1 }]
+            matches.iter().map(|hit| hit.page).collect::<Vec<_>>(),
+            [0, 0, 1]
         );
-        assert_eq!(find_pdf_matches(&pages, "PAGE").len(), 2);
+        assert_ne!(matches[0].bytes, matches[1].bytes);
+        for hit in matches {
+            assert_eq!(&pages[hit.page].text[hit.bytes], "Page");
+        }
         assert!(find_pdf_matches(&pages, "   ").is_empty());
         assert!(find_pdf_matches(&pages, "absent").is_empty());
     }
@@ -5430,14 +5794,14 @@ mod tests {
         let pages = extract_pdf_text(PDF_TWO_PAGES, "").expect("the fixture opens");
         assert_eq!(pages.len(), 2);
         assert!(
-            pages[0].contains("Page 1"),
+            pages[0].text.contains("Page 1"),
             "the first page's glyph text is searchable: {:?}",
-            pages[0]
+            pages[0].text
         );
         assert!(
-            pages[1].contains("Page 2"),
+            pages[1].text.contains("Page 2"),
             "the second page's glyph text is searchable: {:?}",
-            pages[1]
+            pages[1].text
         );
     }
 
@@ -5565,7 +5929,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn files_pdf_search_selects_the_page_of_the_first_match(cx: &mut TestAppContext) {
+    fn files_pdf_search_distinguishes_same_page_matches_and_copies_selected_text(
+        cx: &mut TestAppContext,
+    ) {
         let (window, table) = super::super::columns::tests::visit(cx);
         cx.update(|cx| cx.set_reduce_motion(true));
         let bytes = Arc::new(PDF_TWO_PAGES.to_vec());
@@ -5630,6 +5996,136 @@ mod tests {
                 Some(PDF_SEARCH_NO_MATCH_NOTE)
             );
             assert!(w.find("column-file-pdf-pages").visible());
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            cell.update(cx, |cell, cx| {
+                cell.pdf_search
+                    .update(cx, |input, cx| input.set_value("Page", w, cx));
+                cell.refresh_pdf_search(w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let count = "column-file-pdf-search-count";
+            let page_number = "column-file-pdf-page-number";
+            let active = "column-file-pdf-active-match";
+            let next = "column-file-pdf-search-next";
+            let previous = "column-file-pdf-search-previous";
+            w.render_frame(cx);
+            assert_eq!(w.find(count).label(), Some("1 of 3"));
+            assert_eq!(w.find(page_number).label(), Some("1 / 2"));
+            assert!(w.find(active).visible());
+            let first = w.find(active).bounds();
+            w.click(next, cx);
+            w.render_frame(cx);
+            assert_eq!(w.find(count).label(), Some("2 of 3"));
+            assert_eq!(w.find(page_number).label(), Some("1 / 2"));
+            assert!(w.find(active).visible());
+            assert!(w.find(active).bounds().left() > first.left());
+
+            w.click(next, cx);
+            assert_eq!(w.find(count).label(), Some("3 of 3"));
+            assert_eq!(w.find(page_number).label(), Some("2 / 2"));
+            w.click(next, cx);
+            assert_eq!(w.find(count).label(), Some("1 of 3"));
+            assert_eq!(w.find(page_number).label(), Some("1 / 2"));
+            w.click(previous, cx);
+            assert_eq!(w.find(count).label(), Some("3 of 3"));
+            w.click(previous, cx);
+            assert_eq!(w.find(count).label(), Some("2 of 3"));
+            w.click(previous, cx);
+            assert_eq!(w.find(count).label(), Some("1 of 3"));
+
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            let position = {
+                let cell = cell.read(cx);
+                let text = &cell.pdf_text.as_ref().unwrap()[0];
+                let match_span = &cell.active_pdf_match().unwrap().bytes;
+                let raster = w.find("column-file-preview-pdf-page").bounds();
+                let word: Vec<_> = text
+                    .glyphs
+                    .iter()
+                    .filter(|glyph| {
+                        glyph.bytes.end > match_span.start && glyph.bytes.start < match_span.end
+                    })
+                    .collect();
+                let start = pdf_glyph_bounds(word.first().unwrap().rect, raster, 0).center();
+                let end = pdf_glyph_bounds(word.last().unwrap().rect, raster, 0).center();
+                let digit = text
+                    .glyphs
+                    .iter()
+                    .find(|glyph| {
+                        glyph.bytes.start >= match_span.end
+                            && &text.text[glyph.bytes.clone()] == "1"
+                    })
+                    .unwrap();
+                assert!(end.x > start.x);
+                (start, end, pdf_glyph_bounds(digit.rect, raster, 0).center())
+            };
+            w.drag(position.0, position.1, cx);
+            w.press("secondary-c", cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|clip| clip.text())
+                    .as_deref(),
+                Some("Page")
+            );
+
+            w.dispatch_event(
+                gpui_kit::PlatformInput::LongPress(LongPressEvent {
+                    phase: TouchPhase::Started,
+                    start_position: position.0,
+                    position: position.0,
+                }),
+                cx,
+            );
+            w.dispatch_event(
+                gpui_kit::PlatformInput::LongPress(LongPressEvent {
+                    phase: TouchPhase::Moved,
+                    start_position: position.0,
+                    position: position.2,
+                }),
+                cx,
+            );
+            w.dispatch_event(
+                gpui_kit::PlatformInput::LongPress(LongPressEvent {
+                    phase: TouchPhase::Ended,
+                    start_position: position.0,
+                    position: position.2,
+                }),
+                cx,
+            );
+            w.render_frame(cx);
+            assert_ne!(
+                w.find("column-file-pdf-copy-selection").disabled(),
+                Some(true)
+            );
+            w.click("column-file-pdf-copy-selection", cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|clip| clip.text())
+                    .as_deref(),
+                Some("Page 1")
+            );
+
+            w.click("column-file-pdf-zoom-reset", cx);
+            let natural_height = w.find(active).bounds().size.height;
+            w.click("column-file-pdf-zoom-in", cx);
+            assert!(w.find(active).bounds().size.height > natural_height);
+            w.click("column-file-pdf-rotate", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let cell = table.read(cx).columns.files[&ids()].read(cx);
+            let active = cell.active_pdf_match().unwrap();
+            let first = &cell.pdf_text.as_ref().unwrap()[active.page].glyphs[0];
+            let raster = w.find("column-file-preview-pdf-page").bounds();
+            let expected = pdf_glyph_bounds(first.rect, raster, 90);
+            let shown = w.find("column-file-pdf-active-match").bounds();
+            assert!((shown.left() - expected.left()).abs() <= px(1.));
+            assert!((shown.top() - expected.top()).abs() <= px(1.));
         })
         .unwrap();
     }

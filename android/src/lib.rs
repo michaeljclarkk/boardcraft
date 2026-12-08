@@ -1,5 +1,6 @@
 #![cfg(target_os = "android")]
 
+mod clipboard;
 mod connection;
 mod file_saver;
 mod login;
@@ -156,6 +157,7 @@ impl BoardView {
                 Session::new(transport.clone())
                     .with_file_picker(boardcraft_ui::session::native_file_picker)
                     .with_file_saver(|_, download| file_saver::save(download))
+                    .with_text_clipboard_writer(clipboard::write)
                     .with_audio_out(Rc::new(boardcraft_ui::media::SystemAudio))
                     .with_local_clock(local_clock)
                     .with_local_offset(local_offset)

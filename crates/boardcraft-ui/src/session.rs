@@ -23,7 +23,7 @@ use futures::{
     FutureExt,
     future::{LocalBoxFuture, Shared, poll_fn},
 };
-use gpui_kit::BackgroundExecutor;
+use gpui_kit::{BackgroundExecutor, ClipboardItem};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -434,6 +434,7 @@ pub struct Session {
     external_url_launcher: Option<Rc<ExternalUrlLauncher>>,
     file_picker: Option<Rc<FilePicker>>,
     file_saver: Option<Rc<FileSaver>>,
+    text_clipboard_writer: Option<Rc<TextClipboardWriter>>,
     image_decoder: Option<Rc<ImageDecoder>>,
     audio_out: Option<Rc<dyn crate::media::AudioOut>>,
 }
@@ -450,6 +451,7 @@ type ExternalUrlOpener = dyn Fn(&str, ExternalUrlTarget);
 type ExternalUrlLauncher = dyn Fn(String) -> LocalBoxFuture<'static, Result<bool, ()>>;
 type FilePicker = dyn Fn(&mut gpui_kit::App) -> FilePickFuture;
 type FileSaver = dyn Fn(&mut gpui_kit::App, FileDownload) -> FileSaveFuture;
+type TextClipboardWriter = dyn Fn(&str) -> bool;
 type ImageDecoder = dyn Fn(String, Vec<u8>) -> ImageDecodeFuture;
 
 /// The browser context requested by the shared external-resource control.
@@ -701,6 +703,7 @@ impl Session {
             external_url_launcher: None,
             file_picker: None,
             file_saver: None,
+            text_clipboard_writer: None,
             image_decoder: None,
             audio_out: None,
         }
@@ -791,6 +794,21 @@ impl Session {
             Some(save) => save(cx, download),
             None => Box::pin(async { Err("Saving is unavailable on this device.".into()) }),
         }
+    }
+
+    /// Supplies the system text clipboard where GPUI only keeps a local copy.
+    pub fn with_text_clipboard_writer(mut self, write: impl Fn(&str) -> bool + 'static) -> Self {
+        self.text_clipboard_writer = Some(Rc::new(write));
+        self
+    }
+
+    pub(crate) fn write_text_to_clipboard(&self, text: String, cx: &mut gpui_kit::App) -> bool {
+        let written = self
+            .text_clipboard_writer
+            .as_ref()
+            .is_none_or(|write| write(&text));
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        written
     }
 
     /// Supplies the shell's still-image decoder. The browser registers the
