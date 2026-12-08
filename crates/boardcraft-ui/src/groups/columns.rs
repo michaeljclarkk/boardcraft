@@ -5072,6 +5072,15 @@ impl Render for ColumnEditor {
                             })),
                     )
                 })
+                .when("status".contains(&query), |picker| {
+                    picker.child("Essentials").child(
+                        Button::new("choose-status-column")
+                            .label("Status")
+                            .on_click(cx.listener(|editor, _, w, cx| {
+                                editor.choose_kind(ColumnKind::Status, w, cx)
+                            })),
+                    )
+                })
                 .when("text".contains(&query), |picker| {
                     picker.child("Essentials").child(
                         Button::new("choose-text-column")
@@ -9270,6 +9279,31 @@ pub(super) mod tests {
             w.click("column-label-up-3", cx);
             assert_eq!(w.find("column-label-name-2").value(), Some("New label"));
             assert_eq!(w.find("column-label-name-3").value(), Some("Stuck"));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn column_change_type_picker_offers_status(cx: &mut TestAppContext) {
+        let (window, _) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            w.input("text", cx);
+            w.click("choose-text-column", cx);
+            assert_eq!(
+                w.find("column-change-type").label(),
+                Some("Text · Change type")
+            );
+            w.click("column-change-type", cx);
+            assert_eq!(w.find("choose-status-column").label(), Some("Status"));
+            w.click("choose-status-column", cx);
+            assert_eq!(
+                w.find("column-change-type").label(),
+                Some("Status · Change type")
+            );
+            assert_eq!(w.find("column-label-name-0").value(), Some("Working on it"));
+            assert_eq!(w.find("column-label-add").label(), Some("Add label"));
         })
         .unwrap();
     }

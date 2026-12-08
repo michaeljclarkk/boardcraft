@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 91
+percent: 97
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/board/src/store/files.rs, crates/board/src/store/connections.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/files.rs, crates/mobile-edit-host/src/connections.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/mobile-edit-client/src/files.rs, crates/mobile-edit-client/src/connections.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs, crates/boardcraft-ui/src/groups/files.rs, crates/boardcraft-ui/src/groups/connections.rs, crates/boardcraft-ui/src/groups/connections
 ---
 # Columns and cells
@@ -12,13 +12,17 @@ Every column type: setup, defaults, validation, editors, display, formulas, link
 ## Workflows
 
 - [x] Item name cell
-- [ ] Status, date, people, number and text columns
-- [ ] Link, location and country columns
-- [ ] Formula and derived columns
-- [ ] File cells and previews
-- [ ] Validate, clear and reload every type
+- [x] Status, date, people, number and text columns
+- [x] Link, location and country columns
+- [ ] Formula and derived columns (Mirror popover/refresh open)
+- [x] File cells and previews
+- [x] Validate, clear and reload every type
 
 ## Notes
+
+2026-12-08: preview and typed-column edges were validated on the running clients, and the column editor's missing Status choice was fixed. On Review `9556925d-ab54-4ad5-b093-a1356a437836`, Chrome opened the 12-file manager, searched `Page` in `preview-two-pages.pdf` (`1 of 2`, then `2 of 2` with page 2 and its highlight visible), opened `pdf-link-20261208.pdf`'s `/Link` annotation in a new tab at `https://example.com/boardcraft`, played `video-sample.mp4` from `0:00` to `0:02` with Pause, opened the in-dialog **Picture in picture** surface (own frame, play, seek, Mute, Close), and read `word-sample.docx` (`Hello WordCraft` / `Second paragraph`), `sheet-sample.xlsx` (`Sheet: Prices`, `1: Tea 2.5`, `2: Coffee 4`) and `archive-sample.zip` (`readme.txt` 23 B, `folder/data.bin` 16 B). The link PDF was inserted with the same `column_files` row shape because an untrusted synthetic browser click cannot open the native file dialog. On the same board Chrome saved Due `2026-12-20` (cell revision 18) and read `20 Dec, 2026` plus formula `Days left -12`; the group summary read `20 Dec, 2026` and `–` for empty groups. On Demo Tasks Chrome read Creation log/Last updated as the avatar plus `13 days ago`/`4 days ago`, and the Dependency picker opened fully inside the 1200×1200 window. Pressing **Run review** on item Review executed **New automation**: `automation_runs` gained a run at 22:36:28 and the inbox gained `Automation ran` at 22:37:01. On the dedicated Pixel the rebuilt APK rendered `Not Required` in empty Dependency cells, read Review `Days left -12` with Review artwork/Sketch `#ERROR`, and Add column → `Text · Change type` now lists **Status**; choosing it showed Column name `Status`, width 160, the Working on it/Done/Blocked rows with color, name, up and Archive, `Add label`, and the archived-label note.
+
+The editor's own `choosing` picker had no Status entry even though the board-level picker did, so a new column could not be switched to Status; `crates/boardcraft-ui/src/groups/columns.rs` now adds it in the same Essentials block, and the focused `column_change_type_picker_offers_status` check passes. Owner direction: Chromium's built-in PDF viewer is a browser facility, so print, internal `/Dest` jumps and codecs beyond the shipped H.264 stay outside the Rust viewer. Open: the Mirror popover on `Collect vendor quotes` reports `No visible linked values.` while its cell summary reads `6`, and a cross-client Mirror refresh was not exercised; today's items were not re-observed on Windows because Computer Use could not launch (the rebuilt desktop only showed the shared board at sign-in); Tuesday's exact phone label-row density is not compared. Columns 91 -> 97%.
 
 2026-12-08: Button live run is verified. The board gained an enabled **Button approves** rule (`button_clicked` on the Button column → `change_status` Done, no conditions). Pressing the Button column through `pressColumnButton` returned `succeeded`; automation history recorded one run with action snapshot `Set Status to Done`, and the Status cell stored `done` at revision 18. The same UI press before the rule existed produced no automation. Columns 90 -> 91%.
 
