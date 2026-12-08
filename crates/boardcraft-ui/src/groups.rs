@@ -579,6 +579,12 @@ impl Table {
             self.external_board_change(w, cx);
             return;
         }
+        let changed_columns: Vec<Uuid> = columns
+            .cells
+            .iter()
+            .filter(|cell| cell.item_id == item)
+            .map(|cell| cell.column_id)
+            .collect();
         self.apply_external_row(item, &saved, cx);
         self.merge_external_item(item, columns, w, cx);
         if let Some(status) = status {
@@ -586,6 +592,9 @@ impl Table {
             // cells; merge only its newer accepted values.
             self.status.accept(status, cx);
         }
+        // Mirrors on other rows read this item's cells, so an item-only merge
+        // must refresh them or they keep a stale rollup until a reload.
+        self.refresh_mirror_dependents_for_columns(self.board, item, &changed_columns, w, cx);
         cx.notify();
     }
 
