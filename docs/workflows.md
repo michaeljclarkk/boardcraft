@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-08 - PDF link annotations, Ctrl+click and Ctrl+wheel zoom
+
+The shared preview now opens links inside a PDF. The pinned `craft-pdf` exposes no annotation model, so `crates/boardcraft-ui/src/groups/files/pdf_links.rs` reads the page's `/Annots` array through the same `hayro-syntax` object tree the renderer already parses: `/Subtype /Link` entries with an `/A << /S /URI >>` action become clickable rectangles when the target passes `craft_pdf::safe_url` (an `http`/`https` URL with a host, or a `mailto` with a recipient). `javascript:`, `file:`, `data:`, relative and network-share targets are not clickable; internal `/Dest` jumps and action arrays stay inert.
+
+Each `/Rect` goes through the page's own `initial_transform(true)` into the rendered frame and is normalized to 0..1, so a link follows Fit page, Fit width, the 25% zoom steps and the viewer's extra rotation with the same geometry as the search highlights. Links arrive with the page raster, so only a rendered page can be hit.
+
+A press that lands on a link is remembered and opens only if the gesture ends within 2 px of it; dragging past that keeps the text selection and drops the press, and any scroll cancels it. Opening uses the existing shared external-URL boundary (`Session::open_external_url`, new window), which is what the reference's Chromium viewer does for a PDF link, so Windows, browser and Android apply their existing adapters. Ctrl or Cmd+click opens the same target instead of being ignored. Ctrl or Cmd+wheel steps the same 25% scale as the toolbar buttons, clamped to 50-400%.
+
+13 focused PDF checks pass, including three new ones: a fixture page carrying one safe web link, one `javascript:` link, one internal `/Dest` and one non-link annotation yields exactly one link normalized to x 0.2-0.8 and y 0.6-0.85; UTF-16BE, UTF-8 and single-byte URI decoding with trimming; and two GPUI Kit checks that a click on the annotation opens `https://example.com/gpo` with a new-window target, that a click outside it opens nothing, that Ctrl+click opens it, and that Ctrl+wheel steps 100% to 125%.
+
+Not observed live: an actual open on Windows, Chrome and the dedicated Pixel. The rebuilt browser bundle and desktop binary contain the change, but the local host was not running during the change, so the click has only been exercised in the test window. The pointer still shows the page's text cursor over a link, `/Dest` links and print remain absent, and an annotation whose rectangle lies outside the page is skipped.
+
 ## 2026-12-08 - PDF text selection and match navigation
 
 The board Files manager and the item Files preview use the same Rust viewer. It retains glyph positions from the PDF reader, highlights the active match within its page, and wraps in both directions. Highlight and selection positions follow fit, zoom and rotation. Pointer drag and touch long press select text. Copy uses the existing Windows and browser GPUI clipboard and the Rust Android system clipboard adapter.
