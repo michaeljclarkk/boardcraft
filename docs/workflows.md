@@ -1,5 +1,19 @@
 # Workflow and gap register
 
+## 2026-12-08 - Typed columns, phone Add column and the empty Dependency label
+
+The handoff's board `9556925d-ab54-4ad5-b093-a1356a437836` is not present in this checkout's local database. The persistent Review board is `9f3be593-1efe-409e-80bf-af3ece60776f`; it was rebuilt through the shared GraphQL `saveColumn` operation with Item ID, Vote, monday Doc, World clock, Timeline, Location, Creation log, Last updated, Auto number, Time tracking, Button and Dependency (board revision 23).
+
+Windows opened each cell editor and saved real values: Vote toggled `0 -> 1` (`item_cells.people` = admin, cell revision 9; the cell and group summary read `1 vote · 1 voter`); monday Doc saved title `Review notes` and content `<p>Live doc content</p>` (revision 10; the cell read `Review notes`); World clock saved `Australia/Brisbane` (revision 11; the cell reads the zone id, not a live clock); Timeline saved `2026-12-01` to `2026-12-05` (revision 12; the cell read `1 Dec, 2026 – 5 Dec, 2026`); Location saved `Brisbane City Hall`, `-27.4689`, `153.0235` (revision 13; the cell read the address). Item ID read the item UUID and Auto number read `1`. Creation log and Last updated visually read an avatar plus `5 hours ago` / `Just now`, while their accessible names carried `admin · 8 December, 2026 at 10:36` / `16:02`.
+
+Chrome signed in again after the host restart (Tab into the canvas text input, then type) and opened `/web/boards/9f3be593-…`; it read the same Vote, Doc, World clock, Timeline, Location, Auto number, Creation log and Last updated values. The dedicated Pixel panned to the same columns and read Timeline, Doc, World clock, Location, Auto number, Creation log and Last updated.
+
+On the phone the trailing column `+` was reachable at the end of the horizontal scroll, clear of the frozen Item lane, and opened the shared picker with `Search columns`, Connect boards, Status, Text, Long text, Numbers, Date, Checkbox, Formula, Extract info, Dependency and Files. Status opened the creation form with `Column name`, `Status · Change type`, `Width (pixels) 160`, the Working on it / Done / Stuck rows, `Add label`, the archived-label note and Cancel / Add column. `Add label` added a `New label` row and `Archive` on Stuck became `Restore`; the form was cancelled without a write.
+
+The empty Dependency cell rendered `-` on the phone, while the reference's native field shows `Not Required`. `crates/boardcraft-ui/src/groups/connections.rs` now selects `Not Required` for an idle empty Dependency in the touch presentation only; the focused GPUI check `touch_dependency_empty_reads_not_required` passes. The installed APK predates the change, so the phone has not rendered it: the local Android toolchain cannot rebuild because the offline Cargo cache lacks `clap_derive` and the Android crates, and crates.io access fails with `SEC_E_NO_CREDENTIALS`.
+
+Open: live phone `Not Required` (blocked by the APK rebuild), Formula Date comparison, Dependency picker placement, Mirror editing/refresh, Time tracking Remove, the preview edge checks, Button live run, Auto number settings, the visual created-by/locale timestamp, and the exact Tuesday phone label-row density/wrapping. Columns 84 -> 88%.
+
 ## 2026-12-08 - PDF link annotations, Ctrl+click and Ctrl+wheel zoom
 
 The shared preview now opens links inside a PDF. The pinned `craft-pdf` exposes no annotation model, so `crates/boardcraft-ui/src/groups/files/pdf_links.rs` reads the page's `/Annots` array through the same `hayro-syntax` object tree the renderer already parses: `/Subtype /Link` entries with an `/A << /S /URI >>` action become clickable rectangles when the target passes `craft_pdf::safe_url` (an `http`/`https` URL with a host, or a `mailto` with a recipient). `javascript:`, `file:`, `data:`, relative and network-share targets are not clickable; internal `/Dest` jumps and action arrays stay inert.
