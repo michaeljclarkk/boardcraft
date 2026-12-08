@@ -133,6 +133,8 @@ pub(crate) struct Settings {
     pub advanced: bool,
     pub page: NotificationsPage,
     pub theme: Option<ThemeState>,
+    pub theme_saving: bool,
+    pub theme_message: String,
     pub status_defaults: Option<StatusDefaults>,
     pub status_default_inputs: Vec<Entity<InputState>>,
     pub status_defaults_loading: bool,
@@ -156,6 +158,8 @@ impl Default for Settings {
             advanced: false,
             page: NotificationsPage::Root,
             theme: None,
+            theme_saving: false,
+            theme_message: String::new(),
             status_defaults: None,
             status_default_inputs: Vec::new(),
             status_defaults_loading: false,
@@ -166,14 +170,12 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// `ThemeLabel`: the sheet and the row agree on the same four names.
     pub(crate) fn theme_label(&self) -> &'static str {
-        match self.theme.as_ref().map(|theme| theme.preference.as_str()) {
-            Some("light") => "Light",
-            Some("dark") => "Dark",
-            Some("night") => "Night",
-            _ => "System Default",
-        }
+        crate::theme::choice_label(
+            self.theme
+                .as_ref()
+                .map_or("system", |theme| theme.preference.as_str()),
+        )
     }
 
     pub(crate) fn notifications_dirty(&self) -> bool {
@@ -1476,8 +1478,7 @@ impl SettingsContent {
                 div().pt(px(16.)).child(
                     Button::new("mobile-notification-settings-save")
                         .label("SAVE")
-                        .bg(p.accent)
-                        .text_color(gpui_kit::rgb(0xFFFFFF))
+                        .primary()
                         .w_full()
                         .disabled(saving)
                         .on_click(move |_, window, cx| {
@@ -2095,6 +2096,15 @@ fn settings_card(content: &SettingsContent, _cx: &mut App) -> impl IntoElement {
         ));
     }
     card = card.child(theme_row(content));
+    if !settings.theme_message.is_empty() {
+        card = card.child(
+            div()
+                .px_3()
+                .text_sm()
+                .text_color(p.secondary)
+                .child(settings.theme_message.clone()),
+        );
+    }
     for (id, title, detail, glyph) in [
         (
             "mobile-app-privacy",
@@ -2133,10 +2143,15 @@ fn theme_row(content: &SettingsContent) -> impl IntoElement {
         p,
         "mobile-app-theme",
         "Theme",
-        Some(content.settings.theme_label()),
+        Some(if content.settings.theme_saving {
+            "Saving…"
+        } else {
+            content.settings.theme_label()
+        }),
         IconName::Palette,
     );
     let run = content.on_event.clone();
+    let saving = content.settings.theme_saving;
     let preference = content
         .settings
         .theme
@@ -2145,6 +2160,9 @@ fn theme_row(content: &SettingsContent) -> impl IntoElement {
         .unwrap_or_else(|| "system".into());
     row_box
         .on_click(move |_, window, cx| {
+            if saving {
+                return;
+            }
             let run = run.clone();
             let p = p;
             let preference = preference.clone();
@@ -2163,11 +2181,7 @@ fn theme_row(content: &SettingsContent) -> impl IntoElement {
 
 fn theme_sheet(p: Palette, preference: &str, run: Option<SettingsEventFn>) -> impl IntoElement {
     let mut choices = div().flex().flex_col().gap(px(6.)).pb(px(8.));
-    for (value, label) in [
-        ("light", "Light"),
-        ("dark", "Dark"),
-        ("system", "System Default"),
-    ] {
+    for (value, label) in crate::theme::CHOICES {
         let selected = preference == value;
         let run = run.clone();
         let value = value.to_owned();
@@ -2954,14 +2968,14 @@ mod tests {
     }
 
     #[test]
-    fn theme_labels_match_the_reference_choices() {
+    fn theme_labels_match_saved_appearance_choices() {
         let mut settings = Settings::default();
-        assert_eq!(settings.theme_label(), "System Default");
+        assert_eq!(settings.theme_label(), "Match system");
         for (preference, label) in [
-            ("light", "Light"),
-            ("dark", "Dark"),
-            ("night", "Night"),
-            ("system", "System Default"),
+            ("light", "Paper"),
+            ("dark", "Ink"),
+            ("night", "Dusk"),
+            ("system", "Match system"),
         ] {
             settings.theme = Some(ThemeState {
                 preference: preference.into(),

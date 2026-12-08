@@ -431,7 +431,7 @@ impl GlobalSearch {
         };
         table_cell(width, caption, cx).when_some(
             choice.and_then(|choice| Hsla::parse_hex(&choice.color).ok()),
-            |cell, color| cell.bg(color).text_color(cx.theme().primary_foreground),
+            |cell, color| cell.bg(color).text_color(gpui_kit::white()),
         )
     }
 

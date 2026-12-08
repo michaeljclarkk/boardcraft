@@ -103,6 +103,12 @@ struct BoardView {
 
 impl BoardView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_window_appearance(window, |view, _, cx| {
+            if let Some(workspace) = &view.workspace {
+                workspace.update(cx, Workspace::platform_appearance_changed);
+            }
+        })
+        .detach();
         let mut view = Self {
             connection: None,
             client: None,
@@ -593,7 +599,7 @@ fn android_main(app: android_activity::AndroidApp) {
         .with_assets(AndroidAssets)
         .run(|cx| {
             gpui_kit::init(cx);
-            boardcraft_ui::apply_board_theme(cx);
+            boardcraft_ui::apply_board_theme(platform_appearance(), cx);
             cx.open_window(WindowOptions::default(), |window, cx| {
                 let view = cx.new(|cx| BoardView::new(window, cx));
                 cx.new(|cx| Root::new(view, window, cx))

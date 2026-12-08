@@ -27,8 +27,8 @@ use boardcraft_mobile_edit_client::{
     HomeDestination, MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences, NotificationInbox,
     NotificationSettings, PersonalProfile, QuickSearchKind, QuickSearchPage, QuickSearchRow,
     SaveMyWorkPreferences, SaveNotificationSettings, SaveProfileTitle, SaveStatusDefaults,
-    SavedGlobalSearch, SearchHome, SearchMode, SearchResultKind, SearchScopeChoicePage, ThemeState,
-    WorkspaceDetails,
+    SavedGlobalSearch, SearchHome, SearchMode, SearchResultKind, SearchScopeChoicePage,
+    ThemePalette, ThemeState, WorkspaceDetails,
 };
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -558,8 +558,8 @@ impl Workspace {
             events: Vec::new(),
         }; // Replacing SignIn must release its retained password field's focus.
         view.focus.focus(window, cx);
+        view.load_workspace_theme(cx);
         if !presentation.is_touch() {
-            view.load_desktop_theme(cx);
             view.load_workspace_catalogue(cx);
             view.global_search
                 .update(cx, |search, cx| search.prepare_toolbar(cx));
@@ -1531,7 +1531,12 @@ impl Workspace {
                 view.home_loading = false;
                 view.home_progress = false;
                 match result {
-                    Ok(data) => {
+                    Ok(mut data) => {
+                        if let Some(theme) = &view.settings.theme {
+                            data.theme.clone_from(&theme.palette);
+                        } else {
+                            crate::theme::apply_palette(&data.theme, cx);
+                        }
                         view.home = Some(data);
                         view.home_message.clear();
                     }
@@ -1662,13 +1667,14 @@ impl Workspace {
         let services = self.services.clone();
         let appearance = self.session.platform_appearance().to_owned();
         let mobile = self.presentation.is_touch();
+        let load_theme = mobile && self.settings.theme.is_none();
         self.settings.profile_loading = self.settings.profile.is_none();
         self.settings.notifications_loading = !mobile || self.settings.accepted.is_none();
         if self.settings.profile.is_none() {
             self.settings.profile_message = "Loading your profile…".into();
         }
         cx.spawn(async move |view, cx| {
-            let theme = if mobile {
+            let theme = if load_theme {
                 Some(services.theme("app", &appearance).await)
             } else {
                 None
@@ -1684,7 +1690,10 @@ impl Workspace {
                 if matches!(theme, Some(Err(EditError::SessionRejected))) {
                     cx.emit(WorkspaceEvent::SessionRejected);
                 }
-                if let Some(Ok(state)) = theme {
+                if let Some(Ok(state)) = theme
+                    && !view.settings.theme_saving
+                    && view.settings.theme.is_none()
+                {
                     view.apply_theme(state, cx);
                 }
                 match profile {
@@ -1736,21 +1745,22 @@ impl Workspace {
             .update(cx, |input, cx| input.set_value(email, window, cx));
     }
 
-    fn apply_theme(&mut self, state: ThemeState, cx: &mut Context<Self>) {
-        let mode = match state.palette.mode.as_str() {
-            "light" => gpui_kit::component::ThemeMode::Light,
-            _ => gpui_kit::component::ThemeMode::Dark,
-        };
+    fn apply_theme(&mut self, mut state: ThemeState, cx: &mut Context<Self>) {
+        let appearance = self.session.platform_appearance();
+        // The system setting may have changed while the server read was in flight.
+        if state.preference == "system" && state.palette.mode != appearance {
+            state.palette = ThemePalette::for_preference("system", appearance);
+        }
         if self.presentation.is_touch()
             && let Some(home) = self.home.as_mut()
         {
-            home.theme = state.palette.clone();
+            home.theme.clone_from(&state.palette);
         }
-        // Every screen that draws with the Kit theme follows the same choice.
-        if !self.presentation.is_touch() && mode == gpui_kit::component::ThemeMode::Dark {
-            crate::apply_desktop_dark_theme(state.preference == "night", cx);
-        } else {
-            gpui_kit::component::Theme::change(mode, None, cx);
+        crate::theme::apply_palette(&state.palette, cx);
+        self.my_work
+            .update(cx, |work, cx| work.set_theme(&state.palette, cx));
+        if let Some(search) = &self.quick_search {
+            search.update(cx, |search, cx| search.set_theme(&state.palette, cx));
         }
         self.settings.theme = Some(state);
         cx.notify();
@@ -1758,15 +1768,12 @@ impl Workspace {
 
     fn select_theme(&mut self, preference: String, cx: &mut Context<Self>) {
         let mobile = self.presentation.is_touch();
-        if !mobile && self.desktop.theme_saving {
+        if self.settings.theme_saving {
             return;
         }
-        if !mobile {
-            self.desktop.theme_saving = true;
-            self.desktop.theme_message.clear();
-            cx.notify();
-        }
-        let generation = self.settings_generation;
+        self.settings.theme_saving = true;
+        self.settings.theme_message.clear();
+        cx.notify();
         let services = self.services.clone();
         let appearance = self.session.platform_appearance().to_owned();
         cx.spawn(async move |view, cx| {
@@ -1774,29 +1781,17 @@ impl Workspace {
                 .set_theme_preference(if mobile { "app" } else { "web" }, &preference, &appearance)
                 .await;
             _ = view.update(cx, |view, cx| {
-                if mobile && (view.settings_generation != generation || !view.settings_visible()) {
-                    return;
-                }
-                if !mobile {
-                    view.desktop.theme_saving = false;
-                }
+                view.settings.theme_saving = false;
                 match result {
                     Ok(state) => {
                         view.apply_theme(state, cx);
-                        if !mobile {
-                            view.platform_appearance_changed(cx);
-                        }
                     }
                     Err(error) => {
                         if matches!(error, EditError::SessionRejected) {
                             cx.emit(WorkspaceEvent::SessionRejected);
                         }
-                        let message = format!("Theme could not be saved. {}", home::reason(&error));
-                        if mobile {
-                            view.settings.profile_message = message;
-                        } else {
-                            view.desktop.theme_message = message;
-                        }
+                        view.settings.theme_message =
+                            format!("Theme could not be saved. {}", home::reason(&error));
                         cx.notify();
                     }
                 }
@@ -2874,6 +2869,9 @@ impl Workspace {
             .px_2()
             .pt(self.safe_top + px(8.))
             .pb_2()
+            .bg(cx.theme().sidebar)
+            .border_b_1()
+            .border_color(cx.theme().sidebar_border)
             .child(
                 Button::new("mobile-board-back")
                     .label("←")
@@ -3007,9 +3005,12 @@ impl Render for Workspace {
         let mut body = div().flex().flex_col().gap_3().min_w_0();
         let mut body_owns_scroll = false;
         let palette = self
-            .home
+            .settings
+            .theme
             .as_ref()
-            .map(|home| home::Palette::from_server(&home.theme))
+            .map(|state| &state.palette)
+            .or_else(|| self.home.as_ref().map(|home| &home.theme))
+            .map(home::Palette::from_server)
             .unwrap_or_else(|| home::Palette::from_theme(cx));
         match self.page {
             Page::Board => {

@@ -141,7 +141,7 @@ fn slot(
                 .child(
                     div()
                         .text_size(px(24.))
-                        .text_color(if current { p.foreground } else { p.secondary })
+                        .text_color(if current { p.accent } else { p.secondary })
                         .child(icon),
                 )
                 .children(unread.map(|text| {

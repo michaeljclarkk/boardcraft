@@ -23,9 +23,8 @@ pub(super) fn route(
         .filter(|segment| !segment.is_empty())
         .collect();
     let surface = query_value(query, "surface").unwrap_or("app");
-    // The phone reports its platform appearance so `system` resolves the way
-    // the device is set. A caller that does not report one keeps the dark
-    // palette, which is what the phone used before this field existed.
+    // Each client reports its platform appearance. Older clients that omit
+    // it resolve Match system to Ink.
     let appearance = query_value(query, "appearance").unwrap_or("dark");
     let appearance = if appearance == "light" {
         "light".to_owned()
@@ -233,8 +232,10 @@ fn home(tx: &mut Transaction<'_>, account: Uuid, appearance: &str) -> Result<Hom
         favorites,
         recent,
         workspaces,
-        theme: crate::theme::resolve(&crate::theme::preference(tx, account, "app")?, appearance)
-            .into(),
+        theme: boardcraft_mobile_edit_client::ThemePalette::for_preference(
+            &crate::theme::preference(tx, account, "app")?,
+            appearance,
+        ),
     })
 }
 

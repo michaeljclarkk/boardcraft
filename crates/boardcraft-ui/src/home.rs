@@ -1,8 +1,5 @@
 //! Tuesday mobile's Home (Rise and shine): greeting, Catch Up, favorites,
 //! recently visited and workspaces. Presented only by the mobile shell.
-//!
-//! Colors are Tuesday's mobile palette rather than the desktop theme tokens;
-//! the reference mobile screen does not follow the board's Night palette.
 use boardcraft_mobile_edit_client::{EditError, HomeData, HomeDestination, ThemePalette};
 use gpui_kit::{
     App, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
@@ -43,7 +40,7 @@ pub(crate) struct Palette {
     pub art_red: Hsla,
 }
 
-fn parse(value: &str) -> Hsla {
+pub(crate) fn parse(value: &str) -> Hsla {
     let hex = value.trim().trim_start_matches('#');
     if hex.len() != 6 {
         return rgb(0x808080).into();

@@ -3,7 +3,7 @@ use std::{borrow::Cow, cell::RefCell, rc::Rc};
 use gpui_kit::{App, AppContext, Application, ApplicationHandle, WindowOptions, component::Theme};
 use wasm_bindgen::prelude::*;
 
-use crate::shell::Shell;
+use crate::shell::{Shell, platform_appearance};
 
 thread_local! {
     static APPLICATION: RefCell<Option<ApplicationHandle>> = const { RefCell::new(None) };
@@ -82,7 +82,7 @@ pub fn start() -> Result<(), JsValue> {
     let app = Application::with_platform(platform).with_assets(ShellAssets);
     let launch = |cx: &mut App| {
         gpui_kit::init(cx);
-        boardcraft_ui::apply_board_theme(cx);
+        boardcraft_ui::apply_board_theme(platform_appearance(), cx);
         // The web backend's initial .SystemUIFont alias must resolve before Root
         // applies the theme. This font is embedded, never requested from a CDN.
         if cx

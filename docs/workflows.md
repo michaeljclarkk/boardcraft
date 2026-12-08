@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+## 2026-12-07 - Boardcraft appearance defaults
+
+The owner requested more vibrant Boardcraft themes. Appearance offers **Match system**, **Paper**, **Ink**, and **Dusk** on Windows, browser, and Android. Match system selects Paper for a light appearance and Ink for a dark one. Existing account preferences keep their stored identifiers, with `light` selecting Paper, `dark` selecting Ink, and `night` selecting Dusk. App and web retain their separate preferences.
+
+Paper pairs a white board and warm chrome with olive navigation and chartreuse actions. Ink pairs warm charcoal with chartreuse. Dusk pairs aubergine and plum with lilac controls. Shared theme tokens drive navigation, controls, and mobile screens. Status label colours still come from their configured palettes.
+
+The Windows release and Trunk browser builds passed. Two focused GPUI tests covered the names, a Dusk save on mobile Home, and returning to Match system across an appearance change. Two client tests covered palette resolution and the Home payload. The running local host returned Paper for the saved web choice and Ink for the app's system choice under dark appearance. The Windows app launched. Live theme switching in Chrome and on the dedicated Android emulator remains unverified.
+
+Parallel sessions: UI `/root/theme_ui` and platform integration `/root/theme_platforms`.
+
 ## 2026-12-06 - Standalone preview, item Files and default Status labels
 
 The reference's `FilePreview` is `width: min(1050px, calc(100vw - 24px))` and is used by board cells, the item panel, updates and search. The port kept the renderer inside the 1180 px Files manager only. `FilesCell::open_file` now opens the same shared preview directly with no manager flash, and the standalone dialog uses the reference 1050 px width (full width on touch); the manager keeps its wider structure dialog. The item Files tab reuses that renderer and lists every file across the item's Files columns with name, size and source (`Files gallery`/`Update source`), one Upload file command per column and Download inside the preview.

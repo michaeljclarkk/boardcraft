@@ -400,12 +400,13 @@ impl WorkspaceTransport for AuxiliaryServices {
     fn theme(
         &self,
         _: &str,
-        _: &str,
+        appearance: &str,
     ) -> WorkspaceFuture<boardcraft_mobile_edit_client::ThemeState> {
-        Box::pin(async {
-            Ok(boardcraft_mobile_edit_client::ThemeState {
+        let palette = ThemePalette::for_preference("dark", appearance);
+        Box::pin(async move {
+            Ok(ThemeState {
                 preference: "dark".into(),
-                palette: ThemePalette::default(),
+                palette,
             })
         })
     }
@@ -414,13 +415,14 @@ impl WorkspaceTransport for AuxiliaryServices {
         &self,
         _: &str,
         preference: &str,
-        _: &str,
+        appearance: &str,
     ) -> WorkspaceFuture<boardcraft_mobile_edit_client::ThemeState> {
         let preference = preference.to_owned();
+        let palette = ThemePalette::for_preference(&preference, appearance);
         Box::pin(async move {
-            Ok(boardcraft_mobile_edit_client::ThemeState {
+            Ok(ThemeState {
                 preference,
-                palette: ThemePalette::default(),
+                palette,
             })
         })
     }
@@ -759,6 +761,62 @@ fn visit_open_sized(
     });
     cx.run_until_parked();
     pair
+}
+
+#[gpui_kit::test]
+fn theme_save_repaints_mobile_home_and_only_system_follows_platform(cx: &mut TestAppContext) {
+    let system_light = Rc::new(Cell::new(false));
+    let session = Session::with_snapshot_for_tests(read()).with_platform_appearance({
+        let system_light = system_light.clone();
+        move || Some(system_light.get())
+    });
+    let services = Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default())));
+    let (_, visit) = visit_open(cx, session, UiPresentation::Mobile, None, services);
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update(|cx| {
+        workspace.update(cx, |view, cx| {
+            assert!(matches!(view.page, Page::Home));
+            view.select_theme("night".into(), cx);
+        });
+    });
+    cx.run_until_parked();
+
+    system_light.set(true);
+    cx.update(|cx| {
+        workspace.update(cx, |view, cx| {
+            view.platform_appearance_changed(cx);
+            let dusk = ThemePalette::for_preference("night", "light");
+            assert_eq!(view.settings.theme_label(), "Dusk");
+            assert_eq!(view.home.as_ref().unwrap().theme, dusk);
+            assert_eq!(cx.theme().background, home::parse(&dusk.background));
+            view.select_theme("system".into(), cx);
+        });
+    });
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let state = workspace.read(cx).settings.theme.as_ref().unwrap();
+        assert_eq!(state.preference, "system");
+        assert_eq!(state.palette.mode, "light");
+        assert_eq!(
+            cx.theme().background,
+            home::parse(&state.palette.background)
+        );
+    });
+    system_light.set(false);
+    cx.update(|cx| {
+        workspace.update(cx, |view, cx| {
+            view.platform_appearance_changed(cx);
+            let state = view.settings.theme.as_ref().unwrap();
+            assert_eq!(state.preference, "system");
+            assert_eq!(state.palette.mode, "dark");
+            assert_eq!(view.home.as_ref().unwrap().theme, state.palette);
+            assert_eq!(
+                cx.theme().background,
+                home::parse(&state.palette.background)
+            );
+        });
+    });
 }
 
 fn visit_home(

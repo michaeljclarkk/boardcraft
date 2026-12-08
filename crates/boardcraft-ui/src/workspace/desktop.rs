@@ -7,7 +7,7 @@ use gpui_kit::{
     base::Selectable,
     canvas,
     component::{
-        Icon, IndexPath, Theme, ThemeMode,
+        Icon, IndexPath,
         popover::Popover,
         select::{Select, SelectEvent, SelectItem, SelectState},
     },
@@ -145,8 +145,6 @@ pub(super) struct Desktop {
     account_focus: FocusHandle,
     theme_menu_open: bool,
     pub(super) theme_loading: bool,
-    pub(super) theme_saving: bool,
-    pub(super) theme_message: String,
     catalogue_loading: bool,
     catalogue_message: String,
     query: Entity<InputState>,
@@ -192,8 +190,6 @@ impl Desktop {
             account_focus: cx.focus_handle().tab_stop(true),
             theme_menu_open: false,
             theme_loading: false,
-            theme_saving: false,
-            theme_message: String::new(),
             catalogue_loading: false,
             catalogue_message: String::new(),
             query,
@@ -208,24 +204,28 @@ impl Desktop {
 }
 
 impl Workspace {
-    pub(super) fn load_desktop_theme(&mut self, cx: &mut Context<Self>) {
-        self.desktop.theme_loading = true;
+    pub(super) fn load_workspace_theme(&mut self, cx: &mut Context<Self>) {
+        let mobile = self.presentation.is_touch();
+        self.desktop.theme_loading = !mobile;
         let appearance = self.session.platform_appearance();
-        let request = self.services.theme("web", appearance);
+        let request = self
+            .services
+            .theme(if mobile { "app" } else { "web" }, appearance);
         cx.spawn(async move |view, cx| {
             let result = request.await;
             _ = view.update(cx, |view, cx| {
                 view.desktop.theme_loading = false;
                 match result {
-                    Ok(theme) => {
+                    Ok(theme) if !view.settings.theme_saving && view.settings.theme.is_none() => {
                         view.apply_theme(theme, cx);
-                        view.platform_appearance_changed(cx);
                     }
+                    Ok(_) => {}
                     Err(EditError::SessionRejected) => cx.emit(WorkspaceEvent::SessionRejected),
-                    Err(error) => {
-                        view.desktop.theme_message =
+                    Err(error) if view.settings.theme.is_none() && !view.settings.theme_saving => {
+                        view.settings.theme_message =
                             format!("Theme could not load. {}", home::reason(&error));
                     }
+                    Err(_) => {}
                 }
                 cx.notify();
             });
@@ -235,30 +235,15 @@ impl Workspace {
 
     /// Called by the host when the OS appearance changes.
     pub fn platform_appearance_changed(&mut self, cx: &mut Context<Self>) {
-        if self.presentation.is_touch() {
-            return;
-        }
-        let Some(theme) = self
-            .settings
-            .theme
-            .as_mut()
-            .filter(|theme| theme.preference == "system")
-        else {
-            return;
-        };
-        let (palette, mode) = if self.session.platform_appearance() == "light" {
-            ("light", ThemeMode::Light)
-        } else {
-            ("dark", ThemeMode::Dark)
-        };
-        if theme.palette.mode != palette {
-            theme.palette.mode = palette.into();
-            if mode == ThemeMode::Dark {
-                crate::apply_desktop_dark_theme(false, cx);
-            } else {
-                Theme::change(mode, None, cx);
+        let appearance = self.session.platform_appearance();
+        match &self.settings.theme {
+            Some(state) if state.preference == "system" && state.palette.mode != appearance => {
+                self.apply_theme(state.clone(), cx);
             }
-            cx.notify();
+            None if self.home.is_none() => {
+                crate::apply_board_theme(Some(appearance == "light"), cx)
+            }
+            _ => {}
         }
     }
 
@@ -394,6 +379,8 @@ impl Workspace {
             .when(narrow, |bar| bar.px_3().gap_2())
             .when(!narrow, |bar| bar.px_6())
             .bg(cx.theme().sidebar)
+            .border_b_1()
+            .border_color(cx.theme().sidebar_border)
             .child(Icon::new(IconName::Box).text_color(cx.theme().primary))
             .child(
                 div()
@@ -555,11 +542,11 @@ impl Workspace {
                             .children(self.desktop.theme_menu_open.then(|| self.theme_menu(cx))),
                     ),
             )
-            .children((!self.desktop.theme_message.is_empty()).then(|| {
+            .children((!self.settings.theme_message.is_empty()).then(|| {
                 div()
                     .p_2()
                     .text_color(cx.theme().muted_foreground)
-                    .child(self.desktop.theme_message.clone())
+                    .child(self.settings.theme_message.clone())
             }))
     }
 
@@ -568,7 +555,7 @@ impl Workspace {
             .settings
             .theme
             .as_ref()
-            .map_or("night", |theme| theme.preference.as_str());
+            .map_or("system", |theme| theme.preference.as_str());
         div()
             .id("desktop-theme-menu")
             .ml_2()
@@ -576,27 +563,19 @@ impl Workspace {
             .border_1()
             .border_color(cx.theme().border)
             .rounded_md()
-            .children(
-                [
-                    ("light", "Light"),
-                    ("dark", "Dark"),
-                    ("night", "Night"),
-                    ("system", "System default"),
-                ]
-                .map(|(id, text)| {
-                    Button::new(SharedString::from(format!("desktop-theme-{id}")))
-                        .ghost()
-                        .w_full()
-                        .justify_start()
-                        .label(text)
-                        .selected(id == preference)
-                        .children((id == preference).then_some(IconName::Check))
-                        .disabled(self.desktop.theme_saving)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.select_theme(id.into(), cx);
-                        }))
-                }),
-            )
+            .children(crate::theme::CHOICES.map(|(id, text)| {
+                Button::new(SharedString::from(format!("desktop-theme-{id}")))
+                    .ghost()
+                    .w_full()
+                    .justify_start()
+                    .label(text)
+                    .selected(id == preference)
+                    .children((id == preference).then_some(IconName::Check))
+                    .disabled(self.settings.theme_saving)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.select_theme(id.into(), cx);
+                    }))
+            }))
     }
 
     fn desktop_search(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
