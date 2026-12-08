@@ -3,6 +3,7 @@
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
     <application android:label="Boardcraft"
+        android:icon="@mipmap/boardcraft"
         android:debuggable="true" android:extractNativeLibs="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name="dev.gpui.mobile.GpuiInputActivity" android:exported="true"

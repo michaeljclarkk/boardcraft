@@ -61,6 +61,7 @@ impl Assets {
                 Some("js") => "text/javascript; charset=utf-8",
                 Some("wasm") => "application/wasm",
                 Some("txt") if relative == Path::new("LICENSE.txt") => "text/plain; charset=utf-8",
+                Some("png") if relative == Path::new("boardcraft-icon.png") => "image/png",
                 _ => return Err("unexpected web bundle file"),
             };
             if !kind.is_file() || self.0.len() >= MAX_FILES {
