@@ -1061,6 +1061,8 @@ pub(crate) struct FilesCell {
     pdf_drag: Option<(PdfTextHit, Point<Pixels>)>,
     pdf_selection: Option<PdfSelection>,
     pdf_link_press: Option<PdfLinkPress>,
+    /// The pointer is over a clickable link, so the page surface shows a hand.
+    pdf_hover_link: bool,
     /// Bumped whenever a PDF preview is replaced or rotated, so late background
     /// page and thumbnail rasters never paint a stale document or rotation.
     pdf_epoch: u64,
@@ -1216,6 +1218,7 @@ impl FilesCell {
             pdf_drag: None,
             pdf_selection: None,
             pdf_link_press: None,
+            pdf_hover_link: false,
             pdf_epoch: 0,
             pdf_scroll: ScrollHandle::new(),
             pdf_thumbs_open: true,
@@ -4347,6 +4350,12 @@ impl FilesCell {
                         .on_mouse_move(cx.listener(|cell, event: &MouseMoveEvent, _, cx| {
                             if event.dragging() {
                                 cell.move_pdf_selection(event.position, false, cx);
+                            } else {
+                                let over_link = cell.pdf_link_at(event.position).is_some();
+                                if cell.pdf_hover_link != over_link {
+                                    cell.pdf_hover_link = over_link;
+                                    cx.notify();
+                                }
                             }
                         }))
                         .on_mouse_up(
@@ -4360,9 +4369,13 @@ impl FilesCell {
                         )
                         .on_mouse_up_out(
                             MouseButton::Left,
-                            cx.listener(|cell, _, _, _| {
+                            cx.listener(|cell, _, _, cx| {
                                 cell.pdf_drag = None;
                                 cell.pdf_link_press = None;
+                                if cell.pdf_hover_link {
+                                    cell.pdf_hover_link = false;
+                                    cx.notify();
+                                }
                             }),
                         )
                         .on_key_down(cx.listener(|cell, event: &KeyDownEvent, w, cx| {
@@ -4392,11 +4405,13 @@ impl FilesCell {
                                     cell.set_pdf_fit(PdfFit::Zoom(next), cx);
                                 }
                                 cell.pdf_link_press = None;
+                                cell.pdf_hover_link = false;
                                 return;
                             }
                             // Any scroll moves the page under the pointer, so a
                             // press must not open a link where it no longer is.
                             cell.pdf_link_press = None;
+                            cell.pdf_hover_link = false;
                             let top = cell.pdf_scroll.top_item();
                             let changed = if let Some(preview) = cell.preview.as_mut()
                                 && let PreviewState::Pdf(pdf) = &mut preview.state
@@ -4429,7 +4444,8 @@ impl FilesCell {
                         .flex()
                         .flex_col()
                         .child(pages_view)
-                        .child(self.pdf_page_events(cx));
+                        .child(self.pdf_page_events(cx))
+                        .when(self.pdf_hover_link, |view| view.cursor_pointer());
                     let viewer = if touch {
                         let strip = div()
                             .id("column-file-pdf-thumbnails")
@@ -6127,6 +6143,42 @@ mod tests {
                 cx,
             );
             assert_eq!(opened.borrow().len(), 1);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn files_pdf_link_hover_uses_only_the_link_region(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestEventExt;
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let bytes = Arc::new(PDF_LINK_PAGE.to_vec());
+        let render = render_pdf_page(&bytes, 0, 0, "").unwrap();
+        cx.update_window(window, |_, w, cx| {
+            let mut read = snapshot();
+            read.cells[0].value = CellValue::Files(1);
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.click(trigger(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        fill_pdf_preview!(window, table, bytes, render, cx);
+        let cell = cx.update(|cx| table.read(cx).columns.files[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            let image = w.find("column-file-preview-pdf-page").bounds();
+            let width = f32::from(image.size.width);
+            let height = f32::from(image.size.height);
+            let at = |fraction: f32| {
+                point(
+                    image.origin.x + px(width * 0.5),
+                    image.origin.y + px(height * fraction),
+                )
+            };
+            w.pointer_move(at(0.72), None, cx);
+            assert!(cell.read(cx).pdf_hover_link);
+            w.pointer_move(at(0.2), None, cx);
+            assert!(!cell.read(cx).pdf_hover_link);
         })
         .unwrap();
     }
