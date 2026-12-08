@@ -1,5 +1,11 @@
 # Workflow and gap register
 
+## 2026-12-08 - Time tracking Remove
+
+Windows started the timer on **PDF match verification**, let it run to `00:00:11`, paused it and opened `Time tracking history`. The dialog showed the real row `admin  8 December, 2026 at 16:17 – 8 December, 2026 at 16:18` with `Edit`, `Remove`, `Add session manually` and Close. `Remove` deleted that session: the history no longer listed it, the cell returned to `00:00:00`, and PostgreSQL's `time_tracking_sessions` query for the column returned zero rows. Chrome reloaded the same board and read `00:00:00`; the dedicated Pixel had already read the empty `00:00:00` cell.
+
+No code change: the shared Remove action and the protected store/GraphQL checks already existed; this is the live acceptance for it. Columns 88 -> 89%.
+
 ## 2026-12-08 - Typed columns, phone Add column and the empty Dependency label
 
 The handoff's board `9556925d-ab54-4ad5-b093-a1356a437836` is not present in this checkout's local database. The persistent Review board is `9f3be593-1efe-409e-80bf-af3ece60776f`; it was rebuilt through the shared GraphQL `saveColumn` operation with Item ID, Vote, monday Doc, World clock, Timeline, Location, Creation log, Last updated, Auto number, Time tracking, Button and Dependency (board revision 23).
@@ -12,7 +18,7 @@ On the phone the trailing column `+` was reachable at the end of the horizontal 
 
 The empty Dependency cell rendered `-` on the phone, while the reference's native field shows `Not Required`. `crates/boardcraft-ui/src/groups/connections.rs` now selects `Not Required` for an idle empty Dependency in the touch presentation only; the focused GPUI check `touch_dependency_empty_reads_not_required` passes. The installed APK predates the change, so the phone has not rendered it: the local Android toolchain cannot rebuild because the offline Cargo cache lacks `clap_derive` and the Android crates, and crates.io access fails with `SEC_E_NO_CREDENTIALS`.
 
-Open: live phone `Not Required` (blocked by the APK rebuild), Formula Date comparison, Dependency picker placement, Mirror editing/refresh, Time tracking Remove, the preview edge checks, Button live run, Auto number settings, the visual created-by/locale timestamp, and the exact Tuesday phone label-row density/wrapping. Columns 84 -> 88%.
+Open: live phone `Not Required` (blocked by the APK rebuild), Formula Date comparison, Dependency picker placement, Mirror editing/refresh, the preview edge checks, Button live run, Auto number settings, the visual created-by/locale timestamp, and the exact Tuesday phone label-row density/wrapping. Columns 84 -> 88%.
 
 ## 2026-12-08 - PDF link annotations, Ctrl+click and Ctrl+wheel zoom
 
