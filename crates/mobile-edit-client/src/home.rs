@@ -125,6 +125,8 @@ impl ThemePalette {
 #[serde(deny_unknown_fields)]
 pub struct HomeData {
     pub person_name: String,
+    #[serde(default)]
+    pub can_create_board: bool,
     pub unread: i64,
     pub favorites: Vec<HomeDestination>,
     pub recent: Vec<HomeDestination>,

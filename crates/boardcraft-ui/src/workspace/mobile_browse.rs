@@ -1,7 +1,7 @@
 //! Full-width phone lists for workspaces and favorite boards.
 
 use super::*;
-use crate::{board_search::filter_workspace_boards, home::Palette};
+use crate::{board_search::filter_workspace_boards, home::Palette, navigation::add_content_menu};
 use gpui_kit::{
     ScrollHandle, TestSupportExt,
     assets::IconName,
@@ -362,6 +362,32 @@ impl Workspace {
                                 })),
                         ),
                 )
+                .children(match (&browse.section, &browse.catalogue) {
+                    (Section::Workspace { id, .. }, Catalogue::Ready { home, .. })
+                        if home.can_create_board && home.workspaces.iter().any(|w| w.id == *id) =>
+                    {
+                        let owner = cx.weak_entity();
+                        Some(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .px_4()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Content"))
+                                .child(add_content_menu(Some(*id), false, move |id, w, cx| {
+                                    let _ = owner.update(cx, |view, cx| {
+                                        if matches!(
+                                            view.mobile_browse.as_ref().map(|browse| &browse.section),
+                                            Some(Section::Workspace { id: current, .. }) if *current == id
+                                        ) && matches!(view.page, Page::MobileBrowse) {
+                                            view.open_new_board(id, w, cx);
+                                        }
+                                    });
+                                })),
+                        )
+                    }
+                    _ => None,
+                })
                 .children(browse.draft.search_open.then(|| {
                     div().px_4().pb_2().child(
                         Input::new(&browse.draft.search)

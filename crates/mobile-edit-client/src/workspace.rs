@@ -3,6 +3,14 @@ use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct CreateBoard {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkspaceDetails {
     pub assets: Vec<WorkspaceAsset>,
     pub collaborators: Option<Vec<WorkspaceCollaborator>>,

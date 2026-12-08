@@ -6,9 +6,9 @@ mod fixture;
 use boardcraft_account::Role;
 use boardcraft_board::{Board, BoardId, ItemId, store};
 use boardcraft_mobile_edit_client::{
-    CreateMyWorkItem, EditClient, EditError, MyWorkBucketKind, MyWorkInput, QuickSearchKind,
-    SaveMyWorkPreferences, SaveProfileTitle, WorkspaceAsset, WorkspaceCollaborator,
-    WorkspaceDetails, gql,
+    CreateBoard, CreateMyWorkItem, EditClient, EditError, MyWorkBucketKind, MyWorkInput,
+    QuickSearchKind, SaveMyWorkPreferences, SaveProfileTitle, WorkspaceAsset,
+    WorkspaceCollaborator, WorkspaceDetails, gql,
 };
 use boardcraft_mobile_edit_host::Host;
 use serde_json::{Value, json};
@@ -23,6 +23,87 @@ struct Reply {
     status: u16,
     body: String,
     cookie: Option<String>,
+}
+
+#[test]
+fn new_board_creates_one_visible_structure_when_the_save_is_retried() {
+    let schema = fixture::Schema::new();
+    Host::migrate(&schema.config).unwrap();
+    let mut db = schema.config.connect(postgres::NoTls).unwrap();
+    let owner = fixture::seed_account_on(&mut db, "board-owner", "password", Role::Owner);
+    fixture::seed_account_on(&mut db, "board-member", "password", Role::Member);
+    fixture::seed_account_on(&mut db, "other-owner", "password", Role::Owner);
+    let workspace = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open)
+         VALUES($1,$2,'Review',0,true,true)",
+        &[&workspace, &owner],
+    )
+    .unwrap();
+    let existing = BoardId::new(Uuid::new_v4()).unwrap();
+    store::create_board(&mut db, &Board::new(existing)).unwrap();
+    let host = Host::start_with_navigation(&schema.config, existing).unwrap();
+    let sign_in = |name| {
+        let token = boardcraft_account::sign_in(&schema.config, name, "password").unwrap();
+        EditClient::with_bearer(host.port, token.encoded()).unwrap()
+    };
+    let native = sign_in("board-owner");
+    let member = sign_in("board-member");
+    let input = CreateBoard {
+        id: Uuid::new_v4(),
+        workspace_id: workspace,
+        name: "  Design review  ".into(),
+    };
+    assert_eq!(
+        member.create_board(&input),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(
+        native.create_board(&CreateBoard {
+            name: "  ".into(),
+            ..input.clone()
+        }),
+        Err(EditError::InvalidDraft)
+    );
+    assert!(member.list_boards().unwrap().is_empty());
+    assert!(
+        db.query_opt("SELECT 1 FROM boards WHERE id=$1", &[&input.id])
+            .unwrap()
+            .is_none()
+    );
+    // Drop the first receipt, as if the response was lost after commit.
+    native.create_board(&input).unwrap();
+    let created = sign_in("board-owner").create_board(&input).unwrap();
+    assert_eq!(created.id, input.id);
+    assert_eq!(created.workspace_id, workspace);
+    assert_eq!(created.name, "Design review");
+    assert_eq!(
+        sign_in("other-owner").create_board(&input),
+        Err(EditError::Conflict)
+    );
+    assert_eq!(member.list_boards().unwrap(), vec![created]);
+    let table = member.read_main_table_structure(input.id).unwrap();
+    let [group] = table.groups() else {
+        panic!("New board must have one group");
+    };
+    assert_eq!(group.name(), "New group");
+    assert_eq!(group.item_count(), 0);
+    assert!(
+        member
+            .read_column_structure(input.id)
+            .unwrap()
+            .columns
+            .is_empty()
+    );
+    let policy = db
+        .query_one(
+            "SELECT creator_id, kind, position FROM board_policies WHERE board_id=$1",
+            &[&input.id],
+        )
+        .unwrap();
+    assert_eq!(policy.get::<_, Uuid>(0), owner);
+    assert_eq!(policy.get::<_, &str>(1), "main");
+    assert_eq!(policy.get::<_, i32>(2), 0);
 }
 
 #[test]

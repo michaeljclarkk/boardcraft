@@ -63,7 +63,7 @@ pub(super) fn route(
     let profile_changed = matches!(&action, Action::SaveProfileTitle(_));
     let body = match action {
         Action::Home(appearance) => {
-            let data = home(&mut tx, account.id, &appearance)?;
+            let data = home(&mut tx, &account, &appearance)?;
             serde_json::to_vec(&data).expect("serializable home")
         }
         Action::Theme(surface, appearance) => {
@@ -150,7 +150,12 @@ struct FavoriteDraft {
     favorite: bool,
 }
 
-fn home(tx: &mut Transaction<'_>, account: Uuid, appearance: &str) -> Result<HomeData, u16> {
+fn home(
+    tx: &mut Transaction<'_>,
+    actor: &boardcraft_account::Account,
+    appearance: &str,
+) -> Result<HomeData, u16> {
+    let account = actor.id;
     let person_name: String = tx
         .query_one("SELECT username FROM accounts WHERE id=$1", &[&account])
         .map_err(unavailable)?
@@ -228,6 +233,7 @@ fn home(tx: &mut Transaction<'_>, account: Uuid, appearance: &str) -> Result<Hom
         .collect::<Vec<_>>();
     Ok(HomeData {
         person_name,
+        can_create_board: actor.role == boardcraft_account::Role::Owner,
         unread,
         favorites,
         recent,

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use boardcraft_mobile_edit_client::{BoardSummary, HomeWorkspace};
 use gpui_kit::{
-    AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window,
     assets::IconName,
@@ -39,6 +39,7 @@ enum Presentation {
 
 pub(crate) enum NavigationEvent {
     Open(Option<Uuid>),
+    NewBoard(Uuid),
     Refresh,
     Manage(Uuid),
     BrowseWorkspaces,
@@ -76,6 +77,7 @@ pub(crate) struct Navigation {
     managing: bool,
     my_work_active: bool,
     authenticated: bool,
+    can_create_board: bool,
     busy: bool,
 }
 
@@ -133,11 +135,18 @@ impl Navigation {
             managing: false,
             my_work_active: false,
             authenticated: false,
+            can_create_board: false,
             busy: false,
         }
     }
 
-    pub(crate) fn set_workspaces(&mut self, workspaces: &[HomeWorkspace], cx: &mut Context<Self>) {
+    pub(crate) fn set_workspaces(
+        &mut self,
+        workspaces: &[HomeWorkspace],
+        can_create_board: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.can_create_board = can_create_board;
         self.workspaces = workspaces.to_vec();
         self.workspaces
             .sort_by_cached_key(|workspace| workspace.name.to_lowercase());
@@ -754,18 +763,18 @@ impl Navigation {
                     .mt_4()
                     .px_2()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Content"))
-                    .child(
-                        Button::new("workspace-add-content")
-                            .ghost()
-                            .icon(IconName::Plus)
-                            .accessibility_label("Add content")
-                            .disabled(disabled)
-                            .dropdown_menu(|menu, _, _| {
-                                menu.item(PopupMenuItem::new("New board").disabled(true))
-                                    .item(PopupMenuItem::new("Import data").disabled(true))
-                                    .item(PopupMenuItem::new("New workspace").disabled(true))
-                            }),
-                    ),
+                    .children(self.can_create_board.then(|| {
+                        let nav = cx.weak_entity();
+                        add_content_menu(self.workspace, disabled, move |workspace, _, cx| {
+                            let _ = nav.update(cx, |nav, cx| {
+                                if nav.can_create_board
+                                    && nav.current_workspace() == Some(workspace)
+                                {
+                                    cx.emit(NavigationEvent::NewBoard(workspace));
+                                }
+                            });
+                        })
+                    })),
             )
             .children(self.workspace.map(|id| {
                 Button::new("manage-workspace")
@@ -807,6 +816,34 @@ impl Navigation {
         }
         panel
     }
+}
+
+pub(crate) fn add_content_menu(
+    workspace: Option<Uuid>,
+    disabled: bool,
+    open_new_board: impl Fn(Uuid, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let open_new_board = std::rc::Rc::new(open_new_board);
+    Button::new("workspace-add-content")
+        .ghost()
+        .icon(IconName::Plus)
+        .accessibility_label("Add to workspace")
+        .disabled(disabled)
+        .dropdown_menu(move |menu, _, _| {
+            let open_new_board = open_new_board.clone();
+            menu.item(
+                PopupMenuItem::new("New board")
+                    .disabled(workspace.is_none())
+                    .on_click(move |_, w, cx| {
+                        if let Some(workspace) = workspace {
+                            let open_new_board = open_new_board.clone();
+                            w.defer(cx, move |w, cx| open_new_board(workspace, w, cx));
+                        }
+                    }),
+            )
+            .item(PopupMenuItem::new("Import data").disabled(true))
+            .item(PopupMenuItem::new("New workspace").disabled(true))
+        })
 }
 
 impl Render for Navigation {

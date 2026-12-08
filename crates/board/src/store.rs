@@ -727,6 +727,26 @@ pub fn create_board(client: &mut Client, board: &Board) -> Result<(), Error> {
     tx.commit()
 }
 
+/// Create the empty structure used by an interactive board. The Item column is
+/// fixed by the board model; only additional columns need rows in board_columns.
+/// The caller publishes the board's policy in this same transaction.
+pub fn create_empty_board(tx: &mut postgres::Transaction<'_>, id: BoardId) -> Result<bool, Error> {
+    if tx.execute(
+        "INSERT INTO boards (id) VALUES ($1) ON CONFLICT (id) DO NOTHING",
+        &[&id.0],
+    )? == 0
+    {
+        return Ok(false);
+    }
+    let group = format!("g-{}", id.0.simple());
+    tx.execute(
+        "INSERT INTO board_groups (board_id,id,name,colour,position,active)
+         VALUES ($1,$2,'New group','#00c875',0,true)",
+        &[&id.0, &group],
+    )?;
+    Ok(true)
+}
+
 pub fn load_board(client: &mut Client, id: BoardId) -> Result<Option<Board>, Error> {
     Ok(load_items(client, id)?.map(|rows| Board {
         id,

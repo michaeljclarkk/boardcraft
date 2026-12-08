@@ -626,7 +626,7 @@ impl Workspace {
                 match result {
                     Ok(home) => {
                         view.navigation.update(cx, |navigation, cx| {
-                            navigation.set_workspaces(&home.workspaces, cx);
+                            navigation.set_workspaces(&home.workspaces, home.can_create_board, cx);
                         });
                         view.home = Some(home);
                     }
