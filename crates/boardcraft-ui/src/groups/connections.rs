@@ -844,9 +844,17 @@ impl Render for ConnectionPicker {
             .filter(|text| !text.is_empty());
         let summary = self.preview.links.first().map_or_else(
             || {
-                original_text
-                    .unwrap_or(if prompt { "Connect item" } else { "-" })
-                    .to_owned()
+                if self.presentation.is_touch()
+                    && self.column.kind == ColumnKind::Dependency
+                    && !prompt
+                    && original_text.is_none()
+                {
+                    "Not Required".to_owned()
+                } else {
+                    original_text
+                        .unwrap_or(if prompt { "Connect item" } else { "-" })
+                        .to_owned()
+                }
             },
             |link| link.item_name.clone(),
         );
@@ -1262,6 +1270,29 @@ mod tests {
             assert_eq!(w.find(trigger()).disabled(), Some(true));
             w.click(trigger(), cx);
             assert!(!picker.read(cx).is_open());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn touch_dependency_empty_reads_not_required(cx: &mut TestAppContext) {
+        use crate::UiPresentation;
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            let mut read = snapshot(false);
+            read.columns[1].kind = ColumnKind::Dependency;
+            read.columns[1].title = "Dependency".into();
+            read.columns[1].connection_config = Some(ConnectionConfig::new(vec![target()], true));
+            for cell in &mut read.cells {
+                cell.value = CellValue::Dependency(ConnectionCell::new(1, 1, Vec::new(), 0, false));
+            }
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                table.accept_columns(read, w, cx);
+            });
+            w.render_frame(cx);
+            let summary = format!("connection-summary-{}-{}", ids().0, ids().1);
+            assert_eq!(w.find(summary).label(), Some("Not Required"));
         })
         .unwrap();
     }
