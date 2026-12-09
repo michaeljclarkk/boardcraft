@@ -287,7 +287,12 @@ impl StatusColumn {
 }
 
 fn lane() -> gpui_kit::Div {
-    div().w_40().h_full().flex().items_center().justify_center()
+    div()
+        .w_full()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
 }
 
 pub(super) fn color(choice: Option<&StatusChoice>, cx: &App) -> Hsla {
@@ -317,7 +322,7 @@ fn idle_tile(
 ) -> gpui_kit::base::Button {
     let ring = cx.theme().ring;
     gpui_kit::base::Button::new(id)
-        .w_40()
+        .w_full()
         .h_full()
         .min_h(rems(if touch { 2.75 } else { 2. }))
         .text_sm()
@@ -509,7 +514,7 @@ impl Table {
         let trigger = Button::new(key(format!("status-{id}-{item}")))
             .custom(tile_style(bg, cx))
             .rounded_none()
-            .w_40()
+            .w_full()
             .h_full()
             .bg(bg)
             .text_color(gpui_kit::white())

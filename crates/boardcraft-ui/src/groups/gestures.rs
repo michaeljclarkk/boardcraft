@@ -4,7 +4,7 @@ use super::*;
 use crate::BoardRow;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt;
-use gpui_kit::component::{Sizable, button::ButtonVariants, label::Label};
+use gpui_kit::component::{Sizable, WindowExt, button::ButtonVariants, label::Label};
 use gpui_kit::{
     AnyElement, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element, ElementId,
     GlobalElementId, InspectorElementId, KeyDownEvent, LayoutId, Modifiers, MouseButton,
@@ -1501,6 +1501,12 @@ impl Table {
                     {
                         return;
                     }
+                    // A dialog paints above the board, but this window-level
+                    // listener still receives the press. Starting a heading or
+                    // row drag here would swallow the dialog button's click.
+                    if w.has_active_dialog(cx) {
+                        return;
+                    }
                     let _ = weak.update(cx, |t, cx| {
                         if t.exact_commands_blocked(cx)
                             || t.recovery.is_some()
@@ -1525,6 +1531,15 @@ impl Table {
                         return;
                     }
                     let _ = weak.update(cx, |t, cx| {
+                        if t.columns.resize.is_some() {
+                            if e.pressed_button == Some(MouseButton::Left) {
+                                t.move_column_resize(e.position.x, w.rem_size(), cx);
+                            } else {
+                                t.finish_column_resize(w, cx);
+                            }
+                            cx.stop_propagation();
+                            return;
+                        }
                         for drag in std::iter::once(&t.drag).chain(t.row_drags.values()) {
                             let mut drag = drag.borrow_mut();
                             if drag.held_by_mouse() {
@@ -1548,6 +1563,12 @@ impl Table {
                         return;
                     }
                     let _ = weak.update(cx, |t, cx| {
+                        if t.columns.resize.is_some() {
+                            if t.finish_column_resize(w, cx) {
+                                cx.stop_propagation();
+                            }
+                            return;
+                        }
                         let order = t.drag.borrow_mut().release(e.position);
                         if t.drag.borrow_mut().consume_click() {
                             cx.stop_propagation();

@@ -2661,9 +2661,15 @@ impl Render for Table {
             .gap_3()
             .capture_key_down(cx.listener(|t, event: &gpui_kit::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
+                    let was_resizing = t.cancel_column_resize(cx);
+                    let was_dragging = t.drag.borrow().is_held()
+                        || t.row_drags.values().any(|drag| drag.borrow().is_held());
                     t.drag.borrow_mut().cancel();
                     for drag in t.row_drags.values() {
                         drag.borrow_mut().cancel();
+                    }
+                    if was_resizing || was_dragging {
+                        cx.stop_propagation();
                     }
                     cx.notify();
                 }

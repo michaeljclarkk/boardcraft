@@ -18,7 +18,7 @@ use boardcraft_mobile_edit_client::{
     TypedCell, UserDateFormat,
 };
 use gpui_kit::{
-    AnyElement, Hsla, ScrollHandle, StyleRefinement,
+    AnyElement, Hsla, MouseButton, MouseDownEvent, ScrollHandle, StyleRefinement,
     component::{
         Colorize, IndexPath, Selectable,
         button::{ButtonCustomVariant, ButtonVariants},
@@ -258,6 +258,7 @@ pub(super) struct Columns {
     pub(super) state_error: bool,
     pub(super) undo: Option<(Uuid, String)>,
     pub(super) undo_error: bool,
+    pub(super) resize: Option<ColumnResize>,
     pub(super) picker_scroll: ScrollHandle,
     pub(super) refresh_needed: bool,
     loading: bool,
@@ -296,6 +297,7 @@ impl Columns {
             state_error: false,
             undo: None,
             undo_error: false,
+            resize: None,
             picker_scroll: ScrollHandle::new(),
             refresh_needed: false,
             loading: false,
@@ -352,6 +354,16 @@ pub(super) struct ColumnViewport {
     fixed: f32,
     last: f32,
     trailing: bool,
+}
+
+/// One divider drag. The width is previewed through the accepted snapshot and
+/// saved once on release, like the reference's header resize handle.
+pub(super) struct ColumnResize {
+    pub column: Uuid,
+    pub start_x: f32,
+    pub start_width: i64,
+    pub width: i64,
+    pub moved: bool,
 }
 
 impl ColumnViewport {
@@ -1348,7 +1360,7 @@ impl Table {
             starts.push(last);
         }
         for column in columns {
-            last += column.width.clamp(48, 800) as f32 / 16.;
+            last += self.column_width(column) as f32 / 16.;
             starts.push(last);
         }
         let first = starts[1..].partition_point(|edge| *edge <= viewport.start);
@@ -1373,6 +1385,140 @@ impl Table {
             last,
             trailing,
         }
+    }
+
+    /// The accepted width, or the live divider drag before it is saved.
+    fn column_width(&self, column: &BoardColumn) -> i64 {
+        self.columns
+            .resize
+            .as_ref()
+            .filter(|resize| resize.column == column.id)
+            .map_or(column.width, |resize| resize.width)
+            .clamp(48, 800)
+    }
+
+    pub(super) fn begin_column_resize(
+        &mut self,
+        column: Uuid,
+        x: gpui_kit::Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.read.is_manageable() || self.busy() {
+            return;
+        }
+        let Some(snapshot) = &self.columns.accepted else {
+            return;
+        };
+        let Some(entry) = snapshot.columns.iter().find(|entry| entry.id == column) else {
+            return;
+        };
+        self.columns.resize = Some(ColumnResize {
+            column,
+            start_x: f32::from(x),
+            start_width: entry.width,
+            width: entry.width,
+            moved: false,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn move_column_resize(
+        &mut self,
+        x: gpui_kit::Pixels,
+        rem_size: gpui_kit::Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(resize) = &mut self.columns.resize else {
+            return;
+        };
+        let delta = (f32::from(x) - resize.start_x) * 16. / f32::from(rem_size).max(1.);
+        let width = (resize.start_width as f32 + delta).round() as i64;
+        let width = width.clamp(48, 800);
+        if width != resize.width {
+            resize.width = width;
+            resize.moved |= width != resize.start_width;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn cancel_column_resize(&mut self, cx: &mut Context<Self>) -> bool {
+        let cancelled = self.columns.resize.take().is_some();
+        if cancelled {
+            cx.notify();
+        }
+        cancelled
+    }
+
+    /// Save the released width once. A failure keeps the accepted width and
+    /// offers the ordinary Reload columns notice.
+    pub(super) fn finish_column_resize(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(resize) = self.columns.resize.take() else {
+            return false;
+        };
+        if !resize.moved || resize.width == resize.start_width {
+            cx.notify();
+            return false;
+        }
+        let Some(snapshot) = self.columns.accepted.clone() else {
+            cx.notify();
+            return false;
+        };
+        let Some(column) = snapshot
+            .columns
+            .iter()
+            .find(|column| column.id == resize.column)
+            .cloned()
+        else {
+            cx.notify();
+            return false;
+        };
+        self.columns.state_error = false;
+        let input = CreateColumn {
+            id: column.id,
+            board_revision: snapshot.board_revision,
+            column_revision: column.revision,
+            title: column.title.clone(),
+            kind: column.kind,
+            position: column.position,
+            width: resize.width,
+            connection_config: None,
+            preserve_text_on_connect: false,
+            button: None,
+            auto_number: None,
+            progress_tracking: None,
+            done_status_labels: None,
+            labels: None,
+            formula: None,
+            mirror: None,
+            extraction: None,
+        };
+        let (binding, board, executor) = (
+            self.binding.clone(),
+            self.board,
+            cx.background_executor().clone(),
+        );
+        self.saves.retain(|task| !task.is_ready());
+        self.saves.push(cx.spawn_in(w, async move |table, cx| {
+            let result = session::create_column(&binding, board, &input, &executor).await;
+            let _ = table.update_in(cx, |table, w, cx| {
+                match result {
+                    Ok(read) => table.accept_columns(read, w, cx),
+                    Err(ColumnSaveError::Edit(error)) => {
+                        table.columns.state_error = true;
+                        if matches!(
+                            error,
+                            EditError::PermissionDenied | EditError::SessionRejected
+                        ) {
+                            cx.emit(AccessLost(error));
+                        }
+                    }
+                    Err(_) => table.columns.state_error = true,
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+        true
     }
 
     pub(super) fn has_column_summary(&self) -> bool {
@@ -1548,17 +1694,21 @@ impl Table {
                 .test_support()
                 .w_full()
                 .h_full()
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .justify_center()
                 .gap_1()
+                .pr(rems(0.5))
                 .child(
                     Button::new(key(format!("column-title-{group}-{id}")))
                         .ghost()
                         .rounded_none()
+                        .flex_1()
+                        .min_w_0()
                         .disabled(!can_manage)
                         .accessibility_label(title.clone())
-                        .child(title)
+                        .child(div().min_w_0().truncate().child(title))
                         .on_click(cx.listener(
                             move |table, event: &gpui_kit::ClickEvent, w, cx| {
                                 if event.click_count() == 2 || event.is_keyboard() {
@@ -1567,14 +1717,50 @@ impl Table {
                             },
                         )),
                 );
-            if can_manage {
+            if can_manage && column.width >= 80 {
                 header = header.child(self.column_menu_button(column, group, cx));
+            }
+            if !self.presentation.is_touch() && can_manage {
+                header = header.child(self.column_resize_handle(column, group, cx));
             }
             row = tracks.cell(row, index, header);
         }
         row.when(tracks.trailing, |row| {
             row.trailing(self.add_column_trigger(group, cx))
         })
+    }
+    fn column_resize_handle(
+        &self,
+        column: &BoardColumn,
+        group: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = column.id;
+        let title = column.title.clone();
+        div()
+            .id(key(format!("column-resize-{group}-{id}")))
+            .aria_label(format!("Resize {title}"))
+            .test_support()
+            .absolute()
+            .top_0()
+            .right_0()
+            .h_full()
+            .w(rems(0.5))
+            .cursor_col_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |table, event: &MouseDownEvent, _, cx| {
+                    table.begin_column_resize(id, event.position.x, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|table, _: &gpui_kit::MouseUpEvent, w, cx| {
+                    table.finish_column_resize(w, cx);
+                }),
+            )
+            .into_any_element()
     }
     fn column_menu_button(
         &self,
@@ -1589,6 +1775,7 @@ impl Table {
             .accessibility_label(format!("Column menu for {title}"))
             .ghost()
             .rounded_none()
+            .flex_shrink_0()
             .when(self.presentation.is_touch(), |button| {
                 button.min_w(rems(2.75)).min_h(rems(2.75))
             })
@@ -10466,6 +10653,118 @@ pub(super) mod tests {
             });
             w.render_frame(cx);
             assert_eq!(w.find(cell.clone()).bounds().size.width, gpui_kit::px(240.));
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn narrow_status_tile_and_header_stay_inside_their_column(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            let status = Uuid::from_u128(500);
+            let mut read = snapshot(110);
+            read.columns[0].width = 110;
+            read.columns[0].title = "A very long status column title".into();
+            for item in [59, 61] {
+                read.cells.push(boardcraft_mobile_edit_client::TypedCell {
+                    column_id: status,
+                    item_id: Uuid::from_u128(item),
+                    revision: 1,
+                    value: CellValue::Status(Some("Working on it".into())),
+                });
+            }
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            let header = w.find(format!("column-header-g-a-{status}")).bounds();
+            let title = w.find(format!("column-title-g-a-{status}")).bounds();
+            let menu = w.find(format!("column-menu-g-a-{status}")).bounds();
+            assert!(title.left() >= header.left());
+            assert!(title.right() <= header.right());
+            assert!(menu.right() <= header.right());
+            let tile = w
+                .find(format!("status-{status}-{}", Uuid::from_u128(59)))
+                .bounds();
+            assert!((tile.size.width - header.size.width).abs() <= gpui_kit::px(1.));
+            assert!((tile.left() - header.left()).abs() <= gpui_kit::px(1.));
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn a_dialog_over_a_group_heading_does_not_start_a_heading_drag(cx: &mut TestAppContext) {
+        use gpui_kit::InputEvent as _;
+        use gpui_kit::component::WindowExt as _;
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let press = |position, w: &mut Window, cx: &mut gpui_kit::App| {
+                w.dispatch_event(
+                    gpui_kit::MouseDownEvent {
+                        button: MouseButton::Left,
+                        position,
+                        modifiers: w.modifiers(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                w.draw(cx).clear(cx);
+            };
+            let release = |position, w: &mut Window, cx: &mut gpui_kit::App| {
+                w.dispatch_event(
+                    gpui_kit::MouseUpEvent {
+                        button: MouseButton::Left,
+                        position,
+                        modifiers: w.modifiers(),
+                        click_count: 1,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                w.draw(cx).clear(cx);
+            };
+            let heading = w.find("heading-g-a").bounds().center();
+            press(heading, w, cx);
+            assert_eq!(table.read(cx).drag.borrow().source_id(), Some("g-a"));
+            release(heading, w, cx);
+            assert!(table.read(cx).drag.borrow().source_id().is_none());
+
+            w.click("add-column-g-a", cx);
+            w.render_frame(cx);
+            table.update(cx, |table, cx| {
+                table.open_column_settings(Uuid::from_u128(501), w, cx)
+            });
+            w.render_frame(cx);
+            assert!(w.has_active_dialog(cx));
+            press(heading, w, cx);
+            assert!(
+                table.read(cx).drag.borrow().source_id().is_none(),
+                "a dialog press must not start a heading drag"
+            );
+            release(heading, w, cx);
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn header_divider_drag_previews_the_saved_width_and_escape_cancels(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        let cell = format!("text-cell-{}-{}", Uuid::from_u128(501), Uuid::from_u128(59));
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let handle = w
+                .find(format!("column-resize-g-a-{}", Uuid::from_u128(501)))
+                .bounds();
+            assert_eq!(w.find(cell.clone()).bounds().size.width, gpui_kit::px(239.));
+            table.update(cx, |table, cx| {
+                table.begin_column_resize(Uuid::from_u128(501), handle.right(), cx);
+                table.move_column_resize(handle.right() + gpui_kit::px(40.), w.rem_size(), cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(cell.clone()).bounds().size.width, gpui_kit::px(279.));
+            table.update(cx, |table, cx| {
+                assert!(table.cancel_column_resize(cx));
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(cell).bounds().size.width, gpui_kit::px(239.));
         })
         .unwrap();
     }
