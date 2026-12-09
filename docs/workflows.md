@@ -1,5 +1,9 @@
 # Workflow and gap register
 
+## 2026-12-09 — Windows graphics adapter selection
+
+The pinned GPUI Windows 0.3.14 backend now asks DXGI for high-performance adapter order and uses the first adapter that can create a Direct3D 11 device. The locked Windows Release build opened the sign-in screen on the Intel UHD and RTX 3060 laptop. The optional `BOARDCRAFT_LOG_GPU` startup line identified the RTX 3060 as the window's render adapter. The locked WebAssembly dependency graph still resolves the GPUI web backend. Adapter fallback on a single-GPU machine and frame rates on a loaded board were outside this startup check. [Area](../areas/ui.md)
+
 ## 2026-12-09 - Table column clipping, header resize and dialog clicks
 
 The imported **Software Development (Live Tuesday)** board `7ca3ea3a-bce2-4770-ba04-12820d6764f1` (6,634 active items, 23 groups, 41 columns) replaced the small Review fixture for the table check. The narrower **Software Development** board `22222222-2222-4222-8222-222222222222` (column widths 98–124) reproduced the owner's clipping screenshot.

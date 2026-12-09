@@ -319,6 +319,12 @@ pub(super) fn open(address: ServerAddress, destination: Option<Uuid>, cx: &mut A
     let destination = destination.map(BoardDestination::board);
     gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
         w.set_window_title("Boardcraft");
+        #[cfg(windows)]
+        if std::env::var_os("BOARDCRAFT_LOG_GPU").is_some()
+            && let Some(gpu) = w.gpu_specs()
+        {
+            eprintln!("Boardcraft render adapter: {}", gpu.device_name);
+        }
         cx.new(|cx| Connected::new(address, destination, w, cx))
     })
     .expect("open connected board window");

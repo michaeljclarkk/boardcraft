@@ -12,6 +12,8 @@ rpassword = "7.5.5"
 
 [patch.crates-io]
 gpui-pre-web = { path = "crates/web/.deps/gpui-pre-web" }
+# Keep GPUI's pinned DirectX backend and select adapters by performance on Windows.
+gpui-pre-windows = { path = "crates/desktop/vendor/gpui-pre-windows" }
 # Shared pure-Rust PDF reader/rasterizer. Consumers pin the same craft-libs revision as the
 # vendored Hayro forks the crate's README names.
 hayro = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
