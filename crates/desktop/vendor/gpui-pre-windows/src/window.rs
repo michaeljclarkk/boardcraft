@@ -29,6 +29,9 @@ use windows::{
 };
 
 use crate::direct_manipulation::DirectManipulationHandler;
+use crate::frame_timing::{
+    FRAME_TIMING_INTERVAL_MS, FRAME_TIMING_TIMER_ID, FrameTiming, SHOW_FRAME_TIMING,
+};
 use crate::*;
 use gpui::*;
 
@@ -65,6 +68,7 @@ pub struct WindowsWindowState {
     pub direct_manipulation: DirectManipulationHandler,
 
     pub renderer: RefCell<DirectXRenderer>,
+    frame_timing: RefCell<Option<FrameTiming>>,
     /// Set when the next `draw_window` call must be treated as a forced
     /// render. Used after a GPU device-lost recovery, where the next frame
     /// must both re-enable drawing (via `mark_drawable`) and bypass the GPUI
@@ -179,6 +183,7 @@ impl WindowsWindowState {
             hovered: Cell::new(hovered),
             last_visibility: Cell::new(None),
             renderer: RefCell::new(renderer),
+            frame_timing: RefCell::new(None),
             force_render_pending: Cell::new(false),
             click_state,
             current_cursor: Cell::new(current_cursor),
@@ -256,6 +261,34 @@ impl WindowsWindowState {
 }
 
 impl WindowsWindowInner {
+    fn write_title(&self, title: &HSTRING) {
+        unsafe { SetWindowTextW(self.hwnd, title) }.log_err();
+    }
+
+    pub(crate) fn update_frame_timing_title(&self) {
+        let Ok(renderer) = self.state.renderer.try_borrow() else {
+            return;
+        };
+        let counts = renderer.frame_counts();
+        drop(renderer);
+        let title = self
+            .state
+            .frame_timing
+            .borrow_mut()
+            .as_mut()
+            .and_then(|timing| timing.update(counts))
+            .map(HSTRING::from);
+        if let Some(title) = title {
+            self.write_title(&title);
+        }
+    }
+
+    pub(crate) fn stop_frame_timing_title(&self) {
+        if self.state.frame_timing.borrow_mut().take().is_some() {
+            unsafe { KillTimer(Some(self.hwnd), FRAME_TIMING_TIMER_ID) }.log_err();
+        }
+    }
+
     /// Whether the window is being presented: shown and not minimized. Windows
     /// has no notification for a window fully covered by other windows, so
     /// that case reports `Visible`.
@@ -910,9 +943,26 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn set_title(&mut self, title: &str) {
-        unsafe { SetWindowTextW(self.0.hwnd, &HSTRING::from(title)) }
-            .inspect_err(|e| log::error!("Set title failed: {e}"))
-            .ok();
+        if SHOW_FRAME_TIMING.get() {
+            let mut state = self.state.frame_timing.borrow_mut();
+            if state.is_some()
+                || unsafe {
+                    SetTimer(
+                        Some(self.0.hwnd),
+                        FRAME_TIMING_TIMER_ID,
+                        FRAME_TIMING_INTERVAL_MS,
+                        None,
+                    )
+                } != 0
+            {
+                let timing = state.insert(FrameTiming::new(title));
+                let title = HSTRING::from(timing.title());
+                drop(state);
+                self.write_title(&title);
+                return;
+            }
+        }
+        self.write_title(&HSTRING::from(title));
     }
 
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {

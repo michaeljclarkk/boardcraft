@@ -1,5 +1,9 @@
 # Workflow and gap register
 
+## 2026-12-09 — Windows title-bar frame timing
+
+The native Windows title shows the rate of successful DXGI submissions and the displayed rate when DXGI reports advancing presentation statistics. The displayed calculation uses the DXGI sample timestamps. The Windows workspace omits the old canvas-paint badge and the browser keeps it. The focused GPUI Kit workspace test verified the badge's absence on Windows. The locked Windows Release build selected the RTX 3060 and showed both rates after restoring the window size at sign-in. This check did not measure scrolling performance.
+
 ## 2026-12-09 — Windows graphics adapter selection
 
 The pinned GPUI Windows 0.3.14 backend now asks DXGI for high-performance adapter order and uses the first adapter that can create a Direct3D 11 device. The locked Windows Release build opened the sign-in screen on the Intel UHD and RTX 3060 laptop. The optional `BOARDCRAFT_LOG_GPU` startup line identified the RTX 3060 as the window's render adapter. The locked WebAssembly dependency graph still resolves the GPUI web backend. Adapter fallback on a single-GPU machine and frame rates on a loaded board were outside this startup check. [Area](../areas/ui.md)

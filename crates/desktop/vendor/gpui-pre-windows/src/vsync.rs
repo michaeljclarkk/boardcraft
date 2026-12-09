@@ -12,7 +12,7 @@ use windows::Win32::{
     System::Performance::QueryPerformanceFrequency,
 };
 
-static QPC_TICKS_PER_SECOND: LazyLock<u64> = LazyLock::new(|| {
+pub(crate) static QPC_TICKS_PER_SECOND: LazyLock<u64> = LazyLock::new(|| {
     let mut frequency = 0;
     // On systems that run Windows XP or later, the function will always succeed and
     // will thus never return zero.
