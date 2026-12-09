@@ -7261,6 +7261,15 @@ impl Table {
                 });
             }
         }
+        self.sync_files_cells(read, w, cx);
+    }
+
+    pub(super) fn sync_files_cells(
+        &mut self,
+        read: &ColumnTable,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         for accepted in &read.cells {
             let Some(column) = read
                 .columns
@@ -7288,6 +7297,14 @@ impl Table {
                         w,
                         cx,
                     )
+                });
+                cell.update(cx, |cell, cx| {
+                    cell.configure(
+                        self.presentation,
+                        self.read.is_editable(),
+                        self.cell_controls_blocked(),
+                        cx,
+                    );
                 });
                 self.columns.subscriptions.push(cx.subscribe_in(
                     &cell,

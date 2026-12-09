@@ -333,7 +333,7 @@ fn build(
             let (declarations, arguments, stamp) = main_table_projection(&query, &mut variables)?;
             Ok(Call {
                 field: "board",
-                document: format!("query($boardId:UUID!{declarations}){{board(boardId:$boardId,includeItems:false{arguments}){{{stamp}groups{{id name color revision collapsed itemCount subitemCount}}}}}}"),
+                document: format!("query($boardId:UUID!{declarations}){{board(boardId:$boardId,includeItems:false,includeColumnSummaries:true{arguments}){{{stamp}groups{{id name color revision collapsed itemCount subitemCount summaries{{columnId labelId count start end value}}}}}}}}"),
                 variables,
             })
         },

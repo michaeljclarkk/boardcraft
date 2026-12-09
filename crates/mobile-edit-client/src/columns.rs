@@ -1328,7 +1328,7 @@ fn valid_link_value(value: &LinkValue) -> bool {
             .is_none_or(|label| label.encode_utf16().count() <= 1000)
 }
 
-fn valid_date_value(value: &DateValue) -> bool {
+pub(crate) fn valid_date_value(value: &DateValue) -> bool {
     let date = value.date.as_bytes();
     if date.len() != 10
         || date[4] != b'-'

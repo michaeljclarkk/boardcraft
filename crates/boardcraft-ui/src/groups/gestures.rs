@@ -48,11 +48,7 @@ enum Band {
     },
     Add(usize),
     Notice(usize),
-    Summary {
-        group: usize,
-        start: usize,
-        end: usize,
-    },
+    Summary(usize),
     Gap,
 }
 
@@ -278,10 +274,6 @@ impl Element for GroupViewport {
                 table.observe_visible_ordinals(
                     bands.iter().filter_map(|slot| match slot.band {
                         Band::Item { ordinal, .. } => Some(ordinal),
-                        _ => None,
-                    }),
-                    bands.iter().filter_map(|slot| match slot.band {
-                        Band::Summary { start, end, .. } => Some(start..end),
                         _ => None,
                     }),
                     window,
@@ -695,14 +687,7 @@ impl Table {
                     }
                 }
                 if summary {
-                    board.push(
-                        Band::Summary {
-                            group,
-                            start,
-                            end: ordinal,
-                        },
-                        row_height,
-                    );
+                    board.push(Band::Summary(group), row_height);
                 }
                 index
             });
@@ -872,7 +857,7 @@ impl Table {
                 )
                 .into_any_element()
             }
-            Band::Summary { group, .. } => {
+            Band::Summary(group) => {
                 let id = self.read.groups()[group].id();
                 let summary = self.column_summary(id, offset, width, tracks, cx);
                 div()

@@ -101,7 +101,7 @@ pub use table_command::{
     ColumnMapping, MAXIMUM_SELECTION_EXPORT_BYTES, RootAction, SELECTION_EXPORT_CONTENT_TYPE,
     SelectionAction, SelectionExportError, TableCommand,
 };
-pub use table_contract::MainTableGroup;
+pub use table_contract::{GroupColumnSummary, MainTableGroup};
 pub use views::{SavedView, ViewFilters};
 pub use workspace::{CreateBoard, WorkspaceAsset, WorkspaceCollaborator, WorkspaceDetails};
 

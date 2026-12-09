@@ -1,4 +1,15 @@
-use super::{Deserialize, SavedItem};
+use super::{Deserialize, SavedItem, Uuid};
+
+/// A column aggregate over the matching root items in a group.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct GroupColumnSummary {
+    pub column_id: Uuid,
+    pub label_id: Option<String>,
+    pub count: usize,
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub value: Option<String>,
+}
 
 /// Shared selected-board group response for native and wasm transports.
 #[derive(Clone, Deserialize)]
@@ -14,6 +25,7 @@ pub struct MainTableGroup {
     pub(crate) subitem_count: usize,
     #[serde(default)]
     pub(crate) items: Vec<SavedItem>,
+    pub(crate) summaries: Option<Vec<GroupColumnSummary>>,
 }
 
 impl MainTableGroup {
@@ -44,5 +56,8 @@ impl MainTableGroup {
     }
     pub fn subitem_count(&self) -> usize {
         self.subitem_count
+    }
+    pub fn summaries(&self) -> Option<&[GroupColumnSummary]> {
+        self.summaries.as_deref()
     }
 }

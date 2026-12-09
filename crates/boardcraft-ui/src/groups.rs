@@ -552,7 +552,10 @@ impl Table {
         match event.kind {
             ChangeKind::ItemRenamed => self.external_name_change(event.item_id, w, cx),
             // A value edit changes one item's cells; do not remount the board.
-            ChangeKind::CellChanged => self.external_cell_change(event.item_id, w, cx),
+            ChangeKind::CellChanged => {
+                self.refresh_group_summaries(w, cx);
+                self.external_cell_change(event.item_id, w, cx);
+            }
             // A structural write is a freshness hint: re-read the board and
             // columns. This is the SignalR equivalent — no board data is in
             // the event.

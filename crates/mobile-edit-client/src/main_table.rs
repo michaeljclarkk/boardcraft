@@ -1,4 +1,4 @@
-use super::*;
+use super::{columns::valid_date_value, *};
 use std::collections::{HashMap, HashSet};
 
 impl ViewFilters {
@@ -73,6 +73,18 @@ impl MainTableRead {
                         .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
                     || !ids.insert(&g.id)
                     || g.items.len() > g.item_count()
+                    || g.summaries.iter().flatten().any(|summary| {
+                        summary.column_id.is_nil()
+                            || [summary.start.as_ref(), summary.end.as_ref()]
+                                .into_iter()
+                                .flatten()
+                                .any(|date| !valid_date_value(&DateValue::new(date.clone(), None)))
+                            || summary
+                                .start
+                                .as_ref()
+                                .zip(summary.end.as_ref())
+                                .is_some_and(|(start, end)| start > end)
+                    })
                     || g.items
                         .iter()
                         .any(|r| r.id.is_nil() || r.revision < 1 || !items.insert(r.id))
@@ -129,6 +141,32 @@ impl MainTableRead {
     pub fn groups(&self) -> &[MainTableGroup] {
         &self.groups
     }
+    /// Refresh aggregates for the same projection without replacing any loaded rows.
+    pub fn replace_summaries(&mut self, from: &Self) -> bool {
+        if !self.is_structure()
+            || !from.is_structure()
+            || self.revision != from.revision
+            || self.search_revision != from.search_revision
+            || !self.same_layout(from, &[])
+            || self
+                .groups
+                .iter()
+                .zip(&from.groups)
+                .any(|(current, incoming)| current.subitem_count != incoming.subitem_count)
+        {
+            return false;
+        }
+        self.adopt_summaries(from);
+        true
+    }
+
+    fn adopt_summaries(&mut self, from: &Self) {
+        for (current, incoming) in self.groups.iter_mut().zip(&from.groups) {
+            if incoming.summaries.is_some() {
+                current.summaries.clone_from(&incoming.summaries);
+            }
+        }
+    }
     /// Replace the loaded rows in physical order. The group's extent is independent of loading.
     pub fn replace_loaded_items(&mut self, group: &str, items: Vec<SavedItem>) {
         if let Some(group) = self.groups.iter_mut().find(|g| g.id == group) {
@@ -166,6 +204,7 @@ impl MainTableRead {
             return false;
         }
         self.search_revision = next.search_revision;
+        self.adopt_summaries(next);
         true
     }
 
@@ -178,6 +217,7 @@ impl MainTableRead {
             return false;
         }
         self.revision = next.revision;
+        self.adopt_summaries(next);
         true
     }
 
@@ -199,6 +239,7 @@ impl MainTableRead {
             return false;
         }
         self.search_revision = next.search_revision;
+        self.adopt_summaries(next);
         true
     }
 
@@ -225,6 +266,7 @@ impl MainTableRead {
         *count -= 1;
         group.items.remove(index);
         self.search_revision = next.search_revision;
+        self.adopt_summaries(next);
         true
     }
 
@@ -263,6 +305,7 @@ impl MainTableRead {
         self.groups[destination].item_count = next.groups[destination].item_count;
         self.groups[destination].items.push(item.clone());
         self.search_revision = next.search_revision;
+        self.adopt_summaries(next);
         true
     }
 
@@ -822,6 +865,7 @@ mod tests {
             collapsed: false,
             item_count: Some(count),
             items: Vec::new(),
+            summaries: None,
         };
         let snapshot = |counts: [usize; 3], stamp| {
             MainTableRead::from_structure_response(
