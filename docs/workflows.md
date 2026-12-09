@@ -1,5 +1,15 @@
 # Workflow and gap register
 
+## 2026-12-09 - Status completion labels and the phone type grid
+
+The two remaining Columns creation-form differences are closed in `crates/boardcraft-ui/src/groups/columns.rs`; the reference comparison is the Tuesday Pixel form and picker recorded on 2026-12-08.
+
+- **Completion labels.** A new Status column renders **Labels that count as done** above the editable label rows, bound to the label drafts' existing `is_done` state. The built-in template and the account defaults seed Done checked; account-renamed labels (Blocked) and custom labels appear. Toggles stay in the draft and flow into the created labels' `is_done`. The settings form's snapshot-based completion group is unchanged.
+- **Phone type grid.** `UiPresentation::is_touch()` now selects the reference's two-column icon grid in both phone entry points: the board trailing-`+` popover (`column_picker_content`) and the editor's Change type surface (`choosing`). Sections are **Essentials** (Status, Text, People, Dropdown, Date, Numbers), **Super useful** (Files, monday Doc, Connect boards, Timeline, Checkbox, Formula, Extract info, Priority) and **More columns** (the remaining `SETTINGS_COLUMN_TYPES` order). Search filters the same tiles. Desktop keeps its existing list and ordering.
+- **Priority.** The reference type has no boardcraft `ColumnKind`, so the phone grid shows its tile disabled rather than pretending to create it.
+
+Focused checks pass: `status_column_create_form_offers_completion_labels` covers the group, Done checked and above the label rows plus draft toggles; `touch_column_picker_groups_types_in_two_columns` covers the editor grid, section order, two-per-row geometry, filtering and selection; `touch_board_add_column_picker_groups_types_in_two_columns` covers the board `+` route and opens Status with the completion group. All 71 `groups::columns::tests` pass. Chrome and the rebuilt Windows desktop (`boardcraft-desktop browse 127.0.0.1:5085`, signed in as `admin`) showed the completion group on Review's Add a column → Status form. On the dedicated Pixel `Tuesday_Test_Pixel_16G` (`emulator-5556`), signed APK `C:/Windows/Temp/opencode/boardcraft-columns-20261209b.apk` installed with `-r` against the restarted persistent host: the trailing `+` opened the grid with all three headings and two-column tiles (Priority greyed), and Status showed the completion group above Working on it/Done/Blocked. Tapping Working on it checked it; Done stayed checked; Cancel closed without writing. The phone row still clips the Archive label at this width, which is pre-existing row density and unchanged by this work. Columns 99 -> 100%. [Area](../areas/columns.md)
+
 ## 2026-12-08 - Columns preview, typed edges and the missing Status choice
 
 Chrome, the dedicated Pixel and the rebuilt Windows desktop ran against the persistent host `127.0.0.1:5085` and database on Review `9556925d-ab54-4ad5-b093-a1356a437836` and Demo Tasks `b3e6d1a4-7f2c-4a58-9d13-6e8f0c2a5b71`. Chrome hard-reloaded the rebuilt WebAssembly bundle, signed in as `admin`, and exercised the Files manager:

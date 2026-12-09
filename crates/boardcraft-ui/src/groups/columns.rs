@@ -121,6 +121,98 @@ const SETTINGS_COLUMN_TYPES: [(&str, Option<ColumnKind>); 35] = [
     ("Tags", Some(ColumnKind::Tags)),
 ];
 
+fn type_icon(kind: ColumnKind) -> IconName {
+    match kind {
+        ColumnKind::People => IconName::User,
+        ColumnKind::Date | ColumnKind::Timeline | ColumnKind::Week | ColumnKind::Hour => {
+            IconName::Calendar
+        }
+        ColumnKind::Number
+        | ColumnKind::Formula
+        | ColumnKind::AutoNumber
+        | ColumnKind::ItemId
+        | ColumnKind::ProgressTracking
+        | ColumnKind::ExtractInfo => IconName::Asterisk,
+        ColumnKind::TimeTracking => IconName::Clock,
+        ColumnKind::Files | ColumnKind::Doc => IconName::File,
+        ColumnKind::ConnectBoards | ColumnKind::Dependency | ColumnKind::Link => {
+            IconName::ExternalLink
+        }
+        ColumnKind::Checkbox | ColumnKind::Status => IconName::Check,
+        ColumnKind::Rating | ColumnKind::Vote => IconName::Star,
+        ColumnKind::Dropdown | ColumnKind::Tags => IconName::ChevronDown,
+        ColumnKind::Country | ColumnKind::WorldClock => IconName::Globe,
+        ColumnKind::Location => IconName::Map,
+        ColumnKind::ColorPicker => IconName::Palette,
+        _ => IconName::FileText,
+    }
+}
+
+fn type_picker_id(kind: Option<ColumnKind>) -> String {
+    match kind {
+        Some(ColumnKind::Doc) => "choose-doc-column".to_owned(),
+        Some(ColumnKind::Number) => "choose-number-column".to_owned(),
+        Some(kind) => format!(
+            "choose-{}-column",
+            kind_name(kind).to_lowercase().replace(' ', "-")
+        ),
+        None => "choose-priority-column".to_owned(),
+    }
+}
+
+/// The reference phone type picker's three icon-grid sections.
+fn touch_type_sections(
+    query: &str,
+) -> Vec<(&'static str, Vec<(String, Option<ColumnKind>, IconName)>)> {
+    let essentials = [
+        ColumnKind::Status,
+        ColumnKind::Text,
+        ColumnKind::People,
+        ColumnKind::Dropdown,
+        ColumnKind::Date,
+        ColumnKind::Number,
+    ];
+    let super_useful = [
+        ColumnKind::Files,
+        ColumnKind::Doc,
+        ColumnKind::ConnectBoards,
+        ColumnKind::Timeline,
+        ColumnKind::Checkbox,
+        ColumnKind::Formula,
+        ColumnKind::ExtractInfo,
+    ];
+    let more = SETTINGS_COLUMN_TYPES
+        .iter()
+        .filter_map(|(_, kind)| *kind)
+        .filter(|kind| !essentials.contains(kind) && !super_useful.contains(kind))
+        .collect::<Vec<_>>();
+    let matches = |label: &str| query.is_empty() || label.to_lowercase().contains(query);
+    let mut sections: Vec<(&str, Vec<(String, Option<ColumnKind>, IconName)>)> = Vec::new();
+    sections.push((
+        "Essentials",
+        essentials
+            .iter()
+            .map(|kind| (kind_name(*kind).to_owned(), Some(*kind), type_icon(*kind)))
+            .filter(|(label, ..)| matches(label))
+            .collect(),
+    ));
+    let mut useful = super_useful
+        .iter()
+        .map(|kind| (kind_name(*kind).to_owned(), Some(*kind), type_icon(*kind)))
+        .collect::<Vec<_>>();
+    useful.push(("Priority".to_owned(), None, IconName::Star));
+    useful.retain(|(label, ..)| matches(label));
+    sections.push(("Super useful", useful));
+    sections.push((
+        "More columns",
+        more.into_iter()
+            .map(|kind| (kind_name(kind).to_owned(), Some(kind), type_icon(kind)))
+            .filter(|(label, ..)| matches(label))
+            .collect(),
+    ));
+    sections
+}
+
 pub(super) struct Columns {
     pub(super) accepted: Option<ColumnTable>,
     cell_index: HashMap<(Uuid, Uuid), usize>,
@@ -2334,6 +2426,9 @@ impl Table {
         let status_owner = owner.clone();
         let status_popup = popup.clone();
         let query = self.columns.search.read(cx).value().trim().to_lowercase();
+        if self.presentation.is_touch() {
+            return self.touch_column_picker_content(owner, popup, max_height, &query, cx);
+        }
         div()
             .id("column-type-picker")
             .role(Role::Dialog)
@@ -3410,6 +3505,99 @@ impl Table {
                 |picker| picker.child("No matching column types"),
             )
             .into_any_element()
+    }
+
+    /// The phone board picker uses the same two-column icon sections as the
+    /// creation dialog, opening the new column's form at the chosen kind.
+    fn touch_column_picker_content(
+        &self,
+        owner: WeakEntity<Table>,
+        popup: WeakEntity<PopoverState>,
+        max_height: gpui_kit::Pixels,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let sections = touch_type_sections(query);
+        let has_results = sections.iter().any(|(_, entries)| !entries.is_empty());
+        let mut picker = div()
+            .id("column-type-picker")
+            .role(Role::Dialog)
+            .aria_label("Add a column")
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w(rems(22.5))
+            .p_3()
+            .max_h(max_height)
+            .overflow_y_scroll()
+            .track_scroll(&self.columns.picker_scroll)
+            .child(
+                Input::new(&self.columns.search)
+                    .id("column-search")
+                    .aria_label("Search columns"),
+            );
+        for (title, entries) in sections {
+            if entries.is_empty() {
+                continue;
+            }
+            picker = picker.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id(format!(
+                                "column-type-heading-{}",
+                                title.to_lowercase().replace(' ', "-")
+                            ))
+                            .test_support()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .aria_label(title)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .id(format!(
+                                "column-type-section-{}",
+                                title.to_lowercase().replace(' ', "-")
+                            ))
+                            .test_support()
+                            .grid()
+                            .grid_cols(2)
+                            .gap_2()
+                            .children(entries.into_iter().map(|(label, kind, icon)| {
+                                let button = Button::new(SharedString::from(type_picker_id(kind)))
+                                    .label(label)
+                                    .icon(icon)
+                                    .justify_start()
+                                    .w_full()
+                                    .min_h(rems(3.));
+                                let Some(kind) = kind else {
+                                    return button.disabled(true);
+                                };
+                                let owner = owner.clone();
+                                let popup = popup.clone();
+                                button.on_click(move |_, w, cx| {
+                                    let _ = popup.update(cx, |popup, cx| popup.dismiss(w, cx));
+                                    let _ = owner.update(cx, |table, cx| {
+                                        table.open_column_form(w, cx);
+                                        if let Some(editor) = &table.columns.editor {
+                                            editor.update(cx, |editor, cx| {
+                                                editor.choose_kind(kind, w, cx)
+                                            });
+                                        }
+                                    });
+                                })
+                            })),
+                    ),
+            );
+        }
+        if !has_results {
+            picker = picker.child("No matching column types");
+        }
+        picker.into_any_element()
     }
     pub(super) fn open_column_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.open_column_dialog(false, w, cx);
@@ -4739,6 +4927,86 @@ impl ColumnEditor {
         changed.then_some(keys)
     }
 
+    /// The reference's phone type picker: two-column icon grids under the
+    /// Essentials, Super useful and More columns headings.
+    fn touch_type_picker(&mut self, query: &str, cx: &mut Context<Self>) -> AnyElement {
+        let sections = touch_type_sections(query);
+        let has_results = sections.iter().any(|(_, entries)| !entries.is_empty());
+        let mut picker = div()
+            .id("column-form-type-picker")
+            .test_support()
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .capture_action(
+                cx.listener(|editor, _: &gpui_kit::component::input::Escape, w, cx| {
+                    editor.cancel(w, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                Input::new(&self.search)
+                    .id("column-search")
+                    .aria_label("Search columns"),
+            );
+        for (title, entries) in sections {
+            if entries.is_empty() {
+                continue;
+            }
+            picker = picker.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id(format!(
+                                "column-type-heading-{}",
+                                title.to_lowercase().replace(' ', "-")
+                            ))
+                            .test_support()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .aria_label(title)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .id(format!(
+                                "column-type-section-{}",
+                                title.to_lowercase().replace(' ', "-")
+                            ))
+                            .test_support()
+                            .grid()
+                            .grid_cols(2)
+                            .gap_2()
+                            .children(entries.into_iter().map(|(label, kind, icon)| {
+                                let button = Button::new(SharedString::from(type_picker_id(kind)))
+                                    .label(label)
+                                    .icon(icon)
+                                    .justify_start()
+                                    .w_full()
+                                    .min_h(rems(3.));
+                                match kind {
+                                    Some(kind) => {
+                                        button.on_click(cx.listener(move |editor, _, w, cx| {
+                                            editor.choose_kind(kind, w, cx)
+                                        }))
+                                    }
+                                    None => button.disabled(true),
+                                }
+                            })),
+                    ),
+            );
+        }
+        if !has_results {
+            picker = picker.child("No matching column types");
+        }
+        picker.into_any_element()
+    }
+
     pub(super) fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.interaction_busy(cx)
             || self.uncertain
@@ -5044,6 +5312,9 @@ impl Render for ColumnEditor {
         let compact = self.presentation.is_touch() || w.viewport_size().width <= gpui_kit::px(700.);
         if self.choosing {
             let query = self.search.read(cx).value().trim().to_lowercase();
+            if self.presentation.is_touch() {
+                return self.touch_type_picker(&query, cx);
+            }
             return div()
                 .id("column-form-type-picker")
                 .test_support()
@@ -5765,7 +6036,8 @@ impl Render for ColumnEditor {
                         && !"tags".contains(&query)
                         && !"connect boards".contains(&query),
                     |picker| picker.child("No matching column types"),
-                );
+                )
+                .into_any_element();
         }
         let busy = self.interaction_busy(cx);
         let input = |input: &Entity<InputState>, id, label| {
@@ -6047,6 +6319,61 @@ impl Render for ColumnEditor {
                     ),
             );
         }
+        if self.kind == ColumnKind::Status
+            && !self.editing
+            && self.label_drafts.iter().any(|row| row.state == 0)
+        {
+            // The reference's creation form lists the labels above the editable
+            // rows so a new Status column can choose its completed labels too.
+            let legend = "Labels that count as done";
+            body = body.child(
+                div()
+                    .id("status-completion-labels")
+                    .role(Role::Group)
+                    .aria_label(legend)
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .p_3()
+                    .child(legend)
+                    .child(
+                        div().flex().flex_wrap().gap_2().children(
+                            self.label_drafts
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, row)| row.state == 0)
+                                .map(|(index, row)| {
+                                    let name = row.name.read(cx).value().to_string();
+                                    let label: SharedString = if name.is_empty() {
+                                        "Empty".into()
+                                    } else {
+                                        name.into()
+                                    };
+                                    Checkbox::new(key(format!("status-completion-draft-{index}")))
+                                        .label(label)
+                                        .checked(row.is_done)
+                                        .disabled(busy)
+                                        .when(self.presentation.is_touch(), |checkbox| {
+                                            checkbox.min_h(rems(2.75))
+                                        })
+                                        .on_change(cx.listener(move |editor, checked, _, cx| {
+                                            if editor.interaction_busy(cx) {
+                                                return;
+                                            }
+                                            if let Some(row) = editor.label_drafts.get_mut(index) {
+                                                row.is_done = *checked;
+                                            }
+                                            cx.notify();
+                                        }))
+                                }),
+                        ),
+                    ),
+            );
+        }
         if self.kind == ColumnKind::Status && self.labels.is_some() {
             let labels = self.labels_content(w, cx);
             body = body.child(labels);
@@ -6164,6 +6491,7 @@ impl Render for ColumnEditor {
                             .on_click(cx.listener(|editor, _, w, cx| editor.save(w, cx))),
                     ),
             )
+            .into_any_element()
     }
 }
 
@@ -9304,6 +9632,153 @@ pub(super) mod tests {
             );
             assert_eq!(w.find("column-label-name-0").value(), Some("Working on it"));
             assert_eq!(w.find("column-label-add").label(), Some("Add label"));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn status_column_create_form_offers_completion_labels(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("add-column-g-a", cx);
+            w.input("status", cx);
+            w.click("choose-status-column", cx);
+            assert_eq!(
+                w.find("status-completion-labels").label(),
+                Some("Labels that count as done")
+            );
+            assert_eq!(
+                w.find("status-completion-draft-0").label(),
+                Some("Working on it")
+            );
+            assert_eq!(w.find("status-completion-draft-1").label(), Some("Done"));
+            assert_eq!(w.find("status-completion-draft-2").label(), Some("Stuck"));
+            assert_eq!(w.find("status-completion-draft-0").checked(), Some(false));
+            assert_eq!(w.find("status-completion-draft-1").checked(), Some(true));
+            assert_eq!(w.find("status-completion-draft-2").checked(), Some(false));
+            assert!(
+                w.find("status-completion-labels").bounds().bottom()
+                    <= w.find("column-label-row-0").bounds().top()
+            );
+            w.click("status-completion-draft-1", cx);
+            w.click("status-completion-draft-0", cx);
+            let editor = table.read(cx).columns.editor.clone().unwrap();
+            assert!(editor.read(cx).label_drafts[0].is_done);
+            assert!(!editor.read(cx).label_drafts[1].is_done);
+            assert!(!editor.read(cx).label_drafts[2].is_done);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn touch_column_picker_groups_types_in_two_columns(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx);
+                table.open_column_picker_dialog(w, cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("column-type-heading-essentials").label(),
+                Some("Essentials")
+            );
+            assert_eq!(
+                w.find("column-type-heading-super-useful").label(),
+                Some("Super useful")
+            );
+            assert_eq!(
+                w.find("column-type-heading-more-columns").label(),
+                Some("More columns")
+            );
+            assert_eq!(w.find("choose-status-column").label(), Some("Status"));
+            assert_eq!(w.find("choose-text-column").label(), Some("Text"));
+            assert_eq!(w.find("choose-people-column").label(), Some("People"));
+            assert_eq!(w.find("choose-dropdown-column").label(), Some("Dropdown"));
+            assert_eq!(w.find("choose-date-column").label(), Some("Date"));
+            assert_eq!(w.find("choose-number-column").label(), Some("Numbers"));
+            assert_eq!(w.find("choose-files-column").label(), Some("Files"));
+            assert_eq!(w.find("choose-doc-column").label(), Some("monday Doc"));
+            assert_eq!(
+                w.find("choose-connect-boards-column").label(),
+                Some("Connect boards")
+            );
+            assert_eq!(w.find("choose-timeline-column").label(), Some("Timeline"));
+            assert_eq!(w.find("choose-checkbox-column").label(), Some("Checkbox"));
+            assert_eq!(w.find("choose-formula-column").label(), Some("Formula"));
+            assert_eq!(
+                w.find("choose-extract-info-column").label(),
+                Some("Extract info")
+            );
+            assert_eq!(w.find("choose-priority-column").label(), Some("Priority"));
+            assert_eq!(
+                w.find("choose-dependency-column").label(),
+                Some("Dependency")
+            );
+            assert_eq!(w.find("choose-tags-column").label(), Some("Tags"));
+            let status = w.find("choose-status-column").bounds();
+            let text = w.find("choose-text-column").bounds();
+            assert_eq!(status.top(), text.top());
+            assert!(status.left() < text.left());
+            let people = w.find("choose-people-column").bounds();
+            assert!(people.top() > status.top());
+            assert_eq!(
+                people.top(),
+                w.find("choose-dropdown-column").bounds().top()
+            );
+            assert!(
+                w.find("choose-files-column").bounds().top()
+                    > w.find("choose-number-column").bounds().bottom()
+            );
+            w.input("rating", cx);
+            assert!(w.try_find("choose-status-column").is_none());
+            assert_eq!(w.find("choose-rating-column").label(), Some("Rating"));
+            w.click("choose-rating-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Rating"));
+            assert_eq!(
+                w.find("column-change-type").label(),
+                Some("Rating · Change type")
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn touch_board_add_column_picker_groups_types_in_two_columns(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx)
+            });
+            w.click("add-column-g-a", cx);
+            assert_eq!(
+                w.find("column-type-heading-essentials").label(),
+                Some("Essentials")
+            );
+            assert_eq!(
+                w.find("column-type-heading-super-useful").label(),
+                Some("Super useful")
+            );
+            assert_eq!(
+                w.find("column-type-heading-more-columns").label(),
+                Some("More columns")
+            );
+            let status = w.find("choose-status-column").bounds();
+            assert_eq!(status.top(), w.find("choose-text-column").bounds().top());
+            assert!(status.left() < w.find("choose-text-column").bounds().left());
+            assert_eq!(w.find("choose-priority-column").label(), Some("Priority"));
+            w.click("choose-status-column", cx);
+            assert_eq!(
+                w.find("column-change-type").label(),
+                Some("Status · Change type")
+            );
+            assert_eq!(
+                w.find("status-completion-labels").label(),
+                Some("Labels that count as done")
+            );
         })
         .unwrap();
     }
