@@ -1,7 +1,7 @@
 //! Native transport and draft storage for the single shared application UI.
 use super::{
     BoardFuture, BoardTransport, ColumnSaveFuture, ExtractionFuture, FileDownload, FilePickFuture,
-    FileSaveFuture, ItemImportFuture, SelectedFile, StoredCellDraft,
+    FileSaveFuture, ItemImportFuture, SelectedFile, SelectionExportFuture, StoredCellDraft,
 };
 use crate::{
     NotificationAction,
@@ -28,7 +28,7 @@ use boardcraft_mobile_edit_client::{
 use boardcraft_mobile_edit_client::{
     ExtractionAvailability, ExtractionRequest, ExtractionResult, SaveExtractedValue,
 };
-use boardcraft_mobile_edit_client::{ItemImportConfig, ItemImportRecord};
+use boardcraft_mobile_edit_client::{ItemImportConfig, ItemImportRecord, SelectionExportError};
 use futures::future::LocalBoxFuture;
 use gpui_kit::BackgroundExecutor;
 use std::{
@@ -450,6 +450,13 @@ impl BoardTransport for NativeSessionTransport {
     fn read_file(&self, board: Uuid, column: Uuid, item: Uuid, file: Uuid) -> BoardFuture<Vec<u8>> {
         self.request(move |client| client.read_file(board, column, item, file))
     }
+    fn export_selection(&self, board: Uuid, ids: Vec<Uuid>) -> SelectionExportFuture {
+        self.request(move |client| {
+            client
+                .export_selection(board, &ids)
+                .map_err(SelectionExportError::into_message)
+        })
+    }
     fn stored_cell_drafts(&self, actor: Uuid, board: Uuid) -> BoardFuture<Vec<StoredCellDraft>> {
         let directory = self.drafts.clone();
         let work = self.executor.spawn(async move {
@@ -465,6 +472,9 @@ impl BoardTransport for NativeSessionTransport {
             Err(EditError::Missing | EditError::PermissionDenied) => Ok(None),
             result => result.map(Some),
         })
+    }
+    fn selection_columns(&self, board: Uuid) -> BoardFuture<Option<ColumnTable>> {
+        self.request(move |client| client.read_selection_columns(board).map(Some))
     }
     fn create_column(&self, board: Uuid, input: CreateColumn) -> ColumnSaveFuture {
         self.request(move |client| client.save_column(board, &input))

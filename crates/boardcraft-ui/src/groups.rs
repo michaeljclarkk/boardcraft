@@ -243,6 +243,9 @@ pub struct Table {
     selection_records: HashMap<Uuid, SavedItem>,
     selection_groups: HashMap<String, HashSet<Uuid>>,
     selection_resolved: bool,
+    selection_boards: Vec<(Uuid, String)>,
+    exporting_selection: bool,
+    selection_export_error: Option<String>,
     anchor: Option<Uuid>,
     folds: HashMap<String, bool>,
     /// Parent rows whose subitem block is open in this visit.
@@ -259,7 +262,9 @@ pub struct Table {
     row_drags: HashMap<String, Rc<RefCell<HeadingDrag>>>,
     focus: FocusHandle,
     archive_focus: FocusHandle,
+    duplicate_focus: FocusHandle,
     delete_focus: FocusHandle,
+    convert_focus: FocusHandle,
     move_focus: FocusHandle,
     scroll: gpui_kit::ScrollHandle,
     board_viewport: Option<gpui_kit::Pixels>,
@@ -334,6 +339,9 @@ impl Table {
             selection_records: HashMap::new(),
             selection_groups: HashMap::new(),
             selection_resolved: false,
+            selection_boards: Vec::new(),
+            exporting_selection: false,
+            selection_export_error: None,
             anchor: None,
             folds: HashMap::new(),
             subitem_open: HashSet::new(),
@@ -349,7 +357,9 @@ impl Table {
             row_drags: HashMap::new(),
             focus: cx.focus_handle(),
             archive_focus: cx.focus_handle().tab_stop(true),
+            duplicate_focus: cx.focus_handle().tab_stop(true),
             delete_focus: cx.focus_handle().tab_stop(true),
+            convert_focus: cx.focus_handle().tab_stop(true),
             move_focus: cx.focus_handle().tab_stop(true),
             scroll,
             board_viewport: None,
@@ -1251,10 +1261,31 @@ impl Table {
             )
     }
 
+    pub(crate) fn set_selection_boards(&mut self, boards: Vec<(Uuid, String)>) {
+        self.selection_boards = boards;
+    }
+
     fn selection_bar(&self, cx: &mut Context<Self>) -> BoardSelectionBar {
+        let editing_blocked = self.exact_commands_blocked(cx) || !self.read.is_editable();
         BoardSelectionBar::new(self.selection.len())
             .compact(self.presentation.is_touch())
             .status_controls(self.bulk_status_controls(cx))
+            .duplicate(
+                Button::new("duplicate-selected")
+                    .track_focus(&self.duplicate_focus)
+                    .disabled(editing_blocked)
+                    .on_click(cx.listener(|t, _, w, cx| {
+                        t.duplicate_focus.focus(w, cx);
+                        t.open_editor(Kind::DuplicateSelection, w, cx);
+                    })),
+            )
+            .export(
+                Button::new("export-selected")
+                    .disabled(self.exporting_selection)
+                    .on_click(cx.listener(|t, _, w, cx| t.export_selection(w, cx))),
+                self.exporting_selection,
+                self.selection_export_error.as_deref(),
+            )
             .archive(
                 Button::new("archive-selected")
                     .track_focus(&self.archive_focus)
@@ -1273,10 +1304,19 @@ impl Table {
                         t.open_editor(Kind::DeleteSelection, w, cx)
                     })),
             )
+            .convert(
+                Button::new("convert-selected")
+                    .track_focus(&self.convert_focus)
+                    .disabled(editing_blocked)
+                    .on_click(cx.listener(|t, _, w, cx| {
+                        t.convert_focus.focus(w, cx);
+                        t.open_editor(Kind::ConvertSelection, w, cx);
+                    })),
+            )
             .move_to(
                 Button::new("move-selected")
                     .track_focus(&self.move_focus)
-                    .disabled(self.exact_commands_blocked(cx) || !self.read.is_editable())
+                    .disabled(editing_blocked)
                     .on_click(cx.listener(|t, _, w, cx| {
                         t.move_focus.focus(w, cx);
                         t.open_editor(Kind::MoveSelection, w, cx)
@@ -1292,6 +1332,41 @@ impl Table {
                         cx.notify();
                     })),
             )
+    }
+
+    fn export_selection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.exporting_selection || self.selection.is_empty() {
+            return;
+        }
+        self.exporting_selection = true;
+        self.selection_export_error = None;
+        let binding = self.binding.clone();
+        let ids = self.selection.clone();
+        let board = self.board;
+        let filename = format!("{}.csv", self.board_name);
+        cx.spawn_in(w, async move |table, cx| {
+            let result = match binding.export_selection(board, ids.clone()).await {
+                Ok(bytes) => {
+                    let download = session::FileDownload::new(filename, "text/csv".into(), bytes);
+                    let Ok(save) = table
+                        .update_in(cx, |table, _, cx| table.binding.save_download(cx, download))
+                    else {
+                        return;
+                    };
+                    save.await
+                }
+                Err(error) => Err(error),
+            };
+            let _ = table.update_in(cx, |table, _, cx| {
+                table.exporting_selection = false;
+                if table.selection == ids {
+                    table.selection_export_error = result.err();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn order(&self) -> Vec<Uuid> {
@@ -2065,12 +2140,9 @@ impl Table {
                 TableCommand::Root {
                     action: RootAction::Archive,
                     ..
-                } | TableCommand::Selection {
-                    action: SelectionAction::Archive
-                        | SelectionAction::Delete
-                        | SelectionAction::Move(_),
-                    ..
-                } | TableCommand::Group { .. }
+                } | TableCommand::Move { .. }
+                    | TableCommand::Selection { .. }
+                    | TableCommand::Group { .. }
                     | TableCommand::GroupFields { .. }
                     | TableCommand::Fold { .. }
                     | TableCommand::GroupOrder { .. }
@@ -2210,13 +2282,14 @@ impl Table {
                         t.report(&error, cx);
                         if let Some(e) = editor {
                             let _ = e.update(cx, |e, cx| {
-                                e.message = t.message.into();
+                                e.message = error.selection_message().unwrap_or(t.message).into();
                                 e.phase = if matches!(
                                     error,
                                     EditError::InvalidDraft
                                         | EditError::HostFault
                                         | EditError::AccessUnavailable
-                                ) {
+                                ) || error.selection_message().is_some()
+                                {
                                     Phase::Ready
                                 } else if uncertain {
                                     Phase::Uncertain
@@ -2247,6 +2320,7 @@ impl Table {
         self.row_windows.invalidate();
         self.pending = true;
         self.message = "";
+        let start_revision = self.read.revision();
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
@@ -2266,14 +2340,22 @@ impl Table {
                         table.undo_group = None;
                         table.undo_selection = None;
                         table.reconcile = match read {
-                            Some(Ok((next, windows))) => {
-                                !table.apply_item_reorder(order, next, windows, w, cx)
-                            }
                             Some(Err(
                                 error @ (EditError::SessionRejected | EditError::PermissionDenied),
                             )) => {
                                 cx.emit(AccessLost(error));
                                 true
+                            }
+                            _ if table.read.is_structure()
+                                && table.read.revision() > start_revision =>
+                            {
+                                // A live refresh can install the accepted order before this read completes.
+                                false
+                            }
+                            Some(Ok((next, windows)))
+                                if table.read.revision() == start_revision =>
+                            {
+                                !table.apply_item_reorder(order, next, windows, w, cx)
                             }
                             _ => true,
                         };
@@ -2580,6 +2662,7 @@ impl Table {
         self.selection.clear();
         self.selection_records.clear();
         self.selection_groups.clear();
+        self.selection_export_error = None;
     }
 
     /// Undo a batch archive/delete through the ordinary per-item lifecycle

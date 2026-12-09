@@ -566,8 +566,10 @@ impl Workspace {
         }; // Replacing SignIn must release its retained password field's focus.
         view.focus.focus(window, cx);
         view.load_workspace_theme(cx);
-        if !presentation.is_touch() {
+        if !presentation.is_touch() || destination.is_some() {
             view.load_workspace_catalogue(cx);
+        }
+        if !presentation.is_touch() {
             view.global_search
                 .update(cx, |search, cx| search.prepare_toolbar(cx));
         }
@@ -664,6 +666,7 @@ impl Workspace {
     }
 
     fn attach_table(&mut self, table: &Entity<Table>, w: &mut Window, cx: &mut Context<Self>) {
+        self.set_table_selection_boards(table, cx);
         if self.presentation.is_touch() {
             // The phone dock is the board search surface, labelled as the reference.
             table.update(cx, |table, cx| {
@@ -898,12 +901,34 @@ impl Workspace {
             .iter()
             .find(|summary| summary.id == board)?
             .workspace_id;
+        self.workspace_catalogue_name(workspace_id)
+            .map(str::to_owned)
+    }
+
+    fn workspace_catalogue_name(&self, workspace_id: Uuid) -> Option<&str> {
         self.home
             .as_ref()?
             .workspaces
             .iter()
             .find(|workspace| workspace.id == workspace_id)
-            .map(|workspace| workspace.name.clone())
+            .map(|workspace| workspace.name.as_str())
+    }
+
+    fn set_table_selection_boards(&self, table: &Entity<Table>, cx: &mut Context<Self>) {
+        let choices = self
+            .boards
+            .iter()
+            .map(|board| {
+                let name = self
+                    .workspace_catalogue_name(board.workspace_id)
+                    .map_or_else(
+                        || board.name.clone(),
+                        |workspace| format!("{workspace} / {}", board.name),
+                    );
+                (board.id, name)
+            })
+            .collect();
+        table.update(cx, |table, _| table.set_selection_boards(choices));
     }
 
     pub fn navigate(

@@ -1743,9 +1743,15 @@ impl crate::EditClient {
         table.checked()
     }
     pub fn read_column_structure(&self, board: Uuid) -> Result<ColumnTable, EditError> {
+        self.column_structure(board, "")
+    }
+    pub fn read_selection_columns(&self, board: Uuid) -> Result<ColumnTable, EditError> {
+        self.column_structure(board, "/selection")
+    }
+    fn column_structure(&self, board: Uuid, suffix: &str) -> Result<ColumnTable, EditError> {
         let (table, _): (ColumnTable, _) = self.gql_as(
             "GET",
-            &format!("/navigation/columns/{board}/structure"),
+            &format!("/navigation/columns/{board}/structure{suffix}"),
             None,
         )?;
         table.checked_structure()

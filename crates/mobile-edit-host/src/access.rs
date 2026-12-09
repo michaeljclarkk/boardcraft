@@ -40,6 +40,14 @@ pub(super) fn migrate(db: &mut Client) -> Result<(), postgres::Error> {
     ))?;
     tx.batch_execute(include_str!("../migrations/0011_scheduled_updates.sql"))?;
     tx.batch_execute(include_str!("../migrations/0012_pal_turns.sql"))?;
+    tx.batch_execute(
+        "DO $$ BEGIN
+         IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='item_updates'::regclass
+                    AND conname='item_updates_board_id_item_id_fkey' AND NOT condeferrable) THEN
+             ALTER TABLE item_updates ALTER CONSTRAINT item_updates_board_id_item_id_fkey DEFERRABLE;
+         END IF;
+         END $$",
+    )?;
     tx.commit()
 }
 

@@ -5,7 +5,7 @@ use boardcraft_ui::{
     automation::{AutomationFuture, AutomationTransport},
     session::{
         BoardFuture, BoardTransport, ColumnSaveFuture, ExtractionFuture, ItemImportFuture,
-        StoredCellDraft,
+        SelectionExportFuture, StoredCellDraft,
     },
 };
 use gpui_kit::BackgroundExecutor;
@@ -315,6 +315,14 @@ impl BoardTransport for BrowserSessionTransport {
             session::read_file(&s.binding, board, column, item, file, &s.executor).await
         })
     }
+    fn export_selection(&self, board: Uuid, ids: Vec<Uuid>) -> SelectionExportFuture {
+        let s = self.clone();
+        Box::pin(async move {
+            session::export_selection(&s.binding, board, &ids, &s.executor)
+                .await
+                .map_err(SelectionExportError::into_message)
+        })
+    }
     fn stored_cell_drafts(&self, actor: Uuid, board: Uuid) -> BoardFuture<Vec<StoredCellDraft>> {
         Box::pin(async move {
             binding::stored_cell_drafts(actor, board)
@@ -329,7 +337,15 @@ impl BoardTransport for BrowserSessionTransport {
     fn column_structure(&self, board: Uuid) -> BoardFuture<Option<ColumnTable>> {
         let s = self.clone();
         Box::pin(async move {
-            session::column_structure(&s.binding, board, &s.executor)
+            session::column_structure(&s.binding, board, false, &s.executor)
+                .await
+                .map(Some)
+        })
+    }
+    fn selection_columns(&self, board: Uuid) -> BoardFuture<Option<ColumnTable>> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::column_structure(&s.binding, board, true, &s.executor)
                 .await
                 .map(Some)
         })

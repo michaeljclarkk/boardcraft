@@ -10,6 +10,7 @@ assets::icon_assets!(
     [
         Archive,
         Trash,
+        ArrowRightLeft,
         Clock,
         Keyboard,
         File,

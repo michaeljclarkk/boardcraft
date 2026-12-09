@@ -1,6 +1,8 @@
 //! Transport-neutral commands for the existing selected-board HTTP surface.
 use super::{EditError, ItemReorder, Uuid};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 /// One explicit command. The caller owns baselines and never retries an uncertain result.
 #[derive(Clone)]
@@ -55,13 +57,29 @@ pub enum TableCommand {
         restore: bool,
     },
 }
-/// Batch commands deliberately distinguish append from lifecycle changes.
 #[derive(Clone)]
 pub enum SelectionAction {
     Move(String),
+    MoveToBoard {
+        board: Uuid,
+        group: String,
+        mappings: Vec<ColumnMapping>,
+    },
+    Duplicate,
+    ConvertToItem(String),
+    ConvertToSubitem(Uuid),
     Archive,
     Delete,
 }
+
+/// An unset target creates an equivalent data column on the destination board.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColumnMapping {
+    pub source_column_id: Uuid,
+    pub target_column_id: Option<Uuid>,
+}
+
 /// A restore identifies the inventory it came from.
 #[derive(Clone)]
 pub enum RootAction {
@@ -108,7 +126,12 @@ impl TableCommand {
             Self::Selection { action, .. } => format!(
                 "items/{}",
                 match action {
-                    SelectionAction::Move(_) => "move-selection",
+                    SelectionAction::Move(_) | SelectionAction::MoveToBoard { .. } => {
+                        "move-selection"
+                    }
+                    SelectionAction::Duplicate => "duplicate-selection",
+                    SelectionAction::ConvertToItem(_) => "convert-to-items",
+                    SelectionAction::ConvertToSubitem(_) => "convert-to-subitems",
                     SelectionAction::Archive => "archive-selection",
                     SelectionAction::Delete => "delete-selection",
                 }
@@ -175,8 +198,25 @@ impl TableCommand {
                 action,
             } => {
                 let mut body = json!({"operation_id":operation,"board_revision":board_revision,"items":items.iter().map(|(id,revision)|json!({"id":id,"revision":revision})).collect::<Vec<_>>()});
-                if let SelectionAction::Move(group) = action {
-                    body["group_id"] = json!(group);
+                match action {
+                    SelectionAction::Move(group) | SelectionAction::ConvertToItem(group) => {
+                        body["group_id"] = json!(group);
+                    }
+                    SelectionAction::MoveToBoard {
+                        board,
+                        group,
+                        mappings,
+                    } => {
+                        body["group_id"] = json!(group);
+                        body["destination_board_id"] = json!(board);
+                        body["column_mappings"] = json!(mappings);
+                    }
+                    SelectionAction::ConvertToSubitem(parent) => {
+                        body["parent_item_id"] = json!(parent);
+                    }
+                    SelectionAction::Archive
+                    | SelectionAction::Delete
+                    | SelectionAction::Duplicate => {}
                 }
                 body
             }
@@ -234,16 +274,30 @@ impl TableCommand {
                 saved["item_id"] == json!(id) && saved["operation_id"] == json!(operation)
             }
             Self::Selection {
-                operation, items, ..
+                operation,
+                items,
+                action,
+                ..
             } => {
-                let affected = saved["affected_ids"].as_array();
-                saved["operation_id"] == json!(operation)
-                    && affected.is_some_and(|ids| {
-                        ids.len() == items.len()
-                            && items
-                                .iter()
-                                .all(|(id, _)| ids.iter().filter(|v| **v == json!(id)).count() == 1)
-                    })
+                if saved["operation_id"] != json!(operation)
+                    || matches!(action, SelectionAction::MoveToBoard { board, .. }
+                        if saved["destination_board_id"] != json!(board))
+                {
+                    return Err(EditError::Transport);
+                }
+                let affected: Vec<Uuid> = serde_json::from_value(saved["affected_ids"].clone())
+                    .map_err(|_| EditError::Transport)?;
+                let returned_count = affected.len();
+                let affected: HashSet<_> = affected.into_iter().collect();
+                !affected.contains(&Uuid::nil())
+                    && affected.len() == returned_count
+                    && affected.len() == items.len()
+                    && match action {
+                        SelectionAction::Duplicate => {
+                            items.iter().all(|(id, _)| !affected.contains(id))
+                        }
+                        _ => items.iter().all(|(id, _)| affected.contains(id)),
+                    }
             }
         };
         if valid {
@@ -255,4 +309,174 @@ impl TableCommand {
 }
 fn segment(id: &str) -> String {
     id.bytes().map(|b| format!("%{b:02X}")).collect()
+}
+
+pub const SELECTION_EXPORT_CONTENT_TYPE: &str = "text/csv; charset=utf-8";
+pub const MAXIMUM_SELECTION_EXPORT_BYTES: usize = 160 * 1024 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SelectionExportError(String);
+
+impl SelectionExportError {
+    pub fn from_body(body: &[u8]) -> Self {
+        #[derive(Deserialize)]
+        struct Frame {
+            message: String,
+        }
+        serde_json::from_slice::<Frame>(body)
+            .ok()
+            .filter(|frame| !frame.message.trim().is_empty())
+            .map(|frame| Self(frame.message))
+            .unwrap_or_else(|| EditError::Transport.into())
+    }
+
+    pub fn into_message(self) -> String {
+        self.0
+    }
+}
+
+impl From<EditError> for SelectionExportError {
+    fn from(_: EditError) -> Self {
+        Self("The selected items could not be exported. Reload and retry.".into())
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl crate::EditClient {
+    pub fn export_selection(
+        &self,
+        board: Uuid,
+        ids: &[Uuid],
+    ) -> Result<Vec<u8>, SelectionExportError> {
+        let request = self
+            .http
+            .post(format!("{}/api/boards/{board}/export", self.origin()))
+            .config()
+            .http_status_as_error(false)
+            .build();
+        let mut response = self
+            .authorize(request)
+            .send_json(json!({"itemIds": ids}))
+            .map_err(crate::request_error)?;
+        if response.status().as_u16() != 200 {
+            let body = response
+                .body_mut()
+                .with_config()
+                .limit(4096)
+                .read_to_vec()
+                .unwrap_or_default();
+            return Err(SelectionExportError::from_body(&body));
+        }
+        if response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            != Some(SELECTION_EXPORT_CONTENT_TYPE)
+        {
+            return Err(EditError::Transport.into());
+        }
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(MAXIMUM_SELECTION_EXPORT_BYTES as u64)
+            .read_to_vec()
+            .map_err(|_| EditError::Transport)?;
+        if bytes.is_empty() {
+            return Err(EditError::Transport.into());
+        }
+        Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_mapping_survives_graphql_and_checks_the_destination_receipt() {
+        let source = Uuid::from_u128(1);
+        let target = Uuid::from_u128(2);
+        let operation = Uuid::from_u128(3);
+        let item = Uuid::from_u128(4);
+        let column = Uuid::from_u128(5);
+        let command = TableCommand::Selection {
+            operation,
+            board_revision: 7,
+            items: vec![(item, 13)],
+            action: SelectionAction::MoveToBoard {
+                board: target,
+                group: "destination".into(),
+                mappings: vec![ColumnMapping {
+                    source_column_id: column,
+                    target_column_id: None,
+                }],
+            },
+        };
+        let call = crate::gql::translate(
+            command.method(),
+            &format!("/navigation/boards/{source}{}", command.path()),
+            Some(&command.body()),
+        )
+        .unwrap();
+        assert_eq!(call.variables["action"], "MOVE");
+        assert_eq!(
+            serde_json::from_str::<Value>(call.variables["input"].as_str().unwrap()).unwrap(),
+            json!({
+                "operation_id": operation, "board_revision": 7,
+                "items": [{"id": item, "revision": 13}], "group_id": "destination",
+                "destination_board_id": target,
+                "column_mappings": [{"source_column_id": column, "target_column_id": null}]
+            })
+        );
+        let reply = json!({"data": {"changeItems": {
+            "boardId": source, "operationId": operation, "affectedIds": [item],
+            "destinationBoardId": target
+        }}});
+        let (mut receipt, _) = crate::gql::decode::<Value>(&call, &reply).unwrap();
+        assert_eq!(command.acknowledge(source, &receipt), Ok(()));
+        receipt["destination_board_id"] = json!(source);
+        assert_eq!(
+            command.acknowledge(source, &receipt),
+            Err(EditError::Transport)
+        );
+    }
+
+    #[test]
+    fn duplicate_acknowledges_distinct_new_item_ids() {
+        let board = Uuid::from_u128(1);
+        let operation = Uuid::from_u128(2);
+        let source = Uuid::from_u128(3);
+        let copy = Uuid::from_u128(4);
+        let command = TableCommand::Selection {
+            operation,
+            board_revision: 7,
+            items: vec![(source, 13)],
+            action: SelectionAction::Duplicate,
+        };
+        let mut reply =
+            json!({"board_id": board, "operation_id": operation, "affected_ids": [copy]});
+        assert_eq!(command.acknowledge(board, &reply), Ok(()));
+        for rejected in [json!([source]), json!([copy, copy]), json!([Uuid::nil()])] {
+            reply["affected_ids"] = rejected;
+            assert_eq!(
+                command.acknowledge(board, &reply),
+                Err(EditError::Transport)
+            );
+        }
+    }
+
+    #[test]
+    fn export_error_uses_the_server_message_or_the_reference_fallback() {
+        assert_eq!(
+            SelectionExportError::from_body(
+                br#"{"message":"Select distinct items to export.","code":"VALIDATION"}"#
+            )
+            .into_message(),
+            "Select distinct items to export."
+        );
+        assert_eq!(
+            SelectionExportError::from_body(b"unavailable").into_message(),
+            "The selected items could not be exported. Reload and retry."
+        );
+    }
 }

@@ -97,7 +97,10 @@ pub use status::{
     SaveStatusDefaults, SavedStatusLabel, StatusCell, StatusChoice, StatusDefaultLabel,
     StatusDefaults, StatusEdit, StatusLabelEdit, StatusLabelRevisions, StatusLabels, StatusTable,
 };
-pub use table_command::{RootAction, SelectionAction, TableCommand};
+pub use table_command::{
+    ColumnMapping, MAXIMUM_SELECTION_EXPORT_BYTES, RootAction, SELECTION_EXPORT_CONTENT_TYPE,
+    SelectionAction, SelectionExportError, TableCommand,
+};
 pub use table_contract::MainTableGroup;
 pub use views::{SavedView, ViewFilters};
 pub use workspace::{CreateBoard, WorkspaceAsset, WorkspaceCollaborator, WorkspaceDetails};
@@ -176,6 +179,17 @@ pub enum EditError {
     TextLimit,
     LinkFormat,
     SelectionParent,
+    SelectionNested,
+    SelectionGroup,
+    SelectionMapAll,
+    SelectionMapType,
+    SelectionMapRepeat,
+    SelectionMapDependency,
+    SelectionMapFormula,
+    SelectionMapConnections,
+    SelectionMapLabels,
+    SelectionMapColumnLimit,
+    SelectionMapLabelLimit,
     Conflict,
     Missing,
     HostFault,
@@ -212,8 +226,55 @@ impl EditError {
             "text_limit" => Self::TextLimit,
             "link_format" => Self::LinkFormat,
             "selection_parent" => Self::SelectionParent,
+            "selection_nested" => Self::SelectionNested,
+            "selection_group" => Self::SelectionGroup,
+            "selection_map_all" => Self::SelectionMapAll,
+            "selection_map_type" => Self::SelectionMapType,
+            "selection_map_repeat" => Self::SelectionMapRepeat,
+            "selection_map_dependency" => Self::SelectionMapDependency,
+            "selection_map_formula" => Self::SelectionMapFormula,
+            "selection_map_connections" => Self::SelectionMapConnections,
+            "selection_map_labels" => Self::SelectionMapLabels,
+            "selection_map_column_limit" => Self::SelectionMapColumnLimit,
+            "selection_map_label_limit" => Self::SelectionMapLabelLimit,
             _ => Self::InvalidDraft,
         }
+    }
+
+    pub fn selection_message(self) -> Option<&'static str> {
+        Some(match self {
+            Self::SelectionParent => "Choose an active top-level parent on this board.",
+            Self::SelectionNested => {
+                "Items with subitems cannot become nested subitems. Move or convert their children first."
+            }
+            Self::SelectionGroup => "Choose an active destination group on the destination board.",
+            Self::SelectionMapAll => {
+                "Map every source data column, including retained columns. Choose a compatible destination or create a new column to preserve its values."
+            }
+            Self::SelectionMapType => {
+                "Choose an active independent destination column of the same type."
+            }
+            Self::SelectionMapRepeat => {
+                "Two source columns cannot overwrite the same destination column."
+            }
+            Self::SelectionMapDependency => {
+                "Map dependencies to the existing Dependency column on the destination board."
+            }
+            Self::SelectionMapFormula => {
+                "Cross-board moves require formula-reference mapping, which is not available yet. The current board and formulas are retained."
+            }
+            Self::SelectionMapConnections => {
+                "Moving linked items to another board requires connection-column mapping, which is not available yet. Their connections and current board are retained."
+            }
+            Self::SelectionMapLabels => {
+                "A retained status or dropdown value has no matching label. Restore its label before moving."
+            }
+            Self::SelectionMapColumnLimit => "The destination would exceed 200 active columns.",
+            Self::SelectionMapLabelLimit => {
+                "The destination status column would exceed 250 retained labels."
+            }
+            _ => return None,
+        })
     }
 
     /// Decode only the bounded typed validation frame carried by a 422 response.

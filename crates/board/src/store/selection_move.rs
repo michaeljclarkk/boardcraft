@@ -43,7 +43,7 @@ pub fn move_selected_items(
         &revisions,
     ];
     let receipt = tx.query_opt(
-        "SELECT (actor_id,board_id,group_id,board_revision,selected_ids,selected_revisions)
+        "SELECT selection_payload IS NULL AND (actor_id,board_id,group_id,board_revision,selected_ids,selected_revisions)
                 IS NOT DISTINCT FROM ($2,$3,$4,$5,$6,$7), affected_ids
          FROM group_reorder_receipts WHERE operation_id=$1",
         args,

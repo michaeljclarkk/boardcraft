@@ -80,6 +80,206 @@ fn payload(reply: &Value, field: &str) -> Value {
 }
 
 #[test]
+fn selection_tools_preserve_rows_and_destination_values() {
+    use boardcraft_mobile_edit_client::{
+        ColumnMapping, EditClient, EditError, SelectionAction, TableCommand,
+    };
+
+    let f = Fixture::with_titles(["=Parent", "Existing parent"]);
+    let actor = f.seed_account("selection-owner", "password", Role::Owner);
+    let workspace = Uuid::new_v4();
+    let destination = Uuid::new_v4();
+    let existing = Uuid::new_v4();
+    let child = Uuid::new_v4();
+    let hidden = Uuid::new_v4();
+    let mut db = f.connect();
+    let mut board = Board::new(BoardId::new(destination).unwrap());
+    board
+        .add_item(ItemId::new(existing).unwrap(), "Destination item")
+        .unwrap();
+    store::create_board(&mut db, &board).unwrap();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open)
+         VALUES ($1,$2,'Selection',0,true,false)",
+        &[&workspace, &actor],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_policies(board_id,creator_id,workspace_id,name,position)
+         VALUES ($1,$3,$4,'Source',0),($2,$3,$4,'Destination',1)",
+        &[&f.board, &destination, &actor, &workspace],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,title,position,parent_item_id)
+         VALUES ($1,$2,'Child',3,$3)",
+        &[&child, &f.board, &FIRST],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_columns(id,board_id,title,kind,position,state)
+         VALUES ($1,$2,'Retained text','text',1,2)",
+        &[&hidden, &f.board],
+    )
+    .unwrap();
+    let status = |db: &mut postgres::Client, board: Uuid| -> Uuid {
+        db.query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1 AND kind='status'",
+            &[&board],
+        )
+        .unwrap()
+        .get(0)
+    };
+    let source_status = status(&mut db, f.board);
+    let target_status = status(&mut db, destination);
+    db.execute(
+        "UPDATE status_labels SET label='Keep working' WHERE column_id=$1 AND key='working'",
+        &[&target_status],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,kind,value,revision)
+         VALUES ($1,$2,$3,'status','working',1),($4,$5,$6,'status','working',1)",
+        &[
+            &f.board,
+            &source_status,
+            &FIRST,
+            &destination,
+            &target_status,
+            &existing,
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,revision)
+         VALUES ($1,$2,$3,'text','A retained value',1)",
+        &[&f.board, &hidden, &child],
+    )
+    .unwrap();
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "selection-owner", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let csv = client.export_selection(f.board, &[FIRST]).unwrap();
+    let csv = String::from_utf8(csv).unwrap();
+    assert!(csv.starts_with("\u{feff}\"Item ID\",\"Parent item ID\",\"Name\",\"Group\",\"State\",\"Status\",\"Retained text\""));
+    assert!(csv.contains("\"'=Parent\""));
+    assert!(csv.contains("\"A retained value\""));
+
+    let change = |items, action| TableCommand::Selection {
+        operation: Uuid::new_v4(),
+        board_revision: client
+            .read_main_table_structure(f.board)
+            .unwrap()
+            .revision(),
+        items,
+        action,
+    };
+    let duplicate = change(vec![(FIRST, 1), (child, 1)], SelectionAction::Duplicate);
+    client.submit_table(f.board, duplicate.clone()).unwrap();
+    client.submit_table(f.board, duplicate).unwrap();
+    let copy: Uuid = db
+        .query_one(
+            "SELECT id FROM board_items WHERE board_id=$1 AND title='=Parent' AND id<>$2",
+            &[&f.board, &FIRST],
+        )
+        .unwrap()
+        .get(0);
+    let copy_child: Uuid = db
+        .query_one(
+            "SELECT id FROM board_items WHERE board_id=$1 AND parent_item_id=$2 AND title='Child'",
+            &[&f.board, &copy],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        db.query_one(
+            "SELECT text_value FROM item_cells WHERE item_id=$1 AND column_id=$2",
+            &[&copy_child, &hidden]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        "A retained value"
+    );
+    assert_eq!(
+        client.submit_table(
+            f.board,
+            change(vec![(copy, 1)], SelectionAction::ConvertToSubitem(SECOND))
+        ),
+        Err(EditError::SelectionNested)
+    );
+    client
+        .submit_table(
+            f.board,
+            change(
+                vec![(copy_child, 1)],
+                SelectionAction::ConvertToItem("main".into()),
+            ),
+        )
+        .unwrap();
+    client
+        .submit_table(
+            f.board,
+            change(
+                vec![(copy_child, 2)],
+                SelectionAction::ConvertToSubitem(copy),
+            ),
+        )
+        .unwrap();
+    let transfer = change(
+        vec![(copy, 1)],
+        SelectionAction::MoveToBoard {
+            board: destination,
+            group: "main".into(),
+            mappings: vec![
+                ColumnMapping {
+                    source_column_id: source_status,
+                    target_column_id: Some(target_status),
+                },
+                ColumnMapping {
+                    source_column_id: hidden,
+                    target_column_id: None,
+                },
+            ],
+        },
+    );
+    client.submit_table(f.board, transfer.clone()).unwrap();
+    client.submit_table(f.board, transfer).unwrap();
+    let row = db
+        .query_one(
+            "SELECT board_id,parent_item_id FROM board_items WHERE id=$1",
+            &[&copy_child],
+        )
+        .unwrap();
+    assert_eq!(
+        (row.get::<_, Uuid>(0), row.get::<_, Uuid>(1)),
+        (destination, copy)
+    );
+    let values = db
+        .query(
+            "SELECT v.item_id,s.label FROM item_cells v JOIN status_labels s
+         ON (s.column_id,s.key)=(v.column_id,v.value) WHERE v.column_id=$1",
+            &[&target_status],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.get::<_, Uuid>(0), row.get::<_, String>(1)))
+        .collect::<std::collections::HashMap<_, _>>();
+    assert_eq!(values[&existing], "Keep working");
+    assert_eq!(values[&copy], "Working on it");
+    assert_eq!(
+        db.query_one(
+            "SELECT c.state,v.text_value FROM item_cells v JOIN board_columns c ON c.id=v.column_id
+             WHERE v.board_id=$1 AND v.item_id=$2 AND c.title='Retained text'",
+            &[&destination, &copy_child],
+        )
+        .unwrap()
+        .get::<_, String>(1),
+        "A retained value",
+    );
+}
+
+#[test]
 fn graphql_board_read_supports_variables_and_operation_name() {
     let f = Fixture::start();
     let login = Uuid::new_v4().to_string();

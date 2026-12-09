@@ -85,7 +85,7 @@ pub(super) fn route(
         .ok_or(404u16)?;
     enum Action {
         Read,
-        ReadStructure,
+        ReadStructure { retained: bool },
         MirrorChoices(Uuid),
         TimeHistory(Uuid, ItemId),
         ChangeTime(Uuid, ItemId, ChangeTimeSession),
@@ -100,7 +100,10 @@ pub(super) fn route(
     }
     let action = match (req.method(), parts.next(), parts.next(), parts.next()) {
         (&Method::Get, None, None, None) => Action::Read,
-        (&Method::Get, Some("structure"), None, None) => Action::ReadStructure,
+        (&Method::Get, Some("structure"), None, None) => Action::ReadStructure { retained: false },
+        (&Method::Get, Some("structure"), Some("selection"), None) => {
+            Action::ReadStructure { retained: true }
+        }
         (&Method::Get, Some(connection), Some("mirror-choices"), None) => {
             Action::MirrorChoices(connection.parse().map_err(|_| 404u16)?)
         }
@@ -197,7 +200,7 @@ pub(super) fn route(
         board,
         match &action {
             Action::Read
-            | Action::ReadStructure
+            | Action::ReadStructure { .. }
             | Action::MirrorChoices(_)
             | Action::TimeHistory(..) => access::Operation::SelectedRead,
             Action::Create(_) | Action::Reorder(_) | Action::State(..) | Action::Options(..) => {
@@ -217,8 +220,13 @@ pub(super) fn route(
             account.id,
             account.role == boardcraft_account::Role::Owner,
         ),
-        Action::ReadStructure => {
-            let columns = store::read_column_structure(&mut tx, board).map_err(error)?;
+        Action::ReadStructure { retained } => {
+            let columns = if retained {
+                store::read_selection_columns(&mut tx, board)
+            } else {
+                store::read_column_structure(&mut tx, board)
+            }
+            .map_err(error)?;
             let table = project_table(
                 &mut tx,
                 board,

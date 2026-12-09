@@ -1,13 +1,15 @@
 //! Stock Kit dialog composition. Raw fields and reviewed baselines belong to this editor.
 use super::*;
+use boardcraft_mobile_edit_client::{BoardColumn, ColumnMapping};
 use futures::{StreamExt, TryStreamExt};
 use gpui_kit::{
     Hsla,
+    base::StyledExt,
     component::{
         Colorize, IndexPath,
         button::{ButtonCustomVariant, ButtonVariants},
         color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
-        select::{Select, SelectItem, SelectState},
+        select::{Select, SelectEvent, SelectItem, SelectState},
     },
 };
 
@@ -31,14 +33,69 @@ impl SelectItem for Destination {
     }
 }
 
+fn group_choices(read: &MainTableRead) -> Vec<Destination> {
+    read.groups()
+        .iter()
+        .map(|group| Destination {
+            id: key(group.id()),
+            name: key(group.name()),
+        })
+        .collect()
+}
+
+struct ColumnChoice {
+    source: Uuid,
+    name: SharedString,
+    target: Entity<SelectState<Vec<Destination>>>,
+}
+
+struct BoardDestination {
+    state: Entity<SelectState<Vec<Destination>>>,
+    board: Uuid,
+    source: Uuid,
+    can_move: bool,
+    columns: Vec<ColumnChoice>,
+    loading: bool,
+    failed: bool,
+    request: Option<Task<()>>,
+    _events: Subscription,
+}
+
+impl BoardDestination {
+    fn is_cross_board(&self) -> bool {
+        self.board != self.source
+    }
+}
+
 #[derive(Clone)]
 pub(super) enum Kind {
     Group(Option<String>),
     Move(Uuid),
     MoveSelection,
+    DuplicateSelection,
+    ConvertSelection,
     ArchiveSelection,
     DeleteSelection,
     ArchiveRoot(Uuid),
+}
+impl Kind {
+    fn is_batch(&self) -> bool {
+        matches!(
+            self,
+            Self::MoveSelection
+                | Self::DuplicateSelection
+                | Self::ConvertSelection
+                | Self::ArchiveSelection
+                | Self::DeleteSelection
+        )
+    }
+
+    fn needs_owner(&self) -> bool {
+        matches!(
+            self,
+            Self::Group(_) | Self::ArchiveRoot(_) | Self::ArchiveSelection | Self::DeleteSelection
+        )
+    }
 }
 #[derive(PartialEq)]
 pub(super) enum Phase {
@@ -75,13 +132,14 @@ pub(super) struct Editor {
     id: String,
     group_revision: Option<i64>,
     board_revision: i64,
-    board_name: SharedString,
     items: Vec<(Uuid, i64)>,
     operation: Uuid,
     name: Entity<InputState>,
     colour: String,
     colour_picker: Entity<ColorPickerState>,
     target: Entity<SelectState<Vec<Destination>>>,
+    destination: Option<BoardDestination>,
+    convert_to_item: bool,
     names: Vec<String>,
     confirm_focus: FocusHandle,
     pub(super) phase: Phase,
@@ -89,6 +147,7 @@ pub(super) struct Editor {
     pub(super) message: SharedString,
     _events: Subscription,
     _colour_events: Subscription,
+    _target_events: Subscription,
 }
 impl Editor {
     fn command(&self, cx: &App) -> Option<TableCommand> {
@@ -111,20 +170,56 @@ impl Editor {
                 group: self.target.read(cx).selected_value()?.to_string(),
                 revision: self.items.first()?.1,
             },
-            Kind::MoveSelection | Kind::ArchiveSelection | Kind::DeleteSelection => {
-                TableCommand::Selection {
-                    operation: self.operation,
-                    board_revision: self.board_revision,
-                    items: self.items.clone(),
-                    action: match self.kind {
-                        Kind::MoveSelection => SelectionAction::Move(
+            Kind::MoveSelection
+            | Kind::DuplicateSelection
+            | Kind::ConvertSelection
+            | Kind::ArchiveSelection
+            | Kind::DeleteSelection => TableCommand::Selection {
+                operation: self.operation,
+                board_revision: self.board_revision,
+                items: self.items.clone(),
+                action: match self.kind {
+                    Kind::MoveSelection => {
+                        let group = self.target.read(cx).selected_value()?.to_string();
+                        let destination = self.destination.as_ref()?;
+                        if destination.loading || destination.failed {
+                            return None;
+                        }
+                        if destination.is_cross_board() {
+                            let mappings = destination
+                                .columns
+                                .iter()
+                                .map(|column| ColumnMapping {
+                                    source_column_id: column.source,
+                                    target_column_id: column
+                                        .target
+                                        .read(cx)
+                                        .selected_value()
+                                        .and_then(|value| value.parse().ok()),
+                                })
+                                .collect();
+                            SelectionAction::MoveToBoard {
+                                board: destination.board,
+                                group,
+                                mappings,
+                            }
+                        } else {
+                            SelectionAction::Move(group)
+                        }
+                    }
+                    Kind::DuplicateSelection => SelectionAction::Duplicate,
+                    Kind::ConvertSelection if self.convert_to_item => {
+                        SelectionAction::ConvertToItem(
                             self.target.read(cx).selected_value()?.to_string(),
-                        ),
-                        Kind::ArchiveSelection => SelectionAction::Archive,
-                        _ => SelectionAction::Delete,
-                    },
-                }
-            }
+                        )
+                    }
+                    Kind::ConvertSelection => SelectionAction::ConvertToSubitem(
+                        self.target.read(cx).selected_value()?.parse().ok()?,
+                    ),
+                    Kind::ArchiveSelection => SelectionAction::Archive,
+                    _ => SelectionAction::Delete,
+                },
+            },
             Kind::ArchiveRoot(id) => TableCommand::Root {
                 id: *id,
                 operation: self.operation,
@@ -133,6 +228,121 @@ impl Editor {
                 action: RootAction::Archive,
             },
         })
+    }
+
+    fn chooses_group(&self) -> bool {
+        matches!(self.kind, Kind::Move(_) | Kind::MoveSelection)
+            || (matches!(self.kind, Kind::ConvertSelection) && self.convert_to_item)
+    }
+
+    fn select_board(&mut self, board: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(destination) = &mut self.destination else {
+            return;
+        };
+        if !destination.can_move || matches!(self.phase, Phase::Saving | Phase::Reading) {
+            return;
+        }
+        if destination.board == board && !destination.failed {
+            return;
+        }
+        destination.board = board;
+        destination.columns.clear();
+        destination.loading = destination.is_cross_board();
+        destination.failed = false;
+        destination.request = None;
+        self.message = "".into();
+        let snapshot = self.owner.read_with(cx, |table, _| {
+            (table.binding.clone(), group_choices(&table.read))
+        });
+        let Ok((binding, groups)) = snapshot else {
+            return;
+        };
+        let groups = if destination.loading {
+            Vec::new()
+        } else {
+            groups
+        };
+        self.target.update(cx, |select, cx| {
+            let first = (!groups.is_empty()).then(|| IndexPath::new(0));
+            select.set_items(groups, w, cx);
+            select.set_selected_index(first, w, cx);
+        });
+        if destination.loading {
+            let source = destination.source;
+            destination.request = Some(cx.spawn_in(w, async move |editor, cx| {
+                let (source, target) = futures::join!(
+                    binding.selection_columns(source),
+                    session::table_structure(&binding, board, ""),
+                );
+                let result = source.and_then(|source| {
+                    let (target, columns) = target?;
+                    if !target.is_editable() {
+                        return Err(EditError::PermissionDenied);
+                    }
+                    Ok((
+                        group_choices(&target),
+                        source.ok_or(EditError::Missing)?,
+                        columns.ok_or(EditError::Missing)?,
+                    ))
+                });
+                let _ = editor.update_in(cx, |editor, w, cx| {
+                    let Some(destination) = &mut editor.destination else {
+                        return;
+                    };
+                    if destination.board != board {
+                        return;
+                    }
+                    destination.loading = false;
+                    match result {
+                        Ok((groups, source, target)) => {
+                            editor.target.update(cx, |select, cx| {
+                                let first = (!groups.is_empty()).then(|| IndexPath::new(0));
+                                select.set_items(groups, w, cx);
+                                select.set_selected_index(first, w, cx);
+                            });
+                            destination.columns = source
+                                .columns
+                                .iter()
+                                .chain(&source.hidden_columns)
+                                .map(|column| Self::column_choice(column, &target.columns, w, cx))
+                                .collect();
+                        }
+                        Err(error) => {
+                            destination.failed = true;
+                            editor.message = crate::home::reason(&error).into();
+                        }
+                    }
+                    cx.notify();
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    fn column_choice(
+        column: &BoardColumn,
+        targets: &[BoardColumn],
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ColumnChoice {
+        let mut choices = vec![Destination {
+            id: "".into(),
+            name: "Create equivalent new column".into(),
+        }];
+        choices.extend(
+            targets
+                .iter()
+                .filter(|target| target.kind == column.kind)
+                .map(|target| Destination {
+                    id: key(target.id.to_string()),
+                    name: key(&target.title),
+                }),
+        );
+        ColumnChoice {
+            source: column.id,
+            name: key(&column.title),
+            target: cx.new(|cx| SelectState::new(choices, Some(IndexPath::new(0)), w, cx)),
+        }
     }
     fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(command) = self.command(cx) else {
@@ -153,14 +363,25 @@ impl Editor {
     }
     fn review_problem(&self, review: &Review, cx: &App) -> Option<&'static str> {
         let read = &review.read;
-        let moving = matches!(self.kind, Kind::Move(_) | Kind::MoveSelection);
-        if (moving && !read.is_editable()) || (!moving && !read.is_manageable()) {
+        if !read.is_editable() || (self.kind.needs_owner() && !read.is_manageable()) {
             return Some("Current access does not allow this change");
         }
         if self.items.iter().any(|(id, _)| review.item(*id).is_none()) {
             return Some("An original item is unavailable");
         }
-        if moving
+        if self
+            .destination
+            .as_ref()
+            .is_some_and(BoardDestination::is_cross_board)
+            && !read.is_manageable()
+        {
+            return Some("An Owner can move items between boards.");
+        }
+        if self.chooses_group()
+            && !self
+                .destination
+                .as_ref()
+                .is_some_and(BoardDestination::is_cross_board)
             && !self
                 .target
                 .read(cx)
@@ -199,20 +420,14 @@ impl Editor {
                 .find(|g| g.id() == self.id)
                 .map(|g| g.revision());
         }
-        if matches!(self.kind, Kind::Move(_) | Kind::MoveSelection) {
-            self.target.update(cx, |s, cx| {
-                s.set_items(
-                    read.groups()
-                        .iter()
-                        .map(|g| Destination {
-                            id: key(g.id()),
-                            name: key(g.name()),
-                        })
-                        .collect(),
-                    w,
-                    cx,
-                )
-            });
+        if self.chooses_group()
+            && !self
+                .destination
+                .as_ref()
+                .is_some_and(BoardDestination::is_cross_board)
+        {
+            self.target
+                .update(cx, |s, cx| s.set_items(group_choices(read), w, cx));
         }
         self.board_revision = read.revision();
         self.review = None;
@@ -243,8 +458,7 @@ impl Table {
         if self.busy() {
             return;
         }
-        let is_move = matches!(kind, Kind::Move(_) | Kind::MoveSelection);
-        if (is_move && !self.read.is_editable()) || (!is_move && !self.read.is_manageable()) {
+        if !self.read.is_editable() || (kind.needs_owner() && !self.read.is_manageable()) {
             return;
         }
         let group = if let Kind::Group(Some(id)) = &kind {
@@ -274,22 +488,9 @@ impl Table {
         let shown_colour =
             Hsla::parse_hex(&colour).unwrap_or_else(|_| Hsla::parse_hex(GROUP_COLOURS[0]).unwrap());
         let colour_picker = cx.new(|cx| ColorPickerState::new(w, cx).default_value(shown_colour));
-        let choices: Vec<_> = self
-            .read
-            .groups()
-            .iter()
-            .map(|g| Destination {
-                id: key(g.id()),
-                name: key(g.name()),
-            })
-            .collect();
-        let first = (!choices.is_empty()).then(|| IndexPath::new(0));
-        let target = cx.new(|cx| SelectState::new(choices, first, w, cx));
-        let ids = match kind {
-            Kind::Move(id) | Kind::ArchiveRoot(id) => vec![id],
-            Kind::MoveSelection | Kind::ArchiveSelection | Kind::DeleteSelection => {
-                self.selection.clone()
-            }
+        let ids = match &kind {
+            Kind::Move(id) | Kind::ArchiveRoot(id) => vec![*id],
+            kind if kind.is_batch() => self.selection.clone(),
             _ => vec![],
         };
         let rows = if ids.is_empty() {
@@ -313,6 +514,50 @@ impl Table {
         if ids.len() != rows.len() || (rows.is_empty() && !matches!(kind, Kind::Group(_))) {
             return;
         }
+        let converting = matches!(kind, Kind::ConvertSelection);
+        let convert_to_item = converting && rows.iter().all(|row| row.parent_item_id.is_some());
+        let (choices, first) = if converting && !convert_to_item {
+            let selected: HashSet<_> = ids.iter().copied().collect();
+            let choices: Vec<_> = self
+                .read
+                .groups()
+                .iter()
+                .flat_map(|group| group.items())
+                .filter(|item| item.parent_item_id.is_none() && !selected.contains(&item.id))
+                .map(|item| Destination {
+                    id: key(item.id.to_string()),
+                    name: key(&item.title),
+                })
+                .collect();
+            (choices, None)
+        } else {
+            let choices = group_choices(&self.read);
+            let first = (!choices.is_empty()).then(|| IndexPath::new(0));
+            (choices, first)
+        };
+        let target = cx.new(|cx| SelectState::new(choices, first, w, cx));
+        let board_choices = matches!(kind, Kind::MoveSelection).then(|| {
+            let mut choices: Vec<_> = self
+                .selection_boards
+                .iter()
+                .map(|(id, name)| Destination {
+                    id: key(id.to_string()),
+                    name: key(name),
+                })
+                .collect();
+            let id = key(self.board.to_string());
+            let first = choices
+                .iter()
+                .position(|choice| choice.id == id)
+                .unwrap_or_else(|| {
+                    choices.push(Destination {
+                        id,
+                        name: key(&self.board_name),
+                    });
+                    choices.len() - 1
+                });
+            cx.new(|cx| SelectState::new(choices, Some(IndexPath::new(first)), w, cx))
+        });
         let items = rows.iter().map(|r| (r.id, r.revision)).collect();
         let names = rows.iter().map(|r| r.title.clone()).collect();
         let board_revision = self.read.revision();
@@ -339,6 +584,30 @@ impl Table {
                         cx.notify();
                     }
                 });
+            let target_events =
+                cx.subscribe(&target, |_: &mut Editor, _, _: &SelectEvent<_>, cx| {
+                    cx.notify();
+                });
+            let destination = board_choices.map(|state| {
+                let events = cx.subscribe_in(&state, w, |editor: &mut Editor, _, event, w, cx| {
+                    if let SelectEvent::Confirm(Some(id)) = event
+                        && let Ok(board) = id.parse()
+                    {
+                        editor.select_board(board, w, cx);
+                    }
+                });
+                BoardDestination {
+                    state,
+                    board: self.board,
+                    source: self.board,
+                    can_move: self.read.is_manageable(),
+                    columns: Vec::new(),
+                    loading: false,
+                    failed: false,
+                    request: None,
+                    _events: events,
+                }
+            });
             Editor {
                 owner,
                 presentation: self.presentation,
@@ -346,13 +615,14 @@ impl Table {
                 id,
                 group_revision: group.map(|g| g.revision()),
                 board_revision,
-                board_name: key(&self.board_name),
                 items,
                 operation: Uuid::new_v4(),
                 name: name.clone(),
                 colour,
                 colour_picker,
                 target,
+                destination,
+                convert_to_item,
                 names,
                 confirm_focus: cx.focus_handle().tab_stop(true),
                 phase: Phase::Ready,
@@ -360,6 +630,7 @@ impl Table {
                 message: "".into(),
                 _events: events,
                 _colour_events: colour_events,
+                _target_events: target_events,
             }
         });
         self.editor = Some(editor.clone());
@@ -374,13 +645,22 @@ impl Table {
                 Kind::Group(None) => "Add group",
                 Kind::Group(Some(_)) => "Edit group",
                 Kind::Move(_) | Kind::MoveSelection => "Move selected items",
+                Kind::DuplicateSelection => "Duplicate selected items",
+                Kind::ConvertSelection if d.convert_to_item => "Convert to items",
+                Kind::ConvertSelection => "Convert to subitems",
                 Kind::ArchiveRoot(_) | Kind::ArchiveSelection => "Archive selected items?",
                 Kind::DeleteSelection => "Delete selected items?",
             };
             let group = matches!(d.kind, Kind::Group(_));
             let pending = matches!(d.phase, Phase::Saving | Phase::Reading);
             let text_close = d.presentation.is_touch() || cfg!(target_os = "android");
-            let centered = group || (matches!(d.kind, Kind::MoveSelection) && !text_close);
+            let centered = group || (d.kind.is_batch() && !text_close);
+            let wide = d
+                .destination
+                .as_ref()
+                .is_some_and(BoardDestination::is_cross_board);
+            let width = gpui_kit::px(if wide { 1180. } else { 560. })
+                .min(w.viewport_size().width - gpui_kit::px(32.));
             let confirm = d.confirm_focus.clone();
             if initial.replace(false) {
                 if group {
@@ -389,13 +669,16 @@ impl Table {
                         n.set_selected_range(end..end, cx);
                         n.focus(w, cx);
                     });
+                } else if matches!(d.kind, Kind::ConvertSelection) && !d.convert_to_item {
+                    let focus = d.target.read(cx).focus_handle(cx);
+                    focus.focus(w, cx);
                 } else {
                     confirm.focus(w, cx);
                 }
             }
             dialog
                 .title(title)
-                .when(centered, |dialog| dialog.w(gpui_kit::px(560.)).centered())
+                .when(centered, |dialog| dialog.w(width).centered())
                 .close_button(!pending && (group || !text_close))
                 .overlay_closable(false)
                 .keyboard(false)
@@ -529,7 +812,7 @@ impl Table {
                             }
                             for ((id, _), name) in e.items.iter().zip(&e.names) {
                                 let current = review.item(*id);
-                                summary.push(if matches!(e.kind, Kind::MoveSelection) {
+                                summary.push(if e.kind.is_batch() {
                                     current.map_or_else(
                                         || format!("{name}: unavailable"),
                                         |r| format!("{} revision {}", r.title, r.revision),
@@ -576,26 +859,42 @@ impl Table {
     }
 }
 impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pending = matches!(self.phase, Phase::Saving | Phase::Reading);
         let touch = self.presentation.is_touch();
         let group = matches!(self.kind, Kind::Group(_));
         let move_selection = matches!(self.kind, Kind::MoveSelection);
+        let batch = self.kind.is_batch();
         let mut body = div()
+            .id("board-editor-body")
             .flex()
             .flex_col()
             .gap_3()
-            .capture_key_down(cx.listener(|e, event: &gpui_kit::KeyDownEvent, w, cx| {
-                if event.keystroke.key == "escape" {
-                    if e.colour_picker.read(cx).is_open() {
-                        e.colour_picker
-                            .update(cx, |picker, cx| picker.set_open(false, cx));
+            .when(batch, |body| {
+                body.max_h(
+                    (w.viewport_size().height - gpui_kit::px(if touch { 220. } else { 152. }))
+                        .max(gpui_kit::px(80.)),
+                )
+                .overflow_y_scroll()
+            });
+        if batch && !self.message.is_empty() && !pending {
+            body = body.child(
+                div()
+                    .id("selection-dialog-error")
+                    .role(if self.phase == Phase::Reviewed {
+                        Role::Status
                     } else {
-                        e.cancel(w, cx);
-                    }
-                    cx.stop_propagation();
-                }
-            }));
+                        Role::Alert
+                    })
+                    .aria_label(self.message.clone())
+                    .test_support()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded_md()
+                    .p_2()
+                    .child(self.message.clone()),
+            );
+        }
         if group {
             let current = self.colour_picker.read(cx).value();
             let palette = div()
@@ -707,26 +1006,70 @@ impl Render for Editor {
                         }),
                 );
         }
-        if matches!(self.kind, Kind::Move(_) | Kind::MoveSelection) {
+        if let Some(destination) = &self.destination {
             body = body
                 .child("Destination board")
                 .child(
-                    Button::new("current-board")
-                        .label(if move_selection {
-                            self.board_name.clone()
-                        } else {
-                            "Current board".into()
-                        })
-                        .disabled(true),
+                    Select::new(&destination.state)
+                        .id("move-destination-board")
+                        .accessibility_label("Destination board")
+                        .disabled(pending || !destination.can_move),
                 )
-                .child("Destination group")
-                .child(
-                    Select::new(&self.target)
-                        .when(move_selection, |select| select.id("move-destination-group"))
-                        .accessibility_label("Destination group")
-                        .disabled(pending),
-                );
-        } else if !self.items.is_empty() {
+                .when(!destination.can_move, |body| {
+                    body.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("An Owner can move items between boards."),
+                    )
+                });
+        } else if matches!(self.kind, Kind::Move(_)) {
+            body = body.child("Destination board").child(
+                Button::new("current-board")
+                    .label("Current board")
+                    .disabled(true),
+            );
+        }
+        if self.chooses_group() {
+            let loading = self
+                .destination
+                .as_ref()
+                .is_some_and(|destination| destination.loading);
+            body = body.child("Destination group").child(
+                Select::new(&self.target)
+                    .when(move_selection, |select| select.id("move-destination-group"))
+                    .when(matches!(self.kind, Kind::ConvertSelection), |select| {
+                        select.id("convert-destination-group")
+                    })
+                    .accessibility_label("Destination group")
+                    .disabled(pending || loading),
+            );
+        }
+        if matches!(self.kind, Kind::ConvertSelection) && !self.convert_to_item {
+            body = body.child("Parent item")
+                .child(Select::new(&self.target)
+                    .id("convert-parent-item")
+                    .placeholder("Choose a parent item")
+                    .accessibility_label("Parent item")
+                    .disabled(pending))
+                .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                    .child("Choose from loaded items. Load more items on the board if the intended parent is not shown. One subitem level is supported."));
+        }
+        if matches!(self.kind, Kind::DuplicateSelection) {
+            const NOTE: &str = "The copies include column values and subitems. Updates and files stay on the original items. Duplication does not replay automations.";
+            body = body.child(
+                div()
+                    .id("batch-duplicate-note")
+                    .role(Role::Status)
+                    .aria_label(NOTE)
+                    .test_support()
+                    .child(NOTE),
+            );
+        }
+        if matches!(
+            self.kind,
+            Kind::ArchiveRoot(_) | Kind::ArchiveSelection | Kind::DeleteSelection
+        ) {
             body = body.child(
                 div()
                     .id("batch-restore-note")
@@ -736,34 +1079,90 @@ impl Render for Editor {
                     .child("These items and their subitems will be hidden. Restore them from Archived & deleted content on this board."),
             );
         }
-        if (!group && !move_selection) || (!self.message.is_empty() && self.phase != Phase::Saving)
+        if let Some(destination) = self
+            .destination
+            .as_ref()
+            .filter(|destination| destination.is_cross_board())
+        {
+            if destination.loading {
+                body = body.child(status("Loading destination…"));
+            } else if destination.failed {
+                let board = destination.board;
+                body = body.child(
+                    Button::new("retry-destination-board")
+                        .label("Retry destination")
+                        .on_click(
+                            cx.listener(move |editor, _, w, cx| editor.select_board(board, w, cx)),
+                        ),
+                );
+            } else {
+                body = body.child(
+                    div().id("preserve-column-values")
+                        .role(Role::Heading)
+                        .aria_label("Preserve column values")
+                        .test_support()
+                        .text_lg()
+                        .font_semibold()
+                        .child("Preserve column values"),
+                ).child("Each source column can become an equivalent new column, or map to a compatible destination column. Existing destination values are preserved.")
+                    .children(destination.columns.iter().map(|column| {
+                        div().flex().flex_col().gap_1()
+                            .child(column.name.clone())
+                            .child(Select::new(&column.target)
+                                .id(key(format!("move-column-{}", column.source)))
+                                .accessibility_label(column.name.clone())
+                                .disabled(pending))
+                    }))
+                    .child(div().text_sm().text_color(cx.theme().muted_foreground)
+                        .child("The server validates label compatibility before moving anything. A rejected mapping leaves the source items intact."));
+            }
+        }
+        if !batch
+            && ((!group && !move_selection)
+                || (!self.message.is_empty() && self.phase != Phase::Saving))
         {
             body = body.child(status(self.message.clone()));
         }
         if matches!(
             self.phase,
             Phase::Conflict | Phase::Uncertain | Phase::Reviewed
-        ) {
-            body = body.child(Button::new("review").label("Review latest board").on_click(
-                cx.listener(|e, _, w, cx| {
-                    e.phase = Phase::Reading;
-                    let group = matches!(e.kind, Kind::Group(_));
-                    let selected_items = matches!(
-                        e.kind,
-                        Kind::MoveSelection | Kind::ArchiveSelection | Kind::DeleteSelection
-                    )
-                    .then(|| e.items.iter().map(|(id, _)| *id).collect());
-                    let weak = cx.weak_entity();
-                    let _ = e.owner.update(cx, |t, cx| {
-                        t.review_editor(weak, group, selected_items, w, cx)
-                    });
-                }),
-            ));
+        ) || (batch
+            && self.phase == Phase::Ready
+            && !self.message.is_empty()
+            && !self
+                .destination
+                .as_ref()
+                .is_some_and(|destination| destination.failed))
+        {
+            body = body.child(
+                Button::new("review")
+                    .label(if batch {
+                        "Review latest items"
+                    } else {
+                        "Review latest board"
+                    })
+                    .on_click(cx.listener(|e, _, w, cx| {
+                        e.phase = Phase::Reading;
+                        let group = matches!(e.kind, Kind::Group(_));
+                        let selected_items = e
+                            .kind
+                            .is_batch()
+                            .then(|| e.items.iter().map(|(id, _)| *id).collect());
+                        let weak = cx.weak_entity();
+                        let _ = e.owner.update(cx, |t, cx| {
+                            t.review_editor(weak, group, selected_items, w, cx)
+                        });
+                    })),
+            );
         }
         if self.phase == Phase::Reviewed {
             body = body.child(
                 Button::new("adopt")
-                    .label("Keep my choices and use these revisions")
+                    .label(if batch {
+                        "Use these revisions and keep my choices"
+                    } else {
+                        "Keep my choices and use these revisions"
+                    })
                     .disabled(
                         !self
                             .review
@@ -777,6 +1176,8 @@ impl Render for Editor {
             Kind::Group(_) => "Save group",
             Kind::Move(_)
             | Kind::MoveSelection
+            | Kind::DuplicateSelection
+            | Kind::ConvertSelection
             | Kind::ArchiveSelection
             | Kind::DeleteSelection
             | Kind::ArchiveRoot(_) => {
@@ -787,28 +1188,44 @@ impl Render for Editor {
                 }
             }
         };
-        body.child(
-            div()
-                .flex()
-                .gap_2()
-                .when(group || move_selection, |row| row.justify_end())
-                .child(
-                    Button::new("cancel")
-                        .label("Cancel")
-                        .when(group || move_selection, |button| button.ghost())
-                        .when(touch, |button| button.large().min_h(gpui_kit::rems(2.75)))
-                        .disabled(pending)
-                        .on_click(cx.listener(|e, _, w, cx| e.cancel(w, cx))),
-                )
-                .child(
-                    Button::new("confirm")
-                        .track_focus(&self.confirm_focus)
-                        .label(label)
-                        .primary()
-                        .when(touch, |button| button.large().min_h(gpui_kit::rems(2.75)))
-                        .disabled(pending || self.command(cx).is_none())
-                        .on_click(cx.listener(|e, _, w, cx| e.save(w, cx))),
-                ),
-        )
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .capture_key_down(cx.listener(|e, event: &gpui_kit::KeyDownEvent, w, cx| {
+                if event.keystroke.key == "escape" {
+                    if e.colour_picker.read(cx).is_open() {
+                        e.colour_picker
+                            .update(cx, |picker, cx| picker.set_open(false, cx));
+                    } else {
+                        e.cancel(w, cx);
+                    }
+                    cx.stop_propagation();
+                }
+            }))
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .when(group || batch, |row| row.justify_end())
+                    .child(
+                        Button::new("cancel")
+                            .label("Cancel")
+                            .when(group || batch, |button| button.ghost())
+                            .when(touch, |button| button.large().min_h(gpui_kit::rems(2.75)))
+                            .disabled(pending)
+                            .on_click(cx.listener(|e, _, w, cx| e.cancel(w, cx))),
+                    )
+                    .child(
+                        Button::new("confirm")
+                            .track_focus(&self.confirm_focus)
+                            .label(label)
+                            .primary()
+                            .when(touch, |button| button.large().min_h(gpui_kit::rems(2.75)))
+                            .disabled(pending || self.command(cx).is_none())
+                            .on_click(cx.listener(|e, _, w, cx| e.save(w, cx))),
+                    ),
+            )
     }
 }
