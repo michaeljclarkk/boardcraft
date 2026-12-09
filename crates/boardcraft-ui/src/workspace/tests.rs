@@ -1054,6 +1054,9 @@ fn desktop_launch_without_a_destination_stays_on_the_board_list(cx: &mut TestApp
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(matches!(workspace.read(cx).page, Page::List));
+        #[cfg(target_os = "windows")]
+        assert!(window.try_find("desktop-frame-rate").is_none());
+        #[cfg(not(target_os = "windows"))]
         assert!(
             window
                 .find("desktop-frame-rate")

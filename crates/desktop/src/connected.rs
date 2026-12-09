@@ -617,6 +617,7 @@ impl Connected {
 }
 fn open_with_client(address: ServerAddress, board: Uuid, client: Option<EditClient>, cx: &mut App) {
     gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+        w.set_window_title("Boardcraft");
         cx.new(|cx| {
             let mut view = Connected::new(address, Some(BoardDestination::board(board)), w, cx);
             if let Some(client) = client {

@@ -112,6 +112,9 @@ fn parse_board(value: &str) -> Uuid {
 }
 
 fn main() {
+    #[cfg(windows)]
+    gpui_windows::enable_frame_timing_titles();
+
     let mut args = std::env::args().skip(1);
     let first = args.next().unwrap_or_else(|| usage());
     let launch = match first.as_str() {

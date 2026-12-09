@@ -9,3 +9,6 @@ gpui-kit.workspace = true
 boardcraft-ui = { path = "../boardcraft-ui" }
 boardcraft-mobile-edit-client = { path = "../mobile-edit-client" }
 uuid = "1"
+
+[target.'cfg(windows)'.dependencies]
+gpui-windows = { package = "gpui-pre-windows", version = "=0.3.14" }

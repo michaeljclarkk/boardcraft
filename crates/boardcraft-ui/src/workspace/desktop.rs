@@ -198,7 +198,8 @@ impl Desktop {
             filter,
             filters_visible: false,
             scroll: ScrollHandle::new(),
-            frame_rate: (!presentation.is_touch()).then(|| cx.new(|_| FrameRate::default())),
+            frame_rate: (!cfg!(target_os = "windows") && !presentation.is_touch())
+                .then(|| cx.new(|_| FrameRate::default())),
         }
     }
 }

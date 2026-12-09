@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use gpui_util::ResultExt;
 use windows::{
     Win32::{
-        Foundation::HWND,
+        Foundation::{HWND, S_OK},
         Graphics::{
             Direct3D::*,
             Direct3D11::*,
@@ -21,6 +21,7 @@ use windows::{
 };
 
 use crate::directx_renderer::shader_resources::{RawShaderBytes, ShaderModule, ShaderTarget};
+use crate::frame_timing::FrameCounts;
 use crate::*;
 use gpui::*;
 
@@ -70,6 +71,7 @@ pub(crate) struct DirectXRendererDevices {
 struct DirectXResources {
     // Direct3D rendering objects
     swap_chain: IDXGISwapChain1,
+    submitted_frames: u64,
     render_target: Option<ID3D11Texture2D>,
     render_target_view: Option<ID3D11RenderTargetView>,
     depth_stencil_texture: ID3D11Texture2D,
@@ -262,14 +264,25 @@ impl DirectXRenderer {
 
     #[inline]
     fn present(&mut self) -> Result<()> {
-        let result = unsafe {
-            self.resources
-                .as_ref()
-                .expect("resources missing")
-                .swap_chain
-                .Present(0, DXGI_PRESENT(0))
-        };
+        let resources = self.resources.as_mut().expect("resources missing");
+        let result = unsafe { resources.swap_chain.Present(0, DXGI_PRESENT(0)) };
+        if result == S_OK {
+            resources.submitted_frames += 1;
+        }
         result.ok().context("Presenting swap chain failed")
+    }
+
+    pub(crate) fn frame_counts(&self) -> Option<FrameCounts> {
+        let resources = self.resources.as_ref()?;
+        let mut stats = DXGI_FRAME_STATISTICS::default();
+        let displayed = unsafe { resources.swap_chain.GetFrameStatistics(&mut stats) }
+            .ok()
+            .filter(|_| stats.SyncQPCTime > 0)
+            .map(|_| (stats.PresentCount, stats.SyncQPCTime));
+        Some(FrameCounts {
+            submitted: resources.submitted_frames,
+            displayed,
+        })
     }
 
     pub(crate) fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
@@ -929,6 +942,7 @@ impl DirectXResources {
 
         Ok(Self {
             swap_chain,
+            submitted_frames: 0,
             render_target: Some(render_target),
             render_target_view,
             depth_stencil_texture,
