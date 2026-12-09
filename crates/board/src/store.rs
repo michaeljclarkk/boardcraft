@@ -60,6 +60,12 @@ mod reorder;
 mod selection_move;
 pub use reorder::{Reorder, ReorderError, reorder_group_item};
 pub use selection_move::{SelectionMove, move_selected_items};
+mod selection_tools;
+pub use columns::read_selection_columns;
+pub use selection_tools::{
+    ColumnMapping, SelectionChange, SelectionTool, SelectionToolError, change_selection,
+    export_selection,
+};
 
 /// Apply each schema change and record its version in the same transaction.
 pub fn migrate(client: &mut Client) -> Result<(), Error> {
@@ -703,6 +709,13 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
             "../migrations/0067_account_status_defaults.sql"
         ))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (67)", &[])?;
+    }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=68", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0068_selection_tools.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (68)", &[])?;
     }
     tx.commit()
 }

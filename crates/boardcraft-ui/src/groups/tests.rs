@@ -970,6 +970,163 @@ fn reordering_an_item_updates_only_its_accepted_window(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn a_reorder_acknowledgement_preserves_an_already_refreshed_live_projection(
+    cx: &mut TestAppContext,
+) {
+    use boardcraft_mobile_edit_client::{ItemReorder, SavedItem, TableCommand, TableWindow};
+
+    let first = Uuid::from_u128(59);
+    let second = Uuid::from_u128(60);
+    let structure = |revision| {
+        let groups = serde_json::from_value(json!([{
+            "id":"work", "name":"Work", "colour":"#443322", "revision":1,
+            "collapsed":false, "item_count":503, "items":[]
+        }]))
+        .unwrap();
+        MainTableRead::from_structure_response(groups, revision, 1, true, true).unwrap()
+    };
+    let window = |revision, ids: Vec<Uuid>| {
+        let mut columns = super::columns::tests::snapshot(240);
+        columns.board_revision = revision;
+        columns.cells.clear();
+        TableWindow {
+            offset: 0,
+            board_revision: revision,
+            view_revision: 1,
+            search_revision: None,
+            items: ids
+                .into_iter()
+                .map(|id| SavedItem {
+                    id,
+                    parent_item_id: None,
+                    revision: if id == first { revision - 6 } else { 1 },
+                    title: format!("Item {}", id.as_u128()),
+                })
+                .collect(),
+            columns,
+            status: None,
+        }
+    };
+    let initial_ids: Vec<_> = (59..107).map(Uuid::from_u128).collect();
+    let (handle, table) = visit_read(cx, structure(7));
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |board, cx| {
+            let initial = window(7, initial_ids.clone());
+            board.set_column_structure(initial.columns.clone(), None, w, cx);
+            board.complete_window_in_test(initial, w, cx);
+            let command = TableCommand::Reorder {
+                id: first,
+                command: ItemReorder::new(Uuid::from_u128(700), "work", second, true, 7, 1),
+            };
+            board.binding = session::Session::with_windowed_command_for_tests(
+                structure(8),
+                window(8, vec![second, first]),
+                vec![],
+                command.clone(),
+                Ok(()),
+            );
+            board.submit(command, None, w, cx);
+            assert!(board.pending);
+            // The live refresh has already installed a newer order by the time the write finishes.
+            let live = window(9, initial_ids);
+            board.finish_external_board(
+                structure(9),
+                Some((live.columns.clone(), None)),
+                Some(live),
+                w,
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let board = table.read(cx);
+        assert!(!board.pending && !board.reconcile);
+        assert_eq!(board.read.revision(), 9);
+        assert_eq!(board.loaded_item(0), Some(first));
+        assert_eq!(board.loaded_item(1), Some(second));
+        assert!(board.message.is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn moving_one_item_to_another_group_keeps_the_large_board_windowed(cx: &mut TestAppContext) {
+    use boardcraft_mobile_edit_client::{SavedItem, TableCommand, TableWindow};
+
+    let structure = |revision, moved: usize| {
+        let groups = serde_json::from_value(json!([
+            {"id":"target", "name":"Target", "colour":"#a25ddc", "revision":1,
+                "collapsed":false, "item_count":moved, "items":[]},
+            {"id":"source", "name":"Source", "colour":"#443322", "revision":1,
+                "collapsed":false, "item_count":503 - moved, "items":[]}
+        ]))
+        .unwrap();
+        MainTableRead::from_structure_response(groups, revision, 1, true, true).unwrap()
+    };
+    let first = Uuid::from_u128(59);
+    let window = |revision| {
+        let mut columns = super::columns::tests::snapshot(240);
+        columns.board_revision = revision;
+        columns.cells.clear();
+        TableWindow {
+            offset: 0,
+            board_revision: revision,
+            view_revision: 1,
+            search_revision: None,
+            items: (59..107)
+                .map(|id| SavedItem {
+                    id: Uuid::from_u128(id),
+                    parent_item_id: None,
+                    revision: if id == 59 { revision - 6 } else { 1 },
+                    title: format!("Item {id}"),
+                })
+                .collect(),
+            columns,
+            status: None,
+        }
+    };
+    let (handle, table) = visit_read(cx, structure(7, 0));
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |board, cx| {
+            let initial = window(7);
+            board.set_column_structure(initial.columns.clone(), None, w, cx);
+            board.complete_window_in_test(initial, w, cx);
+            board.binding = session::Session::with_windowed_command_for_tests(
+                structure(8, 1),
+                window(8),
+                vec![],
+                TableCommand::Move {
+                    id: first,
+                    group: "target".into(),
+                    revision: 1,
+                },
+                Ok(()),
+            );
+            board.open_editor(super::Kind::Move(first), w, cx);
+        });
+        w.render_frame(cx);
+        w.click("confirm", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let board = table.read(cx);
+        assert!(!board.pending && !board.reconcile && board.editor.is_none());
+        assert!(board.read.is_structure());
+        assert_eq!(board.read.revision(), 8);
+        assert_eq!(board.read.groups()[0].items()[0].id, first);
+        assert_eq!(board.read.groups()[1].item_count(), 502);
+        assert_eq!(board.loaded_item(0), Some(first));
+        assert_ne!(w.find(format!("check-{first}")).disabled(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn adding_an_item_inline_keeps_the_accepted_board_windowed(cx: &mut TestAppContext) {
     use boardcraft_mobile_edit_client::{EditError, SavedItem, TableCommand, TableWindow};
 
@@ -1366,7 +1523,7 @@ fn moving_selected_rows_on_a_large_board_keeps_the_destination_after_review(
         );
         w.click("move-selected", cx);
         w.render_frame(cx);
-        assert_eq!(w.find("current-board").label(), Some("Review"));
+        assert_eq!(w.find("move-destination-board").value(), Some("Review"));
         assert_eq!(w.find("confirm").label(), Some("Confirm"));
         assert_eq!(w.find("move-destination-group").value(), Some("Target"));
         w.click("confirm", cx);
@@ -1887,7 +2044,7 @@ fn scoped_name_only_snapshot_uses_shared_editor_without_unsupported_controls(
 #[gpui_kit::test]
 fn selection_bar_overlays_scroll_without_reflow_and_returns_dialog_focus(cx: &mut TestAppContext) {
     let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
-    cx.simulate_window_resize(handle, size(px(681.), px(450.)));
+    cx.simulate_window_resize(handle, size(px(800.), px(450.)));
     cx.update_window(handle, |_, w, cx| {
         w.render_frame(cx);
         let original_scroll = w.find("content-scroll").bounds();
@@ -1904,13 +2061,15 @@ fn selection_bar_overlays_scroll_without_reflow_and_returns_dialog_focus(cx: &mu
         assert!(bar.bottom() < scroll.bottom());
         assert!(bar.bottom() <= px(450.));
         assert_eq!(w.find("board-selection-count").label(), Some("1 selected"));
-        assert!(
-            w.find("archive-selected").bounds().right()
-                <= w.find("delete-selected").bounds().left()
-        );
-        assert!(
-            w.find("delete-selected").bounds().right() <= w.find("move-selected").bounds().left()
-        );
+        for [first, next] in [
+            ["duplicate-selected", "export-selected"],
+            ["export-selected", "archive-selected"],
+            ["archive-selected", "delete-selected"],
+            ["delete-selected", "convert-selected"],
+            ["convert-selected", "move-selected"],
+        ] {
+            assert!(w.find(first).bounds().right() <= w.find(next).bounds().left());
+        }
         w.scroll(
             "content-scroll",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-320.))),
@@ -1938,6 +2097,8 @@ fn selection_bar_overlays_scroll_without_reflow_and_returns_dialog_focus(cx: &mu
         w.press("tab", cx);
         assert_eq!(w.find("delete-selected").focused(), Some(true));
         w.press("tab", cx);
+        assert_eq!(w.find("convert-selected").focused(), Some(true));
+        w.press("tab", cx);
         assert_eq!(w.find("move-selected").focused(), Some(true));
         w.press("tab", cx);
         assert_eq!(w.find("clear-selected").focused(), Some(true));
@@ -1956,14 +2117,212 @@ fn selection_bar_keeps_readonly_commands_disabled_and_clear_available(cx: &mut T
     cx.update_window(handle, |_, w, cx| {
         w.render_frame(cx);
         w.click(format!("check-{}", Uuid::from_u128(59)), cx);
-        for action in ["archive-selected", "delete-selected", "move-selected"] {
+        for action in [
+            "duplicate-selected",
+            "archive-selected",
+            "delete-selected",
+            "convert-selected",
+            "move-selected",
+        ] {
             assert_eq!(w.find(action).disabled(), Some(true));
             w.click(action, cx);
             assert!(table.read(cx).editor.is_none());
         }
+        assert_ne!(w.find("export-selected").disabled(), Some(true));
         w.click("clear-selected", cx);
         assert!(table.read(cx).selection.is_empty());
         assert_eq!(w.find("board-search-input").focused(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn selection_duplicate_copy_and_convert_controls_follow_item_hierarchy(cx: &mut TestAppContext) {
+    let parent = Uuid::from_u128(59);
+    let subitem = Uuid::from_u128(60);
+    let groups = serde_json::from_value(json!([{
+        "id":"g-a", "name":"Work", "colour":"#443322", "revision":1, "collapsed":false,
+        "subitem_count":1,
+        "items":[
+            { "id":parent, "revision":1, "title":"Ink" },
+            { "id":subitem, "revision":1, "title":"Sample", "parent_item_id":parent },
+            { "id":Uuid::from_u128(61), "revision":1, "title":"Sketch" }
+        ]
+    }]))
+    .unwrap();
+    let read = MainTableRead::from_response(groups, 7, 1, true, true).unwrap();
+    let (handle, table) = visit_read(cx, read);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click(format!("check-{parent}"), cx);
+        w.click("duplicate-selected", cx);
+        assert_eq!(w.find("batch-duplicate-note").label(), Some("The copies include column values and subitems. Updates and files stay on the original items. Duplication does not replay automations."));
+        w.press("escape", cx);
+        w.click("convert-selected", cx);
+        assert_eq!(w.find("convert-parent-item").label(), Some("Parent item"));
+        assert_eq!(w.find("confirm").disabled(), Some(true));
+        w.press("escape", cx);
+        table.update(cx, |table, cx| {
+            table.clear_selection();
+            table.toggle_subitems(parent, w, cx);
+        });
+        w.render_frame(cx);
+        w.click(format!("check-{subitem}"), cx);
+        w.click("convert-selected", cx);
+        assert_eq!(w.find("convert-destination-group").value(), Some("Work"));
+        assert_ne!(w.find("confirm").disabled(), Some(true));
+    }).unwrap();
+}
+
+#[gpui_kit::test]
+fn selection_export_keeps_the_checked_rows_and_shows_failure(cx: &mut TestAppContext) {
+    let (handle, table) = visit(cx, false);
+    let item = Uuid::from_u128(59);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click(format!("check-{item}"), cx);
+        w.click("export-selected", cx);
+        assert_eq!(w.find("export-selected").label(), Some("Exporting…"));
+        assert_eq!(w.find("export-selected").disabled(), Some(true));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(table.read(cx).selection, [item]);
+        assert_eq!(w.find("export-selected").label(), Some("Export"));
+        assert_ne!(w.find("export-selected").disabled(), Some(true));
+        assert_eq!(
+            w.find("selection-export-error").label(),
+            Some("The selected items could not be exported. Reload and retry.")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn cross_board_selection_rejection_retains_destination_and_column_choices(cx: &mut TestAppContext) {
+    use boardcraft_mobile_edit_client::{
+        ColumnMapping, EditError, SavedItem, SelectionAction, TableCommand, TableWindow,
+    };
+
+    let source = Uuid::from_u128(201);
+    let destination = Uuid::from_u128(202);
+    let item = Uuid::from_u128(59);
+    let status = Uuid::from_u128(500);
+    let notes = Uuid::from_u128(501);
+    let groups = serde_json::from_value(json!([{
+        "id":"g-a", "name":"Work", "colour":"#443322", "revision":1, "collapsed":false,
+        "item_count":1, "items":[]
+    }]))
+    .unwrap();
+    let read = MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
+    let mut columns = super::columns::tests::snapshot(240);
+    columns.cells.clear();
+    let window = TableWindow {
+        offset: 0,
+        board_revision: 7,
+        view_revision: 1,
+        search_revision: None,
+        items: vec![SavedItem {
+            id: item,
+            parent_item_id: None,
+            revision: 1,
+            title: "Ink".into(),
+        }],
+        columns,
+        status: None,
+    };
+    let expected = TableCommand::Selection {
+        operation: Uuid::nil(),
+        board_revision: 7,
+        items: vec![(item, 1)],
+        action: SelectionAction::MoveToBoard {
+            board: destination,
+            group: "g-a".into(),
+            mappings: vec![
+                ColumnMapping {
+                    source_column_id: status,
+                    target_column_id: None,
+                },
+                ColumnMapping {
+                    source_column_id: notes,
+                    target_column_id: Some(notes),
+                },
+            ],
+        },
+    };
+    let (handle, table) = visit_read(cx, read.clone());
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |table, cx| {
+            table.set_selection_boards(vec![
+                (source, "Main / Review".into()),
+                (destination, "Main / Other".into()),
+            ]);
+            table.set_column_structure(window.columns.clone(), None, w, cx);
+            table.complete_window_in_test(window.clone(), w, cx);
+            table.binding = session::Session::with_windowed_command_for_tests(
+                read,
+                window,
+                vec![],
+                expected,
+                Err(EditError::SelectionMapType),
+            );
+        });
+        w.render_frame(cx);
+        w.click(format!("check-{item}"), cx);
+        w.click("move-selected", cx);
+        w.within("move-destination-board").click("input", cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("move-destination-board").value(),
+            Some("Main / Other")
+        );
+        assert_eq!(
+            w.find("preserve-column-values").label(),
+            Some("Preserve column values")
+        );
+        assert_eq!(
+            w.find(format!("move-column-{status}")).value(),
+            Some("Create equivalent new column")
+        );
+        w.within(format!("move-column-{notes}")).click("input", cx);
+        assert_eq!(
+            w.find(format!("move-column-{notes}")).expanded(),
+            Some(true)
+        );
+        w.press("down", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find(format!("move-column-{notes}")).value(),
+            Some("Notes")
+        );
+        w.click("confirm", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("selection-dialog-error").label(),
+            EditError::SelectionMapType.selection_message()
+        );
+        assert_eq!(
+            w.find(format!("move-column-{notes}")).value(),
+            Some("Notes")
+        );
+        assert_eq!(table.read(cx).selection, [item]);
     })
     .unwrap();
 }

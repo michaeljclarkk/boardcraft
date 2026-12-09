@@ -1661,6 +1661,7 @@ pub(crate) struct GqlSelectionReceipt {
     pub board_id: Uuid,
     pub operation_id: Uuid,
     pub affected_ids: Vec<Uuid>,
+    pub destination_board_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

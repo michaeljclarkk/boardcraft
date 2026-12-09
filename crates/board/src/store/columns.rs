@@ -810,6 +810,77 @@ pub fn read_column_structure(
     read_column_table(db, board, ColumnRows::Structure)
 }
 
+/// The move dialog needs all retained definitions, including soft-deleted columns.
+pub fn read_selection_columns(
+    db: &mut impl GenericClient,
+    board: BoardId,
+) -> Result<ColumnTable, ColumnError> {
+    let mut table = read_column_structure(db, board)?;
+    table
+        .hidden_columns
+        .extend(read_column_definitions(db, board, 2, false)?);
+    table
+        .hidden_columns
+        .sort_by_key(|column| (column.position, column.id));
+    Ok(table)
+}
+
+pub(super) fn append_export_calculations(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    ids: &[Uuid],
+    values: &mut HashMap<(Uuid, Uuid), String>,
+) -> Result<(), super::selection_tools::SelectionToolError> {
+    use super::selection_tools::SelectionToolError;
+    if !db
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM board_columns
+         WHERE board_id=$1 AND state=0 AND kind IN ('formula','progress_tracking'))",
+            &[&board.as_uuid()],
+        )?
+        .get::<_, bool>(0)
+    {
+        return Ok(());
+    }
+    let row_scope = "i.id=ANY($2)";
+    let board_id = board.as_uuid();
+    let params: &[&(dyn postgres::types::ToSql + Sync)] = &[&board_id, &ids];
+    let mut cells = db.query(
+        &format!("SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value,
+         to_char(v.date_value,'YYYY-MM-DD'),to_char(v.time_value,'HH24:MI:SS'),v.link_url,v.link_text,
+         v.location_address,v.location_latitude,v.location_longitude,
+         to_char(v.timeline_start,'YYYY-MM-DD'),to_char(v.timeline_end,'YYYY-MM-DD'),v.people,v.label_ids,{PROGRESS_VALUE}
+         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
+         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
+         WHERE c.board_id=$1 AND c.state=0 AND c.kind IN ('number','date','progress_tracking') AND {row_scope}"),
+        params,
+    )?.into_iter().map(typed_cell).collect::<Result<Vec<_>, _>>().map_err(|_| {
+        SelectionToolError::Rejected("The selected items could not be exported. Reload and retry.")
+    })?;
+    formula::append_results(db, board, row_scope, params, &mut cells).map_err(
+        |error| match error {
+            ColumnError::Database(error) => error.into(),
+            _ => SelectionToolError::Rejected(
+                "The selected items could not be exported. Reload and retry.",
+            ),
+        },
+    )?;
+    for cell in cells {
+        let value = match cell.value {
+            CellValue::Formula(formula) => formula
+                .error
+                .map(|error| format!("Formula error: {error}"))
+                .or(formula.number_text),
+            CellValue::ProgressTracking(value) => Some((f64::from(value) / 100.0).to_string()),
+            _ => None,
+        };
+        if let Some(value) = value {
+            values.insert((cell.item_id, cell.column_id), value);
+        }
+    }
+    Ok(())
+}
+
 /// Project the main table's ordinary values for the resolved item window.
 pub fn read_column_window(
     db: &mut impl GenericClient,

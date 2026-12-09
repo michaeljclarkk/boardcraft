@@ -20,6 +20,9 @@ use boardcraft_mobile_edit_client::{
     ItemImportConfig, ItemImportError, ItemImportRecord, MAXIMUM_ITEM_IMPORT_RESPONSE,
     item_import_upload_path,
 };
+use boardcraft_mobile_edit_client::{
+    MAXIMUM_SELECTION_EXPORT_BYTES, SELECTION_EXPORT_CONTENT_TYPE, SelectionExportError,
+};
 use futures::{FutureExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
@@ -37,8 +40,8 @@ pub(super) async fn upload_item_import(
         binding,
         "POST",
         &path,
-        Some(bytes),
-        MAXIMUM_ITEM_IMPORT_RESPONSE,
+        Some(("application/octet-stream", bytes)),
+        ("application/json", MAXIMUM_ITEM_IMPORT_RESPONSE),
         executor,
         ItemImportError::from_http,
     )
@@ -670,12 +673,17 @@ async fn binary_request(
     limit: usize,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<Vec<u8>, EditError> {
+    let response_type = if method == "GET" {
+        "application/octet-stream"
+    } else {
+        "application/json"
+    };
     binary_request_with_decoder(
         binding,
         method,
         path,
-        content,
-        limit,
+        content.map(|body| ("application/octet-stream", body)),
+        (response_type, limit),
         executor,
         |status, body| match status {
             401 => EditError::SessionRejected,
@@ -696,8 +704,8 @@ async fn binary_request_with_decoder<E: From<EditError>>(
     binding: &str,
     method: &str,
     path: &str,
-    content: Option<&[u8]>,
-    limit: usize,
+    content: Option<(&str, &[u8])>,
+    (response_type, limit): (&str, usize),
     executor: &gpui_kit::BackgroundExecutor,
     decode_error: fn(u16, &[u8]) -> E,
 ) -> Result<Vec<u8>, E> {
@@ -710,7 +718,7 @@ async fn binary_request_with_decoder<E: From<EditError>>(
         options.set_mode(RequestMode::SameOrigin);
         options.set_redirect(RequestRedirect::Error);
         options.set_signal(Some(&controller.signal()));
-        if let Some(bytes) = content {
+        if let Some((_, bytes)) = content {
             let bytes = web_sys::js_sys::Uint8Array::from(bytes);
             options.set_body(bytes.as_ref());
         }
@@ -720,10 +728,10 @@ async fn binary_request_with_decoder<E: From<EditError>>(
             .headers()
             .set("Boardcraft-Web", binding)
             .map_err(|_| EditError::Transport)?;
-        if content.is_some() {
+        if let Some((content_type, _)) = content {
             request
                 .headers()
-                .set("Content-Type", "application/octet-stream")
+                .set("Content-Type", content_type)
                 .map_err(|_| EditError::Transport)?;
         }
         let window = web_sys::window().ok_or(EditError::Transport)?;
@@ -734,25 +742,21 @@ async fn binary_request_with_decoder<E: From<EditError>>(
             .map_err(|_| EditError::Transport)?;
         let status = response.status();
         if status != 200 {
-            let body = if matches!(status, 409 | 422) {
-                response_bytes(&response, 4096).await.unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+            let body =
+                if response_type == SELECTION_EXPORT_CONTENT_TYPE || matches!(status, 409 | 422) {
+                    response_bytes(&response, 4096).await.unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
             return Err(decode_error(status, &body));
         }
-        let expected = if method == "GET" {
-            "application/octet-stream"
-        } else {
-            "application/json"
-        };
         if response
             .headers()
             .get("content-type")
             .ok()
             .flatten()
             .as_deref()
-            != Some(expected)
+            != Some(response_type)
         {
             return Err(EditError::Transport.into());
         }
@@ -774,6 +778,29 @@ async fn binary_request_with_decoder<E: From<EditError>>(
         Either::Left((result, _)) => result,
         Either::Right(_) => Err(EditError::Transport.into()),
     }
+}
+
+pub(super) async fn export_selection(
+    binding: &str,
+    board: Uuid,
+    ids: &[Uuid],
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<Vec<u8>, SelectionExportError> {
+    let body = serde_json::to_vec(&serde_json::json!({"itemIds": ids}))
+        .map_err(|_| EditError::Transport)?;
+    binary_request_with_decoder(
+        binding,
+        "POST",
+        &format!("/api/boards/{board}/export"),
+        Some(("application/json", &body)),
+        (
+            SELECTION_EXPORT_CONTENT_TYPE,
+            MAXIMUM_SELECTION_EXPORT_BYTES,
+        ),
+        executor,
+        |_, body| SelectionExportError::from_body(body),
+    )
+    .await
 }
 
 pub(super) async fn read_files(
@@ -898,12 +925,14 @@ pub(super) async fn read_columns(
 pub(super) async fn column_structure(
     binding: &str,
     board: Uuid,
+    include_retained: bool,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ColumnTable, EditError> {
+    let suffix = if include_retained { "/selection" } else { "" };
     let (table, _) = request::<ColumnTable>(
         binding,
         "GET",
-        &format!("/navigation/columns/{board}/structure"),
+        &format!("/navigation/columns/{board}/structure{suffix}"),
         None,
         executor,
     )

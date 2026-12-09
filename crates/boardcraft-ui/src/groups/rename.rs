@@ -72,6 +72,17 @@ fn reason(error: &EditError) -> &'static str {
         | EditError::TextLimit
         | EditError::DateClock
         | EditError::DateRange
+        | EditError::SelectionNested
+        | EditError::SelectionGroup
+        | EditError::SelectionMapAll
+        | EditError::SelectionMapType
+        | EditError::SelectionMapRepeat
+        | EditError::SelectionMapDependency
+        | EditError::SelectionMapFormula
+        | EditError::SelectionMapConnections
+        | EditError::SelectionMapLabels
+        | EditError::SelectionMapColumnLimit
+        | EditError::SelectionMapLabelLimit
         | EditError::ButtonAutomationRequired => "The server could not complete the request.",
         EditError::Transport => {
             "The server response could not be confirmed. Check your connection and try again."

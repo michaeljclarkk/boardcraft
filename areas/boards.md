@@ -2,7 +2,7 @@
 id: boards
 name: Boards, groups and items
 order: 4
-percent: 68
+percent: 76
 code: crates/board/src, crates/boardcraft-ui/src/workspace.rs, crates/boardcraft-ui/src/navigation.rs, crates/boardcraft-ui/src/groups.rs, crates/boardcraft-ui/src/groups, crates/boardcraft-ui/src/board_view.rs
 ---
 # Boards, groups and items
@@ -18,8 +18,13 @@ The board list, groups, items, rename, ordering, selection, move, archive and tr
 - [x] Resize columns by dragging the header divider, on the same board and save path as Column settings
 - [x] Subitems and item hierarchy
 - [x] Bulk actions and undo across clients
+- [x] Duplicate, Export, Convert and cross-board Move on the shared Main table
 
 ## Notes
+
+On 2026-12-09 row-menu Move and drag reorder both saved while leaving the Main table controls disabled. The shared Rust table now uses its windowed read after Move and accepts a live refresh that already reflects the saved reorder. Windows, the dedicated Pixel and maximized Chrome each performed both actions and accepted a subsequent row selection without a reload. The same-board parent Move still leaves the child's group at the source. [Workflow checks](../docs/workflows.md#2026-12-09--main-table-remains-usable-after-move-and-reorder)
+
+On 2026-12-09 Windows, the dedicated Pixel and maximized Chrome completed Duplicate, CSV Export, both Convert directions and cross-board Move on imported board `7ca3ea3a…`. The transfer preserved the parent and subitem, mapped Category to an existing destination column, and preserved Recorded dates in both new and existing columns. The reference observations and remaining input gaps are in the [workflow register](../docs/workflows.md#2026-12-09--main-table-duplicate-export-convert-and-cross-board-move).
 
 The desktop and wasm paths share the main table, group operations, column clipping and the header resize. On 2026-12-09 the imported 6,634-item **Software Development (Live Tuesday)** board replaced the small Review fixture for comparison: status cells fill their saved width, truncated header titles no longer paint over neighbours, and an 8 px header divider resizes and persists `Category 110`, `Recorded 124/164` through SQL and reloads on Windows and Chrome. The shared table also stops a group-heading drag from swallowing clicks inside an open dialog, so the Column menu's Rename column now opens settings from every row of the menu.
 

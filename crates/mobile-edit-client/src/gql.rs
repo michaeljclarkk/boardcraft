@@ -445,6 +445,17 @@ fn build(
             &[],
             Some(json!({"boardId": board, "includeCells": false})),
         ),
+        ("GET", ["navigation", "columns", board, "structure", "selection"]) => call(
+            "columns",
+            "query",
+            &[
+                ("boardId", "UUID!"),
+                ("includeCells", "Boolean!"),
+                ("includeRetained", "Boolean!"),
+            ],
+            &[],
+            Some(json!({"boardId": board, "includeCells": false, "includeRetained": true})),
+        ),
         ("GET", ["navigation", "columns", board, connection, "mirror-choices"]) => call(
             "mirrorChoices",
             "query",
@@ -666,12 +677,20 @@ fn build(
         | ("POST", ["navigation", "boards", board, "items", action])
             if matches!(
                 *action,
-                "move-selection" | "archive-selection" | "delete-selection"
+                "move-selection"
+                    | "archive-selection"
+                    | "delete-selection"
+                    | "duplicate-selection"
+                    | "convert-to-items"
+                    | "convert-to-subitems"
             ) =>
         {
             let action = match *action {
                 "move-selection" => "MOVE",
                 "delete-selection" => "DELETE",
+                "duplicate-selection" => "DUPLICATE",
+                "convert-to-items" => "CONVERT_TO_ITEMS",
+                "convert-to-subitems" => "CONVERT_TO_SUBITEMS",
                 _ => "ARCHIVE",
             };
             call(
@@ -1160,7 +1179,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
     const FOLD_RECEIPT: &str = "{boardId viewRevision}";
     const ORDER_RECEIPT: &str = "{boardId boardRevision}";
     const LIFECYCLE_RECEIPT: &str = "{operationId itemId boardId}";
-    const SELECTION_RECEIPT: &str = "{boardId operationId affectedIds}";
+    const SELECTION_RECEIPT: &str = "{boardId operationId affectedIds destinationBoardId}";
     const REORDER_RECEIPT: &str = "{operationId itemId boardId}";
     const ITEM_IMPORT: &str = concat!(
         "{id fileName revision state preview{headers rows distinctValues totalRows headerRow} ",

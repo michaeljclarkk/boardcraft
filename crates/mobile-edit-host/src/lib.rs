@@ -20,6 +20,7 @@ mod pal;
 mod quick_search;
 mod realtime;
 mod scheduled_updates;
+mod selection;
 mod settings;
 mod theme;
 mod web_assets;
@@ -88,6 +89,8 @@ enum ApiError {
     ExtractionRejected(u16, &'static str),
     ExtractionUnavailable(&'static str),
     ItemImportRejected(u16, String),
+    SelectionRejected(&'static str),
+    ExportRejected(&'static str),
 }
 
 impl From<u16> for ApiError {
@@ -134,6 +137,8 @@ impl ApiError {
             Self::ExtractionRejected(status, _) => (*status, Some("extraction_rejected")),
             Self::ExtractionUnavailable(_) => (422, Some("extraction_not_configured")),
             Self::ItemImportRejected(status, _) => (*status, Some("item_import_rejected")),
+            Self::SelectionRejected(code) => (422, Some(code)),
+            Self::ExportRejected(_) => (400, Some("VALIDATION")),
         }
     }
 }
@@ -342,7 +347,9 @@ impl Host {
                         let mut response = Response::from_data(body).with_header(
                             Header::from_bytes(
                                 "Content-Type",
-                                if files::is_content_request(req.method(), &path) {
+                                if selection::export_board(req.method(), &path).is_some() {
+                                    "text/csv; charset=utf-8"
+                                } else if files::is_content_request(req.method(), &path) {
                                     "application/octet-stream"
                                 } else {
                                     "application/json"
@@ -350,6 +357,11 @@ impl Host {
                             )
                             .unwrap(),
                         );
+                        if selection::export_board(req.method(), &path).is_some() {
+                            response.add_header(Header::from_bytes("Content-Disposition",
+                                "attachment; filename=Tuesday-selected-items.csv; filename*=UTF-8''Tuesday-selected-items.csv")
+                                .unwrap());
+                        }
                         if let Some(ReadMetadata {
                             can_edit,
                             revision,
@@ -402,6 +414,9 @@ impl Host {
                                 serde_json::json!({ "code": code, "message": message })
                                     .to_string()
                                     .into_bytes()
+                            }
+                            (ApiError::ExportRejected(message), Some(code)) => {
+                                serde_json::json!({ "code": code, "message": message }).to_string().into_bytes()
                             }
                             (_, Some(code)) => format!(r#"{{"code":"{code}"}}"#).into_bytes(),
                             _ => Vec::new(),
@@ -573,6 +588,13 @@ fn dispatch(
             };
             item_import::upload(db, req, &path, &actor)
         }
+        _ if mode != Mode::Scoped && selection::export_board(req.method(), &path).is_some() => {
+            let actor = match &session_actor {
+                Some(actor) => actor.clone(),
+                None => access::Actor::Session(access::bearer(req)?),
+            };
+            selection::export(db, req, &path, actor)
+        }
         _ if mode != Mode::Scoped
             && (files::is_content_request(req.method(), &path)
                 || (path.starts_with("/navigation/files/") && req.method() == &Method::Post)) =>
@@ -691,6 +713,9 @@ fn operation(
             && (path == "/navigation/my-work" || path.starts_with("/navigation/my-work/")) =>
         {
             my_work::route(db, req, &path, actor(), hub).map_err(ApiError::from)
+        }
+        _ if navigation && selection::action(req.method(), &path).is_some() => {
+            selection::change(db, req, &path, resolved_actor, hub)
         }
         _ => {
             let shape = if mode == Mode::Web {
@@ -854,18 +879,6 @@ fn handle(
             (board, SelectedWrite, None)
         }
         (
-            Method::Post,
-            [
-                "",
-                "navigation",
-                "boards",
-                board,
-                "main-table",
-                "items",
-                "move-selection",
-            ],
-        ) if mode != Mode::Scoped => (board, SelectedWrite, None),
-        (
             Method::Put,
             [
                 "",
@@ -945,7 +958,6 @@ fn handle(
             (board, SelectedWrite, Some(id))
         }
         (Method::Post, ["", "navigation", "boards", board, "items"])
-        | (Method::Post, ["", "navigation", "boards", board, "items", "move-selection"])
             if matches!(shape, ReadShape::Grouped) =>
         {
             (board, SelectedWrite, None)
@@ -984,7 +996,6 @@ fn handle(
         Lifecycle(ItemId, store::Lifecycle, Result<RootDraft, u16>),
         Rename(ItemId, Result<NameEdit, u16>),
         Create(Result<CreateDraft, u16>),
-        SelectionMove(Result<SelectionMoveDraft, u16>),
         SelectionLifecycle(store::Lifecycle, Result<SelectionLifecycleDraft, u16>),
         Move(ItemId, Result<MoveDraft, u16>),
         Reorder(ItemId, Result<ReorderDraft, u16>),
@@ -1042,9 +1053,6 @@ fn handle(
         Some(item) if path.last() == Some(&"reorder") => Action::Reorder(item, read_json(req)),
         Some(item) if path.last() == Some(&"group") => Action::Move(item, read_json(req)),
         Some(item) => Action::Rename(item, read_edit(req)),
-        None if path.last() == Some(&"move-selection") => {
-            Action::SelectionMove(read_json_limit(req, 1024 * 1024))
-        }
         None if matches!(
             path.last(),
             Some(&"archive-selection" | &"delete-selection")
@@ -1260,42 +1268,6 @@ fn handle(
                 )
             };
             let affected = result.map_err(|e| order_error(e, requested, operation))?;
-            serde_json::to_vec(&serde_json::json!({"board_id":requested,"operation_id":d.operation_id,"affected_ids":affected})).unwrap()
-        }
-        Action::SelectionMove(draft) => {
-            let d = draft?;
-            let items: Vec<_> = d.items.into_iter().map(|r| (r.id, r.revision)).collect();
-            let actor_name = history_actor_name(&mut tx, account.id)?;
-            let affected = store::move_selected_items(
-                &mut tx,
-                account.id,
-                &actor_name,
-                board,
-                &store::SelectionMove {
-                    operation: d.operation_id,
-                    group: &d.group_id,
-                    board_revision: d.board_revision,
-                    items: &items,
-                },
-            )
-            .map_err(|err| order_error(err, requested, "move_selected_items"))?;
-            for id in &affected {
-                if let Some(item) = ItemId::new(*id) {
-                    automation::apply(
-                        &mut tx,
-                        board,
-                        item,
-                        automation::Event::column_changed(
-                            account.id,
-                            "Group",
-                            None,
-                            Some(d.group_id.clone()),
-                            Some(format!("selection:{}", d.operation_id)),
-                        ),
-                    )
-                    .map_err(engine_error)?;
-                }
-            }
             serde_json::to_vec(&serde_json::json!({"board_id":requested,"operation_id":d.operation_id,"affected_ids":affected})).unwrap()
         }
         Action::Reorder(item, draft) => {
@@ -1585,15 +1557,6 @@ fn order_error(err: store::ReorderError, board: Uuid, op: &str) -> u16 {
             500
         }
     }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SelectionMoveDraft {
-    operation_id: Uuid,
-    group_id: String,
-    board_revision: i64,
-    items: Vec<SelectedRoot>,
 }
 
 #[derive(serde::Deserialize)]

@@ -630,6 +630,9 @@ impl Workspace {
                             navigation.set_workspaces(&home.workspaces, home.can_create_board, cx);
                         });
                         view.home = Some(home);
+                        if let Some(table) = &view.table {
+                            view.set_table_selection_boards(table, cx);
+                        }
                     }
                     Err(EditError::SessionRejected) => cx.emit(WorkspaceEvent::SessionRejected),
                     Err(error) => {

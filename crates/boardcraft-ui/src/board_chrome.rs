@@ -202,10 +202,14 @@ impl RenderOnce for BoardFindDock {
 pub struct BoardSelectionBar {
     count: usize,
     status_controls: Option<AnyElement>,
+    duplicate: Option<Button>,
+    export: Option<(Button, bool)>,
     archive: Option<Button>,
     delete: Option<Button>,
+    convert: Option<Button>,
     move_to: Option<Button>,
     clear: Option<Button>,
+    error: Option<String>,
     compact: bool,
 }
 
@@ -214,10 +218,14 @@ impl BoardSelectionBar {
         Self {
             count,
             status_controls: None,
+            duplicate: None,
+            export: None,
             archive: None,
             delete: None,
+            convert: None,
             move_to: None,
             clear: None,
+            error: None,
             compact: false,
         }
     }
@@ -231,12 +239,25 @@ impl BoardSelectionBar {
         self.status_controls = Some(controls.into_any_element());
         self
     }
+    pub(crate) fn duplicate(mut self, button: Button) -> Self {
+        self.duplicate = Some(button);
+        self
+    }
+    pub(crate) fn export(mut self, button: Button, exporting: bool, error: Option<&str>) -> Self {
+        self.export = Some((button, exporting));
+        self.error = error.map(str::to_owned);
+        self
+    }
     pub fn archive(mut self, button: Button) -> Self {
         self.archive = Some(button);
         self
     }
     pub fn delete(mut self, button: Button) -> Self {
         self.delete = Some(button);
+        self
+    }
+    pub(crate) fn convert(mut self, button: Button) -> Self {
+        self.convert = Some(button);
         self
     }
     pub fn move_to(mut self, button: Button) -> Self {
@@ -256,11 +277,24 @@ impl RenderOnce for BoardSelectionBar {
             .id("board-selection-actions")
             .flex()
             .min_w_0()
+            .items_stretch()
             .overflow_x_scroll()
             .children(self.status_controls);
+        let (export, exporting) = self.export.unzip();
         for (button, caption, icon) in [
+            (self.duplicate, "Duplicate", "icons/copy.svg"),
+            (
+                export,
+                if exporting == Some(true) {
+                    "Exporting…"
+                } else {
+                    "Export"
+                },
+                "icons/download.svg",
+            ),
             (self.archive, "Archive", "icons/archive.svg"),
             (self.delete, "Delete", "icons/trash.svg"),
+            (self.convert, "Convert", "icons/arrow-right-left.svg"),
             (self.move_to, "Move to", "icons/arrow-right.svg"),
         ] {
             if let Some(button) = button {
@@ -277,13 +311,13 @@ impl RenderOnce for BoardSelectionBar {
                         .min_w(if compact {
                             gpui_kit::rems(2.5)
                         } else {
-                            gpui_kit::rems(4.)
+                            gpui_kit::rems(4.75)
                         })
                         .flex_shrink_0()
                         .px(if compact {
                             gpui_kit::rems(0.5)
                         } else {
-                            gpui_kit::rems(3.)
+                            gpui_kit::rems(0.75)
                         })
                         .rounded_none()
                         .child(content.child(div().text_xs().child(caption))),
@@ -296,6 +330,7 @@ impl RenderOnce for BoardSelectionBar {
             .aria_label("Selected item actions")
             .test_support()
             .occlude()
+            .relative()
             .flex()
             .items_stretch()
             .h(rems(4.375))
@@ -324,7 +359,7 @@ impl RenderOnce for BoardSelectionBar {
                     .px(if self.compact {
                         gpui_kit::rems(0.5)
                     } else {
-                        gpui_kit::rems(3.)
+                        gpui_kit::rems(1.0625)
                     })
                     .rounded_l_lg()
                     .bg(cx.theme().primary)
@@ -348,6 +383,23 @@ impl RenderOnce for BoardSelectionBar {
                     .rounded_none()
                     .border_l_1()
                     .border_color(cx.theme().border)
+            }))
+            .children(self.error.map(|error| {
+                div()
+                    .id("selection-export-error")
+                    .role(Role::Alert)
+                    .aria_label(error.clone())
+                    .test_support()
+                    .absolute()
+                    .bottom_full()
+                    .left_0()
+                    .right_0()
+                    .border_1()
+                    .border_color(cx.theme().warning)
+                    .bg(cx.theme().background)
+                    .p_3()
+                    .text_sm()
+                    .child(error)
             }))
     }
 }

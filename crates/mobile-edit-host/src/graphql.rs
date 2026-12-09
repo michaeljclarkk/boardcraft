@@ -31,7 +31,9 @@ use crate::item_import::{
 };
 use crate::pal;
 use crate::wire::{BufferedRequest, WireRequest};
-use crate::{ApiError, ApiResult, Mode, ReadMetadata, access, column_cells, columns, realtime};
+use crate::{
+    ApiError, ApiResult, Mode, ReadMetadata, access, column_cells, columns, realtime, selection,
+};
 
 #[path = "graphql_types.rs"]
 mod graphql_types;
@@ -852,9 +854,12 @@ impl Query {
         context: &GraphqlContext,
         board_id: Uuid,
         #[graphql(default = true)] include_cells: bool,
+        #[graphql(default = false)] include_retained: bool,
     ) -> FieldResult<GqlColumnTable> {
         let path = if include_cells {
             format!("/navigation/columns/{board_id}")
+        } else if include_retained {
+            format!("/navigation/columns/{board_id}/structure/selection")
         } else {
             format!("/navigation/columns/{board_id}/structure")
         };
@@ -1389,7 +1394,7 @@ impl Mutation {
         )?)
     }
 
-    /// Batch move, archive or delete of the current selection.
+    /// Change the current selection with one reviewed board and item baseline.
     fn change_items(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -1400,6 +1405,9 @@ impl Mutation {
             "MOVE" => "/items/move-selection",
             "DELETE" => "/items/delete-selection",
             "ARCHIVE" => "/items/archive-selection",
+            "DUPLICATE" => "/items/duplicate-selection",
+            "CONVERT_TO_ITEMS" => "/items/convert-to-items",
+            "CONVERT_TO_SUBITEMS" => "/items/convert-to-subitems",
             _ => return Err(bad_input()),
         };
         payload(context.call_text(Method::Post, context.table_path(board_id, tail), &input)?)
@@ -2296,6 +2304,7 @@ fn status_error(error: ApiError) -> FieldError<DefaultScalarValue> {
             "This dependency would create a cycle. Choose another item."
         }
         (ApiError::DependencyExists, _) => "This board already has an active Dependency column.",
+        (ApiError::SelectionRejected(code), _) => selection::message(code),
         (_, 401) => "Sign in to continue.",
         (_, 403) => "This action is not available.",
         (_, 404) => "This record is unavailable.",

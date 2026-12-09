@@ -45,6 +45,7 @@ pub type BoardFuture<T> = AutomationFuture<T>;
 pub type ColumnSaveFuture = LocalBoxFuture<'static, Result<ColumnTable, ColumnSaveError>>;
 pub type ExtractionFuture<T> = LocalBoxFuture<'static, Result<T, ExtractionError>>;
 pub type ItemImportFuture<T> = LocalBoxFuture<'static, Result<T, ItemImportError>>;
+pub type SelectionExportFuture = LocalBoxFuture<'static, Result<Vec<u8>, String>>;
 
 /// The picker starts in the pointer/keyboard gesture; reading bytes stays lazy.
 pub type FilePickFuture = LocalBoxFuture<'static, Result<Option<Vec<SelectedFile>>, String>>;
@@ -281,6 +282,14 @@ pub trait BoardTransport: AutomationTransport {
     fn read_file(&self, _: Uuid, _: Uuid, _: Uuid, _: Uuid) -> BoardFuture<Vec<u8>> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn export_selection(&self, _: Uuid, _: Vec<Uuid>) -> SelectionExportFuture {
+        Box::pin(async {
+            Err(
+                boardcraft_mobile_edit_client::SelectionExportError::from(EditError::Transport)
+                    .into_message(),
+            )
+        })
+    }
     fn stored_cell_drafts(&self, _: Uuid, _: Uuid) -> BoardFuture<Vec<StoredCellDraft>> {
         Box::pin(async { Ok(Vec::new()) })
     }
@@ -338,6 +347,9 @@ pub trait BoardTransport: AutomationTransport {
     }
     fn column_structure(&self, _: Uuid) -> BoardFuture<Option<ColumnTable>> {
         Box::pin(async { Ok(None) })
+    }
+    fn selection_columns(&self, board: Uuid) -> BoardFuture<Option<ColumnTable>> {
+        self.column_structure(board)
     }
     fn table_window(&self, _: Uuid, _: usize, _: usize, _: &str) -> BoardFuture<TableWindow> {
         Box::pin(async { Err(EditError::Transport) })
@@ -785,6 +797,14 @@ impl Session {
         self.file_saver = Some(Rc::new(save));
         self
     }
+    pub(crate) fn export_selection(&self, board: Uuid, ids: Vec<Uuid>) -> SelectionExportFuture {
+        self.transport.export_selection(board, ids)
+    }
+
+    pub(crate) fn selection_columns(&self, board: Uuid) -> BoardFuture<Option<ColumnTable>> {
+        self.transport.selection_columns(board)
+    }
+
     pub(crate) fn save_download(
         &self,
         cx: &mut gpui_kit::App,
