@@ -246,6 +246,7 @@ fn a_window_fills_item_slots_and_a_click_tracks_the_reordered_row(cx: &mut TestA
         w.render_frame(cx);
         let reserved = w.find("loading-row-window-0").bounds();
         let items = [first, second].map(|id| boardcraft_mobile_edit_client::SavedItem {
+            parent_item_id: None,
             id,
             revision: 1,
             title: format!("Item {id}"),
@@ -435,6 +436,7 @@ fn restoring_on_a_large_board_reloads_the_ordered_windows(cx: &mut TestAppContex
         search_revision: None,
         items: (100..148)
             .map(|id| SavedItem {
+                parent_item_id: None,
                 id: Uuid::from_u128(id),
                 revision: 1,
                 title: format!("Item {id}"),
@@ -450,6 +452,7 @@ fn restoring_on_a_large_board_reloads_the_ordered_windows(cx: &mut TestAppContex
     refreshed.items.insert(
         1,
         SavedItem {
+            parent_item_id: None,
             id: restored,
             revision: 3,
             title: "Archived sketch".into(),
@@ -539,6 +542,7 @@ fn group_archive_and_undo_keep_a_large_board_windowed(cx: &mut TestAppContext) {
         MainTableRead::from_structure_response(groups, revision, 1, true, true).unwrap()
     };
     let item = |id| SavedItem {
+        parent_item_id: None,
         id: Uuid::from_u128(id),
         revision: 1,
         title: format!("Item {id}"),
@@ -659,6 +663,7 @@ fn folding_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
             search_revision: None,
             items: (59..107)
                 .map(|item| SavedItem {
+                    parent_item_id: None,
                     id: Uuid::from_u128(item),
                     revision: 1,
                     title: format!("Item {item}"),
@@ -788,6 +793,7 @@ fn reordering_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
             items: ids
                 .into_iter()
                 .map(|id| SavedItem {
+                    parent_item_id: None,
                     id: Uuid::from_u128(id),
                     revision: 1,
                     title: format!("Item {id}"),
@@ -882,6 +888,7 @@ fn reordering_an_item_updates_only_its_accepted_window(cx: &mut TestAppContext) 
             items: range
                 .iter()
                 .map(|&id| SavedItem {
+                    parent_item_id: None,
                     id,
                     revision: if id == first && revision == 8 { 2 } else { 1 },
                     title: format!("Item {}", id.as_u128()),
@@ -1001,6 +1008,7 @@ fn adding_an_item_inline_keeps_the_accepted_board_windowed(cx: &mut TestAppConte
                 view_revision: 1,
                 search_revision: None,
                 items: vec![SavedItem {
+                    parent_item_id: None,
                     id,
                     revision: 1,
                     title: title.into(),
@@ -1013,6 +1021,7 @@ fn adding_an_item_inline_keeps_the_accepted_board_windowed(cx: &mut TestAppConte
                 id,
                 group: "work".into(),
                 title: title.into(),
+                parent: None,
             },
             result,
         )
@@ -1028,6 +1037,7 @@ fn adding_an_item_inline_keeps_the_accepted_board_windowed(cx: &mut TestAppConte
                 search_revision: None,
                 items: (59..107)
                     .map(|item| SavedItem {
+                        parent_item_id: None,
                         id: Uuid::from_u128(item),
                         revision: 1,
                         title: format!("Item {item}"),
@@ -1147,6 +1157,7 @@ fn editing_a_group_on_a_large_board_keeps_the_draft_after_review(cx: &mut TestAp
             search_revision: None,
             items: (59..107)
                 .map(|item| SavedItem {
+                    parent_item_id: None,
                     id: Uuid::from_u128(item),
                     revision: 1,
                     title: format!("Item {item}"),
@@ -1294,6 +1305,7 @@ fn moving_selected_rows_on_a_large_board_keeps_the_destination_after_review(
             search_revision: None,
             items: (start..start + 48)
                 .map(|item| SavedItem {
+                    parent_item_id: None,
                     id: Uuid::from_u128(item),
                     revision: 1,
                     title: format!("Item {item}"),
@@ -1324,11 +1336,13 @@ fn moving_selected_rows_on_a_large_board_keeps_the_destination_after_review(
                 window(8, 61),
                 vec![
                     SavedItem {
+                        parent_item_id: None,
                         id: first,
                         revision: 2,
                         title: "Edited first item".into(),
                     },
                     SavedItem {
+                        parent_item_id: None,
                         id: second,
                         revision: 3,
                         title: "Edited second item".into(),
@@ -1773,6 +1787,7 @@ fn a_peer_cell_edit_updates_only_that_item(cx: &mut TestAppContext) {
             table.finish_external_cell(
                 ink,
                 boardcraft_mobile_edit_client::SavedItem {
+                    parent_item_id: None,
                     id: ink,
                     revision: 2,
                     title: "Ink".into(),
@@ -1987,6 +2002,7 @@ fn windowed_search_keeps_the_previous_projection_until_the_requested_page_is_rea
     };
     let items = (59..107)
         .map(|item| SavedItem {
+            parent_item_id: None,
             id: Uuid::from_u128(item),
             revision: 1,
             title: format!("Item {item}"),
@@ -1995,6 +2011,7 @@ fn windowed_search_keeps_the_previous_projection_until_the_requested_page_is_rea
     let selected = items[0].id;
     let matched = Uuid::from_u128(909);
     let tag_result = SavedItem {
+        parent_item_id: None,
         id: matched,
         revision: 3,
         title: "Shipment".into(),
@@ -2204,6 +2221,7 @@ fn group_checkbox_selects_unloaded_roots_and_keeps_other_selections(cx: &mut Tes
     use boardcraft_mobile_edit_client::{GroupSelection, SavedItem, TableWindow};
 
     let item = |id: u128| SavedItem {
+        parent_item_id: None,
         id: Uuid::from_u128(id),
         revision: 1,
         title: format!("Item {id}"),
@@ -2317,6 +2335,7 @@ fn shift_selects_unloaded_rows_in_display_order_and_can_clear_the_range(cx: &mut
     use gpui_kit::{App, Modifiers, ScrollDelta, Window, point};
 
     let item = |id: u128| SavedItem {
+        parent_item_id: None,
         id: Uuid::from_u128(id),
         revision: 1,
         title: format!("Item {id}"),
@@ -2815,6 +2834,69 @@ fn accepted_saved_view_names_the_mobile_view_row(cx: &mut TestAppContext) {
         });
         assert_eq!(table.read(cx).view_label(), "Blank sketches");
         window.render_frame(cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn parent_rows_expand_their_subitems_with_indent_and_an_add_row(cx: &mut TestAppContext) {
+    let parent = Uuid::from_u128(901);
+    let first = Uuid::from_u128(902);
+    let second = Uuid::from_u128(903);
+    let groups = serde_json::from_value(json!([{
+        "id": "work",
+        "name": "Work",
+        "colour": "#443322",
+        "revision": 1,
+        "collapsed": false,
+        "subitem_count": 2,
+        "items": [
+            {"id": parent, "title": "Parent", "revision": 1},
+            {"id": first, "title": "First subitem", "revision": 1, "parent_item_id": parent},
+            {"id": second, "title": "Second subitem", "revision": 1, "parent_item_id": parent}
+        ]
+    }]))
+    .unwrap();
+    let read = MainTableRead::from_response(groups, 7, 1, true, true).unwrap();
+    assert_eq!(read.groups()[0].root_count(), 1);
+    assert_eq!(read.groups()[0].subitem_count(), 2);
+    let (window, table) = visit_read(cx, read);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(format!("row-{first}")).is_none());
+        assert!(window.try_find(format!("row-{second}")).is_none());
+        let parent_left = window.find(format!("name-cell-{parent}")).bounds().left();
+        let header_left = window.find("name-header-work").bounds().left();
+
+        table.update(cx, |table, cx| {
+            table.toggle_subitems(parent, window, cx);
+        });
+        window.render_frame(cx);
+
+        assert!(window.try_find(format!("row-{first}")).is_some());
+        assert!(window.try_find(format!("row-{second}")).is_some());
+        assert!(
+            window
+                .try_find(format!("subitem-columns-{parent}"))
+                .is_some()
+        );
+        assert!(window.try_find(format!("add-subitem-{parent}")).is_some());
+        assert!(
+            window.find(format!("name-cell-{first}")).bounds().left() > parent_left,
+            "subitem names are indented inside the frozen name lane"
+        );
+        assert_eq!(window.find("name-header-work").bounds().left(), header_left);
+
+        table.update(cx, |table, cx| {
+            table.toggle_subitems(parent, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find(format!("row-{first}")).is_none());
+        assert!(
+            window
+                .try_find(format!("subitem-columns-{parent}"))
+                .is_none()
+        );
     })
     .unwrap();
 }

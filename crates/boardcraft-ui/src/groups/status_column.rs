@@ -1397,6 +1397,7 @@ mod tests {
                         });
                 }
                 SavedItem {
+                    parent_item_id: None,
                     id: item,
                     revision,
                     title: title.into(),
@@ -1480,6 +1481,7 @@ mod tests {
                         large_status_structure_with_counts(0, 1).with_search_revision(after),
                         columns,
                         SavedItem {
+                            parent_item_id: None,
                             id: item,
                             title: "Ink".into(),
                             revision: 2,

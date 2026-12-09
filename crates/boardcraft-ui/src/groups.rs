@@ -215,6 +215,9 @@ pub struct Table {
     selection_resolved: bool,
     anchor: Option<Uuid>,
     folds: HashMap<String, bool>,
+    /// Parent rows whose subitem block is open in this visit.
+    subitem_open: HashSet<Uuid>,
+    subitem_entries: HashMap<Uuid, Entry>,
     pending: bool,
     reconcile: bool,
     message: &'static str,
@@ -302,6 +305,8 @@ impl Table {
             selection_resolved: false,
             anchor: None,
             folds: HashMap::new(),
+            subitem_open: HashSet::new(),
+            subitem_entries: HashMap::new(),
             pending: false,
             reconcile: false,
             message: "",
@@ -1773,6 +1778,133 @@ impl Table {
         cx.notify();
     }
 
+    fn toggle_subitems(&mut self, parent: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+        if self.subitem_open.remove(&parent) {
+            cx.notify();
+            return;
+        }
+        self.ensure_subitem_entry(parent, w, cx);
+        self.subitem_open.insert(parent);
+        cx.notify();
+    }
+
+    fn ensure_subitem_entry(&mut self, parent: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+        if self.subitem_entries.contains_key(&parent) {
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(w, cx).placeholder("+ Add subitem"));
+        let events = cx.subscribe_in(&input, w, move |t, _, event, w, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                t.create_subitem(parent, w, cx);
+            } else if matches!(event, InputEvent::Change) {
+                if let Some(entry) = t.subitem_entries.get_mut(&parent) {
+                    entry.notice = "";
+                    entry.retry = false;
+                }
+                cx.notify();
+            } else if matches!(event, InputEvent::Focus | InputEvent::Blur) {
+                cx.notify();
+            }
+        });
+        self.subitem_entries.insert(
+            parent,
+            Entry {
+                input,
+                proposed: Uuid::new_v4(),
+                notice: "",
+                uncertain: false,
+                retry: false,
+                _events: events,
+            },
+        );
+    }
+
+    fn create_subitem(&mut self, parent: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() || self.text_pending(cx) || !self.read.is_editable() {
+            return;
+        }
+        let (id, title) = match self.subitem_entries.get(&parent) {
+            Some(entry) => (entry.proposed, entry.input.read(cx).value().to_string()),
+            None => return,
+        };
+        if title.trim().is_empty() {
+            return;
+        }
+        if title.trim().encode_utf16().nth(255).is_some() {
+            if let Some(entry) = self.subitem_entries.get_mut(&parent) {
+                entry.notice = "A subitem needs a name of 1–255 characters.";
+                entry.retry = true;
+            }
+            cx.notify();
+            return;
+        }
+        let Some(group) = self
+            .read
+            .groups()
+            .iter()
+            .find(|group| group.items().iter().any(|item| item.id == parent))
+            .map(|group| group.id().to_owned())
+        else {
+            self.reload(w, cx);
+            return;
+        };
+        if let Some(entry) = self.subitem_entries.get_mut(&parent) {
+            entry.notice = "";
+            entry.retry = false;
+        }
+        let command = TableCommand::Create {
+            id,
+            group,
+            title,
+            parent: Some(parent),
+        };
+        let (binding, board, executor) = (
+            self.binding.clone(),
+            self.board,
+            cx.background_executor().clone(),
+        );
+        self.row_windows.invalidate();
+        self.pending = true;
+        self.message = "";
+        self.request = Some(cx.spawn_in(w, async move |table, cx| {
+            let saved = session::command(&binding, board, &command, &executor).await;
+            let _ = table.update_in(cx, |table, w, cx| {
+                table.pending = false;
+                match saved {
+                    Ok(()) => {
+                        if let Some(entry) = table.subitem_entries.get_mut(&parent) {
+                            entry
+                                .input
+                                .update(cx, |input, cx| input.set_value("", w, cx));
+                            entry.proposed = Uuid::new_v4();
+                            entry.notice = "";
+                            entry.retry = false;
+                        }
+                        table.reload(w, cx);
+                    }
+                    Err(error) => {
+                        table.report(&error, cx);
+                        if let Some(entry) = table.subitem_entries.get_mut(&parent) {
+                            entry.notice = match error {
+                                EditError::InvalidDraft => {
+                                    "A subitem needs a name of 1–255 characters."
+                                }
+                                EditError::Transport => {
+                                    "Subitem save unconfirmed. Retry or reload the board."
+                                }
+                                _ => table.message,
+                            };
+                            entry.uncertain = error == EditError::Transport;
+                            entry.retry = true;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn submit_item_append(
         &mut self,
         id: Uuid,
@@ -1785,6 +1917,7 @@ impl Table {
             id,
             group: group.clone(),
             title,
+            parent: None,
         };
         let (binding, board, executor) = (
             self.binding.clone(),

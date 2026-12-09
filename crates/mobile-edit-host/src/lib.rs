@@ -445,6 +445,7 @@ fn wire(row: StoredItem) -> SavedItem {
         id: row.id.as_uuid(),
         title: row.title,
         revision: row.revision,
+        parent_item_id: row.parent_item_id,
     }
 }
 
@@ -1314,15 +1315,21 @@ fn handle(
         Action::Create(draft) => {
             let draft = draft?;
             let item = ItemId::new(draft.id).ok_or(422u16)?;
-            let mut saved = store::create_group_item(
-                &mut tx,
-                board,
-                &draft.group_id,
-                item,
-                account.id,
-                &draft.title,
-            )
-            .map_err(|error| match error {
+            let created = match draft.parent_item_id {
+                Some(parent) => {
+                    let parent = ItemId::new(parent).ok_or(422u16)?;
+                    store::create_subitem(&mut tx, board, parent, item, account.id, &draft.title)
+                }
+                None => store::create_group_item(
+                    &mut tx,
+                    board,
+                    &draft.group_id,
+                    item,
+                    account.id,
+                    &draft.title,
+                ),
+            };
+            let mut saved = created.map_err(|error| match error {
                 store::CreateError::InvalidGroup | store::CreateError::InvalidTitle => 422u16,
                 store::CreateError::Collision => 409,
                 store::CreateError::Database(e) => {
@@ -1672,10 +1679,12 @@ struct CreateDraft {
     id: Uuid,
     group_id: String,
     title: String,
+    #[serde(default)]
+    parent_item_id: Option<Uuid>,
 }
 
 fn group_item_body(saved: store::GroupItem) -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({"id":saved.item.id.as_uuid(),"group_id":saved.group_id,"title":saved.item.title,"revision":saved.item.revision})).unwrap()
+    serde_json::to_vec(&serde_json::json!({"id":saved.item.id.as_uuid(),"group_id":saved.group_id,"title":saved.item.title,"revision":saved.item.revision,"parent_item_id":saved.item.parent_item_id})).unwrap()
 }
 
 #[derive(serde::Deserialize)]

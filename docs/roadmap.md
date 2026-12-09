@@ -1,12 +1,12 @@
 # Roadmap and next task
 
-Updated 2026-12-08. This file holds the one task to work on next. The delivery order lives in [ROADMAP.md](../ROADMAP.md#delivery-order-owner-direction-2026-11-28), and the dated history lives in its [progress log](../ROADMAP.md#progress-log).
+Updated 2026-12-09. This file holds the one task to work on next. The delivery order lives in [ROADMAP.md](../ROADMAP.md#delivery-order-owner-direction-2026-11-28), and the dated history lives in its [progress log](../ROADMAP.md#progress-log).
 
 **Only job:** a 1:1 Rust port of the whole product's C# and React/TSX surface. Write code, run it, test the UI with Computer Use and GPUI Kit tests. No harnesses, orchestrators, packets or new infrastructure.
 
 ## Next task
 
-**Next — subitems and the remaining bulk parity on the shared board table.** Boards, groups and items is 60%. The clipping, header resize and dialog-click gaps are closed on the imported 6,634-item board. Subitems are stored (`board_items.parent_item_id`) but still render as flat rows, so the next screen is the reference's grouped descendant presentation: parent rows with their subitem count, expand/collapse, indented children, add-subitem and the subitem tab, built once in `crates/boardcraft-ui` for Windows, browser and Android. After that, close the remaining bulk action/undo differences. Keep the 6,634-item board and the narrower 110/124-width board as the comparison fixtures.
+**Next — remaining bulk action and undo parity on the shared board table.** Boards, groups and items is 64%. The clipping, header resize, dialog-click and subitem hierarchy gaps are closed on the imported 6,634-item board. Root rows now expand to the reference's indented Subitem block with its own header, ordered children, `+ Add subitem`, and `N items / M subitems` group count, built once in `crates/boardcraft-ui` for Windows, browser and Android; `parentItemId` is carried through the store, GraphQL and `SavedItem`. The reference item panel shows no subitem tab on the same item, so none was added. Close the remaining bulk selection/action and undo differences next. Keep the 6,634-item board and the narrower 110/124-width board as the comparison fixtures.
 
 **Current owner direction, 2026-12-02 — Mobile is Tuesday mobile's screens, not the desktop layout.** Verified against `../Tuesday/Mobile/Tuesday.Mobile`: native Home (Rise and shine), Chats (Sidekick), My Work, Notifications, the item screen and More, plus the board with a native top bar and dock; More is deprecated into App Settings. `Shell/ShellNavigation.cs` chooses `boardFind` or `writeUpdate`, and `Views/ShellTabBar.xaml` is the five-tab bar shown only on native pages. Each screen is built once in `crates/boardcraft-ui` and presented only on mobile; Windows and browser keep Tuesday's desktop layout from the same shared components, with the board's own mobile conditions inside that shared implementation.
 
@@ -102,7 +102,7 @@ The board's chrome (back/title/overflow, view row, `+` add view, no desktop tab 
 
 Status Edit labels still needs its own current-build IME/Back, default ordering, Custom chooser and dimensions checks. Text Enter now saves and dismisses the Android keyboard through the existing Rust IME patch. Compact name geometry and scroll overshoot/changed-extent recovery were corrected and tested; full source activity, dialog centering, table chrome/density, toolbar/group-heading panning, realtime delivery and native reference Text/rotation observations remain open. Keep Windows, Chrome, Android and the reference running together.
 
-Current area estimates: Foundation100%, Columns100%, UI52%, Android41%, Boards60%, Automation58%, Jobs100%, Import25%, Files40%; other area estimates are unchanged. Older scoped Main table estimates (Windows45%, Android38%) describe earlier observations and were not reassessed as whole-client figures. Native evidence and debug-stack workarounds are recorded in the workflow register.
+Current area estimates: Foundation100%, Columns100%, UI52%, Android41%, Boards64%, Automation58%, Jobs100%, Import25%, Files40%; other area estimates are unchanged. Older scoped Main table estimates (Windows45%, Android38%) describe earlier observations and were not reassessed as whole-client figures. Native evidence and debug-stack workarounds are recorded in the workflow register.
 
 Acceptance:
 

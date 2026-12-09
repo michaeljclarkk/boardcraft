@@ -89,6 +89,8 @@ pub(crate) struct GqlSavedItem {
     pub revision: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_item_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, GraphQLEnum)]
@@ -143,6 +145,7 @@ pub(crate) struct GqlBoardGroup {
     pub position: i32,
     pub color: String,
     pub item_count: i32,
+    pub subitem_count: i32,
 }
 
 #[derive(Clone, Debug, GraphQLObject)]
@@ -153,6 +156,7 @@ pub(crate) struct GqlWorkItem {
     pub name: String,
     pub group_id: String,
     pub revision: i32,
+    pub parent_item_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, GraphQLObject)]

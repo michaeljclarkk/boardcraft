@@ -2073,6 +2073,7 @@ impl Table {
         let items = group_read
             .items()
             .iter()
+            .filter(|item| item.parent_item_id.is_none())
             .filter(|item| self.matches_search(item.id, cx));
         let mut row = crate::BoardRow::new(div())
             .presentation(self.presentation)
@@ -7271,11 +7272,13 @@ pub(super) mod tests {
             search_revision: None,
             items: vec![
                 SavedItem {
+                    parent_item_id: None,
                     id: Uuid::from_u128(59),
                     revision: 1,
                     title: "Ink".into(),
                 },
                 SavedItem {
+                    parent_item_id: None,
                     id: item,
                     revision: 1,
                     title: "Sketch".into(),
@@ -7290,6 +7293,7 @@ pub(super) mod tests {
             view_revision: 1,
             search_revision: None,
             items: vec![SavedItem {
+                parent_item_id: None,
                 id: item,
                 revision: 2,
                 title: "Revised Sketch".into(),
@@ -7374,6 +7378,7 @@ pub(super) mod tests {
         .unwrap();
         let layout = MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
         let rows = [(sibling, "Ink"), (item, "Sketch")].map(|(id, title)| SavedItem {
+            parent_item_id: None,
             id,
             title: title.into(),
             revision: 1,
@@ -7398,6 +7403,7 @@ pub(super) mod tests {
             offset: 1,
             search_revision: Some(new_stamp),
             items: vec![SavedItem {
+                parent_item_id: None,
                 revision: 2,
                 ..rows[1].clone()
             }],
@@ -7524,6 +7530,7 @@ pub(super) mod tests {
         };
         columns.cells.push(audit_cell(1, "Original actor"));
         let sketch = SavedItem {
+            parent_item_id: None,
             id: item,
             title: "Sketch".into(),
             revision: 1,
@@ -7534,12 +7541,14 @@ pub(super) mod tests {
             view_revision: 1,
             search_revision: Some(old_projection),
             items: std::iter::once(SavedItem {
+                parent_item_id: None,
                 id: other,
                 title: "Paper".into(),
                 revision: 1,
             })
             .chain(std::iter::once(sketch.clone()))
             .chain((100..146).map(|id| SavedItem {
+                parent_item_id: None,
                 id: Uuid::from_u128(id),
                 title: format!("Existing row {id}"),
                 revision: 1,
@@ -7558,6 +7567,7 @@ pub(super) mod tests {
             offset: 1,
             search_revision: Some(new_projection),
             items: vec![SavedItem {
+                parent_item_id: None,
                 revision: 2,
                 ..sketch
             }],
@@ -7572,6 +7582,7 @@ pub(super) mod tests {
             search_revision: Some(new_projection),
             items: (146..149)
                 .map(|id| SavedItem {
+                    parent_item_id: None,
                     id: Uuid::from_u128(id),
                     title: format!("Later match {id}"),
                     revision: 1,
@@ -7678,6 +7689,7 @@ pub(super) mod tests {
                 .with_search_revision(Some(stamp))
         };
         let row = |id, title: &str| SavedItem {
+            parent_item_id: None,
             id,
             title: title.into(),
             revision: 1,
@@ -7739,6 +7751,7 @@ pub(super) mod tests {
                         shifted,
                         absent,
                         SavedItem {
+                            parent_item_id: None,
                             revision: saved.revision,
                             ..edited
                         },
@@ -8380,6 +8393,7 @@ pub(super) mod tests {
             view_revision: 1,
             search_revision: None,
             items: vec![SavedItem {
+                parent_item_id: None,
                 id: item,
                 revision: 2,
                 title: "Ink".into(),

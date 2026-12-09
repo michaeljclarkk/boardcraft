@@ -59,6 +59,7 @@ pub(super) fn read(
                 id: row.get(3),
                 title: row.get(4),
                 revision: row.get(5),
+                parent_item_id: None,
             });
         }
         let mut labels = Vec::new();

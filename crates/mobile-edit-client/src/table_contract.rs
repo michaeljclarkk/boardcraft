@@ -11,6 +11,8 @@ pub struct MainTableGroup {
     pub(crate) collapsed: bool,
     pub(crate) item_count: Option<usize>,
     #[serde(default)]
+    pub(crate) subitem_count: usize,
+    #[serde(default)]
     pub(crate) items: Vec<SavedItem>,
 }
 
@@ -35,5 +37,12 @@ impl MainTableGroup {
     }
     pub fn item_count(&self) -> usize {
         self.item_count.unwrap_or(self.items.len())
+    }
+    /// The root rows shown by this group; subitems are nested under them.
+    pub fn root_count(&self) -> usize {
+        self.item_count().saturating_sub(self.subitem_count)
+    }
+    pub fn subitem_count(&self) -> usize {
+        self.subitem_count
     }
 }

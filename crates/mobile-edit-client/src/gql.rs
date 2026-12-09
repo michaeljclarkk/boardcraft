@@ -333,7 +333,7 @@ fn build(
             let (declarations, arguments, stamp) = main_table_projection(&query, &mut variables)?;
             Ok(Call {
                 field: "board",
-                document: format!("query($boardId:UUID!{declarations}){{board(boardId:$boardId,includeItems:false{arguments}){{{stamp}groups{{id name color revision collapsed itemCount}}}}}}"),
+                document: format!("query($boardId:UUID!{declarations}){{board(boardId:$boardId,includeItems:false{arguments}){{{stamp}groups{{id name color revision collapsed itemCount subitemCount}}}}}}"),
                 variables,
             })
         },
@@ -342,12 +342,12 @@ fn build(
         }
         ("GET", ["navigation", "boards", board, "main-table", "group-selection"]) => Ok(Call {
             field: "groupSelection",
-            document: "query($boardId:UUID!,$groupId:String!,$search:String){groupSelection(boardId:$boardId,groupId:$groupId,search:$search){groupId boardRevision viewRevision searchRevision items{id title revision}}}".into(),
+            document: "query($boardId:UUID!,$groupId:String!,$search:String){groupSelection(boardId:$boardId,groupId:$groupId,search:$search){groupId boardRevision viewRevision searchRevision items{id title revision parentItemId}}}".into(),
             variables: json!({"boardId": board, "groupId": query.required("group")?, "search": query.get("search")}),
         }),
         ("GET", ["navigation", "boards", board, "main-table", "range-selection"]) => Ok(Call {
             field: "rangeSelection",
-            document: "query($boardId:UUID!,$anchorId:UUID!,$targetId:UUID!,$search:String){rangeSelection(boardId:$boardId,anchorId:$anchorId,targetId:$targetId,search:$search){anchorId targetId boardRevision viewRevision searchRevision items{id title revision} groups{groupId itemIds}}}".into(),
+            document: "query($boardId:UUID!,$anchorId:UUID!,$targetId:UUID!,$search:String){rangeSelection(boardId:$boardId,anchorId:$anchorId,targetId:$targetId,search:$search){anchorId targetId boardRevision viewRevision searchRevision items{id title revision parentItemId} groups{groupId itemIds}}}".into(),
             variables: json!({"boardId": board, "anchorId": query.required("anchor")?, "targetId": query.required("target")?, "search": query.get("search")}),
         }),
         ("GET", ["navigation", "boards", board, "main-table", kind]) if matches!(*kind, "archive" | "trash") => {
@@ -1119,8 +1119,8 @@ fn call(
 }
 
 fn selection_for(field: &str) -> Option<&'static str> {
-    const ITEM: &str = "{id title revision groupId}";
-    const SNAPSHOT: &str = "{board{id workspaceId name position revision state} groups{id boardId revision state collapsed name position color} items{id boardId name groupId revision}}";
+    const ITEM: &str = "{id title revision groupId parentItemId}";
+    const SNAPSHOT: &str = "{board{id workspaceId name position revision state} groups{id boardId revision state collapsed name position color itemCount subitemCount} items{id boardId name groupId revision parentItemId}}";
     const NAVIGATION: &str = "{me{id name role canAssign canMention canEditBoard profileLabel avatarDataUrl} people{id name role canAssign canMention canEditBoard profileLabel avatarDataUrl} workspaces{id name position revision state isClosed folders memberIds createdBy} boards{id workspaceId name position revision state} recentWorkspaceIds favoriteBoardIds}";
     const WORKSPACE_DETAILS: &str = concat!(
         "{assets{boardId creator createdAt modifiedAt folder isTemplate favorite} ",
@@ -1282,7 +1282,7 @@ fn main_table_window_call(
     Ok(Call {
         field: "mainTableWindow",
         document: format!(
-            "query($boardId:UUID!,$offset:Int!,$limit:Int!{declarations}{item_declaration}){{mainTableWindow(boardId:$boardId,offset:$offset,limit:$limit{arguments}{item_argument}){{{stamp}offset boardRevision viewRevision items{{id title revision}} columns{columns} status{status}}}}}"
+            "query($boardId:UUID!,$offset:Int!,$limit:Int!{declarations}{item_declaration}){{mainTableWindow(boardId:$boardId,offset:$offset,limit:$limit{arguments}{item_argument}){{{stamp}offset boardRevision viewRevision items{{id title revision parentItemId}} columns{columns} status{status}}}}}"
         ),
         variables,
     })

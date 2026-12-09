@@ -711,6 +711,8 @@ pub struct BoardRow {
     horizontal_offset: f32,
     viewport_width: Option<gpui_kit::Pixels>,
     column_extent: Option<f32>,
+    /// Subitem rows indent their frozen name lane without moving the columns.
+    name_indent: f32,
 }
 
 enum BoardCell {
@@ -741,7 +743,12 @@ impl BoardRow {
             horizontal_offset: 0.,
             viewport_width: None,
             column_extent: None,
+            name_indent: 0.,
         }
+    }
+    pub(crate) fn name_indent(mut self, indent: f32) -> Self {
+        self.name_indent = indent.max(0.);
+        self
     }
     pub fn leading(mut self, leading: impl IntoElement) -> Self {
         self.leading = Some(leading.into_any_element());
@@ -949,6 +956,7 @@ impl RenderOnce for BoardRow {
                 .items_center()
                 .min_h(rems(if self.touch { 2.75 } else { 2.25 }))
                 .w(rems(rail + frozen))
+                .pl(rems(self.name_indent))
                 .bg(cx.theme().background)
                 .block_mouse_except_scroll()
                 .when(!self.summary, |name| {
@@ -974,7 +982,7 @@ impl RenderOnce for BoardRow {
             .px_2()
             .flex()
             .items_center()
-            .w(rems(22.5))
+            .w(rems(22.5 - self.name_indent))
             .flex_shrink_0()
             .when(!self.summary, |name| {
                 name.border_l_1().border_color(cx.theme().border)
@@ -1051,6 +1059,7 @@ impl RenderOnce for BoardRow {
                 .relative()
                 .left(rems(offset))
                 .w(rems(fixed_width))
+                .pl(rems(self.name_indent))
                 .flex_shrink_0()
                 .flex()
                 .bg(if self.summary {
