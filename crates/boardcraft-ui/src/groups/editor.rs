@@ -8,7 +8,6 @@ use gpui_kit::{
         button::{ButtonCustomVariant, ButtonVariants},
         color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
         select::{Select, SelectItem, SelectState},
-        tag::Tag,
     },
 };
 
@@ -659,41 +658,54 @@ impl Render for Editor {
                 )
                 .child(palette);
         }
-        if move_selection {
+        if !self.items.is_empty() {
             let count = self.items.len();
+            // The reference groups every batch action behind this same summary
+            // and keeps the names as compact chips rather than revision rows.
+            let summary = format!(
+                "{count} selected item{}. Any subitems move with their parent.",
+                if count == 1 { "" } else { "s" }
+            );
             body = body
-                .child(if count == 1 {
-                    "1 selected item.".to_owned()
-                } else {
-                    format!("{count} selected items.")
-                })
+                .child(
+                    div()
+                        .id("batch-summary")
+                        .role(Role::Status)
+                        .aria_label(summary.clone())
+                        .test_support()
+                        .child(summary),
+                )
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap(gpui_kit::px(6.))
-                        .children(
-                            self.names
-                                .iter()
-                                .take(6)
-                                .map(|name| Tag::secondary().small().child(name.clone())),
-                        )
+                        .children(self.names.iter().take(6).map(|name| {
+                            div()
+                                .max_w_full()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .bg(cx.theme().group_box)
+                                .text_xs()
+                                .child(name.clone())
+                        }))
                         .when(count > 6, |chips| {
                             chips.child(
-                                Tag::secondary()
-                                    .small()
+                                div()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .bg(cx.theme().group_box)
+                                    .text_xs()
                                     .child(format!("and {} more", count - 6)),
                             )
                         }),
                 );
-        } else if !self.items.is_empty() {
-            body = body.child(format!("{} selected", self.items.len()));
-            for (name, (id, revision)) in self.names.iter().zip(&self.items).take(6) {
-                body = body.child(format!("{name} · {id} · revision {revision}"));
-            }
-            if self.items.len() > 6 {
-                body = body.child(format!("and {} more", self.items.len() - 6));
-            }
         }
         if matches!(self.kind, Kind::Move(_) | Kind::MoveSelection) {
             body = body
@@ -715,11 +727,14 @@ impl Render for Editor {
                         .disabled(pending),
                 );
         } else if !self.items.is_empty() {
-            body = body.child(if matches!(self.kind, Kind::DeleteSelection) {
-                "Restore these items from board Trash."
-            } else {
-                "Restore these items from board Archive."
-            });
+            body = body.child(
+                div()
+                    .id("batch-restore-note")
+                    .role(Role::Status)
+                    .aria_label("These items and their subitems will be hidden. Restore them from Archived & deleted content on this board.")
+                    .test_support()
+                    .child("These items and their subitems will be hidden. Restore them from Archived & deleted content on this board."),
+            );
         }
         if (!group && !move_selection) || (!self.message.is_empty() && self.phase != Phase::Saving)
         {
@@ -760,10 +775,17 @@ impl Render for Editor {
         }
         let label = match self.kind {
             Kind::Group(_) => "Save group",
-            Kind::MoveSelection => "Confirm",
-            Kind::Move(_) => "Confirm move",
-            Kind::ArchiveSelection | Kind::ArchiveRoot(_) => "Archive",
-            Kind::DeleteSelection => "Delete",
+            Kind::Move(_)
+            | Kind::MoveSelection
+            | Kind::ArchiveSelection
+            | Kind::DeleteSelection
+            | Kind::ArchiveRoot(_) => {
+                if pending {
+                    "Saving…"
+                } else {
+                    "Confirm"
+                }
+            }
         };
         body.child(
             div()
@@ -782,7 +804,7 @@ impl Render for Editor {
                     Button::new("confirm")
                         .track_focus(&self.confirm_focus)
                         .label(label)
-                        .when(group || move_selection, |button| button.primary())
+                        .primary()
                         .when(touch, |button| button.large().min_h(gpui_kit::rems(2.75)))
                         .disabled(pending || self.command(cx).is_none())
                         .on_click(cx.listener(|e, _, w, cx| e.save(w, cx))),
