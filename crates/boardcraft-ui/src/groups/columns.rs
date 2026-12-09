@@ -148,22 +148,28 @@ fn type_icon(kind: ColumnKind) -> IconName {
     }
 }
 
-fn type_picker_id(kind: Option<ColumnKind>) -> String {
-    match kind {
-        Some(ColumnKind::Doc) => "choose-doc-column".to_owned(),
-        Some(ColumnKind::Number) => "choose-number-column".to_owned(),
-        Some(kind) => format!(
+#[derive(Clone, Copy)]
+enum TypeChoice {
+    Kind(ColumnKind),
+    /// The reference's Priority preset creates a Status column with
+    /// Urgent/High/Medium/Low/Very Low labels.
+    Priority,
+}
+
+fn type_picker_id(choice: TypeChoice) -> String {
+    match choice {
+        TypeChoice::Kind(ColumnKind::Doc) => "choose-doc-column".to_owned(),
+        TypeChoice::Kind(ColumnKind::Number) => "choose-number-column".to_owned(),
+        TypeChoice::Kind(kind) => format!(
             "choose-{}-column",
             kind_name(kind).to_lowercase().replace(' ', "-")
         ),
-        None => "choose-priority-column".to_owned(),
+        TypeChoice::Priority => "choose-priority-column".to_owned(),
     }
 }
 
 /// The reference phone type picker's three icon-grid sections.
-fn touch_type_sections(
-    query: &str,
-) -> Vec<(&'static str, Vec<(String, Option<ColumnKind>, IconName)>)> {
+fn touch_type_sections(query: &str) -> Vec<(&'static str, Vec<(String, TypeChoice, IconName)>)> {
     let essentials = [
         ColumnKind::Status,
         ColumnKind::Text,
@@ -187,26 +193,44 @@ fn touch_type_sections(
         .filter(|kind| !essentials.contains(kind) && !super_useful.contains(kind))
         .collect::<Vec<_>>();
     let matches = |label: &str| query.is_empty() || label.to_lowercase().contains(query);
-    let mut sections: Vec<(&str, Vec<(String, Option<ColumnKind>, IconName)>)> = Vec::new();
+    let mut sections: Vec<(&str, Vec<(String, TypeChoice, IconName)>)> = Vec::new();
     sections.push((
         "Essentials",
         essentials
             .iter()
-            .map(|kind| (kind_name(*kind).to_owned(), Some(*kind), type_icon(*kind)))
+            .map(|kind| {
+                (
+                    kind_name(*kind).to_owned(),
+                    TypeChoice::Kind(*kind),
+                    type_icon(*kind),
+                )
+            })
             .filter(|(label, ..)| matches(label))
             .collect(),
     ));
     let mut useful = super_useful
         .iter()
-        .map(|kind| (kind_name(*kind).to_owned(), Some(*kind), type_icon(*kind)))
+        .map(|kind| {
+            (
+                kind_name(*kind).to_owned(),
+                TypeChoice::Kind(*kind),
+                type_icon(*kind),
+            )
+        })
         .collect::<Vec<_>>();
-    useful.push(("Priority".to_owned(), None, IconName::Star));
+    useful.push(("Priority".to_owned(), TypeChoice::Priority, IconName::Star));
     useful.retain(|(label, ..)| matches(label));
     sections.push(("Super useful", useful));
     sections.push((
         "More columns",
         more.into_iter()
-            .map(|kind| (kind_name(kind).to_owned(), Some(kind), type_icon(kind)))
+            .map(|kind| {
+                (
+                    kind_name(kind).to_owned(),
+                    TypeChoice::Kind(kind),
+                    type_icon(kind),
+                )
+            })
             .filter(|(label, ..)| matches(label))
             .collect(),
     ));
@@ -3567,16 +3591,14 @@ impl Table {
                             .grid()
                             .grid_cols(2)
                             .gap_2()
-                            .children(entries.into_iter().map(|(label, kind, icon)| {
-                                let button = Button::new(SharedString::from(type_picker_id(kind)))
-                                    .label(label)
-                                    .icon(icon)
-                                    .justify_start()
-                                    .w_full()
-                                    .min_h(rems(3.));
-                                let Some(kind) = kind else {
-                                    return button.disabled(true);
-                                };
+                            .children(entries.into_iter().map(|(label, choice, icon)| {
+                                let button =
+                                    Button::new(SharedString::from(type_picker_id(choice)))
+                                        .label(label)
+                                        .icon(icon)
+                                        .justify_start()
+                                        .w_full()
+                                        .min_h(rems(3.));
                                 let owner = owner.clone();
                                 let popup = popup.clone();
                                 button.on_click(move |_, w, cx| {
@@ -3584,8 +3606,13 @@ impl Table {
                                     let _ = owner.update(cx, |table, cx| {
                                         table.open_column_form(w, cx);
                                         if let Some(editor) = &table.columns.editor {
-                                            editor.update(cx, |editor, cx| {
-                                                editor.choose_kind(kind, w, cx)
+                                            editor.update(cx, |editor, cx| match choice {
+                                                TypeChoice::Kind(kind) => {
+                                                    editor.choose_kind(kind, w, cx)
+                                                }
+                                                TypeChoice::Priority => {
+                                                    editor.choose_priority(w, cx)
+                                                }
                                             });
                                         }
                                     });
@@ -4366,6 +4393,32 @@ fn label_defaults(
         .collect()
 }
 
+/// The reference's Priority preset seeds a Status column with these labels.
+const PRIORITY_LABELS: [(&str, &str, &str); 5] = [
+    ("urgent", "Urgent", "#333333"),
+    ("high", "High", "#df2f4a"),
+    ("medium", "Medium", "#784bd1"),
+    ("low", "Low", "#579bfc"),
+    ("very-low", "Very Low", "#a9bee8"),
+];
+
+fn priority_label_defaults(w: &mut Window, cx: &mut Context<ColumnEditor>) -> Vec<LabelDraft> {
+    PRIORITY_LABELS
+        .iter()
+        .map(|(id, name, color)| LabelDraft {
+            id: (*id).to_owned(),
+            name: cx.new(|cx| InputState::new(w, cx).default_value(*name)),
+            color: cx.new(|cx| {
+                ColorPickerState::new(w, cx).default_value(
+                    Hsla::parse_hex(color).unwrap_or_else(|_| Hsla::parse_hex("#579bfc").unwrap()),
+                )
+            }),
+            state: 0,
+            is_done: false,
+        })
+        .collect()
+}
+
 pub(super) struct ColumnEditor {
     owner: WeakEntity<Table>,
     binding: session::Session,
@@ -4745,6 +4798,23 @@ impl ColumnEditor {
         }
         cx.notify();
     }
+
+    /// The reference's Priority tile is a Status preset, not a distinct kind.
+    fn choose_priority(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.interaction_busy(cx) || self.editing {
+            return;
+        }
+        self.choose_kind(ColumnKind::Status, w, cx);
+        if self.kind != ColumnKind::Status || self.editing {
+            return;
+        }
+        self.name
+            .update(cx, |input, cx| input.set_value("Priority", w, cx));
+        self.label_drafts = priority_label_defaults(w, cx);
+        self.status_completion_edits.clear();
+        self.name.update(cx, |input, cx| input.focus(w, cx));
+        cx.notify();
+    }
     fn auto_number_draft(&self, cx: &App) -> AutoNumberSettings {
         AutoNumberSettings {
             across_board: self.auto_number_scope.read(cx).selected_value()
@@ -4982,21 +5052,18 @@ impl ColumnEditor {
                             .grid()
                             .grid_cols(2)
                             .gap_2()
-                            .children(entries.into_iter().map(|(label, kind, icon)| {
-                                let button = Button::new(SharedString::from(type_picker_id(kind)))
-                                    .label(label)
-                                    .icon(icon)
-                                    .justify_start()
-                                    .w_full()
-                                    .min_h(rems(3.));
-                                match kind {
-                                    Some(kind) => {
-                                        button.on_click(cx.listener(move |editor, _, w, cx| {
-                                            editor.choose_kind(kind, w, cx)
-                                        }))
-                                    }
-                                    None => button.disabled(true),
-                                }
+                            .children(entries.into_iter().map(|(label, choice, icon)| {
+                                let button =
+                                    Button::new(SharedString::from(type_picker_id(choice)))
+                                        .label(label)
+                                        .icon(icon)
+                                        .justify_start()
+                                        .w_full()
+                                        .min_h(rems(3.));
+                                button.on_click(cx.listener(move |editor, _, w, cx| match choice {
+                                    TypeChoice::Kind(kind) => editor.choose_kind(kind, w, cx),
+                                    TypeChoice::Priority => editor.choose_priority(w, cx),
+                                }))
                             })),
                     ),
             );
@@ -9779,6 +9846,42 @@ pub(super) mod tests {
                 w.find("status-completion-labels").label(),
                 Some("Labels that count as done")
             );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn touch_priority_tile_creates_a_status_column_with_priority_labels(cx: &mut TestAppContext) {
+        let (window, table) = visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx)
+            });
+            w.click("add-column-g-a", cx);
+            w.click("choose-priority-column", cx);
+            assert_eq!(w.find("column-name").value(), Some("Priority"));
+            assert_eq!(
+                w.find("column-change-type").label(),
+                Some("Status · Change type")
+            );
+            for (index, name) in ["Urgent", "High", "Medium", "Low", "Very Low"]
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(
+                    w.find(format!("column-label-name-{index}")).value(),
+                    Some(name)
+                );
+                assert_eq!(
+                    w.find(format!("status-completion-draft-{index}")).label(),
+                    Some(name)
+                );
+            }
+            let editor = table.read(cx).columns.editor.clone().unwrap();
+            assert_eq!(editor.read(cx).kind, ColumnKind::Status);
+            assert_eq!(editor.read(cx).label_drafts.len(), 5);
+            assert!(editor.read(cx).label_drafts.iter().all(|row| !row.is_done));
         })
         .unwrap();
     }
