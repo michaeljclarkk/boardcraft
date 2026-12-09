@@ -25,6 +25,7 @@ pub enum TableCommand {
         id: Uuid,
         group: String,
         title: String,
+        parent: Option<Uuid>,
     },
     Move {
         id: Uuid,
@@ -147,7 +148,18 @@ impl TableCommand {
                 ids,
                 collapsed,
             } => json!({"view_revision":view_revision,"group_ids":ids,"collapsed":collapsed}),
-            Self::Create { id, group, title } => json!({"id":id,"group_id":group,"title":title}),
+            Self::Create {
+                id,
+                group,
+                title,
+                parent,
+            } => {
+                let mut body = json!({"id":id,"group_id":group,"title":title});
+                if let Some(parent) = parent {
+                    body["parent_item_id"] = json!(parent);
+                }
+                body
+            }
             Self::Move {
                 id: _,
                 group,

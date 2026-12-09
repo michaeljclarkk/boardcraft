@@ -555,6 +555,32 @@ impl EditClient {
         id: Uuid,
         title: &str,
     ) -> Result<SavedItem, EditError> {
+        self.create_main_table_item_under(board, group, id, title, None)
+    }
+
+    /// Append one child under an accepted root row on the same board group.
+    pub fn create_main_table_subitem(
+        &self,
+        board: Uuid,
+        group: &str,
+        parent: Uuid,
+        id: Uuid,
+        title: &str,
+    ) -> Result<SavedItem, EditError> {
+        if parent.is_nil() {
+            return Err(EditError::InvalidDraft);
+        }
+        self.create_main_table_item_under(board, group, id, title, Some(parent))
+    }
+
+    fn create_main_table_item_under(
+        &self,
+        board: Uuid,
+        group: &str,
+        id: Uuid,
+        title: &str,
+        parent: Option<Uuid>,
+    ) -> Result<SavedItem, EditError> {
         #[derive(Deserialize)]
         struct Created {
             group_id: String,
@@ -565,13 +591,18 @@ impl EditClient {
             id,
             group: group.into(),
             title: title.into(),
+            parent,
         };
         let (saved, _): (Created, _) = self.gql_as(
             "POST",
             &format!("/navigation/boards/{board}/main-table/items"),
             Some(command.body()),
         )?;
-        if saved.group_id.is_empty() || saved.item.id != id || saved.item.revision < 1 {
+        if saved.group_id.is_empty()
+            || saved.item.id != id
+            || saved.item.revision < 1
+            || saved.item.parent_item_id != parent
+        {
             return Err(EditError::Transport);
         }
         Ok(saved.item)
@@ -783,6 +814,7 @@ mod tests {
     #[test]
     fn projected_item_move_requires_the_two_exact_group_count_changes() {
         let group = |id: &str, count| MainTableGroup {
+            subitem_count: 0,
             id: id.into(),
             name: id.into(),
             colour: "#234567".into(),
@@ -807,11 +839,13 @@ mod tests {
             .with_search_revision(Some(Uuid::from_u128(stamp)))
         };
         let item = SavedItem {
+            parent_item_id: None,
             id: Uuid::from_u128(1),
             title: "Moved".into(),
             revision: 4,
         };
         let sibling = SavedItem {
+            parent_item_id: None,
             id: Uuid::from_u128(2),
             title: "Sibling".into(),
             revision: 2,
@@ -821,6 +855,7 @@ mod tests {
         read.replace_loaded_items("other", vec![sibling.clone()]);
         let next = snapshot([1, 1, 3], 11);
         let stale = SavedItem {
+            parent_item_id: None,
             revision: 3,
             ..item.clone()
         };
@@ -854,6 +889,7 @@ mod tests {
             items: [first, last]
                 .into_iter()
                 .map(|id| SavedItem {
+                    parent_item_id: None,
                     id,
                     title: "Review".into(),
                     revision: 1,
@@ -896,6 +932,7 @@ mod tests {
             items: [first, last]
                 .into_iter()
                 .map(|id| SavedItem {
+                    parent_item_id: None,
                     id,
                     title: "Review".into(),
                     revision: 1,
@@ -935,11 +972,13 @@ mod tests {
     #[test]
     fn group_selection_checks_identity_order_and_search_revision() {
         let first = SavedItem {
+            parent_item_id: None,
             id: Uuid::from_u128(7),
             title: "Same title".into(),
             revision: 2,
         };
         let last = SavedItem {
+            parent_item_id: None,
             id: Uuid::from_u128(3),
             ..first.clone()
         };
@@ -983,11 +1022,13 @@ mod tests {
     fn scoped_name_snapshot_keeps_duplicate_titles_order_and_revisions() {
         let rows = vec![
             SavedItem {
+                parent_item_id: None,
                 id: Uuid::from_u128(59),
                 title: "Review".into(),
                 revision: 3,
             },
             SavedItem {
+                parent_item_id: None,
                 id: Uuid::from_u128(61),
                 title: "Review".into(),
                 revision: 7,

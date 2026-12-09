@@ -7675,6 +7675,7 @@ fn web_and_native_replay_an_item_at_the_end_of_a_large_group() {
         id,
         group: group.into(),
         title: title.into(),
+        parent: None,
     };
     let saved = native
         .create_main_table_item(SELECTED, group, id, title)
@@ -7682,6 +7683,7 @@ fn web_and_native_replay_an_item_at_the_end_of_a_large_group() {
     assert_eq!(
         saved,
         SavedItem {
+            parent_item_id: None,
             id,
             title: title.trim().into(),
             revision: 1,
@@ -7863,6 +7865,7 @@ use fixture::{FIRST, Fixture, SECOND};
 
 fn rows(second: &str, revision: i64) -> [SavedItem; 2] {
     [(FIRST, "Review", 1), (SECOND, second, revision)].map(|(id, title, revision)| SavedItem {
+        parent_item_id: None,
         id,
         title: title.into(),
         revision,
@@ -8898,6 +8901,7 @@ fn typed_text_and_automation_routes_save_list_toggle_archive_and_record_runs() {
         id: browser_created_id,
         group: "main".into(),
         title: "Browser work".into(),
+        parent: None,
     };
     let authority = format!("127.0.0.1:{}", host.port);
     let authorization = format!("Bearer {}", token.encoded());

@@ -289,6 +289,7 @@ pub(super) fn item_body(
         id: row.id.as_uuid(),
         title: row.title,
         revision: row.revision,
+        parent_item_id: row.parent_item_id,
     })
     .expect("serializable item"))
 }
@@ -301,7 +302,7 @@ pub(super) fn current_row(
     item: ItemId,
 ) -> Result<Option<StoredItem>, postgres::Error> {
     tx.query_opt(
-        "SELECT i.title,i.revision FROM board_items i JOIN board_groups g
+        "SELECT i.title,i.revision,i.parent_item_id FROM board_items i JOIN board_groups g
          ON (g.board_id,g.id)=(i.board_id,i.group_id)
          WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0",
         &[&board.as_uuid(), &item.as_uuid()],
@@ -311,6 +312,7 @@ pub(super) fn current_row(
             id: item,
             title: row.get(0),
             revision: row.get(1),
+            parent_item_id: row.get(2),
         })
     })
 }

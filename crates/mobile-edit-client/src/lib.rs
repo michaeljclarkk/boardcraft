@@ -107,6 +107,9 @@ pub struct SavedItem {
     pub id: Uuid,
     pub title: String,
     pub revision: i64,
+    /// Set when this row is a subitem of a root row on the same board.
+    #[serde(default)]
+    pub parent_item_id: Option<Uuid>,
 }
 
 pub const BOARD_ACCESS_HEADER: &str = "boardcraft-board-access";

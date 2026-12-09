@@ -87,6 +87,9 @@ impl NameRow {
     pub(super) fn accepted_title(&self) -> &str {
         &self.accepted.title
     }
+    pub(super) fn parent_item_id(&self) -> Option<Uuid> {
+        self.accepted.parent_item_id
+    }
     pub(super) fn sync(&mut self, saved: &SavedItem, editable: bool, cx: &mut Context<Self>) {
         self.editable = editable;
         self.observe(saved);

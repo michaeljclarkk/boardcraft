@@ -62,6 +62,7 @@ fn expected(created: Option<(Uuid, &str, i64)>) -> Vec<SavedItem> {
     let mut expected: Vec<_> = [59, 61, 63]
         .into_iter()
         .map(|n| SavedItem {
+            parent_item_id: None,
             id: Uuid::from_u128(n),
             title: "Ink".into(),
             revision: 1,
@@ -69,6 +70,7 @@ fn expected(created: Option<(Uuid, &str, i64)>) -> Vec<SavedItem> {
         .collect();
     if let Some((id, title, revision)) = created {
         expected.push(SavedItem {
+            parent_item_id: None,
             id,
             title: title.into(),
             revision,

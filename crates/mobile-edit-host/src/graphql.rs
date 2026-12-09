@@ -235,6 +235,7 @@ impl GraphqlContext {
                     position: i32::try_from(position).map_err(|_| internal())?,
                     color: group.colour,
                     item_count: i32::try_from(group.item_count).map_err(|_| internal())?,
+                    subitem_count: i32::try_from(group.subitem_count).map_err(|_| internal())?,
                 })
             })
             .collect::<FieldResult<Vec<_>>>()?;
@@ -248,6 +249,7 @@ impl GraphqlContext {
                     name: item.title,
                     group_id: group_ids.get(&id).cloned().unwrap_or_default(),
                     revision: i32_revision(item.revision)?,
+                    parent_item_id: item.parent_item_id,
                 })
             })
             .collect::<FieldResult<Vec<_>>>()?;
@@ -381,13 +383,14 @@ impl GraphqlContext {
                 store::SaveError::Database(_) => internal(),
             })?;
         }
-        let group_id: String = tx
+        let row = tx
             .query_one(
-                "SELECT group_id FROM board_items WHERE board_id=$1 AND id=$2",
+                "SELECT group_id,parent_item_id FROM board_items WHERE board_id=$1 AND id=$2",
                 &[&requested, &item.as_uuid()],
             )
-            .map_err(|_| internal())?
-            .get(0);
+            .map_err(|_| internal())?;
+        let group_id: String = row.get(0);
+        let parent_item_id: Option<Uuid> = row.get(1);
         tx.commit().map_err(|_| internal())?;
         if changed {
             self.hub.publish_rename(&mut db, requested, item.as_uuid());
@@ -397,6 +400,7 @@ impl GraphqlContext {
             title: saved.title,
             revision: i32_revision(saved.revision)?,
             group_id: Some(group_id),
+            parent_item_id,
         })
     }
 }
@@ -665,6 +669,7 @@ impl Query {
                     title: item.title,
                     revision: i32_revision(item.revision)?,
                     group_id: None,
+                    parent_item_id: item.parent_item_id,
                 })
             })
             .collect::<FieldResult<_>>()?;
@@ -730,6 +735,7 @@ impl Query {
                     title: item.title,
                     revision: i32_revision(item.revision)?,
                     group_id: Some(group_id.clone()),
+                    parent_item_id: item.parent_item_id,
                 })
             })
             .collect::<FieldResult<_>>()?;
@@ -794,6 +800,7 @@ impl Query {
                     title: item.title,
                     revision: i32_revision(item.revision)?,
                     group_id: None,
+                    parent_item_id: item.parent_item_id,
                 })
             })
             .collect::<FieldResult<_>>()?;

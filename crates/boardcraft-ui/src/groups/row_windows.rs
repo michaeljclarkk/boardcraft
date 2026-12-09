@@ -1457,6 +1457,7 @@ mod tests {
             (last, "Clay"),
         ]
         .map(|(id, title)| SavedItem {
+            parent_item_id: None,
             id,
             title: title.into(),
             revision: 1,
@@ -1474,6 +1475,7 @@ mod tests {
         let moved_window = |offset, revision| TableWindow {
             offset,
             items: vec![SavedItem {
+                parent_item_id: None,
                 revision,
                 ..rows[1].clone()
             }],
@@ -1564,6 +1566,7 @@ mod tests {
         let layout = MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
         let columns = super::super::columns::tests::snapshot(160);
         let rows = [(sibling, "Ink"), (item, "Sketch")].map(|(id, title)| SavedItem {
+            parent_item_id: None,
             id,
             title: title.into(),
             revision: 1,
@@ -1586,6 +1589,7 @@ mod tests {
         let update = TableWindow {
             offset: 1,
             items: vec![SavedItem {
+                parent_item_id: None,
                 revision: 2,
                 ..rows[1].clone()
             }],

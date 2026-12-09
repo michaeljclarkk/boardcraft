@@ -1167,6 +1167,7 @@ mod tests {
             view_revision: 1,
             search_revision: None,
             items: vec![SavedItem {
+                parent_item_id: None,
                 id: source,
                 revision: 1,
                 title: "Ink".into(),

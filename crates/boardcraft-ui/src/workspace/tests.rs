@@ -2531,6 +2531,7 @@ fn large_saved_view_pages_its_combined_filters_and_returns_to_main_table(cx: &mu
         let start = if named { 3000_u128 } else { 2000_u128 };
         let items = (offset..(offset + 48).min(count))
             .map(|ordinal| SavedItem {
+                parent_item_id: None,
                 id: Uuid::from_u128(start + ordinal as u128),
                 title: if named {
                     format!("Release {ordinal}")

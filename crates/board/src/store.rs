@@ -764,6 +764,8 @@ pub struct StoredItem {
     pub id: ItemId,
     pub title: String,
     pub revision: i64,
+    /// Set when this row is a subitem; roots have none.
+    pub parent_item_id: Option<uuid::Uuid>,
 }
 
 pub enum CreateError {
@@ -794,6 +796,7 @@ fn group_item(row: postgres::Row, id: ItemId, created: bool) -> GroupItem {
             id,
             title: row.get("title"),
             revision: row.get("revision"),
+            parent_item_id: row.get("parent_item_id"),
         },
     }
 }
@@ -823,12 +826,61 @@ pub fn create_group_item(
     let title = interactive_title(draft).map_err(|_| InvalidTitle)?;
     let inserted = tx.query_opt("INSERT INTO board_items(id,board_id,group_id,creation_group_id,created_by,title,creation_title,position)
         SELECT $1,$2,$3,$3,$4,$5,$5,COALESCE(max(position)+1,0) FROM board_items WHERE board_id=$2 AND group_id=$3
-        ON CONFLICT (id) DO NOTHING RETURNING group_id,title,revision", &[&item.0,&board.0,&group,&creator,&title]).map_err(Database)?;
+        ON CONFLICT (id) DO NOTHING RETURNING group_id,title,revision,parent_item_id", &[&item.0,&board.0,&group,&creator,&title]).map_err(Database)?;
     let created = inserted.is_some();
     let row = match inserted {
         Some(row) => row,
-        None => tx.query_opt("SELECT i.group_id,i.title,i.revision FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.id=$1 AND i.board_id=$2 AND creation_group_id=$3 AND created_by=$4 AND creation_title=$5 AND g.active AND i.state=0 FOR SHARE",
+        None => tx.query_opt("SELECT i.group_id,i.title,i.revision,i.parent_item_id FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.id=$1 AND i.board_id=$2 AND creation_group_id=$3 AND created_by=$4 AND creation_title=$5 AND i.parent_item_id IS NULL AND g.active AND i.state=0 FOR SHARE",
             &[&item.0,&board.0,&group,&creator,&title]).map_err(Database)?.ok_or(Collision)?,
+    };
+    Ok(group_item(row, item, created))
+}
+
+/// Append one subitem under an accepted root in the same group.
+pub fn create_subitem(
+    tx: &mut postgres::Transaction<'_>,
+    board: BoardId,
+    parent: ItemId,
+    item: ItemId,
+    creator: uuid::Uuid,
+    draft: &str,
+) -> Result<GroupItem, CreateError> {
+    use CreateError::*;
+    lock_structure_writer(tx, board).map_err(Database)?;
+    let parent_row = tx
+        .query_opt(
+            "SELECT i.group_id FROM board_items i JOIN board_groups g
+             ON (g.board_id,g.id)=(i.board_id,i.group_id) AND g.active
+             WHERE i.board_id=$1 AND i.id=$2 AND i.state=0 AND i.parent_item_id IS NULL
+             FOR UPDATE OF i FOR SHARE OF g",
+            &[&board.0, &parent.0],
+        )
+        .map_err(Database)?
+        .ok_or(InvalidGroup)?;
+    let group: String = parent_row.get(0);
+    let title = interactive_title(draft).map_err(|_| InvalidTitle)?;
+    let inserted = tx
+        .query_opt(
+            "INSERT INTO board_items(id,board_id,group_id,creation_group_id,created_by,title,creation_title,position,parent_item_id)
+             SELECT $1,$2,$3,$3,$4,$5,$5,COALESCE(max(position)+1,0),$6 FROM board_items
+             WHERE board_id=$2 AND group_id=$3 AND parent_item_id=$6
+             ON CONFLICT (id) DO NOTHING RETURNING group_id,title,revision,parent_item_id",
+            &[&item.0, &board.0, &group, &creator, &title, &parent.0],
+        )
+        .map_err(Database)?;
+    let created = inserted.is_some();
+    let row = match inserted {
+        Some(row) => row,
+        None => tx
+            .query_opt(
+                "SELECT i.group_id,i.title,i.revision,i.parent_item_id FROM board_items i
+                 JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
+                 WHERE i.id=$1 AND i.board_id=$2 AND creation_group_id=$3 AND created_by=$4
+                   AND creation_title=$5 AND i.parent_item_id=$6 AND g.active AND i.state=0 FOR SHARE",
+                &[&item.0, &board.0, &group, &creator, &title, &parent.0],
+            )
+            .map_err(Database)?
+            .ok_or(Collision)?,
     };
     Ok(group_item(row, item, created))
 }
@@ -863,7 +915,7 @@ pub fn move_group_item_with_previous(
 ) -> Result<(GroupItem, String), MoveError> {
     use MoveError::*;
     lock_structure_writer(tx, board).map_err(Database)?;
-    let mut row = tx.query_opt("SELECT i.group_id,i.title,i.revision,i.group_revision FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0 FOR UPDATE OF i FOR SHARE OF g", &[&board.0,&item.0]).map_err(Database)?.ok_or(MissingItem)?;
+    let mut row = tx.query_opt("SELECT i.group_id,i.title,i.revision,i.group_revision,i.parent_item_id FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0 FOR UPDATE OF i FOR SHARE OF g", &[&board.0,&item.0]).map_err(Database)?.ok_or(MissingItem)?;
     tx.query_opt(
         "SELECT id FROM board_groups WHERE board_id=$1 AND id=$2 AND active FOR SHARE",
         &[&board.0, &destination],
@@ -875,7 +927,7 @@ pub fn move_group_item_with_previous(
     }
     let previous: String = row.get("group_id");
     if previous != destination {
-        row = tx.query_one("UPDATE board_items SET group_id=$3,revision=revision+1,group_revision=revision+1 WHERE board_id=$1 AND id=$2 RETURNING group_id,title,revision", &[&board.0,&item.0,&destination]).map_err(Database)?;
+        row = tx.query_one("UPDATE board_items SET group_id=$3,revision=revision+1,group_revision=revision+1 WHERE board_id=$1 AND id=$2 RETURNING group_id,title,revision,parent_item_id", &[&board.0,&item.0,&destination]).map_err(Database)?;
     }
     Ok((group_item(row, item, false), previous))
 }
@@ -886,10 +938,13 @@ pub fn load_items(
 ) -> Result<Option<Vec<StoredItem>>, Error> {
     // One snapshot; the outer join distinguishes an empty board from an absent one.
     let rows = client.query(
-        "SELECT i.id, i.title, i.revision FROM boards b
+        "SELECT i.id, i.title, i.revision, i.parent_item_id FROM boards b
          LEFT JOIN board_groups g ON g.board_id=b.id AND g.active
          LEFT JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id) AND i.state=0
-         WHERE b.id=$1 ORDER BY g.position,g.id,i.position,i.created_at NULLS FIRST,i.id",
+         LEFT JOIN board_items p ON (p.board_id,p.id)=(i.board_id,i.parent_item_id)
+         WHERE b.id=$1 ORDER BY g.position,g.id,coalesce(p.position,i.position),
+             coalesce(p.created_at,i.created_at) NULLS FIRST,(i.parent_item_id IS NOT NULL),
+             i.position,i.created_at NULLS FIRST,i.id",
         &[&id.0],
     )?;
     if rows.is_empty() {
@@ -902,6 +957,7 @@ pub fn load_items(
                 id: ItemId(uuid),
                 title: row.try_get(1)?,
                 revision: row.try_get(2)?,
+                parent_item_id: row.try_get(3)?,
             });
         }
     }
@@ -915,6 +971,7 @@ pub struct ItemGroup {
     pub name: String,
     pub colour: String,
     pub item_count: usize,
+    pub subitem_count: usize,
     pub items: Vec<StoredItem>,
 }
 
@@ -949,12 +1006,15 @@ pub fn load_main_table(
     let rows = client
         .query(
             "SELECT g.id, g.name, i.id, i.title, i.revision, b.revision, g.colour, g.revision,
-                coalesce(v.revision,1), f.group_id IS NOT NULL FROM boards b
+                coalesce(v.revision,1), f.group_id IS NOT NULL, i.parent_item_id FROM boards b
          LEFT JOIN main_tables v ON v.board_id=b.id
          LEFT JOIN board_groups g ON g.board_id=b.id AND g.active
          LEFT JOIN main_table_folds f ON (f.board_id,f.group_id)=(g.board_id,g.id)
          LEFT JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id) AND i.state=0
-         WHERE b.id=$1 ORDER BY g.position,g.id,i.position,i.created_at NULLS FIRST,i.id LIMIT $2",
+         LEFT JOIN board_items p ON (p.board_id,p.id)=(i.board_id,i.parent_item_id)
+         WHERE b.id=$1 ORDER BY g.position,g.id,coalesce(p.position,i.position),
+             coalesce(p.created_at,i.created_at) NULLS FIRST,(i.parent_item_id IS NOT NULL),
+             i.position,i.created_at NULLS FIRST,i.id LIMIT $2",
             &[&board.0, &(GROUPED_ROW_LIMIT + 1)],
         )
         .map_err(GroupReadError::Database)?;
@@ -979,17 +1039,23 @@ pub fn load_main_table(
                 colour: row.get(6),
                 revision: row.get(7),
                 item_count: 0,
+                subitem_count: 0,
                 items: Vec::new(),
             });
         }
         if let Some(id) = row.get(2) {
+            let parent_item_id: Option<uuid::Uuid> = row.get(10);
             let group = groups.last_mut().unwrap();
             group.items.push(StoredItem {
                 id: ItemId(id),
                 title: row.get(3),
                 revision: row.get(4),
+                parent_item_id,
             });
             group.item_count += 1;
+            if parent_item_id.is_some() {
+                group.subitem_count += 1;
+            }
         }
     }
     Ok((revision, view_revision, groups))
@@ -1018,7 +1084,9 @@ const MAIN_TABLE_FILTER_MATCH: &str = "(cardinality($5::text[]) = 0 OR g.id = AN
         WHERE CASE WHEN $4 THEN c.value IS NULL ELSE c.value = ANY($3) END
     ))";
 
-const MAIN_TABLE_ROW_ORDER: &str = "g.position,g.id,i.position,i.created_at NULLS FIRST,i.id";
+const MAIN_TABLE_ROW_ORDER: &str = "g.position,g.id,coalesce(p.position,i.position),
+    coalesce(p.created_at,i.created_at) NULLS FIRST,(i.parent_item_id IS NOT NULL),
+    i.position,i.created_at NULLS FIRST,i.id";
 
 /// Cell edits can change the matching rows without a board revision change.
 /// Read this with the structure or window in the same snapshot.
@@ -1046,6 +1114,7 @@ pub fn main_table_filter_revision(
                         ORDER BY {MAIN_TABLE_ROW_ORDER}), ''))::uuid
              FROM board_groups g
              JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
+             LEFT JOIN board_items p ON (p.board_id,p.id)=(i.board_id,i.parent_item_id)
              WHERE g.board_id=$1 AND g.active AND i.state=0
                AND {MAIN_TABLE_SEARCH_MATCH} AND {MAIN_TABLE_FILTER_MATCH}"
         )
@@ -1086,7 +1155,8 @@ pub fn load_main_table_structure_with_filters(
             format!(
                 "{PRIMARY_MAIN_TABLE_STATUS}
              SELECT g.id, g.name, g.colour, g.revision, f.group_id IS NOT NULL,
-                    b.revision, coalesce(v.revision,1), count(i.id)
+                    b.revision, coalesce(v.revision,1), count(i.id),
+                    count(i.id) FILTER (WHERE i.parent_item_id IS NOT NULL)
              FROM boards b
              LEFT JOIN main_tables v ON v.board_id=b.id
              LEFT JOIN board_groups g ON g.board_id=b.id AND g.active
@@ -1120,6 +1190,7 @@ pub fn load_main_table_structure_with_filters(
             continue;
         };
         let item_count: i64 = row.get(7);
+        let subitem_count: i64 = row.get(8);
         groups.push(ItemGroup {
             id,
             name: row.get(1),
@@ -1127,6 +1198,7 @@ pub fn load_main_table_structure_with_filters(
             revision: row.get(3),
             collapsed: row.get(4),
             item_count: item_count as usize,
+            subitem_count: subitem_count as usize,
             items: Vec::new(),
         });
     }
@@ -1173,6 +1245,7 @@ pub fn load_main_table_window_with_filters(
     let matching = format!(
         "FROM board_groups g
              JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
+             LEFT JOIN board_items p ON (p.board_id,p.id)=(i.board_id,i.parent_item_id)
              WHERE g.board_id=$1 AND g.active AND i.state=0
                AND {MAIN_TABLE_SEARCH_MATCH} AND {MAIN_TABLE_FILTER_MATCH}"
     );
@@ -1187,18 +1260,18 @@ pub fn load_main_table_window_with_filters(
         parameters.push(item);
         format!(
             "{PRIMARY_MAIN_TABLE_STATUS}, ranked AS (
-                SELECT i.id,i.title,i.revision,
+                SELECT i.id,i.title,i.revision,i.parent_item_id,
                        row_number() OVER (ORDER BY {MAIN_TABLE_ROW_ORDER}) - 1 AS ordinal
                 {matching}
              )
-             SELECT id,title,revision,ordinal FROM ranked WHERE id=$6"
+             SELECT id,title,revision,parent_item_id,ordinal FROM ranked WHERE id=$6"
         )
     } else {
         parameters.push(&offset);
         parameters.push(&limit);
         format!(
             "{PRIMARY_MAIN_TABLE_STATUS}
-             SELECT i.id,i.title,i.revision {matching}
+             SELECT i.id,i.title,i.revision,i.parent_item_id {matching}
              ORDER BY {MAIN_TABLE_ROW_ORDER} OFFSET $6 LIMIT $7"
         )
     };
@@ -1206,7 +1279,7 @@ pub fn load_main_table_window_with_filters(
         .query(query.as_str(), &parameters)
         .map_err(GroupReadError::Database)?;
     let offset = if item.is_some() {
-        rows.first().map_or(0, |row| row.get(3))
+        rows.first().map_or(0, |row| row.get(4))
     } else {
         offset
     };
@@ -1216,6 +1289,7 @@ pub fn load_main_table_window_with_filters(
             id: ItemId(row.get(0)),
             title: row.get(1),
             revision: row.get(2),
+            parent_item_id: row.get(3),
         })
         .collect();
     Ok((version.get(0), version.get(1), offset, items))
@@ -1232,7 +1306,7 @@ pub fn load_main_table_group_selection(
     let rows = client
         .query(
             format!(
-                "SELECT b.revision,coalesce(v.revision,1),i.id,i.title,i.revision
+                "SELECT b.revision,coalesce(v.revision,1),i.id,i.title,i.revision,i.parent_item_id
                  FROM board_groups g
                  JOIN boards b ON b.id=g.board_id
                  LEFT JOIN main_tables v ON v.board_id=b.id
@@ -1257,6 +1331,7 @@ pub fn load_main_table_group_selection(
                 id: ItemId(id),
                 title: row.get(3),
                 revision: row.get(4),
+                parent_item_id: row.get(5),
             })
         })
         .collect();
@@ -1366,6 +1441,7 @@ pub fn load_main_table_range_selection(
             id: ItemId(row.get(0)),
             title: row.get(1),
             revision: row.get(2),
+            parent_item_id: parent,
         })
         .collect();
     let groups = if parent.is_none() {
@@ -1419,7 +1495,7 @@ pub fn current_item(
 ) -> Result<StoredItem, SaveError> {
     client
         .query_opt(
-            "SELECT i.title,i.revision FROM board_items i JOIN board_groups g
+            "SELECT i.title,i.revision,i.parent_item_id FROM board_items i JOIN board_groups g
              ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0",
             &[&board.0, &item.0],
         )
@@ -1429,6 +1505,7 @@ pub fn current_item(
                     id: item,
                     title: r.try_get(0)?,
                     revision: r.try_get(1)?,
+                    parent_item_id: r.try_get(2)?,
                 })
             })
             .transpose()
@@ -1549,7 +1626,7 @@ fn save_title_with_previous(
     lock_structure_writer(&mut tx, board).map_err(fault)?;
     let row = tx
         .query_opt(
-            "SELECT i.title,i.revision FROM board_items i JOIN board_groups g
+            "SELECT i.title,i.revision,i.parent_item_id FROM board_items i JOIN board_groups g
              ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0
              FOR UPDATE OF i FOR SHARE OF g",
             &[&board.0, &item.0],
@@ -1571,6 +1648,7 @@ fn save_title_with_previous(
         id: item,
         title: current.clone(),
         revision,
+        parent_item_id: row.try_get(2).map_err(fault)?,
     };
     if title != saved.title {
         let updated = tx.query_one(

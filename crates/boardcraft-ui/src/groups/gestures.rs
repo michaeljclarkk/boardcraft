@@ -24,6 +24,7 @@ enum Band {
     Heading {
         group: usize,
         count: usize,
+        subitems: usize,
     },
     Columns {
         group: usize,
@@ -35,6 +36,15 @@ enum Band {
         ordinal: usize,
         item: Option<Uuid>,
         editing: bool,
+        subitem: bool,
+    },
+    SubitemHeader {
+        group: usize,
+        parent: Uuid,
+    },
+    AddSubitem {
+        group: usize,
+        parent: Uuid,
     },
     Add(usize),
     Notice(usize),
@@ -479,6 +489,45 @@ impl Table {
             .collect()
     }
 
+    /// The accepted parent of a loaded row, if it is a subitem.
+    fn parent_item(&self, item: Uuid, cx: &App) -> Option<Uuid> {
+        self.rows
+            .get(&item)
+            .and_then(|row| row.read(cx).parent_item_id())
+    }
+
+    fn group_heading_counts(
+        &self,
+        index: usize,
+        filtered: Option<&Vec<Uuid>>,
+        cx: &App,
+    ) -> (usize, usize) {
+        let g = &self.read.groups()[index];
+        if let Some(filtered) = filtered {
+            return filtered.iter().fold((0, 0), |(roots, subitems), id| {
+                if self.parent_item(*id, cx).is_some() {
+                    (roots, subitems + 1)
+                } else {
+                    (roots + 1, subitems)
+                }
+            });
+        }
+        if self.read.is_structure() {
+            (g.root_count(), g.subitem_count())
+        } else {
+            (
+                g.items()
+                    .iter()
+                    .filter(|item| item.parent_item_id.is_none())
+                    .count(),
+                g.items()
+                    .iter()
+                    .filter(|item| item.parent_item_id.is_some())
+                    .count(),
+            )
+        }
+    }
+
     fn select_visible_group(
         &mut self,
         group: &str,
@@ -537,14 +586,26 @@ impl Table {
             let top = board.height;
             let filtered = local_filter.then(|| self.group_visible_ids(group, cx));
             let count = filtered.as_ref().map_or(g.item_count(), Vec::len);
+            let (root_count, subitem_count) =
+                self.group_heading_counts(group, filtered.as_ref(), cx);
             let heading = (!name_only).then(|| {
                 let index = board.bands.len();
-                board.push(Band::Heading { group, count }, heading_height);
+                board.push(
+                    Band::Heading {
+                        group,
+                        count: root_count,
+                        subitems: subitem_count,
+                    },
+                    heading_height,
+                );
                 index
             });
             let columns = (name_only || !self.folded(g.id(), g.is_collapsed())).then(|| {
                 let index = board.bands.len();
                 board.push(Band::Columns { group, count }, columns_height);
+                let top_gap = rem * if touch { 0.75 } else { 1.0 };
+                let bottom_gap = rem * if touch { 1.25 } else { 1.875 };
+                let mut open_block: Option<Uuid> = None;
                 for slot in 0..count {
                     let item = if self.read.is_structure() {
                         self.loaded_item(start + slot)
@@ -553,6 +614,37 @@ impl Table {
                     } else {
                         g.items().get(slot).map(|item| item.id)
                     };
+                    let parent = item.and_then(|item| self.parent_item(item, cx));
+                    if let Some(parent) = parent {
+                        if !self.subitem_open.contains(&parent) {
+                            continue;
+                        }
+                        if open_block != Some(parent) {
+                            if let Some(previous) = open_block.take() {
+                                board.push(
+                                    Band::AddSubitem {
+                                        group,
+                                        parent: previous,
+                                    },
+                                    row_height,
+                                );
+                                board.push(Band::Gap, bottom_gap);
+                            }
+                            board.push(Band::SubitemHeader { group, parent }, row_height);
+                            open_block = Some(parent);
+                        }
+                    } else {
+                        if let Some(previous) = open_block.take() {
+                            board.push(
+                                Band::AddSubitem {
+                                    group,
+                                    parent: previous,
+                                },
+                                row_height,
+                            );
+                            board.push(Band::Gap, bottom_gap);
+                        }
+                    }
                     let editing = item.is_some_and(|item| focused.contains(&item));
                     if editing {
                         board.focused.push(board.bands.len());
@@ -564,9 +656,34 @@ impl Table {
                             ordinal: start + slot,
                             item,
                             editing,
+                            subitem: parent.is_some(),
                         },
                         row_height,
                     );
+                    if parent.is_none()
+                        && let Some(item) = item
+                        && self.subitem_open.contains(&item)
+                    {
+                        board.push(Band::Gap, top_gap);
+                        board.push(
+                            Band::SubitemHeader {
+                                group,
+                                parent: item,
+                            },
+                            row_height,
+                        );
+                        open_block = Some(item);
+                    }
+                }
+                if let Some(previous) = open_block.take() {
+                    board.push(
+                        Band::AddSubitem {
+                            group,
+                            parent: previous,
+                        },
+                        row_height,
+                    );
+                    board.push(Band::Gap, bottom_gap);
                 }
                 if let Some(entry) = self.entries.get(g.id()) {
                     if entry.input.read(cx).focus_handle(cx).is_focused(w) {
@@ -683,9 +800,11 @@ impl Table {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match band {
-            Band::Heading { group, count } => {
-                self.render_group_heading(group, count, offset, height, cx)
-            }
+            Band::Heading {
+                group,
+                count,
+                subitems,
+            } => self.render_group_heading(group, count, subitems, offset, height, cx),
             Band::Columns { group, count } => {
                 self.render_group_columns(group, count, height, width, offset, tracks, cx)
             }
@@ -694,16 +813,25 @@ impl Table {
                 slot,
                 item,
                 editing,
+                subitem,
                 ..
             } => {
                 let id = self.read.groups()[group].id();
                 let row = if let Some((item, drag)) = item.zip(self.row_drags.get(id)) {
-                    self.render_item_row(item, drag, height, width, offset, tracks, editing, cx)
+                    self.render_item_row(
+                        item, drag, height, width, offset, tracks, editing, subitem, cx,
+                    )
                 } else {
                     self.render_loading_row(id, slot, height, width, offset, tracks, cx)
                 };
                 self.group_grid(group, offset, height, row, cx)
                     .into_any_element()
+            }
+            Band::SubitemHeader { group, parent } => {
+                self.render_subitem_columns(group, parent, height, width, offset, tracks, cx)
+            }
+            Band::AddSubitem { group, parent } => {
+                self.render_add_subitem_row(group, parent, height, width, offset, tracks, cx)
             }
             Band::Add(group) => self.render_add_row(group, height, width, offset, tracks, cx),
             Band::Notice(group) => {
@@ -765,6 +893,7 @@ impl Table {
         &self,
         ix: usize,
         count: usize,
+        subitems: usize,
         horizontal_offset: f32,
         height: Pixels,
         cx: &mut Context<Self>,
@@ -843,11 +972,14 @@ impl Table {
                         })),
                 ),
         );
-        let count_label = match count {
-            0 => "No Items".into(),
-            1 => "1 item".into(),
+        let mut count_label = match count {
+            0 => "No Items".to_owned(),
+            1 => "1 item".to_owned(),
             n => format!("{n} items"),
         };
+        if subitems > 0 {
+            count_label.push_str(&format!(" / {subitems} subitems"));
+        }
         header = header.child(
             div()
                 .text_sm()
@@ -1076,6 +1208,152 @@ impl Table {
         .into_any_element()
     }
 
+    fn render_subitem_columns(
+        &self,
+        ix: usize,
+        parent: Uuid,
+        height: Pixels,
+        width: Pixels,
+        horizontal_offset: f32,
+        tracks: &ColumnViewport,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = self.read.groups()[ix].id().to_owned();
+        let name_only = self.read.is_name_only();
+        self.group_grid(
+            ix,
+            horizontal_offset,
+            height,
+            div()
+                .id(key(format!("subitem-columns-{parent}")))
+                .role(Role::Row)
+                .test_support()
+                .size_full()
+                .relative()
+                .bg(cx.theme().group_box)
+                .block_mouse_except_scroll()
+                .border_r_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .absolute()
+                        .left(gpui_kit::rems(2.))
+                        .top_0()
+                        .bottom_0()
+                        .w(px(1.))
+                        .bg(cx.theme().border),
+                )
+                .child(
+                    BoardRow::new(
+                        div()
+                            .id(key(format!("subitem-name-header-{parent}")))
+                            .role(Role::ColumnHeader)
+                            .flex()
+                            .flex_1()
+                            .items_center()
+                            .pl_2()
+                            .child("Subitem"),
+                    )
+                    .header()
+                    .presentation(self.presentation)
+                    .viewport_width(width)
+                    .horizontal_offset(horizontal_offset)
+                    .name_indent(2.)
+                    .when(!name_only, |row| self.column_headers(row, &id, tracks, cx)),
+                ),
+            cx,
+        )
+        .into_any_element()
+    }
+
+    fn render_add_subitem_row(
+        &self,
+        ix: usize,
+        parent: Uuid,
+        height: Pixels,
+        width: Pixels,
+        horizontal_offset: f32,
+        tracks: &ColumnViewport,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = self
+            .rows
+            .get(&parent)
+            .map_or_else(String::new, |row| row.read(cx).accepted_title().to_owned());
+        let input = self
+            .subitem_entries
+            .get(&parent)
+            .map(|entry| entry.input.clone());
+        let notice = self
+            .subitem_entries
+            .get(&parent)
+            .map(|entry| entry.notice)
+            .unwrap_or("");
+        let cell = match input {
+            Some(input) => div()
+                .id(key(format!("add-subitem-cell-{parent}")))
+                .role(Role::Cell)
+                .flex()
+                .items_center()
+                .flex_1()
+                .min_w_0()
+                .pl_2()
+                .child(
+                    Input::new(&input)
+                        .id(key(format!("add-subitem-input-{parent}")))
+                        .small()
+                        .bordered(false)
+                        .flex_1()
+                        .min_w_0()
+                        .aria_label(format!("Add subitem to {title}"))
+                        .disabled(self.busy() || !self.read.is_editable()),
+                )
+                .when(!notice.is_empty(), |cell| {
+                    cell.child(div().text_sm().text_color(cx.theme().danger).child(notice))
+                }),
+            None => div()
+                .id(key(format!("add-subitem-cell-{parent}")))
+                .role(Role::Cell)
+                .flex()
+                .items_center()
+                .pl_2()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("+ Add subitem"),
+        };
+        self.group_grid(
+            ix,
+            horizontal_offset,
+            height,
+            div()
+                .id(key(format!("add-subitem-{parent}")))
+                .role(Role::Row)
+                .test_support()
+                .relative()
+                .border_r_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .absolute()
+                        .left(gpui_kit::rems(2.))
+                        .top_0()
+                        .bottom_0()
+                        .w(px(1.))
+                        .bg(cx.theme().border),
+                )
+                .child(
+                    BoardRow::new(cell)
+                        .presentation(self.presentation)
+                        .viewport_width(width)
+                        .horizontal_offset(horizontal_offset)
+                        .name_indent(2.)
+                        .map(|row| self.blank_column_cells(row, tracks)),
+                ),
+            cx,
+        )
+        .into_any_element()
+    }
+
     fn render_add_row(
         &self,
         ix: usize,
@@ -1200,6 +1478,7 @@ impl Table {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_item_row(
         &self,
         item_id: Uuid,
@@ -1209,11 +1488,13 @@ impl Table {
         horizontal_offset: f32,
         tracks: &ColumnViewport,
         editing: bool,
+        subitem: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name_only = self.read.is_name_only();
         let touch = self.presentation.is_touch();
         let text_icons = cfg!(target_os = "android") || touch;
+        let expanded = self.subitem_open.contains(&item_id);
         let Some(name_row) = self.rows.get(&item_id) else {
             return div().h(row_height).into_any_element();
         };
@@ -1241,6 +1522,17 @@ impl Table {
                 cx.theme().list_active
             } else {
                 cx.theme().background
+            })
+            .when(subitem, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .left(gpui_kit::rems(2.))
+                        .top_0()
+                        .bottom_0()
+                        .w(px(1.))
+                        .bg(cx.theme().border),
+                )
             })
             .on_prepaint(move |bounds, _, _| {
                 if let Some(s) = geometry.borrow_mut().section_mut(&rid) {
@@ -1318,12 +1610,42 @@ impl Table {
                             .flex()
                             .flex_1()
                             .min_w_0()
+                            .when(subitem, |name| name.pl_2())
                             .when(!editing, |name| {
                                 name.on_prepaint(move |bounds, _, _| {
                                     if let Some(section) = geometry.borrow_mut().section_mut(&rid) {
                                         section.set_name(bounds);
                                     }
                                 })
+                            })
+                            .when(!subitem && !name_only, |name| {
+                                name.child(
+                                    Button::new(key(format!("subitems-{item_id}")))
+                                        .small()
+                                        .ghost()
+                                        .map(|button| {
+                                            if text_icons {
+                                                button.child(Label::new(if expanded {
+                                                    "v"
+                                                } else {
+                                                    ">"
+                                                }))
+                                            } else {
+                                                button.icon(if expanded {
+                                                    IconName::ChevronDown
+                                                } else {
+                                                    IconName::ChevronRight
+                                                })
+                                            }
+                                        })
+                                        .accessibility_label(format!("Toggle subitems for {title}"))
+                                        .accessibility_id(format!("subitems-{item_id}"))
+                                        .aria_expanded(expanded)
+                                        .disabled(self.busy())
+                                        .on_click(cx.listener(move |t, _, w, cx| {
+                                            t.toggle_subitems(item_id, w, cx)
+                                        })),
+                                )
                             })
                             .child(name_row.clone()),
                     )
@@ -1395,6 +1717,7 @@ impl Table {
             .presentation(self.presentation)
             .viewport_width(width)
             .horizontal_offset(horizontal_offset)
+            .name_indent(if subitem { 2. } else { 0. })
             .when(!name_only, |row| {
                 self.column_cells(row.leading(leading), tracks, item_id, &title, editing, cx)
             }),
