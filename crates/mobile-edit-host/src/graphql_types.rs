@@ -134,6 +134,17 @@ pub(crate) struct GqlCreatedBoard {
 }
 
 #[derive(Clone, Debug, GraphQLObject)]
+#[graphql(name = "GroupColumnSummary")]
+pub(crate) struct GqlGroupColumnSummary {
+    pub column_id: Uuid,
+    pub label_id: Option<String>,
+    pub count: i32,
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub value: Option<String>,
+}
+
+#[derive(Clone, Debug, GraphQLObject)]
 #[graphql(name = "BoardGroup")]
 pub(crate) struct GqlBoardGroup {
     pub id: String,
@@ -146,6 +157,7 @@ pub(crate) struct GqlBoardGroup {
     pub color: String,
     pub item_count: i32,
     pub subitem_count: i32,
+    pub summaries: Option<Vec<GqlGroupColumnSummary>>,
 }
 
 #[derive(Clone, Debug, GraphQLObject)]

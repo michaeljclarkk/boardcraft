@@ -176,21 +176,39 @@ impl StatusColumn {
         }
     }
 
-    pub(super) fn extend(&mut self, mut read: StatusTable, cx: &mut App) {
-        if let Some(previous) = &self.accepted
-            && previous.column_id == read.column_id
-        {
-            let incoming: std::collections::HashSet<_> =
-                read.cells.iter().map(|cell| cell.item_id).collect();
-            read.cells.extend(
-                previous
-                    .cells
-                    .iter()
-                    .filter(|cell| !incoming.contains(&cell.item_id))
-                    .cloned(),
-            );
+    pub(super) fn extend(&mut self, read: StatusTable, cx: &mut App) {
+        let Some(current) = self
+            .accepted
+            .as_mut()
+            .filter(|current| current.column_id == read.column_id)
+        else {
+            self.accept(read, cx);
+            return;
+        };
+        for cell in read.cells {
+            match self.cells.entry(cell.item_id) {
+                std::collections::hash_map::Entry::Occupied(focus) => {
+                    let current = &mut current.cells[focus.get().index];
+                    if current.revision <= cell.revision {
+                        *current = cell;
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(focus) => {
+                    focus.insert(CellFocus {
+                        index: current.cells.len(),
+                        trigger: cx.focus_handle().tab_stop(true),
+                        selected: cx.focus_handle().tab_stop(true),
+                        baseline: Rc::new(Cell::new(None)),
+                        open: Rc::new(Cell::new(false)),
+                    });
+                    current.cells.push(cell);
+                }
+            }
         }
-        self.accept(read, cx);
+        current.title = read.title;
+        current.choices = read.choices;
+        self.loading = false;
+        self.failed = false;
     }
 
     pub(super) fn snapshot(&self) -> Option<&StatusTable> {

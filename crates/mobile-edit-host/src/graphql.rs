@@ -5,7 +5,7 @@
 //! [`crate::dispatch`], so authorization, validation, store writes, history and
 //! automation have one owner.
 
-use std::sync::Mutex;
+use std::{collections::HashMap, sync::Mutex};
 
 use boardcraft_account::Account;
 use boardcraft_board::{
@@ -140,6 +140,7 @@ impl GraphqlContext {
         &self,
         requested: Uuid,
         include_items: bool,
+        include_column_summaries: bool,
         search: &str,
         filters: &ViewFilters,
     ) -> FieldResult<GqlBoardSnapshot> {
@@ -153,26 +154,37 @@ impl GraphqlContext {
             access::Operation::SelectedRead
         };
         let mut db = self.db.lock().map_err(|_| internal())?;
-        let isolation = if search.is_empty() && *filters == ViewFilters::default() {
-            postgres::IsolationLevel::ReadCommitted
-        } else {
-            postgres::IsolationLevel::RepeatableRead
-        };
+        let isolation =
+            if !include_column_summaries && search.is_empty() && *filters == ViewFilters::default()
+            {
+                postgres::IsolationLevel::ReadCommitted
+            } else {
+                postgres::IsolationLevel::RepeatableRead
+            };
         let mut tx = db
             .build_transaction()
             .isolation_level(isolation)
             .start()
             .map_err(|_| internal())?;
-        let can_edit = match access::authorize(&mut tx, &self.account, board, operation) {
-            Ok(can_edit) => can_edit,
-            Err(status) if status == 403 && self.mode != Mode::Scoped && board == self.board => {
-                // The host's own board stays readable even when it has no
-                // workspace (the developer/single-board host capability).
-                access::authorize(&mut tx, &self.account, board, access::Operation::ScopedRead)
-                    .map_err(|status| status_error(ApiError::from(status)))?
-            }
-            Err(status) => return Err(status_error(ApiError::from(status))),
-        };
+        let (can_edit, can_read_summaries) =
+            match access::authorize(&mut tx, &self.account, board, operation) {
+                Ok(can_edit) => (can_edit, self.mode != Mode::Scoped),
+                Err(status)
+                    if status == 403 && self.mode != Mode::Scoped && board == self.board =>
+                {
+                    // The host's own board stays readable even when it has no
+                    // workspace (the developer/single-board host capability).
+                    let can_edit = access::authorize(
+                        &mut tx,
+                        &self.account,
+                        board,
+                        access::Operation::ScopedRead,
+                    )
+                    .map_err(|status| status_error(ApiError::from(status)))?;
+                    (can_edit, false)
+                }
+                Err(status) => return Err(status_error(ApiError::from(status))),
+            };
         let snapshot = if include_items {
             store::load_main_table(&mut tx, board)
         } else {
@@ -185,6 +197,27 @@ impl GraphqlContext {
         })?;
         let search_revision = store::main_table_filter_revision(&mut tx, board, search, filters)
             .map_err(|_| internal())?;
+        let mut summaries = if include_column_summaries && can_read_summaries {
+            let mut by_group = HashMap::<_, Vec<_>>::new();
+            for summary in store::load_main_table_summaries(&mut tx, board, search, filters)
+                .map_err(|_| internal())?
+            {
+                by_group
+                    .entry(summary.group_id)
+                    .or_default()
+                    .push(GqlGroupColumnSummary {
+                        column_id: summary.column_id,
+                        label_id: summary.label_id,
+                        count: i32::try_from(summary.count).map_err(|_| internal())?,
+                        start: summary.start,
+                        end: summary.end,
+                        value: summary.value,
+                    });
+            }
+            Some(by_group)
+        } else {
+            None
+        };
         let rows = if include_items {
             store::load_items(&mut tx, board)
                 .map_err(|_| internal())?
@@ -227,6 +260,9 @@ impl GraphqlContext {
             .into_iter()
             .enumerate()
             .map(|(position, group)| {
+                let summaries = summaries
+                    .as_mut()
+                    .map(|by_group| by_group.remove(&group.id).unwrap_or_default());
                 Ok(GqlBoardGroup {
                     id: group.id,
                     board_id: requested,
@@ -238,6 +274,7 @@ impl GraphqlContext {
                     color: group.colour,
                     item_count: i32::try_from(group.item_count).map_err(|_| internal())?,
                     subitem_count: i32::try_from(group.subitem_count).map_err(|_| internal())?,
+                    summaries,
                 })
             })
             .collect::<FieldResult<Vec<_>>>()?;
@@ -584,6 +621,7 @@ impl Query {
         context: &GraphqlContext,
         board_id: Uuid,
         #[graphql(default = true)] include_items: bool,
+        #[graphql(default = false)] include_column_summaries: bool,
         search: Option<String>,
         filters: Option<GqlViewFilters>,
     ) -> FieldResult<GqlBoardSnapshot> {
@@ -592,7 +630,13 @@ impl Query {
         if include_items && (!search.is_empty() || filters != ViewFilters::default()) {
             return Err(bad_input());
         }
-        context.read_board(board_id, include_items, search, &filters)
+        context.read_board(
+            board_id,
+            include_items,
+            include_column_summaries,
+            search,
+            &filters,
+        )
     }
 
     fn main_table_window(

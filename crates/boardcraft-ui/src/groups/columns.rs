@@ -266,6 +266,8 @@ pub(super) struct Columns {
     generation: u64,
     search: Entity<InputState>,
     request: Option<Task<()>>,
+    summary_request: Option<Task<()>>,
+    summary_dirty: bool,
     drafts: Option<Task<()>>,
     draft_error: bool,
     retry_read_error: Option<EditError>,
@@ -305,6 +307,8 @@ impl Columns {
             generation: 0,
             search,
             request: None,
+            summary_request: None,
+            summary_dirty: false,
             drafts: None,
             draft_error: false,
             retry_read_error: None,
@@ -344,6 +348,18 @@ fn text_cell_kind(kind: ColumnKind) -> bool {
             | ColumnKind::Dropdown
             | ColumnKind::Tags
             | ColumnKind::Date
+    )
+}
+
+fn summarizes(kind: ColumnKind) -> bool {
+    matches!(
+        kind,
+        ColumnKind::Status
+            | ColumnKind::Number
+            | ColumnKind::Date
+            | ColumnKind::Week
+            | ColumnKind::Vote
+            | ColumnKind::ProgressTracking
     )
 }
 
@@ -527,70 +543,7 @@ impl Table {
                 cell.update(cx, |cell, cx| cell.unavailable(w, cx));
             }
         }
-        for accepted in &read.cells {
-            let Some(column) = read.columns.iter().find(|column| {
-                column.id == accepted.column_id
-                    && matches!(
-                        column.kind,
-                        ColumnKind::Text
-                            | ColumnKind::LongText
-                            | ColumnKind::Number
-                            | ColumnKind::Checkbox
-                            | ColumnKind::Rating
-                            | ColumnKind::ColorPicker
-                            | ColumnKind::Link
-                            | ColumnKind::Email
-                            | ColumnKind::Phone
-                            | ColumnKind::Hour
-                            | ColumnKind::Country
-                            | ColumnKind::Week
-                            | ColumnKind::Location
-                            | ColumnKind::Timeline
-                            | ColumnKind::WorldClock
-                            | ColumnKind::Doc
-                            | ColumnKind::Vote
-                            | ColumnKind::ItemId
-                            | ColumnKind::CreationLog
-                            | ColumnKind::LastUpdated
-                            | ColumnKind::ProgressTracking
-                            | ColumnKind::AutoNumber
-                            | ColumnKind::Button
-                            | ColumnKind::People
-                            | ColumnKind::Dropdown
-                            | ColumnKind::Tags
-                            | ColumnKind::Date
-                    )
-            }) else {
-                continue;
-            };
-            let name = self.rows.get(&accepted.item_id).map_or_else(
-                || "Unavailable item".into(),
-                |row| row.read(cx).accepted_title().to_owned(),
-            );
-            let id = (accepted.column_id, accepted.item_id);
-            if let Some(cell) = self.columns.text.get(&id) {
-                cell.update(cx, |cell, cx| {
-                    cell.sync(accepted, &column.title, &name, &column.labels, cx);
-                    cell.sync_button_settings(column.button.as_ref(), cx);
-                });
-            } else if !self.row_windows.used() || !TextCell::can_render_idle(&accepted.value) {
-                let cell = cx.new(|cx| {
-                    TextCell::new(
-                        self.binding.clone(),
-                        read.actor_id,
-                        self.board,
-                        accepted.clone(),
-                        w,
-                        cx,
-                    )
-                });
-                cell.update(cx, |cell, cx| {
-                    cell.sync(accepted, &column.title, &name, &column.labels, cx);
-                    cell.sync_button_settings(column.button.as_ref(), cx);
-                });
-                self.retain_text_cell(id, cell, w, cx);
-            }
-        }
+        self.sync_text_cells(&read, w, cx);
         self.columns.error = false;
         self.columns.loading = false;
         self.columns.menu = None;
@@ -607,6 +560,108 @@ impl Table {
         }
         self.discover_bulk_status_journal(cx);
         cx.notify();
+    }
+
+    fn sync_text_cells(&mut self, read: &ColumnTable, w: &mut Window, cx: &mut Context<Self>) {
+        let blocked = self.cell_controls_blocked();
+        for accepted in &read.cells {
+            let Some(column) = read
+                .columns
+                .iter()
+                .find(|column| column.id == accepted.column_id && text_cell_kind(column.kind))
+            else {
+                continue;
+            };
+            let id = (accepted.column_id, accepted.item_id);
+            let existing = self.columns.text.get(&id);
+            if existing.is_none()
+                && self.row_windows.used()
+                && TextCell::can_render_idle(&accepted.value)
+            {
+                continue;
+            }
+            let name = self.rows.get(&accepted.item_id).map_or_else(
+                || "Unavailable item".into(),
+                |row| row.read(cx).accepted_title().to_owned(),
+            );
+            let cell = existing.cloned().unwrap_or_else(|| {
+                cx.new(|cx| {
+                    TextCell::new(
+                        self.binding.clone(),
+                        read.actor_id,
+                        self.board,
+                        accepted.clone(),
+                        w,
+                        cx,
+                    )
+                })
+            });
+            cell.update(cx, |cell, cx| {
+                cell.sync(accepted, &column.title, &name, &column.labels, cx);
+                cell.sync_button_settings(column.button.as_ref(), cx);
+                cell.configure(self.presentation, self.read.is_editable(), blocked, cx);
+            });
+            if existing.is_none() {
+                self.retain_text_cell(id, cell, w, cx);
+            }
+        }
+    }
+
+    pub(super) fn can_merge_column_page(&self, read: &ColumnTable) -> bool {
+        self.columns.draft_actor == Some(read.actor_id)
+            && self.columns.accepted.as_ref().is_some_and(|current| {
+                current.actor_id == read.actor_id
+                    && current.board_revision == read.board_revision
+                    && current.user_presentation == read.user_presentation
+                    && current.can_manage == read.can_manage
+                    && current.columns == read.columns
+                    && current.hidden_columns == read.hidden_columns
+            })
+    }
+
+    pub(super) fn merge_column_page(
+        &mut self,
+        mut read: ColumnTable,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        read.cells.retain(|cell| {
+            self.accepted_value(cell.column_id, cell.item_id)
+                .is_none_or(|current| current.revision <= cell.revision)
+        });
+        self.sync_files_cells(&read, w, cx);
+        self.sync_connection_cells(&read, w, cx);
+        self.sync_text_cells(&read, w, cx);
+        let mut timers_changed = false;
+        let mirror_slot = self.mirror_slot(cx);
+        let mut mirror_changed = false;
+        let accepted = self
+            .columns
+            .accepted
+            .as_mut()
+            .expect("column structure checked");
+        for cell in read.cells {
+            let slot = (cell.column_id, cell.item_id);
+            mirror_changed |= mirror_slot == Some(slot);
+            timers_changed |= matches!(&cell.value, CellValue::TimeTracking(value) if value.running_since.is_some());
+            match self.columns.cell_index.entry(slot) {
+                std::collections::hash_map::Entry::Occupied(index) => {
+                    let current = &mut accepted.cells[*index.get()];
+                    timers_changed |= matches!(&current.value, CellValue::TimeTracking(value) if value.running_since.is_some());
+                    *current = cell;
+                }
+                std::collections::hash_map::Entry::Vacant(index) => {
+                    index.insert(accepted.cells.len());
+                    accepted.cells.push(cell);
+                }
+            }
+        }
+        if timers_changed {
+            self.sync_time_tick(cx);
+        }
+        if mirror_changed {
+            self.sync_open_mirror(None, true, cx);
+        }
     }
 
     /// Apply one peer's accepted cells without rebuilding the board. Local
@@ -946,8 +1001,11 @@ impl Table {
         if columns.cells[index].revision > saved.revision {
             return;
         }
-        columns.cells[index] = saved.clone();
         let kind = saved.value.kind();
+        let refresh_summary = summarizes(kind)
+            && columns.cells[index].value != saved.value
+            && self.read.search_revision().is_none();
+        columns.cells[index] = saved.clone();
         let Some(mut row) = self
             .read
             .groups()
@@ -958,6 +1016,7 @@ impl Table {
         else {
             return;
         };
+        let refresh_summary = refresh_summary && row.parent_item_id.is_none();
         if row.revision.checked_add(1) != Some(saved.revision) {
             if saved.revision > row.revision {
                 if self.read.search_revision().is_none()
@@ -966,6 +1025,9 @@ impl Table {
                     self.columns.refresh_needed = true;
                 }
                 self.refresh_item_derived(saved.item_id, saved.revision, Some(kind), w, cx);
+            }
+            if refresh_summary {
+                self.refresh_group_summaries(w, cx);
             }
             return;
         }
@@ -998,6 +1060,62 @@ impl Table {
             });
         }
         self.refresh_item_derived(saved.item_id, saved.revision, Some(kind), w, cx);
+        if refresh_summary {
+            self.refresh_group_summaries(w, cx);
+        }
+    }
+
+    pub(super) fn refresh_group_summaries(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.read.is_structure()
+            || !self
+                .read
+                .groups()
+                .iter()
+                .any(|group| group.summaries().is_some())
+        {
+            return;
+        }
+        if self.columns.summary_request.is_some() {
+            self.columns.summary_dirty = true;
+            return;
+        }
+        let (binding, board) = (self.binding.clone(), self.board);
+        let search = self.window_search().to_owned();
+        let filters = self.view_filters.clone();
+        let search_revision = self.read.search_revision();
+        self.columns.summary_request = Some(cx.spawn_in(w, async move |table, cx| {
+            let read =
+                session::table_structure_with_filters(&binding, board, &search, &filters).await;
+            let _ = table.update_in(cx, |table, w, cx| {
+                table.columns.summary_request = None;
+                if std::mem::take(&mut table.columns.summary_dirty) {
+                    table.refresh_group_summaries(w, cx);
+                    return;
+                }
+                if table.board != board
+                    || table.window_search() != search
+                    || table.view_filters != filters
+                {
+                    return;
+                }
+                let current_projection =
+                    search_revision.is_some() && table.read.search_revision() == search_revision;
+                match read {
+                    Ok((read, _)) => {
+                        if table.read.replace_summaries(&read) {
+                            cx.notify();
+                        } else if current_projection && read.search_revision() != search_revision {
+                            table.external_board_change(w, cx);
+                        }
+                    }
+                    Err(error @ (EditError::PermissionDenied | EditError::SessionRejected)) => {
+                        cx.emit(AccessLost(error))
+                    }
+                    Err(_) if current_projection => table.external_board_change(w, cx),
+                    Err(_) => {}
+                }
+            });
+        }));
     }
 
     pub(super) fn refresh_item_derived(
@@ -1257,13 +1375,17 @@ impl Table {
         cx.notify();
     }
 
-    pub(super) fn configure_text_cells(&self, cx: &mut Context<Self>) {
-        let blocked = self.host_busy
+    pub(super) fn cell_controls_blocked(&self) -> bool {
+        self.host_busy
             || self.editor.is_some()
             || self.columns.editor.is_some()
             || self.filter_dialog.is_some()
             || self.views_open
-            || self.status.labels_active();
+            || self.status.labels_active()
+    }
+
+    pub(super) fn configure_text_cells(&self, cx: &mut Context<Self>) {
+        let blocked = self.cell_controls_blocked();
         for cell in self.columns.text.values() {
             cell.update(cx, |cell, cx| {
                 cell.configure(self.presentation, self.read.is_editable(), blocked, cx)
@@ -1522,17 +1644,9 @@ impl Table {
     }
 
     pub(super) fn has_column_summary(&self) -> bool {
-        self.column_definitions().iter().any(|column| {
-            matches!(
-                column.kind,
-                ColumnKind::Status
-                    | ColumnKind::Number
-                    | ColumnKind::Date
-                    | ColumnKind::Week
-                    | ColumnKind::Vote
-                    | ColumnKind::ProgressTracking
-            )
-        })
+        self.column_definitions()
+            .iter()
+            .any(|column| summarizes(column.kind))
     }
 
     pub(super) fn ordered_columns(&self) -> Vec<BoardColumn> {
@@ -2069,7 +2183,9 @@ impl Table {
     ) -> Option<AnyElement> {
         let columns = self.column_definitions();
         let group_read = self.read.groups().iter().find(|read| read.id() == group)?;
-        let values_loaded = group_read.items().len() == group_read.item_count();
+        let summaries = group_read.summaries();
+        let values_loaded =
+            summaries.is_some() || group_read.items().len() == group_read.item_count();
         let items = group_read
             .items()
             .iter()
@@ -2083,6 +2199,12 @@ impl Table {
             .summary();
         for index in tracks.visible.clone() {
             let column = &columns[index];
+            let aggregate = summaries.map(|summaries| {
+                summaries
+                    .iter()
+                    .filter(|summary| summary.column_id == column.id)
+            });
+            let value = aggregate.clone().and_then(|mut entries| entries.next());
             let mut label = None;
             let mut cell = div()
                 .size_full()
@@ -2099,46 +2221,76 @@ impl Table {
                     group,
                     column,
                     items.clone().map(|item| item.id),
+                    aggregate.map(|entries| {
+                        entries.map(|entry| (entry.label_id.as_deref(), entry.count))
+                    }),
                     cx,
                 ));
             } else if values_loaded && column.kind == ColumnKind::Number {
-                let total = boardcraft_mobile_edit_client::sum_number_texts(
-                    items
-                        .clone()
-                        .filter_map(|item| self.summary_value(column.id, item.id, cx))
-                        .filter_map(|cell| cell.value.content()),
-                );
+                let total = if summaries.is_some() {
+                    value
+                        .and_then(|entry| entry.value.as_deref())
+                        .unwrap_or("0")
+                        .to_owned()
+                } else {
+                    boardcraft_mobile_edit_client::sum_number_texts(
+                        items
+                            .clone()
+                            .filter_map(|item| self.summary_value(column.id, item.id, cx))
+                            .filter_map(|cell| cell.value.content()),
+                    )
+                };
                 label = Some(total.clone());
                 cell = cell.child(total);
             } else if values_loaded && column.kind == ColumnKind::Vote {
-                let mut votes = 0;
-                let mut voters = std::collections::HashSet::new();
-                for item in items.clone() {
-                    if let Some(TypedCell {
-                        value: CellValue::Vote(Some(value)),
-                        ..
-                    }) = self.summary_value(column.id, item.id, cx)
-                    {
-                        votes += value.voters().len();
-                        voters.extend(value.voters());
+                let (votes, unique) = if summaries.is_some() {
+                    value.map_or((0, 0), |entry| {
+                        (
+                            entry.count,
+                            entry
+                                .value
+                                .as_deref()
+                                .and_then(|value| value.parse().ok())
+                                .unwrap_or(0),
+                        )
+                    })
+                } else {
+                    let mut votes = 0;
+                    let mut voters = std::collections::HashSet::new();
+                    for item in items.clone() {
+                        if let Some(TypedCell {
+                            value: CellValue::Vote(Some(value)),
+                            ..
+                        }) = self.summary_value(column.id, item.id, cx)
+                        {
+                            votes += value.voters().len();
+                            voters.extend(value.voters());
+                        }
                     }
-                }
-                let unique = voters.len();
+                    (votes, voters.len())
+                };
                 let vote = if votes == 1 { "vote" } else { "votes" };
                 let voter = if unique == 1 { "voter" } else { "voters" };
                 cell = cell.child(format!("{votes} {vote} · {unique} {voter}"));
             } else if values_loaded && column.kind == ColumnKind::ProgressTracking {
-                let (sum, count) = items.clone().fold((0_u64, 0_u64), |(sum, count), item| {
-                    let points = match self
-                        .summary_value(column.id, item.id, cx)
-                        .map(|cell| &cell.value)
-                    {
-                        Some(CellValue::ProgressTracking(points)) => u64::from(*points),
-                        _ => 0,
-                    };
-                    (sum + points, count + 1)
-                });
-                let average = (sum + count / 2).checked_div(count).unwrap_or(0) as u16;
+                let average = if summaries.is_some() {
+                    value
+                        .and_then(|entry| entry.value.as_deref())
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0)
+                } else {
+                    let (sum, count) = items.clone().fold((0_u64, 0_u64), |(sum, count), item| {
+                        let points = match self
+                            .summary_value(column.id, item.id, cx)
+                            .map(|cell| &cell.value)
+                        {
+                            Some(CellValue::ProgressTracking(points)) => u64::from(*points),
+                            _ => 0,
+                        };
+                        (sum + points, count + 1)
+                    });
+                    (sum + count / 2).checked_div(count).unwrap_or(0) as u16
+                };
                 cell = cell.child(progress_tracking::bar(
                     key(format!("group-progress-{group}-{}", column.id)),
                     format!("{} group progress", column.title),
@@ -2148,11 +2300,15 @@ impl Table {
             } else if values_loaded && matches!(column.kind, ColumnKind::Date | ColumnKind::Week) {
                 let format = self.binding.user_presentation().date_format;
                 let summary = if column.kind == ColumnKind::Week {
-                    let first = items
-                        .clone()
-                        .filter_map(|item| self.summary_value(column.id, item.id, cx))
-                        .filter_map(|cell| cell.value.content())
-                        .min();
+                    let first = if summaries.is_some() {
+                        value.and_then(|entry| entry.start.as_deref())
+                    } else {
+                        items
+                            .clone()
+                            .filter_map(|item| self.summary_value(column.id, item.id, cx))
+                            .filter_map(|cell| cell.value.content())
+                            .min()
+                    };
                     first.map_or_else(
                         || "–".into(),
                         |start| {
@@ -2165,41 +2321,67 @@ impl Table {
                         },
                     )
                 } else {
-                    let (first, last) = items
-                        .clone()
-                        .filter_map(|item| self.summary_value(column.id, item.id, cx))
-                        .filter_map(|cell| match &cell.value {
-                            CellValue::Date(Some(date)) => Some(date.date.as_str()),
-                            _ => None,
+                    let (first, last) = if summaries.is_some() {
+                        value.map_or((None, None), |entry| {
+                            (entry.start.as_deref(), entry.end.as_deref())
                         })
-                        .fold((None::<&str>, None::<&str>), |(first, last), day| {
-                            (
-                                Some(first.map_or(day, |first| first.min(day))),
-                                Some(last.map_or(day, |last| last.max(day))),
-                            )
-                        });
+                    } else {
+                        items
+                            .clone()
+                            .filter_map(|item| self.summary_value(column.id, item.id, cx))
+                            .filter_map(|cell| match &cell.value {
+                                CellValue::Date(Some(date)) => Some(date.date.as_str()),
+                                _ => None,
+                            })
+                            .fold((None::<&str>, None::<&str>), |(first, last), day| {
+                                (
+                                    Some(first.map_or(day, |first| first.min(day))),
+                                    Some(last.map_or(day, |last| last.max(day))),
+                                )
+                            })
+                    };
                     match (first, last) {
                         (Some(start), Some(end)) if start == end => {
                             super::text_cell::date_caption(start, true, format)
                         }
                         (Some(start), Some(end))
-                            if start[..7] == end[..7] && format == UserDateFormat::MonthFirst =>
+                            if start
+                                .get(..7)
+                                .zip(end.get(..7))
+                                .is_some_and(|(a, b)| a == b)
+                                && format == UserDateFormat::MonthFirst =>
                         {
                             format!(
                                 "{} - {}, {}",
                                 super::text_cell::date_caption(start, false, format),
-                                end[8..].parse::<u32>().unwrap_or(0),
-                                &end[..4]
+                                end.get(8..)
+                                    .and_then(|part| part.parse::<u32>().ok())
+                                    .unwrap_or(0),
+                                end.get(..4).unwrap_or_default()
                             )
                         }
-                        (Some(start), Some(end)) if start[..7] == end[..7] => format!(
-                            "{} - {}",
-                            start[8..].parse::<u32>().unwrap_or(0),
-                            super::text_cell::date_caption(end, true, format)
-                        ),
+                        (Some(start), Some(end))
+                            if start
+                                .get(..7)
+                                .zip(end.get(..7))
+                                .is_some_and(|(a, b)| a == b) =>
+                        {
+                            format!(
+                                "{} - {}",
+                                start
+                                    .get(8..)
+                                    .and_then(|part| part.parse::<u32>().ok())
+                                    .unwrap_or(0),
+                                super::text_cell::date_caption(end, true, format)
+                            )
+                        }
                         (Some(start), Some(end)) => format!(
                             "{} - {}",
-                            super::text_cell::date_caption(start, start[..4] != end[..4], format),
+                            super::text_cell::date_caption(
+                                start,
+                                start.get(..4) != end.get(..4),
+                                format
+                            ),
                             super::text_cell::date_caption(end, true, format)
                         ),
                         _ => "–".into(),
@@ -2263,19 +2445,24 @@ impl Table {
         )
     }
 
-    fn status_distribution(
-        &self,
+    fn status_distribution<'a>(
+        &'a self,
         group: &str,
         column: &BoardColumn,
         items: impl Iterator<Item = Uuid>,
+        aggregate: Option<impl Iterator<Item = (Option<&'a str>, usize)>>,
         cx: &App,
     ) -> Option<impl IntoElement> {
         let choices = self.status.choices(column.id)?;
         let mut counts = HashMap::new();
-        for item in items {
-            *counts
-                .entry(self.summary_status(column.id, item)?)
-                .or_insert(0usize) += 1;
+        if let Some(aggregate) = aggregate {
+            counts.extend(aggregate);
+        } else {
+            for item in items {
+                *counts
+                    .entry(self.summary_status(column.id, item)?)
+                    .or_insert(0usize) += 1;
+            }
         }
         let total: usize = counts.values().sum();
         if total == 0 {

@@ -23,6 +23,129 @@ fn reconnect(config: &Config, schema: &str) -> Client {
 }
 
 #[test]
+fn main_table_summaries_aggregate_matching_roots() {
+    let schema = format!("table_summary_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&test_config(), "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let [first, second, child, archived] = std::array::from_fn(|_| Uuid::new_v4());
+    let mut seed = Board::new(board);
+    for (id, name) in [
+        (first, "Report one"),
+        (second, "Notes"),
+        (child, "Report subitem"),
+        (archived, "Report archived"),
+    ] {
+        seed.add_item(ItemId::new(id).unwrap(), name).unwrap();
+    }
+    store::create_board(&mut db, &seed).unwrap();
+    db.execute(
+        "UPDATE board_items SET parent_item_id=$1 WHERE id=$2",
+        &[&first, &child],
+    )
+    .unwrap();
+    db.execute("UPDATE board_items SET state=1 WHERE id=$1", &[&archived])
+        .unwrap();
+    let board_id = board.as_uuid();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1",
+            &[&board_id],
+        )
+        .unwrap()
+        .get(0);
+    db.execute(
+        "UPDATE status_labels SET is_done=true WHERE column_id=$1 AND key='done'",
+        &[&status],
+    )
+    .unwrap();
+    let [number, date, week, vote, progress] = std::array::from_fn(|_| Uuid::new_v4());
+    for (position, (id, kind)) in [
+        (number, "number"),
+        (date, "date"),
+        (week, "week"),
+        (vote, "vote"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        db.execute(
+            "INSERT INTO board_columns(board_id,id,title,kind,position) VALUES ($1,$2,$3,$3,$4)",
+            &[&board_id, &id, &kind, &((position + 1) as i64)],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position,progress_sources,progress_weights)
+         VALUES ($1,$2,'Progress','progress_tracking',5,ARRAY[$3::uuid],ARRAY[10000::smallint])",
+        &[&board_id, &progress, &status],
+    )
+    .unwrap();
+    let voters = [Uuid::new_v4().to_string(), Uuid::new_v4().to_string()];
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,value,number_value,date_value,people) VALUES
+            ($1,$2,$3,'status',1,'done',NULL,NULL,NULL),
+            ($1,$4,$3,'number',1,NULL,2.50,NULL,NULL),
+            ($1,$4,$5,'number',1,NULL,-0.125,NULL,NULL),
+            ($1,$4,$6,'number',1,NULL,999,NULL,NULL),
+            ($1,$4,$7,'number',1,NULL,999,NULL,NULL),
+            ($1,$8,$3,'date',1,NULL,NULL,'2026-12-03',NULL),
+            ($1,$8,$5,'date',1,NULL,NULL,'2026-12-09',NULL),
+            ($1,$9,$3,'week',1,NULL,NULL,'2026-12-07',NULL),
+            ($1,$9,$5,'week',1,NULL,NULL,'2026-11-30',NULL),
+            ($1,$10,$3,'vote',1,NULL,NULL,NULL,ARRAY[$11::text,$12::text]),
+            ($1,$10,$5,'vote',1,NULL,NULL,NULL,ARRAY[$11::text])",
+        &[&board_id,&status,&first,&number,&second,&child,&archived,&date,&week,&vote,&voters[0],&voters[1]],
+    )
+    .unwrap();
+
+    let filters = boardcraft_board::views::ViewFilters::default();
+    let summaries = store::load_main_table_summaries(&mut db, board, "", &filters).unwrap();
+    assert!(summaries.iter().all(|summary| summary.group_id == "main"));
+    let lookup = |column| {
+        summaries
+            .iter()
+            .find(|summary| summary.column_id == column)
+            .unwrap()
+    };
+    assert_eq!(lookup(number).value.as_deref(), Some("2.375"));
+    assert_eq!(lookup(date).start.as_deref(), Some("2026-12-03"));
+    assert_eq!(lookup(date).end.as_deref(), Some("2026-12-09"));
+    assert_eq!(lookup(week).start.as_deref(), Some("2026-11-30"));
+    assert_eq!(lookup(progress).value.as_deref(), Some("5000"));
+    assert_eq!(
+        (lookup(vote).count, lookup(vote).value.as_deref()),
+        (3, Some("2"))
+    );
+    let labels: Vec<_> = summaries
+        .iter()
+        .filter(|summary| summary.column_id == status)
+        .map(|summary| (summary.label_id.as_deref(), summary.count))
+        .collect();
+    assert_eq!(labels, [(Some("done"), 1), (None, 1)]);
+
+    let filters = boardcraft_board::views::ViewFilters {
+        status_values: vec!["done".into()],
+        group_ids: vec!["main".into()],
+        ..filters
+    };
+    let filtered = store::load_main_table_summaries(&mut db, board, "Report", &filters).unwrap();
+    assert_eq!(
+        filtered
+            .iter()
+            .find(|summary| summary.column_id == number)
+            .unwrap()
+            .value
+            .as_deref(),
+        Some("2.50")
+    );
+}
+
+#[test]
 fn item_import_keeps_reviews_and_replays_a_duplicate_only_receipt() {
     use store::item_import::{
         self, ItemImportConfig, ItemImportDuplicates, ItemImportError, ItemImportReceipt,

@@ -49,7 +49,7 @@ pub mod monday;
 pub use item_import::ItemImportError;
 mod main_table;
 pub use group_order::reorder_groups;
-pub use main_table::set_main_table_fold;
+pub use main_table::{GroupColumnSummary, load_main_table_summaries, set_main_table_fold};
 mod lifecycle;
 pub use group_lifecycle::{archived_groups, recovery_groups, transition_group};
 pub use lifecycle::{

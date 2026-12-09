@@ -1992,7 +1992,7 @@ fn read_column_definitions(
     Ok(definitions)
 }
 
-const PROGRESS_VALUE: &str = "CASE WHEN c.kind='progress_tracking' THEN (
+pub(super) const PROGRESS_VALUE: &str = "CASE WHEN c.kind='progress_tracking' THEN (
     SELECT COALESCE(sum(weight.basis_points),0)::integer
     FROM unnest(c.progress_sources,c.progress_weights) AS weight(column_id,basis_points)
     JOIN board_columns source ON source.id=weight.column_id

@@ -311,7 +311,7 @@ fn graphql_board_read_supports_variables_and_operation_name() {
 
 #[test]
 fn main_table_structure_preserves_counts_without_item_or_cell_values() {
-    let f = Fixture::start();
+    let f = Fixture::with_titles(["Review", "Draft"]);
     let login = Uuid::new_v4().to_string();
     let password = Uuid::new_v4().to_string();
     let actor = f.seed_account(&login, &password, Role::Member);
@@ -333,6 +333,20 @@ fn main_table_structure_preserves_counts_without_item_or_cell_values() {
         &[&f.board],
     )
     .unwrap();
+    let amount = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO board_columns(id,board_id,title,kind,position) VALUES($1,$2,'Amount','number',1)",
+        &[&amount, &f.board],
+    )
+    .unwrap();
+    for (item, value) in [(FIRST, "5"), (SECOND, "7")] {
+        db.execute(
+            "INSERT INTO item_cells(board_id,column_id,item_id,kind,number_value,revision)
+             VALUES($1,$2,$3,'number',$4::text::numeric,1)",
+            &[&f.board, &amount, &item, &value],
+        )
+        .unwrap();
+    }
     drop(db);
     let host =
         Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
@@ -340,11 +354,27 @@ fn main_table_structure_preserves_counts_without_item_or_cell_values() {
     let client =
         boardcraft_mobile_edit_client::EditClient::with_bearer(host.port, token.encoded()).unwrap();
 
+    let scoped = gql(
+        f.host.port,
+        Some(token.encoded()),
+        json!({
+            "query": "query($id: UUID!) { board(boardId: $id, includeColumnSummaries: true) { groups { summaries { columnId } } } }",
+            "variables": {"id": f.board}
+        }),
+    );
+    assert_eq!(scoped.status, 200);
+    let scoped = json_body(&scoped);
+    assert!(scoped["errors"].is_null(), "{scoped}");
+    assert_eq!(
+        scoped["data"]["board"]["groups"][0]["summaries"],
+        Value::Null
+    );
+
     let requested_items = gql(
         host.port,
         Some(token.encoded()),
         json!({
-            "query": "query($id: UUID!) { board(boardId: $id, includeItems: false) { items { id } } }",
+            "query": "query($id: UUID!) { board(boardId: $id, includeItems: false) { items { id } groups { summaries { columnId } } } }",
             "variables": {"id": f.board}
         }),
     );
@@ -352,6 +382,10 @@ fn main_table_structure_preserves_counts_without_item_or_cell_values() {
     assert_eq!(
         payload(&json_body(&requested_items), "board")["items"],
         json!([])
+    );
+    assert_eq!(
+        payload(&json_body(&requested_items), "board")["groups"][0]["summaries"],
+        Value::Null
     );
 
     let structure = client.read_main_table_structure(f.board).unwrap();
@@ -366,7 +400,36 @@ fn main_table_structure_preserves_counts_without_item_or_cell_values() {
         assert_eq!(group.colour(), full.colour());
         assert_eq!(group.item_count(), full.items().len());
         assert!(group.items().is_empty());
+        assert!(full.summaries().is_none());
     }
+    let total = |read: &boardcraft_mobile_edit_client::MainTableRead| {
+        read.groups()[0]
+            .summaries()
+            .unwrap()
+            .iter()
+            .find(|entry| entry.column_id == amount)
+            .and_then(|entry| entry.value.clone())
+            .unwrap()
+    };
+    assert_eq!(total(&structure), "12");
+    assert_eq!(structure.groups()[1].summaries().unwrap(), []);
+    let filtered = client
+        .read_main_table_structure_with_search(f.board, "Review")
+        .unwrap();
+    assert!(filtered.search_revision().is_some());
+    assert_eq!(filtered.groups()[0].item_count(), 1);
+    assert_eq!(total(&filtered), "5");
+
+    let mut loaded = structure.clone();
+    loaded.replace_loaded_items(
+        structure.groups()[0].id(),
+        accepted.groups()[0].items().to_vec(),
+    );
+    assert!(!loaded.replace_summaries(&filtered));
+    assert!(loaded.replace_summaries(&structure));
+    assert_eq!(loaded.groups()[0].items(), accepted.groups()[0].items());
+    assert_eq!(total(&loaded), "12");
+
     let structure = client.read_column_structure(f.board).unwrap();
     let accepted = client.read_columns(f.board).unwrap();
     assert_eq!(structure.columns, accepted.columns);

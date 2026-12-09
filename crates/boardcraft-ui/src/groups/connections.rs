@@ -1949,6 +1949,15 @@ impl Table {
                 });
             }
         }
+        self.sync_connection_cells(read, w, cx);
+    }
+
+    pub(super) fn sync_connection_cells(
+        &mut self,
+        read: &ColumnTable,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         for accepted in &read.cells {
             let Some(column) = read.columns.iter().find(|column| {
                 column.id == accepted.column_id
@@ -2005,6 +2014,15 @@ impl Table {
                         w,
                         cx,
                     )
+                });
+                cell.update(cx, |cell, cx| {
+                    cell.configure(
+                        self.presentation,
+                        self.read.is_editable(),
+                        self.read.is_manageable(),
+                        self.cell_controls_blocked(),
+                        cx,
+                    );
                 });
                 self.columns.subscriptions.push(cx.subscribe_in(
                     &cell,
