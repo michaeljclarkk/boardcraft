@@ -106,6 +106,36 @@ struct Entry {
     _events: Subscription,
 }
 
+/// A just-archived or just-deleted selection, offered through the existing
+/// lifecycle restore endpoints. Revisions are the post-transition values.
+#[derive(Clone)]
+struct SelectionUndo {
+    deleted: bool,
+    items: Vec<(Uuid, i64)>,
+    board_revision: i64,
+}
+
+/// One reverse lifecycle command per restored root, each advancing the board
+/// revision the same way the archive/delete did.
+fn selection_undo_commands(undo: &SelectionUndo) -> Vec<TableCommand> {
+    let action = if undo.deleted {
+        RootAction::RestoreDeleted
+    } else {
+        RootAction::Restore
+    };
+    undo.items
+        .iter()
+        .enumerate()
+        .map(|(index, (id, revision))| TableCommand::Root {
+            id: *id,
+            operation: Uuid::new_v4(),
+            board_revision: undo.board_revision + index as i64,
+            revision: *revision,
+            action: action.clone(),
+        })
+        .collect()
+}
+
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ItemEntryDraft {
     id: Uuid,
@@ -224,6 +254,7 @@ pub struct Table {
     editor: Option<Entity<Editor>>,
     recovery: Option<Entity<recovery::RecoveryDialog>>,
     undo_group: Option<(String, String, i64)>,
+    undo_selection: Option<SelectionUndo>,
     drag: Rc<RefCell<HeadingDrag>>,
     row_drags: HashMap<String, Rc<RefCell<HeadingDrag>>>,
     focus: FocusHandle,
@@ -313,6 +344,7 @@ impl Table {
             editor: None,
             recovery: None,
             undo_group: None,
+            undo_selection: None,
             drag: Rc::new(RefCell::new(HeadingDrag::default())),
             row_drags: HashMap::new(),
             focus: cx.focus_handle(),
@@ -1221,6 +1253,7 @@ impl Table {
 
     fn selection_bar(&self, cx: &mut Context<Self>) -> BoardSelectionBar {
         BoardSelectionBar::new(self.selection.len())
+            .compact(self.presentation.is_touch())
             .status_controls(self.bulk_status_controls(cx))
             .archive(
                 Button::new("archive-selected")
@@ -1687,6 +1720,7 @@ impl Table {
                             read.accept_item_name(accepted);
                         }
                         t.undo_group = None;
+                        t.undo_selection = None;
                         for (group, outcome) in outcomes {
                             if let Some(entry) = t.entries.get_mut(&group) {
                                 match outcome {
@@ -1947,6 +1981,7 @@ impl Table {
                 match saved {
                     Ok(()) => {
                         table.undo_group = None;
+                        table.undo_selection = None;
                         if let Some(entry) = table.entries.get_mut(&group) {
                             entry.uncertain = false;
                         }
@@ -2042,6 +2077,27 @@ impl Table {
             );
         let search = self.window_search().to_owned();
         let filters = self.view_filters.clone();
+        // A batch archive/delete moves each selected root one revision forward
+        // and the board one revision, so the reverse command is known exactly.
+        let selection_undo = if let TableCommand::Selection {
+            action,
+            board_revision,
+            items,
+            ..
+        } = &command
+            && matches!(action, SelectionAction::Archive | SelectionAction::Delete)
+        {
+            Some(SelectionUndo {
+                deleted: matches!(action, SelectionAction::Delete),
+                items: items
+                    .iter()
+                    .map(|(id, revision)| (*id, revision + 1))
+                    .collect(),
+                board_revision: board_revision + 1,
+            })
+        } else {
+            None
+        };
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
@@ -2067,6 +2123,7 @@ impl Table {
                 match saved {
                     Ok(()) => {
                         t.undo_group = None;
+                        t.undo_selection = selection_undo;
                         if matches!(command, TableCommand::Selection { .. }) {
                             t.clear_selection();
                         }
@@ -2131,6 +2188,7 @@ impl Table {
                                 t.close_editor(w, cx);
                             }
                             t.undo_group = None;
+                            t.undo_selection = None;
                             if let Some(Ok((read, staged_values))) = read {
                                 t.read = read;
                                 t.mount_snapshot(staged_values, None, w, cx);
@@ -2206,6 +2264,7 @@ impl Table {
                 match saved {
                     Ok(()) => {
                         table.undo_group = None;
+                        table.undo_selection = None;
                         table.reconcile = match read {
                             Some(Ok((next, windows))) => {
                                 !table.apply_item_reorder(order, next, windows, w, cx)
@@ -2521,6 +2580,81 @@ impl Table {
         self.selection.clear();
         self.selection_records.clear();
         self.selection_groups.clear();
+    }
+
+    /// Undo a batch archive/delete through the ordinary per-item lifecycle
+    /// endpoint. Each restore advances the board revision, so they run in order.
+    fn undo_selected_items(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.pending || self.reconcile || self.text_pending(cx) {
+            return;
+        }
+        let Some(undo) = self.undo_selection.take() else {
+            return;
+        };
+        if undo.items.is_empty() {
+            cx.notify();
+            return;
+        }
+        self.row_windows.invalidate();
+        self.pending = true;
+        self.message = "";
+        let windowed = self.read.is_structure();
+        let search = self.window_search().to_owned();
+        let filters = self.view_filters.clone();
+        let (binding, board, executor) = (
+            self.binding.clone(),
+            self.board,
+            cx.background_executor().clone(),
+        );
+        self.request = Some(cx.spawn_in(w, async move |t, cx| {
+            let mut failure = None;
+            for command in selection_undo_commands(&undo) {
+                if let Err(error) = session::command(&binding, board, &command, &executor).await {
+                    failure = Some(error);
+                    break;
+                }
+            }
+            let read = if failure == Some(EditError::SessionRejected) {
+                None
+            } else if windowed {
+                Some(
+                    row_windows::refresh_filtered_structure(&binding, board, &search, &filters)
+                        .await
+                        .map(|(read, columns)| (read, columns.map(|columns| (columns, None)))),
+                )
+            } else {
+                Some(
+                    session::table(&binding, board, &executor)
+                        .await
+                        .map(|read| (read, None)),
+                )
+            };
+            let _ = t.update_in(cx, |t, w, cx| {
+                t.pending = false;
+                match failure {
+                    None => {
+                        t.message = "";
+                    }
+                    Some(error @ (EditError::PermissionDenied | EditError::SessionRejected)) => {
+                        cx.emit(AccessLost(error));
+                    }
+                    Some(error) => {
+                        t.report(&error, cx);
+                        t.message =
+                            "Some items could not be restored. Use Archived & deleted content for the rest.";
+                    }
+                }
+                if let Some(Ok((read, staged_values))) = read {
+                    t.read = read;
+                    t.mount_snapshot(staged_values, None, w, cx);
+                    t.reconcile = false;
+                } else if failure.is_some() {
+                    t.reload(w, cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     fn apply_selection(&mut self, ids: Vec<Uuid>, checked: bool) -> bool {
@@ -2877,6 +3011,45 @@ impl Render for Table {
                             .label("Dismiss")
                             .on_click(cx.listener(|t, _, _, cx| {
                                 t.undo_group = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        if let Some(undo) = self.undo_selection.clone() {
+            let count = undo.items.len();
+            let subject = if undo.deleted { "deleted" } else { "archived" };
+            let message = format!(
+                "{count} item{} {subject}",
+                if count == 1 { " was" } else { "s were" }
+            );
+            body = body.child(
+                div()
+                    .id("undo-selection-notice")
+                    .role(Role::Status)
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("undo-selection-message")
+                            .role(Role::Status)
+                            .aria_label(message.clone())
+                            .test_support()
+                            .child(message),
+                    )
+                    .child(
+                        Button::new("undo-selection")
+                            .label("Undo")
+                            .disabled(self.busy() || !self.read.is_manageable())
+                            .on_click(cx.listener(|t, _, w, cx| t.undo_selected_items(w, cx))),
+                    )
+                    .child(
+                        Button::new("dismiss-undo-selection")
+                            .label("Dismiss")
+                            .on_click(cx.listener(|t, _, _, cx| {
+                                t.undo_selection = None;
                                 cx.notify();
                             })),
                     ),

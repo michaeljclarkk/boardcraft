@@ -206,6 +206,7 @@ pub struct BoardSelectionBar {
     delete: Option<Button>,
     move_to: Option<Button>,
     clear: Option<Button>,
+    compact: bool,
 }
 
 impl BoardSelectionBar {
@@ -217,7 +218,13 @@ impl BoardSelectionBar {
             delete: None,
             move_to: None,
             clear: None,
+            compact: false,
         }
+    }
+    /// Compact touch widths keep every action on the phone's one-row bar.
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
     }
     /// Column choice and label picker, owned by the client's accepted Status state.
     pub fn status_controls(mut self, controls: impl IntoElement) -> Self {
@@ -257,6 +264,7 @@ impl RenderOnce for BoardSelectionBar {
             (self.move_to, "Move to", "icons/arrow-right.svg"),
         ] {
             if let Some(button) = button {
+                let compact = self.compact;
                 let mut content = div().flex().flex_col().items_center().gap_1();
                 if !cfg!(target_os = "android") {
                     content = content.child(Icon::default().path(icon).small());
@@ -266,9 +274,17 @@ impl RenderOnce for BoardSelectionBar {
                         .ghost()
                         .accessibility_label(caption)
                         .h_full()
-                        .min_w_16()
+                        .min_w(if compact {
+                            gpui_kit::rems(2.5)
+                        } else {
+                            gpui_kit::rems(4.)
+                        })
                         .flex_shrink_0()
-                        .px_3()
+                        .px(if compact {
+                            gpui_kit::rems(0.5)
+                        } else {
+                            gpui_kit::rems(3.)
+                        })
                         .rounded_none()
                         .child(content.child(div().text_xs().child(caption))),
                 );
@@ -300,8 +316,16 @@ impl RenderOnce for BoardSelectionBar {
                     .justify_center()
                     .items_center()
                     .flex_shrink_0()
-                    .min_w_16()
-                    .px_3()
+                    .min_w(if self.compact {
+                        gpui_kit::rems(2.75)
+                    } else {
+                        gpui_kit::rems(4.)
+                    })
+                    .px(if self.compact {
+                        gpui_kit::rems(0.5)
+                    } else {
+                        gpui_kit::rems(3.)
+                    })
                     .rounded_l_lg()
                     .bg(cx.theme().primary)
                     .text_color(cx.theme().primary_foreground)
@@ -315,7 +339,11 @@ impl RenderOnce for BoardSelectionBar {
                     .label("×")
                     .accessibility_label("Clear item selection")
                     .h_full()
-                    .w_10()
+                    .w(if self.compact {
+                        gpui_kit::rems(2.)
+                    } else {
+                        gpui_kit::rems(2.5)
+                    })
                     .flex_shrink_0()
                     .rounded_none()
                     .border_l_1()

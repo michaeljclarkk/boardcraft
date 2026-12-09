@@ -1926,7 +1926,7 @@ fn selection_bar_overlays_scroll_without_reflow_and_returns_dialog_focus(cx: &mu
     cx.update_window(handle, |_, w, cx| {
         w.render_frame(cx);
         assert!(table.read(cx).editor.is_some());
-        assert_eq!(w.find("confirm").label(), Some("Archive"));
+        assert_eq!(w.find("confirm").label(), Some("Confirm"));
         w.press("escape", cx);
     })
     .unwrap();
@@ -2899,4 +2899,158 @@ fn parent_rows_expand_their_subitems_with_indent_and_an_add_row(cx: &mut TestApp
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn bulk_archive_dialog_matches_the_reference_copy(cx: &mut TestAppContext) {
+    let (handle, _) = visit_titles(cx, true, ["Ink", "Sketch"]);
+    let first = Uuid::from_u128(59);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click(format!("check-{first}"), cx);
+        w.click("archive-selected", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("batch-summary").label(),
+            Some("1 selected item. Any subitems move with their parent.")
+        );
+        assert_eq!(
+            w.find("batch-restore-note").label(),
+            Some("These items and their subitems will be hidden. Restore them from Archived & deleted content on this board.")
+        );
+        assert_eq!(w.find("confirm").label(), Some("Confirm"));
+        w.press("escape", cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn bulk_archive_shows_an_undo_notice_and_dismisses(cx: &mut TestAppContext) {
+    use boardcraft_mobile_edit_client::{SavedItem, SelectionAction, TableCommand, TableWindow};
+
+    let first = Uuid::from_u128(59);
+    let second = Uuid::from_u128(61);
+    let post = |revision| {
+        let groups = serde_json::from_value(json!([
+            {"id":"g-a","name":"Work","colour":"#443322","revision":1,
+                "collapsed":false,"items":[]},
+            {"id":"g-b","name":"Work","colour":"#443322","revision":1,
+                "collapsed":false,"items":[{"id":second,"revision":1,"title":"Sketch"}]}
+        ]))
+        .unwrap();
+        MainTableRead::from_response(groups, revision, 1, true, true).unwrap()
+    };
+    let mut columns = super::columns::tests::snapshot(240);
+    columns.board_revision = 8;
+    columns.cells.clear();
+    let window = TableWindow {
+        offset: 0,
+        board_revision: 8,
+        view_revision: 1,
+        search_revision: None,
+        items: vec![SavedItem {
+            parent_item_id: None,
+            id: second,
+            revision: 1,
+            title: "Sketch".into(),
+        }],
+        columns,
+        status: None,
+    };
+    let binding = session::Session::with_windowed_command_for_tests(
+        post(8),
+        window,
+        vec![],
+        TableCommand::Selection {
+            operation: Uuid::nil(),
+            board_revision: 7,
+            items: vec![(first, 1)],
+            action: SelectionAction::Archive,
+        },
+        Ok(()),
+    );
+    let (handle, table) = visit_session_titles(cx, true, ["Ink", "Sketch"], binding);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click(format!("check-{first}"), cx);
+        w.click("archive-selected", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("confirm").label(), Some("Confirm"));
+        w.click("confirm", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let board = table.read(cx);
+        assert!(!board.pending);
+        assert!(board.selection.is_empty());
+        assert_eq!(
+            w.find("undo-selection-message").label(),
+            Some("1 item was archived")
+        );
+        assert_eq!(w.find("undo-selection").label(), Some("Undo"));
+        w.click("dismiss-undo-selection", cx);
+        assert!(w.try_find("undo-selection-notice").is_none());
+    })
+    .unwrap();
+}
+
+#[test]
+fn selection_undo_commands_restore_each_root_in_order() {
+    use boardcraft_mobile_edit_client::{RootAction, TableCommand};
+
+    let first = Uuid::from_u128(59);
+    let second = Uuid::from_u128(61);
+    let commands = super::selection_undo_commands(&super::SelectionUndo {
+        deleted: false,
+        items: vec![(first, 2), (second, 3)],
+        board_revision: 9,
+    });
+    assert_eq!(commands.len(), 2);
+    match &commands[0] {
+        TableCommand::Root {
+            id,
+            board_revision,
+            revision,
+            action: RootAction::Restore,
+            ..
+        } => {
+            assert_eq!((*id, *board_revision, *revision), (first, 9, 2));
+        }
+        _ => panic!("first undo restores the first root"),
+    }
+    match &commands[1] {
+        TableCommand::Root {
+            id,
+            board_revision,
+            revision,
+            action: RootAction::Restore,
+            ..
+        } => {
+            assert_eq!((*id, *board_revision, *revision), (second, 10, 3));
+        }
+        _ => panic!("second undo restores the second root"),
+    }
+    let deleted = super::selection_undo_commands(&super::SelectionUndo {
+        deleted: true,
+        items: vec![(first, 2)],
+        board_revision: 4,
+    });
+    match &deleted[0] {
+        TableCommand::Root {
+            action: RootAction::RestoreDeleted,
+            ..
+        } => {}
+        _ => panic!("deleted items are restored from Trash"),
+    }
 }

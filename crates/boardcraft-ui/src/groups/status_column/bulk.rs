@@ -1994,7 +1994,11 @@ impl Table {
             .accessibility_label("Bulk edit status column")
             .track_focus(&self.status.bulk.chooser)
             .small()
-            .w(rems(9.5))
+            .w(rems(if self.presentation.is_touch() {
+                6.
+            } else {
+                9.5
+            }))
             // DropdownMenu's Popover wrapper is intrinsically sized; a percent
             // height resolves against its text, not the selection bar. Fill the
             // shared 70px bar's inner height explicitly (one border pixel each side).
