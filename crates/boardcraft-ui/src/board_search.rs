@@ -1,14 +1,14 @@
 //! Case-insensitive substring filtering over the already-authorized board list.
 
-use boardcraft_mobile_edit_client::BoardSummary;
+use boardcraft_mobile_edit_client::BoardRecord;
 use uuid::Uuid;
 
 /// Keep host order; scope to `workspace` when set; an empty query keeps every board.
 pub(crate) fn filter_workspace_boards<'a>(
-    boards: &'a [BoardSummary],
+    boards: &'a [BoardRecord],
     workspace: Option<Uuid>,
     query: &str,
-) -> Vec<&'a BoardSummary> {
+) -> Vec<&'a BoardRecord> {
     let query = query.to_lowercase();
     boards
         .iter()

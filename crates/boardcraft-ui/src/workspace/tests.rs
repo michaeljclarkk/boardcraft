@@ -1,8 +1,8 @@
 use super::*;
 use crate::groups::OpenView;
 use boardcraft_mobile_edit_client::{
-    HomeData, HomeDestination, HomeWorkspace, InboxNotification, MainTableRead, SavedView,
-    SearchScopeChoice, ThemePalette, ViewFilters, WorkspaceAsset, WorkspaceCollaborator,
+    BoardSummary, HomeData, HomeDestination, HomeWorkspace, InboxNotification, MainTableRead,
+    SavedView, SearchScopeChoice, ThemePalette, ViewFilters, WorkspaceAsset, WorkspaceCollaborator,
 };
 use gpui_kit::{
     AnyWindowHandle, Bounds, InputEvent, MouseButton, TestAppContext, TouchEvent, TouchId,
@@ -17,12 +17,13 @@ use std::{
 struct Services;
 
 impl WorkspaceTransport for Services {
-    fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>> {
+    fn list_boards(&self) -> WorkspaceFuture<Vec<BoardRecord>> {
         Box::pin(async {
-            Ok(vec![BoardSummary {
+            Ok(vec![BoardRecord {
                 id: Uuid::from_u128(201),
                 workspace_id: Uuid::from_u128(1),
                 name: "Review".into(),
+                ..BoardRecord::default()
             }])
         })
     }
@@ -120,39 +121,50 @@ impl AuxiliaryServices {
 }
 
 impl WorkspaceTransport for AuxiliaryServices {
-    fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>> {
+    fn list_boards(&self) -> WorkspaceFuture<Vec<BoardRecord>> {
         let multiple = self.state.multiple_workspaces;
         let extra = self.state.extra_workspaces;
         let template = self.state.include_workspace_template;
         let created = self.state.created_board.borrow().clone();
         Box::pin(async move {
-            let mut boards = vec![BoardSummary {
+            let mut boards = vec![BoardRecord {
                 id: Uuid::from_u128(201),
                 workspace_id: Uuid::from_u128(1),
                 name: "Review".into(),
+                ..BoardRecord::default()
             }];
             if multiple {
-                boards.push(BoardSummary {
+                boards.push(BoardRecord {
                     id: Uuid::from_u128(202),
                     workspace_id: Uuid::from_u128(2),
                     name: "Review".into(),
+                    ..BoardRecord::default()
                 });
             }
             if template {
-                boards.push(BoardSummary {
+                boards.push(BoardRecord {
                     id: Uuid::from_u128(203),
                     workspace_id: Uuid::from_u128(1),
                     name: "Artwork template".into(),
+                    is_template: true,
+                    access_type: "main".into(),
+                    ..BoardRecord::default()
                 });
             }
             if extra {
-                boards.push(BoardSummary {
+                boards.push(BoardRecord {
                     id: Uuid::from_u128(211),
                     workspace_id: Uuid::from_u128(11),
                     name: "Review".into(),
+                    ..BoardRecord::default()
                 });
             }
-            boards.extend(created);
+            boards.extend(created.map(|board| BoardRecord {
+                id: board.id,
+                workspace_id: board.workspace_id,
+                name: board.name,
+                ..BoardRecord::default()
+            }));
             Ok(boards)
         })
     }
@@ -3109,8 +3121,8 @@ fn mobile_row_tap_opens_the_item_screen_and_back_keeps_the_same_table(cx: &mut T
             );
             window.render_frame(cx);
             assert!(
-                window.find_by_label("Activity").visible()
-                    && window.find_by_label("Edit name").visible(),
+                window.find_by_label("Open updates").visible()
+                    && window.find_by_label("Copy link to item").visible(),
                 "touch row-menu click"
             );
             window.press("escape", cx);
@@ -3230,6 +3242,219 @@ fn item_activity_back_returns_to_the_item_before_the_board(cx: &mut TestAppConte
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(matches!(workspace.read(cx).page, Page::Board));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn board_actions_menu_lists_the_reference_order(cx: &mut TestAppContext) {
+    let (window, visit) = visit_with_services(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        None,
+        Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default()))),
+    );
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("board-heading-actions", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let order = [
+            "Activity log",
+            "Integrate",
+            "Import items",
+            "Rename board",
+            "Import data to a new board",
+            "Archived & deleted content",
+            "Archive board",
+            "Delete board",
+        ];
+        let ys = order.map(|label| {
+            w.within("popup-menu")
+                .find_by_label(label)
+                .bounds()
+                .center()
+                .y
+        });
+        assert!(ys.windows(2).all(|pair| pair[0] < pair[1]), "{ys:?}");
+        assert!(
+            visit
+                .read(cx)
+                .workspace
+                .read(cx)
+                .board_organization
+                .is_none()
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn board_actions_owner_only_items_follow_the_account_role(cx: &mut TestAppContext) {
+    use super::board_organization::BoardHeadingAction;
+
+    // Label order is one source: both the desktop heading menu and the mobile
+    // action sheet render this list.
+    let labels = BoardHeadingAction::ALL.map(|action| action.label());
+    assert_eq!(
+        labels,
+        [
+            "Activity log",
+            "Integrate",
+            "Import items",
+            "Rename board",
+            "Import data to a new board",
+            "Archived & deleted content",
+            "Archive board",
+            "Delete board",
+        ]
+    );
+
+    let disabled = |action: BoardHeadingAction, owner: bool, can_import: bool| {
+        action.disabled(owner, can_import, true)
+    };
+    for action in [
+        BoardHeadingAction::ImportItems,
+        BoardHeadingAction::Rename,
+        BoardHeadingAction::Archive,
+        BoardHeadingAction::Delete,
+    ] {
+        assert!(
+            disabled(action, false, true),
+            "{} non-owner",
+            action.label()
+        );
+        assert!(!disabled(action, true, true), "{} owner", action.label());
+    }
+    assert!(disabled(BoardHeadingAction::ImportItems, true, false));
+    assert!(!disabled(BoardHeadingAction::ActivityLog, false, false));
+    assert!(!disabled(BoardHeadingAction::Recovery, false, false));
+    assert!(disabled(BoardHeadingAction::Integrate, true, true));
+    assert!(disabled(BoardHeadingAction::ImportData, true, true));
+    assert!(BoardHeadingAction::ActivityLog.disabled(true, true, false));
+
+    // The shared menu still renders the owner-scoped rows, disabled for a
+    // non-owner rather than hidden.
+    let (window, _) = visit_with(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        Some(BoardDestination::board(Uuid::from_u128(201))),
+    );
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("board-heading-actions", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        for label in [
+            "Import items",
+            "Rename board",
+            "Archive board",
+            "Delete board",
+        ] {
+            let _ = w.within("popup-menu").find_by_label(label);
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn board_list_row_menu_lists_the_reference_order(cx: &mut TestAppContext) {
+    let id = Uuid::from_u128(201);
+    let (window, _) = visit_with_services(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        None,
+        Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default()))),
+    );
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click(format!("board-menu-{id}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let order = [
+            "Rename",
+            "Move to",
+            "Change type",
+            "Add to favorites",
+            "Duplicate",
+            "Save as a template",
+            "Archive",
+            "Delete",
+            "Archived & deleted boards",
+        ];
+        let ys = order.map(|label| {
+            w.within("popup-menu")
+                .find_by_label(label)
+                .bounds()
+                .center()
+                .y
+        });
+        assert!(ys.windows(2).all(|pair| pair[0] < pair[1]), "{ys:?}");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn archive_confirm_uses_the_reference_copy(cx: &mut TestAppContext) {
+    let (window, _) = visit_with_services(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        None,
+        Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default()))),
+    );
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("board-heading-actions", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let archive = w
+            .within("popup-menu")
+            .find_by_label("Archive board")
+            .bounds()
+            .center();
+        w.pointer_down(archive, MouseButton::Left, cx);
+        w.pointer_up(archive, MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("board-state-confirm").label(),
+            Some("Archive board")
+        );
+        assert!(
+            w.try_find("board-state-description").is_some(),
+            "the confirmation describes the retained board"
+        );
+        assert_eq!(
+            w.find_by_label(
+                "Review and its contents will be hidden. Restore it from Archived & deleted boards in this workspace."
+            )
+            .bounds()
+            .center()
+            .y,
+            w.find("board-state-description").bounds().center().y
+        );
     })
     .unwrap();
 }

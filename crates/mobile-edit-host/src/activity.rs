@@ -2,7 +2,7 @@ use crate::{ApiResult, access, realtime};
 use boardcraft_board::{BoardId, ItemId, history};
 use boardcraft_mobile_edit_client::ActivityEntry;
 use postgres::Client;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use tiny_http::Method;
 use uuid::Uuid;
 
@@ -63,11 +63,43 @@ pub(super) fn read_as(
             .map(|row| row.get(0))
             .collect()
     };
+    let item_scope = item.is_some();
+    let group_names: HashMap<String, String> = if item_scope {
+        HashMap::new()
+    } else {
+        let ids: HashSet<String> = entries
+            .iter()
+            .filter(|entry| entry.column_id.is_none() && entry.field == "GroupId")
+            .flat_map(|entry| [entry.before.clone(), entry.after.clone()])
+            .filter(|value| !value.is_empty())
+            .collect();
+        if ids.is_empty() {
+            HashMap::new()
+        } else {
+            let ids: Vec<String> = ids.into_iter().collect();
+            tx.query(
+                "SELECT id,name FROM board_groups WHERE board_id=$1 AND id=ANY($2)",
+                &[&board.as_uuid(), &ids],
+            )
+            .map_err(|_| 503u16)?
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect()
+        }
+    };
     let entries = entries
         .into_iter()
-        .filter(|entry| match entry.column_id {
-            Some(column) => !timers.contains(&column),
-            None => !matches!(entry.field.as_str(), "GroupId" | "State"),
+        .filter(|entry| {
+            // The item feed leaves structural moves and timer spans to their
+            // dedicated surfaces. The board log is the whole audit trail, so
+            // archive/restore, moves and every captured change stay visible.
+            if !item_scope {
+                return true;
+            }
+            match entry.column_id {
+                Some(column) => !timers.contains(&column),
+                None => !matches!(entry.field.as_str(), "GroupId" | "State"),
+            }
         })
         .map(|e| ActivityEntry {
             id: e.id,
@@ -77,8 +109,8 @@ pub(super) fn read_as(
             actor_name: e.actor_name,
             occurred_at: e.occurred_at,
             field: e.field,
-            before: e.before,
-            after: e.after,
+            before: group_names.get(&e.before).cloned().unwrap_or(e.before),
+            after: group_names.get(&e.after).cloned().unwrap_or(e.after),
             revision: e.revision,
         })
         .collect::<Vec<_>>();

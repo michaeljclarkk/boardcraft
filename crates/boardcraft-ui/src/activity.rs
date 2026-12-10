@@ -174,7 +174,7 @@ impl RenderOnce for ActivityContent {
                         if self.board {
                             "Board changes appear here after an item is edited."
                         } else {
-                            "Changes appear here after an item is edited."
+                            "The imported source history may cover only a limited period."
                         }
                     } else {
                         "Try another person, change or value."
@@ -298,13 +298,7 @@ fn activity_entry(entry: &ActivityEntry, cx: &App) -> impl IntoElement {
                                 .text_color(cx.theme().muted_foreground),
                         ),
                 )
-                .child(
-                    Label::new(format!(
-                        "Changed {} · Revision {}",
-                        entry.field, entry.revision
-                    ))
-                    .id("activity-change"),
-                )
+                .child(Label::new(format!("Changed {}", entry.field)).id("activity-change"))
                 .child(
                     div()
                         .flex()
@@ -418,7 +412,7 @@ mod tests {
                     .within("activity-00000000-0000-0000-0000-000000000033")
                     .find("activity-change")
                     .value(),
-                Some("Changed Status · Revision 51")
+                Some("Changed Status")
             );
             assert_eq!(
                 window
@@ -432,7 +426,7 @@ mod tests {
                     .within("activity-00000000-0000-0000-0000-000000000032")
                     .find("activity-change")
                     .value(),
-                Some("Changed Status · Revision 51")
+                Some("Changed Status")
             );
             window.dispatch_event(
                 ScrollEvent {

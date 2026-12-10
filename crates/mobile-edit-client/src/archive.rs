@@ -54,6 +54,8 @@ pub struct ArchivedItem {
     parent_name: Option<String>,
     #[serde(default)]
     restore_block_reason: Option<String>,
+    #[serde(default)]
+    source_id: Option<String>,
 }
 #[derive(Clone, Deserialize)]
 pub struct ArchivedGroup {
@@ -68,6 +70,9 @@ pub struct RecoveryColumn {
     pub id: Uuid,
     pub title: String,
     pub kind: String,
+    /// 1 = archived/hidden, 2 = deleted.
+    #[serde(default)]
+    pub state: i32,
 }
 impl ArchiveRead {
     /// Check the same inventory contract for native and asynchronous transports.
@@ -111,6 +116,9 @@ impl ArchiveRead {
                 r.id.is_nil()
                     || !items.insert(r.id)
                     || r.revision < 1
+                    || r.source_id
+                        .as_deref()
+                        .is_some_and(|id| id.is_empty() || id.encode_utf16().count() > 160)
                     || r.effective_state != effective_state
                     || !(if trash {
                         &[0, 1, 2, 3][..]
@@ -133,10 +141,12 @@ impl ArchiveRead {
                 .groups
                 .iter()
                 .any(|g| g.id.trim().is_empty() || g.revision < 1 || !groups.insert(&g.id))
-            || self
-                .columns
-                .iter()
-                .any(|c| c.id.is_nil() || c.kind.is_empty() || !columns.insert(c.id))
+            || self.columns.iter().any(|c| {
+                c.id.is_nil()
+                    || c.kind.is_empty()
+                    || !matches!(c.state, 1 | 2)
+                    || !columns.insert(c.id)
+            })
         {
             return Err(EditError::Transport);
         }
@@ -185,6 +195,9 @@ impl ArchivedItem {
     }
     pub fn restore_block_reason(&self) -> Option<&str> {
         self.restore_block_reason.as_deref()
+    }
+    pub fn source_id(&self) -> Option<&str> {
+        self.source_id.as_deref()
     }
     pub fn revision(&self) -> i64 {
         self.revision
@@ -363,6 +376,8 @@ impl EditClient {
                 id: group.into(),
                 board_revision,
                 restore,
+                delete: false,
+                move_items_to_group_id: None,
             },
         )
     }

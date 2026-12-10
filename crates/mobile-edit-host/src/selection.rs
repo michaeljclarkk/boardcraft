@@ -145,6 +145,7 @@ pub(super) fn change(
     } else {
         let group = draft.group_id.ok_or(422u16)?;
         let name = history_actor_name(&mut tx, account.id)?;
+        let selected: Vec<Uuid> = items.iter().map(|(id, _)| *id).collect();
         let affected = store::move_selected_items(
             &mut tx,
             account.id,
@@ -158,7 +159,9 @@ pub(super) fn change(
             },
         )
         .map_err(|error| order_error(error, source_id, "move_selected_items"))?;
-        for item in affected.iter().copied().filter_map(ItemId::new) {
+        // Relocated descendants keep their content and lifecycle; only the
+        // selected roots raise the reference's Group change event.
+        for item in selected.iter().copied().filter_map(ItemId::new) {
             automation::apply(
                 &mut tx,
                 source,

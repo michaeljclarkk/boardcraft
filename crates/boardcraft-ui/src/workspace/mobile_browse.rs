@@ -74,7 +74,7 @@ enum Catalogue {
     Loading,
     Ready {
         home: HomeData,
-        boards: Vec<BoardSummary>,
+        boards: Vec<BoardRecord>,
     },
     Failed(&'static str),
 }

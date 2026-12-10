@@ -1,6 +1,7 @@
 use super::{
-    BoardId, GROUPED_ROW_LIMIT, MAIN_TABLE_FILTER_MATCH, MAIN_TABLE_SEARCH_MATCH,
-    PRIMARY_MAIN_TABLE_STATUS, ReorderError, columns::PROGRESS_VALUE, reorder::lock_board,
+    BoardId, GROUPED_ROW_LIMIT, GroupReadError, ItemGroup, MAIN_TABLE_FILTER_MATCH,
+    MAIN_TABLE_GROUP_LIMIT, MAIN_TABLE_SEARCH_MATCH, PRIMARY_MAIN_TABLE_STATUS, ReorderError,
+    columns::PROGRESS_VALUE, reorder::lock_board,
 };
 use crate::views::ViewFilters;
 use postgres::{GenericClient, Transaction};
@@ -18,6 +19,53 @@ pub struct GroupColumnSummary {
     pub value: Option<String>,
 }
 
+/// The filtered group footer aggregates. One grouped row per label for Status
+/// and one per column for the other aggregate kinds.
+fn summary_rows() -> String {
+    format!(
+        "SELECT g.id AS group_id, c.id AS column_id,
+                CASE WHEN c.kind='status' THEN v.value END AS label_id,
+                CASE WHEN c.kind='vote' THEN count(voter.id) ELSE count(*) END AS count_value,
+                to_char(min(v.date_value) FILTER (WHERE c.kind IN ('date','week')), 'YYYY-MM-DD') AS start_value,
+                to_char(max(v.date_value) FILTER (WHERE c.kind='date'), 'YYYY-MM-DD') AS end_value,
+                CASE c.kind
+                    WHEN 'number' THEN coalesce(sum(v.number_value),0)::text
+                    WHEN 'progress_tracking' THEN round(avg({PROGRESS_VALUE}))::text
+                    WHEN 'vote' THEN count(DISTINCT voter.id)::text
+                END AS value_text
+         FROM board_groups g
+         JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
+         JOIN board_columns c ON c.board_id=g.board_id AND c.state=0
+              AND c.kind IN ('status','number','date','week','progress_tracking','vote')
+         LEFT JOIN item_cells v ON (v.column_id,v.item_id)=(c.id,i.id)
+         LEFT JOIN LATERAL unnest(CASE WHEN c.kind='vote' THEN v.people END) voter(id) ON true
+         WHERE g.board_id=$1 AND g.active AND i.state=0 AND i.parent_item_id IS NULL
+               AND {MAIN_TABLE_SEARCH_MATCH} AND {MAIN_TABLE_FILTER_MATCH}
+         GROUP BY g.id,c.id,c.kind,label_id"
+    )
+}
+
+/// Per-parent subitem totals for the parent rows a table window returns. The
+/// reference carries `item.subitemCount` with the row; this is the same count
+/// read once per structure snapshot instead of a full scan per render.
+pub fn load_subitem_counts(
+    db: &mut impl GenericClient,
+    board: BoardId,
+) -> Result<Vec<(Uuid, String, i64)>, postgres::Error> {
+    let rows = db.query(
+        "SELECT parent_item_id, group_id, count(*)
+         FROM board_items
+         WHERE board_id=$1 AND state=0 AND parent_item_id IS NOT NULL
+         GROUP BY parent_item_id, group_id
+         ORDER BY parent_item_id",
+        &[&board.as_uuid()],
+    )?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect())
+}
+
 /// Aggregate matching roots in the caller's authorized board snapshot before paging.
 pub fn load_main_table_summaries(
     db: &mut impl GenericClient,
@@ -27,26 +75,8 @@ pub fn load_main_table_summaries(
 ) -> Result<Vec<GroupColumnSummary>, postgres::Error> {
     let rows = db.query(
         &format!(
-            "{PRIMARY_MAIN_TABLE_STATUS}
-             SELECT g.id,c.id,CASE WHEN c.kind='status' THEN v.value END AS label,
-                    CASE WHEN c.kind='vote' THEN count(voter.id) ELSE count(*) END,
-                    to_char(min(v.date_value) FILTER (WHERE c.kind IN ('date','week')), 'YYYY-MM-DD'),
-                    to_char(max(v.date_value) FILTER (WHERE c.kind='date'), 'YYYY-MM-DD'),
-                    CASE c.kind
-                        WHEN 'number' THEN coalesce(sum(v.number_value),0)::text
-                        WHEN 'progress_tracking' THEN round(avg({PROGRESS_VALUE}))::text
-                        WHEN 'vote' THEN count(DISTINCT voter.id)::text
-                    END
-             FROM board_groups g
-             JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
-             JOIN board_columns c ON c.board_id=g.board_id AND c.state=0
-                  AND c.kind IN ('status','number','date','week','progress_tracking','vote')
-             LEFT JOIN item_cells v ON (v.column_id,v.item_id)=(c.id,i.id)
-             LEFT JOIN LATERAL unnest(CASE WHEN c.kind='vote' THEN v.people END) voter(id) ON true
-             WHERE g.board_id=$1 AND g.active AND i.state=0 AND i.parent_item_id IS NULL
-                   AND {MAIN_TABLE_SEARCH_MATCH} AND {MAIN_TABLE_FILTER_MATCH}
-             GROUP BY g.id,c.id,c.kind,label
-             ORDER BY g.id,c.id,label"
+            "{PRIMARY_MAIN_TABLE_STATUS} {} ORDER BY 1,2,3",
+            summary_rows()
         ),
         &[
             &board.as_uuid(),
@@ -68,6 +98,101 @@ pub fn load_main_table_summaries(
             value: row.get(6),
         })
         .collect())
+}
+
+/// The ordered groups and their filtered footer aggregates under one snapshot.
+/// One statement so the counts, the aggregates and `main_table_filter_revision`
+/// all describe the same matching roots. Groups without summaries still appear.
+pub fn load_main_table_structure_summaries(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    search: &str,
+    filters: &ViewFilters,
+) -> Result<(i64, i64, Vec<ItemGroup>, Vec<GroupColumnSummary>), GroupReadError> {
+    let query = format!(
+        "{PRIMARY_MAIN_TABLE_STATUS},
+         structure AS (
+            SELECT g.id AS id, g.name AS name, g.colour AS colour,
+                   g.revision AS group_revision, f.group_id IS NOT NULL AS collapsed,
+                   b.revision AS board_revision, coalesce(v.revision,1) AS view_revision,
+                   count(i.id) AS item_count,
+                   count(i.id) FILTER (WHERE i.parent_item_id IS NOT NULL) AS subitem_count,
+                   g.position AS position
+            FROM boards b
+            LEFT JOIN main_tables v ON v.board_id=b.id
+            LEFT JOIN board_groups g ON g.board_id=b.id AND g.active
+            LEFT JOIN main_table_folds f ON (f.board_id,f.group_id)=(g.board_id,g.id)
+            LEFT JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id) AND i.state=0
+                 AND {MAIN_TABLE_SEARCH_MATCH} AND {MAIN_TABLE_FILTER_MATCH}
+            WHERE b.id=$1
+            GROUP BY g.id,g.name,g.colour,g.revision,g.position,f.group_id,b.revision,v.revision
+            ORDER BY g.position,g.id LIMIT $6
+         ),
+         summaries AS (
+            SELECT * FROM ({}) s
+            WHERE s.group_id IN (SELECT id FROM structure)
+         )
+         SELECT s.id,s.name,s.colour,s.group_revision,s.collapsed,
+                s.board_revision,s.view_revision,s.item_count,s.subitem_count,
+                m.group_id,m.column_id,m.label_id,m.count_value,m.start_value,
+                m.end_value,m.value_text
+         FROM structure s
+         LEFT JOIN summaries m ON m.group_id=s.id
+         ORDER BY s.position,s.id,m.column_id,m.label_id",
+        summary_rows()
+    );
+    let rows = db
+        .query(
+            &query,
+            &[
+                &board.0,
+                &search,
+                &filters.status_values,
+                &filters.include_empty_status,
+                &filters.group_ids,
+                &(MAIN_TABLE_GROUP_LIMIT + 1),
+            ],
+        )
+        .map_err(GroupReadError::Database)?;
+    if rows.is_empty() {
+        return Err(GroupReadError::Missing);
+    }
+    let board_revision = rows[0].get(5);
+    let view_revision = rows[0].get(6);
+    let mut groups: Vec<ItemGroup> = Vec::new();
+    let mut summaries = Vec::new();
+    for row in rows {
+        let Some(id) = row.get::<_, Option<String>>(0) else {
+            continue;
+        };
+        if groups.last().map(|group| group.id.as_str()) != Some(id.as_str()) {
+            groups.push(ItemGroup {
+                id: id.clone(),
+                name: row.get(1),
+                colour: row.get(2),
+                revision: row.get(3),
+                collapsed: row.get(4),
+                item_count: row.get::<_, i64>(7) as usize,
+                subitem_count: row.get::<_, i64>(8) as usize,
+                items: Vec::new(),
+            });
+        }
+        if let Some(column_id) = row.get::<_, Option<Uuid>>(10) {
+            summaries.push(GroupColumnSummary {
+                group_id: row.get(9),
+                column_id,
+                label_id: row.get(11),
+                count: row.get(12),
+                start: row.get(13),
+                end: row.get(14),
+                value: row.get(15),
+            });
+        }
+    }
+    if groups.len() > MAIN_TABLE_GROUP_LIMIT as usize {
+        return Err(GroupReadError::TooLarge);
+    }
+    Ok((board_revision, view_revision, groups, summaries))
 }
 
 /// Caller holds selected-board write authorization until commit. The board

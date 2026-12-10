@@ -1659,7 +1659,7 @@ fn touch_group_and_row_menus_keep_visible_glyphs_and_existing_commands(cx: &mut 
                 >= px(40.)
         );
         window.click(format!("item-menu-{item}"), cx);
-        assert!(window.find_by_label("Activity").visible());
+        assert!(window.find_by_label("Open updates").visible());
         window.press("escape", cx);
         window.click("group-menu-g-a", cx);
         let rename = window.find_by_label("Rename group");
@@ -2107,6 +2107,51 @@ fn selection_bar_overlays_scroll_without_reflow_and_returns_dialog_focus(cx: &mu
         assert!(w.try_find("board-selection-bar").is_none());
         assert_eq!(w.find("board-search-input").focused(), Some(true));
         assert!(table.read(cx).saves.is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn mobile_recovery_dialog_fits_the_phone_width(cx: &mut TestAppContext) {
+    let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+    cx.simulate_window_resize(handle, size(px(390.), px(820.)));
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |table, cx| {
+            table.set_presentation(crate::UiPresentation::Mobile, cx)
+        });
+        w.render_frame(cx);
+        table.update(cx, |table, cx| table.open_archived_content(w, cx));
+        w.render_frame(cx);
+        let dialog = w.find("dialog-0").bounds();
+        assert!(dialog.size.width <= px(390.), "recovery dialog {dialog:?}");
+        assert!(
+            dialog.size.width > px(300.),
+            "phone recovery should use the available width: {dialog:?}"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn mobile_selection_bar_sits_above_the_quick_find_dock(cx: &mut TestAppContext) {
+    let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+    cx.simulate_window_resize(handle, size(px(390.), px(820.)));
+    let ink = Uuid::from_u128(59);
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |table, cx| {
+            table.set_presentation(crate::UiPresentation::Mobile, cx)
+        });
+        w.render_frame(cx);
+        // The dock's search pill is inset by its 0.5rem top padding.
+        let dock_top = w.find("mobile-quick-find").bounds().top() - px(8.);
+        w.click(format!("check-{ink}"), cx);
+        w.render_frame(cx);
+        let bar = w.find("board-selection-bar").bounds();
+        assert!(
+            bar.bottom() <= dock_top,
+            "selection bar {bar:?} must clear the dock top {dock_top:?}"
+        );
+        assert!(bar.bottom() < px(820.));
     })
     .unwrap();
 }
@@ -3245,6 +3290,44 @@ fn parent_rows_expand_their_subitems_with_indent_and_an_add_row(cx: &mut TestApp
             "subitem names are indented inside the frozen name lane"
         );
         assert_eq!(window.find("name-header-work").bounds().left(), header_left);
+        assert_eq!(
+            window
+                .find(format!("subitem-count-{parent}"))
+                .bounds()
+                .size
+                .height,
+            px(16.),
+            "the parent shows the subitem count beside its chevron"
+        );
+
+        // The open block keeps the reference tree geometry: a frozen 38px
+        // leading cell, a 6px inner rail and a 32px group-coloured elbow.
+        let row_left = window.find(format!("row-{first}")).bounds().left();
+        let rail = window.find(format!("subitem-rail-{parent}")).bounds();
+        assert_eq!(rail.left(), row_left + px(26.));
+        assert_eq!(rail.size.width, px(6.));
+        assert_eq!(
+            window.find(format!("name-cell-{first}")).bounds().left(),
+            parent_left + px(32.),
+            "the subitem name follows the parent name with the same 32px inset"
+        );
+        let connector = window.find(format!("tree-connector-{first}")).bounds();
+        assert_eq!(connector.left(), row_left - px(4.));
+        assert_eq!(connector.size, size(px(30.), px(18.)));
+        let add_connector = window.find(format!("tree-connector-add-{parent}")).bounds();
+        assert_eq!(add_connector.left(), connector.left());
+        assert_eq!(add_connector.size, connector.size);
+
+        window.click(format!("item-menu-{first}"), cx);
+        assert!(window.find_by_label("Add subitem").visible());
+        assert!(window.find_by_label("Convert to item").visible());
+        click_menu_label(window, "Add subitem", cx);
+        window.render_frame(cx);
+        assert_ne!(
+            window.find(format!("add-subitem-input-{parent}")).focused(),
+            Some(true)
+        );
+        window.press("escape", cx);
 
         table.update(cx, |table, cx| {
             table.toggle_subitems(parent, window, cx);
@@ -3412,4 +3495,226 @@ fn selection_undo_commands_restore_each_root_in_order() {
         } => {}
         _ => panic!("deleted items are restored from Trash"),
     }
+}
+
+#[gpui_kit::test]
+fn item_menu_matches_reference_order_and_owner_only_archive(cx: &mut TestAppContext) {
+    let item = Uuid::from_u128(59);
+    let (window, table) = visit(cx, false);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click(format!("item-menu-{item}"), cx);
+        let mut previous = None;
+        for label in [
+            "Open updates",
+            "Copy link to item",
+            "Open item in new tab",
+            "Add subitem",
+            "Duplicate",
+            "Move to",
+            "Convert to subitem",
+            "Export",
+            "Archive",
+            "Delete",
+        ] {
+            let top = w.find_by_label(label).bounds().top();
+            if let Some(previous) = previous {
+                assert!(previous < top, "{label} keeps the reference order");
+            }
+            previous = Some(top);
+        }
+        click_menu_label(w, "Archive", cx);
+        w.render_frame(cx);
+        assert!(table.read(cx).editor.is_none());
+        click_menu_label(w, "Delete", cx);
+        w.render_frame(cx);
+        assert!(table.read(cx).editor.is_none());
+        w.press("escape", cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn owner_item_delete_opens_the_batch_dialog_with_only_that_item_selected(cx: &mut TestAppContext) {
+    let item = Uuid::from_u128(59);
+    let (window, table) = visit(cx, true);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click(format!("item-menu-{item}"), cx);
+        click_menu_label(w, "Delete", cx);
+        w.render_frame(cx);
+        assert!(table.read(cx).editor.is_some());
+        assert_eq!(w.find("confirm").label(), Some("Confirm"));
+        assert_eq!(
+            w.find("batch-summary").label(),
+            Some("1 selected item. Any subitems move with their parent.")
+        );
+        w.press("escape", cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn group_menu_adds_delete_after_archive_and_keeps_it_owner_only(cx: &mut TestAppContext) {
+    let (window, table) = visit(cx, false);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("group-menu-g-a", cx);
+        assert!(
+            w.find_by_label("Archive group").bounds().top()
+                < w.find_by_label("Delete group").bounds().top()
+        );
+        click_menu_label(w, "Archive group", cx);
+        w.render_frame(cx);
+        assert!(table.read(cx).editor.is_none());
+        click_menu_label(w, "Delete group", cx);
+        w.render_frame(cx);
+        assert!(table.read(cx).editor.is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn group_delete_opens_the_reference_removal_dialog(cx: &mut TestAppContext) {
+    let (window, table) = visit(cx, true);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("group-menu-g-a", cx);
+        click_menu_label(w, "Delete group", cx);
+        w.render_frame(cx);
+        assert!(table.read(cx).editor.is_some());
+        assert_eq!(
+            w.find("delete-group-description").label(),
+            Some("Work will be hidden. Its items stay with the group unless you choose a destination below. Restore it from Archived & deleted content.")
+        );
+        assert_eq!(w.find("confirm").label(), Some("Delete group"));
+        assert_ne!(w.find("confirm").disabled(), Some(true));
+        assert_eq!(
+            w.find("delete-group-destination").value(),
+            Some("Keep with deleted group for recovery")
+        );
+        w.within("delete-group-destination").click("input", cx);
+        w.render_frame(cx);
+        w.press("escape", cx);
+        w.press("escape", cx);
+    })
+    .unwrap();
+}
+
+/// Danger menu items render a custom element, so click the observed label in
+/// its popup scope instead of the item container.
+fn click_menu_label(w: &mut gpui_kit::Window, label: &str, cx: &mut gpui_kit::App) {
+    let node = w.find_by_label(label);
+    let menu = node
+        .path()
+        .iter()
+        .rev()
+        .find(|id| matches!(id, ElementId::View(_)))
+        .unwrap()
+        .clone();
+    let target = node.path().last().unwrap().clone();
+    w.within(menu).click(target, cx);
+}
+
+fn visit_group_delete_with_expected(
+    cx: &mut TestAppContext,
+    move_items_to_group_id: Option<&str>,
+    move_to_next: bool,
+) -> (AnyWindowHandle, Entity<Table>) {
+    use boardcraft_mobile_edit_client::{SavedItem, TableCommand, TableWindow};
+
+    let groups = serde_json::from_value(json!([
+        {"id":"g-a","name":"Work","colour":"#443322","revision":1,"collapsed":false,
+            "items":[{"id":Uuid::from_u128(59),"revision":1,"title":"Ink"}]},
+        {"id":"g-b","name":"Work","colour":"#443322","revision":1,"collapsed":false,
+            "items":[{"id":Uuid::from_u128(61),"revision":1,"title":"Ink"}]}
+    ]))
+    .unwrap();
+    let read = MainTableRead::from_response(groups, 7, 1, true, true).unwrap();
+    let mut columns = super::columns::tests::snapshot(240);
+    columns.board_revision = 7;
+    columns.cells.clear();
+    let window = TableWindow {
+        offset: 0,
+        board_revision: 7,
+        view_revision: 1,
+        search_revision: None,
+        items: vec![
+            SavedItem {
+                parent_item_id: None,
+                id: Uuid::from_u128(59),
+                revision: 1,
+                title: "Ink".into(),
+            },
+            SavedItem {
+                parent_item_id: None,
+                id: Uuid::from_u128(61),
+                revision: 1,
+                title: "Ink".into(),
+            },
+        ],
+        columns,
+        status: None,
+    };
+    let binding = session::Session::with_windowed_command_for_tests(
+        read.clone(),
+        window,
+        vec![],
+        TableCommand::Group {
+            id: "g-a".into(),
+            board_revision: 7,
+            restore: false,
+            delete: true,
+            move_items_to_group_id: move_items_to_group_id.map(str::to_owned),
+        },
+        Ok(()),
+    );
+    let (handle, table) = visit_session_read(cx, read, binding);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("group-menu-g-a", cx);
+        click_menu_label(w, "Delete group", cx);
+        w.render_frame(cx);
+        if move_to_next {
+            let editor = table.read(cx).editor.clone().unwrap();
+            editor.update(cx, |editor, cx| {
+                editor.choose_delete_group_destination("g-b", w, cx)
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("delete-group-destination").value(),
+                Some("Move to Work")
+            );
+        }
+        w.click("confirm", cx);
+    })
+    .unwrap();
+    (handle, table)
+}
+
+#[gpui_kit::test]
+fn delete_group_confirm_moves_items_to_the_chosen_group(cx: &mut TestAppContext) {
+    let (handle, table) = visit_group_delete_with_expected(cx, Some("g-b"), true);
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(table.read(cx).editor.is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn delete_group_confirm_keeps_items_with_the_deleted_group(cx: &mut TestAppContext) {
+    let (handle, table) = visit_group_delete_with_expected(cx, None, false);
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(table.read(cx).editor.is_none());
+    })
+    .unwrap();
 }

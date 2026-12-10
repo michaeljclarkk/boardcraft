@@ -612,7 +612,7 @@ impl BoardTransport for BrowserSessionTransport {
 }
 
 impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
-    fn list_boards(&self) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<BoardSummary>> {
+    fn list_boards(&self) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<BoardRecord>> {
         let s = self.clone();
         Box::pin(async move { session::list(&s.binding, &s.executor).await })
     }
@@ -1025,6 +1025,98 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
             .map(drop)
         })
     }
+    fn board_record(
+        &self,
+        board: Uuid,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(
+                &s.binding,
+                "GET",
+                &format!("/navigation/boards/{board}/record"),
+                None,
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn rename_board(
+        &self,
+        board: Uuid,
+        input: RenameBoard,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
+        board_request(self.clone(), board, "name", input)
+    }
+    fn change_board_state(
+        &self,
+        board: Uuid,
+        input: ChangeBoardState,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
+        board_request(self.clone(), board, "state", input)
+    }
+    fn set_board_folder(
+        &self,
+        board: Uuid,
+        input: SetBoardFolder,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
+        board_request(self.clone(), board, "folder", input)
+    }
+    fn move_board(
+        &self,
+        board: Uuid,
+        input: MoveBoard,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
+        board_request(self.clone(), board, "workspace", input)
+    }
+    fn set_board_template(
+        &self,
+        board: Uuid,
+        input: SetBoardTemplate,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
+        board_request(self.clone(), board, "template", input)
+    }
+    fn set_board_access(
+        &self,
+        board: Uuid,
+        input: SetBoardAccess,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
+        board_request(self.clone(), board, "type", input)
+    }
+    fn copy_board_structure(
+        &self,
+        board: Uuid,
+        input: CopyBoardStructure,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
+        let s = self.clone();
+        Box::pin(async move {
+            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
+            session::navigation_request(
+                &s.binding,
+                "POST",
+                &format!("/navigation/boards/{board}/duplicate"),
+                Some(body),
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn archived_boards(
+        &self,
+        workspace: Uuid,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<BoardRecord>> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(
+                &s.binding,
+                "GET",
+                &format!("/navigation/workspaces/{workspace}/archived-boards"),
+                None,
+                &s.executor,
+            )
+            .await
+        })
+    }
     fn record_board_visit(&self, board: Uuid) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
         let s = self.clone();
         Box::pin(async move {
@@ -1193,4 +1285,25 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
             .unwrap_or_default();
         format!("{origin}{MY_WORK_WEB_PATH}")
     }
+}
+
+/// One owner board-organization write; every action posts the same typed draft
+/// the native client sends, so browser and Windows share the route contract.
+fn board_request<T: serde::Serialize + 'static>(
+    session: BrowserSessionTransport,
+    board: Uuid,
+    action: &'static str,
+    input: T,
+) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
+    Box::pin(async move {
+        let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
+        session::navigation_request(
+            &session.binding,
+            "PUT",
+            &format!("/navigation/boards/{board}/{action}"),
+            Some(body),
+            &session.executor,
+        )
+        .await
+    })
 }

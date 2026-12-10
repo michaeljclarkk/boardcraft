@@ -1292,7 +1292,7 @@ impl Workspace {
 
     fn asset_button(
         &self,
-        board: &BoardSummary,
+        board: &BoardRecord,
         scope: &'static str,
         cx: &mut Context<Self>,
     ) -> Button {

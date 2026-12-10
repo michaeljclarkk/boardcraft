@@ -115,29 +115,6 @@ fn supports(kind: ColumnKind) -> bool {
 }
 
 impl Workspace {
-    pub(super) fn item_import_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let can_import = self
-            .table
-            .as_ref()
-            .is_some_and(|table| table.read(cx).item_import_source().is_some());
-        let owner = cx.weak_entity();
-        Button::new("board-heading-actions")
-            .ghost()
-            .icon(IconName::Ellipsis)
-            .accessibility_label("Board actions")
-            .disabled(self.is_busy(cx))
-            .dropdown_menu(move |menu, _, _| {
-                let owner = owner.clone();
-                menu.item(
-                    PopupMenuItem::new("Import items")
-                        .disabled(!can_import)
-                        .on_click(move |_, w, cx| {
-                            let _ = owner.update(cx, |owner, cx| owner.open_item_import(w, cx));
-                        }),
-                )
-            })
-    }
-
     pub(super) fn open_item_import(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.page, Page::Board)
             || self.item_import.as_ref().is_some_and(|dialog| dialog.open)

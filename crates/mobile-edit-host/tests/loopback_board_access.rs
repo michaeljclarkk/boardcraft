@@ -9144,3 +9144,11 @@ fn s_member_cannot_manage(f: &fixture::Fixture, id: &str) {
         Err(boardcraft_mobile_edit_client::EditError::PermissionDenied)
     );
 }
+
+#[path = "fixture/board_organization_checks.rs"]
+mod board_organization_checks;
+
+#[test]
+fn board_organization_round_trips_revisions_and_recovery() {
+    board_organization_checks::organization_round_trip();
+}

@@ -9,16 +9,17 @@ use crate::{
     workspace::{WorkspaceFuture, WorkspaceTransport},
 };
 use boardcraft_mobile_edit_client::{
-    ActivityEntry, ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardSummary,
-    ButtonOutcome, CellEdit, ColumnTable, CreateBoard, CreateColumn, CreateMyWorkItem,
-    CreatedMyWorkItem, DirectoryUser, EditClient, EditError, FileEntry, FilePage, GroupSelection,
-    MY_WORK_WEB_PATH, MainTableRead, MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences,
-    NameEdit, NotificationInbox, PersonalProfile, QuickSearchKind, QuickSearchPage, RangeSelection,
-    RecoveryRequest, RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions,
+    ActivityEntry, ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardRecord,
+    BoardSummary, ButtonOutcome, CellEdit, ChangeBoardState, ColumnTable, CopyBoardStructure,
+    CreateBoard, CreateColumn, CreateMyWorkItem, CreatedMyWorkItem, DirectoryUser, EditClient,
+    EditError, FileEntry, FilePage, GroupSelection, MY_WORK_WEB_PATH, MainTableRead, MoveBoard,
+    MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences, NameEdit, NotificationInbox,
+    PersonalProfile, QuickSearchKind, QuickSearchPage, RangeSelection, RecoveryRequest,
+    RemoveColumnFile, RenameBoard, ReorderColumns, SaveAutomationRule, SaveDropdownOptions,
     SaveMyWorkPreferences, SaveProfileTitle, SaveStatusDefaults, SavedItem, SavedStatusLabel,
-    SavedView, SetColumnState, StatusCell, StatusDefaults, StatusEdit, StatusLabelEdit,
-    StatusLabels, StatusTable, TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFilters,
-    WorkspaceDetails,
+    SavedView, SetBoardAccess, SetBoardFolder, SetBoardTemplate, SetColumnState, StatusCell,
+    StatusDefaults, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
+    TableWindow, TypedCell, UploadColumnFile, ViewFilters, WorkspaceDetails,
 };
 use boardcraft_mobile_edit_client::{
     ChangeTimeSession, ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
@@ -765,8 +766,47 @@ impl WorkspaceTransport for NativeSessionTransport {
     fn has_secondary_windows(&self) -> bool {
         !cfg!(target_os = "android")
     }
-    fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>> {
-        self.request(|client| client.list_boards())
+    fn list_boards(&self) -> WorkspaceFuture<Vec<BoardRecord>> {
+        self.request(|client| client.list_board_records())
+    }
+    fn board_record(&self, board: Uuid) -> WorkspaceFuture<BoardRecord> {
+        self.request(move |client| client.board_record(board))
+    }
+    fn rename_board(&self, board: Uuid, input: RenameBoard) -> WorkspaceFuture<BoardRecord> {
+        self.request(move |client| client.rename_board(board, &input))
+    }
+    fn change_board_state(
+        &self,
+        board: Uuid,
+        input: ChangeBoardState,
+    ) -> WorkspaceFuture<BoardRecord> {
+        self.request(move |client| client.change_board_state(board, &input))
+    }
+    fn set_board_folder(&self, board: Uuid, input: SetBoardFolder) -> WorkspaceFuture<BoardRecord> {
+        self.request(move |client| client.set_board_folder(board, &input))
+    }
+    fn move_board(&self, board: Uuid, input: MoveBoard) -> WorkspaceFuture<BoardRecord> {
+        self.request(move |client| client.move_board(board, &input))
+    }
+    fn set_board_template(
+        &self,
+        board: Uuid,
+        input: SetBoardTemplate,
+    ) -> WorkspaceFuture<BoardRecord> {
+        self.request(move |client| client.set_board_template(board, &input))
+    }
+    fn set_board_access(&self, board: Uuid, input: SetBoardAccess) -> WorkspaceFuture<BoardRecord> {
+        self.request(move |client| client.set_board_access(board, &input))
+    }
+    fn copy_board_structure(
+        &self,
+        board: Uuid,
+        input: CopyBoardStructure,
+    ) -> WorkspaceFuture<BoardRecord> {
+        self.request(move |client| client.copy_board_structure(board, &input))
+    }
+    fn archived_boards(&self, workspace: Uuid) -> WorkspaceFuture<Vec<BoardRecord>> {
+        self.request(move |client| client.archived_boards(workspace))
     }
     fn workspace_details(&self, workspace: Uuid) -> WorkspaceFuture<WorkspaceDetails> {
         self.request(move |client| client.workspace_details(workspace))

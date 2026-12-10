@@ -29,13 +29,14 @@ impl Render for Visit {
     }
 }
 
-fn boards() -> Vec<BoardSummary> {
+fn boards() -> Vec<BoardRecord> {
     [(42, "Review", 1), (17, "Backlog", 1), (63, "Review", 2)]
         .into_iter()
-        .map(|(id, name, workspace)| BoardSummary {
+        .map(|(id, name, workspace)| BoardRecord {
             id: Uuid::from_u128(id),
             workspace_id: Uuid::from_u128(workspace),
             name: name.into(),
+            ..BoardRecord::default()
         })
         .collect()
 }

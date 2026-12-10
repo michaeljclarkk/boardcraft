@@ -55,6 +55,12 @@ pub enum TableCommand {
         id: String,
         board_revision: i64,
         restore: bool,
+        /// Delete the group instead of archiving it. The host's group delete
+        /// route also accepts a destination for its contained items.
+        delete: bool,
+        /// Delete only: `None` keeps the items with the deleted group for
+        /// recovery; `Some` moves them to that group.
+        move_items_to_group_id: Option<String>,
     },
 }
 #[derive(Clone)]
@@ -137,10 +143,21 @@ impl TableCommand {
                 }
             ),
             Self::Root { id, action, .. } => format!("items/{id}/{}", action.path()),
-            Self::Group { id, restore, .. } => format!(
+            Self::Group {
+                id,
+                restore,
+                delete,
+                ..
+            } => format!(
                 "groups/{}/{}",
                 segment(id),
-                if *restore { "restore" } else { "archive" }
+                if *delete {
+                    "delete"
+                } else if *restore {
+                    "restore"
+                } else {
+                    "archive"
+                }
             ),
         };
         format!("/main-table/{suffix}")
@@ -228,7 +245,20 @@ impl TableCommand {
             } => {
                 json!({"operation_id":operation,"board_revision":board_revision,"item_revision":revision})
             }
-            Self::Group { board_revision, .. } => json!({"board_revision":board_revision}),
+            Self::Group {
+                board_revision,
+                delete,
+                move_items_to_group_id,
+                ..
+            } => {
+                let mut body = json!({"board_revision":board_revision});
+                // The delete route distinguishes keep (null) from a
+                // destination group; archive and restore take no field.
+                if *delete {
+                    body["move_items_to_group_id"] = json!(move_items_to_group_id);
+                }
+                body
+            }
         }
     }
     /// Validate command-bound identity before the caller reads accepted display state.
@@ -463,6 +493,38 @@ mod tests {
                 Err(EditError::Transport)
             );
         }
+    }
+
+    #[test]
+    fn group_delete_route_carries_the_contained_item_destination() {
+        let command = |move_to: Option<&str>| TableCommand::Group {
+            id: "g".into(),
+            board_revision: 7,
+            restore: false,
+            delete: true,
+            move_items_to_group_id: move_to.map(str::to_owned),
+        };
+        let moved = command(Some("g-b"));
+        assert!(moved.path().starts_with("/main-table/groups/"));
+        assert!(moved.path().ends_with("/delete"));
+        assert_eq!(
+            moved.body(),
+            json!({"board_revision":7,"move_items_to_group_id":"g-b"})
+        );
+        assert_eq!(
+            command(None).body(),
+            json!({"board_revision":7,"move_items_to_group_id":null})
+        );
+
+        let archive = TableCommand::Group {
+            id: "g".into(),
+            board_revision: 7,
+            restore: false,
+            delete: false,
+            move_items_to_group_id: None,
+        };
+        assert!(archive.path().ends_with("/archive"));
+        assert_eq!(archive.body(), json!({"board_revision":7}));
     }
 
     #[test]

@@ -347,6 +347,12 @@ fn main_table_structure_preserves_counts_without_item_or_cell_values() {
         )
         .unwrap();
     }
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position,parent_item_id)
+         VALUES($1,$2,'main','Child',10,$3)",
+        &[&Uuid::new_v4(), &f.board, &FIRST],
+    )
+    .unwrap();
     drop(db);
     let host =
         Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
@@ -393,8 +399,10 @@ fn main_table_structure_preserves_counts_without_item_or_cell_values() {
     assert_eq!(structure.revision(), accepted.revision());
     assert_eq!(structure.view_revision(), accepted.view_revision());
     assert_eq!(structure.groups().len(), 2);
-    assert_eq!(structure.groups()[0].item_count(), 2);
+    assert_eq!(structure.groups()[0].item_count(), 3);
     assert_eq!(structure.groups()[1].item_count(), 0);
+    assert_eq!(structure.groups()[0].subitem_count_for(FIRST), 1);
+    assert_eq!(structure.groups()[0].subitem_count_for(SECOND), 0);
     for (group, full) in structure.groups().iter().zip(accepted.groups()) {
         assert_eq!(group.id(), full.id());
         assert_eq!(group.colour(), full.colour());
@@ -2121,13 +2129,16 @@ fn formula_save_preserves_scope_results_and_exact_graphql_rejections() {
 
 #[test]
 fn recovery_dialog_searches_pages_and_restores_under_selected_board_access() {
-    use boardcraft_mobile_edit_client::{EditClient, EditError, RecoveryRequest, TableCommand};
+    use boardcraft_mobile_edit_client::{
+        ColumnState, EditClient, EditError, RecoveryRequest, SetColumnState, TableCommand,
+    };
 
     let f = Fixture::with_titles(["Archived parent", "vendor % & quotes child"]);
     let owner = f.seed_account("recovery-owner", "password", Role::Owner);
     f.seed_account("recovery-viewer", "password", Role::Viewer);
     let workspace = Uuid::new_v4();
     let deleted_column = Uuid::new_v4();
+    let hidden_column = Uuid::new_v4();
     let inherited = Uuid::new_v4();
     let mut db = f.connect();
     db.execute(
@@ -2164,8 +2175,13 @@ fn recovery_dialog_searches_pages_and_restores_under_selected_board_access() {
     ).unwrap();
     db.execute(
         "INSERT INTO board_columns(board_id,id,title,kind,position,state) VALUES
-         ($1,$2,'Removed text','text',1,2),($1,gen_random_uuid(),'Hidden text','text',2,1)",
-        &[&f.board, &deleted_column],
+         ($1,$2,'Removed text','text',1,2),($1,$3,'Hidden text','text',2,1)",
+        &[&f.board, &deleted_column, &hidden_column],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_items SET source_id='monday-9001' WHERE board_id=$1 AND title='vendor % & quotes # 5'",
+        &[&f.board],
     )
     .unwrap();
     let host =
@@ -2206,9 +2222,19 @@ fn recovery_dialog_searches_pages_and_restores_under_selected_board_access() {
         first_page
             .columns()
             .iter()
-            .map(|column| (column.id, column.title.as_str(), column.kind.as_str()))
+            .map(|column| {
+                (
+                    column.id,
+                    column.title.as_str(),
+                    column.kind.as_str(),
+                    column.state,
+                )
+            })
             .collect::<Vec<_>>(),
-        [(deleted_column, "Removed text", "text")]
+        [
+            (deleted_column, "Removed text", "text", 2),
+            (hidden_column, "Hidden text", "text", 1),
+        ]
     );
 
     request.item_offset = 100;
@@ -2261,6 +2287,18 @@ fn recovery_dialog_searches_pages_and_restores_under_selected_board_access() {
         .unwrap();
     assert_eq!(case_changed.total(), 0);
     assert_eq!(case_changed.columns()[0].id, deleted_column);
+    let source_match = client
+        .read_recovery(
+            f.board,
+            RecoveryRequest {
+                search: "monday-9001".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(source_match.total(), 1);
+    assert_eq!(source_match.items()[0].source_id(), Some("monday-9001"));
+    assert_eq!(source_match.items()[0].title(), "vendor % & quotes # 5");
     assert!(matches!(
         client.read_recovery(
             f.board,
@@ -2298,13 +2336,10 @@ fn recovery_dialog_searches_pages_and_restores_under_selected_board_access() {
     let legacy = client.read_main_table_archive(f.board, None).unwrap();
     assert!(legacy.groups().iter().all(|group| !group.is_deleted()));
     assert!(legacy.items().iter().all(|item| item.id() != SECOND));
-    assert!(
-        client
-            .read_main_table_trash(f.board)
-            .unwrap()
-            .groups()
-            .is_empty()
-    );
+    let legacy_trash = client.read_main_table_trash(f.board).unwrap();
+    assert_eq!(legacy_trash.groups().len(), 1);
+    assert_eq!(legacy_trash.groups()[0].id(), "deleted");
+    assert!(legacy_trash.groups()[0].is_deleted());
     let trash = client
         .read_recovery(
             f.board,
@@ -2327,6 +2362,8 @@ fn recovery_dialog_searches_pages_and_restores_under_selected_board_access() {
                 id: "deleted".into(),
                 board_revision: trash.revision(),
                 restore: true,
+                delete: false,
+                move_items_to_group_id: None,
             },
         )
         .unwrap();
@@ -2347,6 +2384,39 @@ fn recovery_dialog_searches_pages_and_restores_under_selected_board_access() {
         )
         .unwrap();
     assert!(emptied.items().is_empty());
+    client
+        .set_column_state(
+            f.board,
+            hidden_column,
+            &SetColumnState {
+                board_revision: emptied.revision(),
+                state: ColumnState::Active,
+            },
+        )
+        .unwrap();
+    let after_hidden = client
+        .read_recovery(f.board, RecoveryRequest::default())
+        .unwrap();
+    assert!(
+        after_hidden
+            .columns()
+            .iter()
+            .all(|column| column.id == deleted_column)
+    );
+    client
+        .set_column_state(
+            f.board,
+            deleted_column,
+            &SetColumnState {
+                board_revision: after_hidden.revision(),
+                state: ColumnState::Active,
+            },
+        )
+        .unwrap();
+    let after_both = client
+        .read_recovery(f.board, RecoveryRequest::default())
+        .unwrap();
+    assert!(after_both.columns().is_empty());
 }
 
 #[test]
@@ -2713,6 +2783,257 @@ fn manual_group_moves_refresh_audit_without_appearing_in_item_activity() {
     assert_eq!(group_history(&mut db, SECOND), selected);
     assert!(client.item_activity(f.board, FIRST).unwrap().is_empty());
     assert_eq!(client.item_activity(f.board, SECOND).unwrap(), text_history);
+}
+
+/// A same-board parent move carries its direct children with it: their group
+/// follows, while parent link, archived state, cells and history identity stay.
+#[test]
+fn same_board_parent_move_cascades_descendants_for_the_row_menu() {
+    use boardcraft_mobile_edit_client::{EditClient, EditError};
+
+    let f = Fixture::with_titles(["Parent", "Child"]);
+    let actor = f.seed_account("cascade-editor", "password", Role::Owner);
+    let workspace = Uuid::new_v4();
+    let mut db = f.connect();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Visible',0,true,false)",
+        &[&workspace, &actor],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_policies(board_id,creator_id,workspace_id,name,position) VALUES($1,$2,$3,'Visible',0)",
+        &[&f.board, &actor, &workspace],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_groups(board_id,id,name,position,active) VALUES($1,'target','Next group',1,true)",
+        &[&f.board],
+    )
+    .unwrap();
+    let column = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO board_columns(id,board_id,title,kind,position,state) VALUES($1,$2,'Notes','text',1,0)",
+        &[&column, &f.board],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_items SET parent_item_id=$3,state=1 WHERE board_id=$1 AND id=$2",
+        &[&f.board, &SECOND, &FIRST],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,revision)
+         VALUES($1,$2,$3,'text','Accepted child content',1)",
+        &[&f.board, &column, &SECOND],
+    )
+    .unwrap();
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "cascade-editor", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+
+    let moved = client
+        .move_main_table_item(f.board, FIRST, "target", 1)
+        .unwrap();
+    assert_eq!(moved.revision, 2);
+    let child = db
+        .query_one(
+            "SELECT group_id,parent_item_id,state,revision,group_revision
+             FROM board_items WHERE board_id=$1 AND id=$2",
+            &[&f.board, &SECOND],
+        )
+        .unwrap();
+    assert_eq!(child.get::<_, String>(0), "target");
+    assert_eq!(child.get::<_, Uuid>(1), FIRST);
+    assert_eq!(child.get::<_, i32>(2), 1);
+    assert_eq!(child.get::<_, i64>(3), 2);
+    assert_eq!(child.get::<_, i64>(4), 2);
+    assert_eq!(
+        db.query_one(
+            "SELECT text_value FROM item_cells WHERE board_id=$1 AND item_id=$2 AND column_id=$3",
+            &[&f.board, &SECOND, &column],
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        "Accepted child content"
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT revision FROM item_field_revisions WHERE item_id=$1 AND field='groupId'",
+            &[&SECOND],
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        2
+    );
+    let history = |db: &mut postgres::Client| {
+        db.query(
+            "SELECT before_value,after_value,revision,actor_id FROM item_activity
+             WHERE board_id=$1 AND item_id=$2 AND field='GroupId'",
+            &[&f.board, &SECOND],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| {
+            (
+                row.get::<_, String>(0),
+                row.get::<_, String>(1),
+                row.get::<_, i64>(2),
+                row.get::<_, Uuid>(3),
+            )
+        })
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        history(&mut db),
+        vec![("main".into(), "target".into(), 2, actor)]
+    );
+
+    let unchanged = client
+        .move_main_table_item(f.board, FIRST, "target", moved.revision)
+        .unwrap();
+    assert_eq!(unchanged, moved);
+    assert_eq!(
+        db.query_one(
+            "SELECT revision FROM board_items WHERE board_id=$1 AND id=$2",
+            &[&f.board, &SECOND],
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        2
+    );
+    assert_eq!(history(&mut db).len(), 1);
+    assert_eq!(
+        client.move_main_table_item(f.board, FIRST, "target", 1),
+        Err(EditError::Conflict)
+    );
+}
+
+/// The selection move appends the selected roots and carries each changed
+/// root's direct children in the same accepted block, so a retry cannot move or
+/// bump the children twice.
+#[test]
+fn same_board_parent_selection_move_cascades_descendants() {
+    use boardcraft_mobile_edit_client::{EditClient, EditError, SelectionAction, TableCommand};
+
+    let f = Fixture::with_titles(["Parent", "Child"]);
+    let actor = f.seed_account("selection-cascade", "password", Role::Owner);
+    let workspace = Uuid::new_v4();
+    let mut db = f.connect();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Visible',0,true,false)",
+        &[&workspace, &actor],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_policies(board_id,creator_id,workspace_id,name,position) VALUES($1,$2,$3,'Visible',0)",
+        &[&f.board, &actor, &workspace],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_groups(board_id,id,name,position,active) VALUES($1,'target','Next group',1,true)",
+        &[&f.board],
+    )
+    .unwrap();
+    let column = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO board_columns(id,board_id,title,kind,position,state) VALUES($1,$2,'Notes','text',1,0)",
+        &[&column, &f.board],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_items SET parent_item_id=$3,state=1 WHERE board_id=$1 AND id=$2",
+        &[&f.board, &SECOND, &FIRST],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,revision)
+         VALUES($1,$2,$3,'text','Accepted child content',1)",
+        &[&f.board, &column, &SECOND],
+    )
+    .unwrap();
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "selection-cascade", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+
+    let command = TableCommand::Selection {
+        operation: Uuid::new_v4(),
+        board_revision: client
+            .read_main_table_structure(f.board)
+            .unwrap()
+            .revision(),
+        items: vec![(FIRST, 1)],
+        action: SelectionAction::Move("target".into()),
+    };
+    client.submit_table(f.board, command.clone()).unwrap();
+    let child = db
+        .query_one(
+            "SELECT group_id,parent_item_id,state,revision,group_revision
+             FROM board_items WHERE board_id=$1 AND id=$2",
+            &[&f.board, &SECOND],
+        )
+        .unwrap();
+    assert_eq!(child.get::<_, String>(0), "target");
+    assert_eq!(child.get::<_, Uuid>(1), FIRST);
+    assert_eq!(child.get::<_, i32>(2), 1);
+    assert_eq!(child.get::<_, i64>(3), 2);
+    assert_eq!(child.get::<_, i64>(4), 2);
+    assert_eq!(
+        db.query_one(
+            "SELECT text_value FROM item_cells WHERE board_id=$1 AND item_id=$2 AND column_id=$3",
+            &[&f.board, &SECOND, &column],
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        "Accepted child content"
+    );
+    let history = db
+        .query(
+            "SELECT item_id,revision FROM item_activity
+             WHERE board_id=$1 AND field='GroupId' ORDER BY item_id",
+            &[&f.board],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.get::<_, Uuid>(0), row.get::<_, i64>(1)))
+        .collect::<Vec<_>>();
+    assert_eq!(history.len(), 2);
+    assert!(history.contains(&(FIRST, 2)));
+    assert!(history.contains(&(SECOND, 2)));
+
+    client.submit_table(f.board, command).unwrap();
+    assert_eq!(
+        db.query_one(
+            "SELECT revision FROM board_items WHERE board_id=$1 AND id=$2",
+            &[&f.board, &SECOND],
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        2
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM item_activity WHERE board_id=$1 AND item_id=$2 AND field='GroupId'",
+            &[&f.board, &SECOND],
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        1
+    );
+    let stale = TableCommand::Selection {
+        operation: Uuid::new_v4(),
+        board_revision: client
+            .read_main_table_structure(f.board)
+            .unwrap()
+            .revision(),
+        items: vec![(FIRST, 1)],
+        action: SelectionAction::Move("target".into()),
+    };
+    assert_eq!(
+        client.submit_table(f.board, stale),
+        Err(EditError::Conflict)
+    );
 }
 
 #[test]

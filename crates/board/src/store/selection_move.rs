@@ -1,5 +1,5 @@
 use super::{
-    BoardId, ReorderError,
+    BoardId, ReorderError, cascade_children,
     reorder::{lock_board, lock_group_order, renumber},
 };
 use postgres::{Transaction, types::ToSql};
@@ -60,7 +60,7 @@ pub fn move_selected_items(
     }
     let siblings = lock_group_order(tx, board, cmd.group, DESTINATION_ORDER_LIMIT)?;
     let roots = tx.query(
-        "SELECT i.id,i.revision,i.group_id FROM unnest($2::uuid[]) WITH ORDINALITY AS r(id,n)
+        "SELECT i.id,i.revision,i.group_id,i.parent_item_id FROM unnest($2::uuid[]) WITH ORDINALITY AS r(id,n)
         JOIN board_items i ON i.board_id=$1 AND i.id=r.id AND i.state=0
         JOIN board_groups g ON g.board_id=i.board_id AND g.id=i.group_id AND g.active
         ORDER BY r.n FOR UPDATE OF i FOR SHARE OF g",
@@ -76,6 +76,18 @@ pub fn move_selected_items(
     {
         return Err(Conflict);
     }
+    let previous_groups: Vec<String> = roots.iter().map(|row| row.get(2)).collect();
+    // A selected child of a selected parent follows its ancestor's cascade; it
+    // is not a second root. Rows already in the destination group are no-ops
+    // and must not drag descendants behind them.
+    let changed_roots: Vec<Uuid> = roots
+        .iter()
+        .filter_map(|row| {
+            let parent: Option<Uuid> = row.get(3);
+            (row.get::<_, String>(2) != cmd.group && !parent.is_some_and(|p| selected.contains(&p)))
+                .then(|| row.get(0))
+        })
+        .collect();
     let retained: Vec<Uuid> = siblings
         .iter()
         .map(|r| r.get(0))
@@ -95,6 +107,7 @@ pub fn move_selected_items(
         .iter()
         .map(|r| r.get(0))
         .collect();
+    let moved_children = cascade_children(tx, board, &changed_roots, cmd.group)?;
     let mut receipt_args = args.to_vec();
     receipt_args.push(&affected);
     let inserted = tx.execute(
@@ -104,15 +117,27 @@ pub fn move_selected_items(
     if inserted != 1 {
         return Err(Conflict);
     }
-    let previous_groups: Vec<String> = roots.iter().map(|row| row.get(2)).collect();
+    let moved_ids: Vec<Uuid> = ids
+        .iter()
+        .copied()
+        .chain(moved_children.iter().map(|child| child.id))
+        .collect();
+    let moved_previous: Vec<String> = previous_groups
+        .into_iter()
+        .chain(
+            moved_children
+                .iter()
+                .map(|child| child.previous_group.clone()),
+        )
+        .collect();
     crate::history::record_group_moves(
         tx,
         board,
         actor,
         actor_name,
         cmd.group,
-        &ids,
-        &previous_groups,
+        &moved_ids,
+        &moved_previous,
     )?;
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",

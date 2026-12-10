@@ -22,13 +22,15 @@ use crate::{
     tab_bar::{ShellTab, ShellTabBar},
 };
 use boardcraft_mobile_edit_client::{
-    ActivityEntry, BoardSummary, ChangeEvent, ChangeKind, CreateBoard, CreateMyWorkItem,
-    CreatedMyWorkItem, DirectoryUser, EditError, GlobalSearchInput, GlobalSearchPage,
-    GlobalSearchResult, HomeData, HomeDestination, MyWorkData, MyWorkGroup, MyWorkInput,
-    MyWorkPreferences, NotificationInbox, NotificationSettings, PersonalProfile, QuickSearchKind,
-    QuickSearchPage, QuickSearchRow, SaveMyWorkPreferences, SaveNotificationSettings,
-    SaveProfileTitle, SaveStatusDefaults, SavedGlobalSearch, SearchHome, SearchMode,
-    SearchResultKind, SearchScopeChoicePage, ThemePalette, ThemeState, WorkspaceDetails,
+    ActivityEntry, BoardRecord, BoardSummary, ChangeBoardState, ChangeEvent, ChangeKind,
+    CopyBoardStructure, CreateBoard, CreateMyWorkItem, CreatedMyWorkItem, DirectoryUser, EditError,
+    GlobalSearchInput, GlobalSearchPage, GlobalSearchResult, HomeData, HomeDestination, MoveBoard,
+    MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences, NotificationInbox,
+    NotificationSettings, PersonalProfile, QuickSearchKind, QuickSearchPage, QuickSearchRow,
+    RenameBoard, SaveMyWorkPreferences, SaveNotificationSettings, SaveProfileTitle,
+    SaveStatusDefaults, SavedGlobalSearch, SearchHome, SearchMode, SearchResultKind,
+    SearchScopeChoicePage, SetBoardAccess, SetBoardFolder, SetBoardTemplate, ThemePalette,
+    ThemeState, WorkspaceDetails,
 };
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -50,6 +52,7 @@ use gpui_kit::{
 use std::{future::Future, pin::Pin, rc::Rc};
 use uuid::Uuid;
 
+mod board_organization;
 pub(crate) mod desktop;
 mod item_import;
 mod mobile_browse;
@@ -120,7 +123,7 @@ pub trait WorkspaceTransport {
     fn has_secondary_windows(&self) -> bool {
         true
     }
-    fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>>;
+    fn list_boards(&self) -> WorkspaceFuture<Vec<BoardRecord>>;
     fn create_board(&self, _: CreateBoard) -> WorkspaceFuture<BoardSummary> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -197,6 +200,33 @@ pub trait WorkspaceTransport {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn set_board_favorite(&self, _: Uuid, _: bool) -> WorkspaceFuture<()> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn board_record(&self, _: Uuid) -> WorkspaceFuture<BoardRecord> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn rename_board(&self, _: Uuid, _: RenameBoard) -> WorkspaceFuture<BoardRecord> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn change_board_state(&self, _: Uuid, _: ChangeBoardState) -> WorkspaceFuture<BoardRecord> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn set_board_folder(&self, _: Uuid, _: SetBoardFolder) -> WorkspaceFuture<BoardRecord> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn move_board(&self, _: Uuid, _: MoveBoard) -> WorkspaceFuture<BoardRecord> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn set_board_template(&self, _: Uuid, _: SetBoardTemplate) -> WorkspaceFuture<BoardRecord> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn set_board_access(&self, _: Uuid, _: SetBoardAccess) -> WorkspaceFuture<BoardRecord> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn copy_board_structure(&self, _: Uuid, _: CopyBoardStructure) -> WorkspaceFuture<BoardRecord> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn archived_boards(&self, _: Uuid) -> WorkspaceFuture<Vec<BoardRecord>> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn record_board_visit(&self, _: Uuid) -> WorkspaceFuture<()> {
@@ -290,11 +320,15 @@ pub struct Workspace {
     services: Rc<dyn WorkspaceTransport>,
     presentation: UiPresentation,
     navigation: Entity<Navigation>,
-    boards: Vec<BoardSummary>,
+    boards: Vec<BoardRecord>,
     destination: Option<BoardDestination>,
     table: Option<Entity<Table>>,
     item_import: Option<item_import::ItemImportDialog>,
     new_board: Option<Entity<new_board::NewBoardDialog>>,
+    board_organization: Option<Entity<board_organization::BoardOrganizationDialog>>,
+    board_name: Option<Entity<board_organization::BoardNameDialog>>,
+    board_state: Option<Entity<board_organization::BoardStateConfirm>>,
+    board_recovery: Option<Entity<board_organization::BoardRecoveryDialog>>,
     page: Page,
     message: String,
     pending: bool,
@@ -369,6 +403,10 @@ impl Workspace {
             NavigationEvent::Manage(workspace) => view.manage_workspace(*workspace, w, cx),
             NavigationEvent::BrowseWorkspaces => view.browse_workspaces(w, cx),
             NavigationEvent::MyWork => view.open_my_work(w, cx),
+            NavigationEvent::BoardAction { board, action } => {
+                view.board_row_action(*board, *action, w, cx)
+            }
+            NavigationEvent::ArchivedBoards => view.open_board_recovery(w, cx),
         });
         let activity_query =
             cx.new(|cx| InputState::new(window, cx).placeholder("Person, change or value"));
@@ -499,6 +537,10 @@ impl Workspace {
             table: None,
             item_import: None,
             new_board: None,
+            board_organization: None,
+            board_name: None,
+            board_state: None,
+            board_recovery: None,
             page: Page::Loading,
             message: String::new(),
             pending: false,
@@ -2478,6 +2520,9 @@ impl Workspace {
     }
 
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.dismiss_board_dialog(window, cx) {
+            return true;
+        }
         if self.dismiss_new_board(window, cx) {
             return true;
         }
@@ -2970,56 +3015,46 @@ impl Workspace {
         };
         let can_import = table.read(cx).item_import_source().is_some();
         let table = table.downgrade();
-        let owner = cx.weak_entity();
+        let weak = cx.weak_entity();
+        let board = self.destination.map(|destination| destination.board_id);
+        let owner = self.is_owner();
         w.open_dialog(cx, move |dialog, _, cx| {
             let can_add_group = table
                 .upgrade()
                 .is_some_and(|table| table.read(cx).can_add_group());
-            let table = table.clone();
             let add_group = table.clone();
-            let owner = owner.clone();
-            dialog
-                .title("Board actions")
-                .centered()
-                .child(
-                    Button::new("mobile-board-actions-add-group")
-                        .label("Add group")
+            let mut list = div().flex().flex_col().gap_1().child(
+                Button::new("mobile-board-actions-add-group")
+                    .label("Add group")
+                    .large()
+                    .ghost()
+                    .w_full()
+                    .justify_start()
+                    .disabled(!can_add_group)
+                    .on_click(move |_, w, cx| {
+                        w.close_dialog(cx);
+                        let _ = add_group.update(cx, |table, cx| table.open_add_group(w, cx));
+                    }),
+            );
+            for action in board_organization::BoardHeadingAction::ALL {
+                let weak = weak.clone();
+                list = list.child(
+                    Button::new(action.mobile_id())
+                        .label(action.label())
                         .large()
                         .ghost()
                         .w_full()
                         .justify_start()
-                        .disabled(!can_add_group)
+                        .disabled(action.disabled(owner, can_import, board.is_some()))
                         .on_click(move |_, w, cx| {
                             w.close_dialog(cx);
-                            let _ = add_group.update(cx, |table, cx| table.open_add_group(w, cx));
+                            let _ = weak.update(cx, |view, cx| {
+                                view.run_board_heading_action(action, board, w, cx)
+                            });
                         }),
-                )
-                .child(
-                    Button::new("mobile-board-actions-import-items")
-                        .label("Import items")
-                        .large()
-                        .ghost()
-                        .w_full()
-                        .justify_start()
-                        .disabled(!can_import)
-                        .on_click(move |_, w, cx| {
-                            w.close_dialog(cx);
-                            let _ = owner.update(cx, |view, cx| view.open_item_import(w, cx));
-                        }),
-                )
-                .child(
-                    Button::new("mobile-board-actions-archived")
-                        .label("Archived & deleted content")
-                        .large()
-                        .ghost()
-                        .w_full()
-                        .justify_start()
-                        .on_click(move |_, w, cx| {
-                            w.close_dialog(cx);
-                            let _ =
-                                table.update(cx, |table, cx| table.open_archived_content(w, cx));
-                        }),
-                )
+                );
+            }
+            dialog.title("Board actions").centered().child(list)
         });
     }
 }
@@ -3087,7 +3122,7 @@ impl Render for Workspace {
                 } else {
                     let mut header = BoardHeader::new(title.to_owned());
                     if !name_only {
-                        header = header.title_action(self.item_import_menu(cx)).actions(
+                        header = header.title_action(self.board_actions_menu(cx)).actions(
                             self.button("share", "Share", cx).on_click(cx.listener(
                                 |v, _, _, cx| {
                                     v.share = !v.share;

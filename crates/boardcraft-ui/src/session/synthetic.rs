@@ -818,6 +818,7 @@ impl BoardTransport for Unavailable {
                 id,
                 restore,
                 board_revision,
+                ..
             } = &_command
             && id == group
             && restore == restoring

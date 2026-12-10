@@ -49,7 +49,9 @@ enum Band {
     Add(usize),
     Notice(usize),
     Summary(usize),
-    Gap,
+    /// `Some` is an open subitem block's inset gap; the thin tree trunk and
+    /// its rail continue through it. `None` is the space between groups.
+    Gap(Option<usize>),
 }
 
 struct GroupBands {
@@ -93,8 +95,10 @@ impl BoardBands {
     fn visible_range(&self, top: Pixels, bottom: Pixels) -> Range<usize> {
         let start = self.bands.partition_point(|slot| slot.bottom() <= top);
         let end = self.bands.partition_point(|slot| slot.bottom() <= bottom);
-        // Include the band crossing the trailing edge and one beyond it.
-        start..(end + 2).min(self.bands.len())
+        // `end` is the band crossing the trailing edge; it paints the clipped
+        // remainder. The next band is fully outside the viewport, and observing
+        // its item would request a page the user cannot see.
+        start..(end + 1).min(self.bands.len())
     }
 }
 
@@ -573,7 +577,7 @@ impl Table {
                 continue;
             }
             if !board.bands.is_empty() {
-                board.push(Band::Gap, rem * if touch { 1.5 } else { 1.625 });
+                board.push(Band::Gap(None), rem * if touch { 1.5 } else { 1.625 });
             }
             let top = board.height;
             let filtered = local_filter.then(|| self.group_visible_ids(group, cx));
@@ -620,7 +624,7 @@ impl Table {
                                     },
                                     row_height,
                                 );
-                                board.push(Band::Gap, bottom_gap);
+                                board.push(Band::Gap(Some(group)), bottom_gap);
                             }
                             board.push(Band::SubitemHeader { group, parent }, row_height);
                             open_block = Some(parent);
@@ -634,7 +638,7 @@ impl Table {
                                 },
                                 row_height,
                             );
-                            board.push(Band::Gap, bottom_gap);
+                            board.push(Band::Gap(Some(group)), bottom_gap);
                         }
                     }
                     let editing = item.is_some_and(|item| focused.contains(&item));
@@ -656,7 +660,7 @@ impl Table {
                         && let Some(item) = item
                         && self.subitem_open.contains(&item)
                     {
-                        board.push(Band::Gap, top_gap);
+                        board.push(Band::Gap(Some(group)), top_gap);
                         board.push(
                             Band::SubitemHeader {
                                 group,
@@ -675,7 +679,7 @@ impl Table {
                         },
                         row_height,
                     );
-                    board.push(Band::Gap, bottom_gap);
+                    board.push(Band::Gap(Some(group)), bottom_gap);
                 }
                 if let Some(entry) = self.entries.get(g.id()) {
                     if entry.input.read(cx).focus_handle(cx).is_focused(w) {
@@ -753,17 +757,26 @@ impl Table {
         group: usize,
         offset: f32,
         height: Pixels,
+        rail: bool,
         child: impl IntoElement,
         cx: &App,
     ) -> gpui_kit::Div {
-        div()
-            .w_full()
-            .h(height)
-            .flex_none()
-            .relative()
-            .child(child)
-            .when(!self.read.is_name_only(), |grid| {
-                grid.pl(gpui_kit::rems(0.375)).child(
+        let name_only = self.read.is_name_only();
+        let mut grid = div().w_full().h(height).flex_none().relative();
+        if name_only {
+            grid = grid.child(child);
+        } else {
+            // The 6px rail is a sibling of the content, never padding on the
+            // grid itself: the tree gutter and connector use the same origin.
+            grid = grid.child(
+                div()
+                    .w_full()
+                    .h_full()
+                    .pl(gpui_kit::rems(0.375))
+                    .child(child),
+            );
+            if rail {
+                grid = grid.child(
                     div()
                         .absolute()
                         .left(gpui_kit::rems(offset))
@@ -771,8 +784,94 @@ impl Table {
                         .bottom_0()
                         .w(gpui_kit::rems(0.375))
                         .bg(group_colour(self.read.groups()[group].colour(), cx)),
+                );
+            }
+        }
+        grid
+    }
+
+    /// The open subitem block's frozen 32px gutter and 6px inner rail. The
+    /// gutter carries the thin group trunk at x=2px; the rail is the group
+    /// colour mixed 55% into the surface, matching the reference tree.
+    fn tree_chrome(
+        &self,
+        group: usize,
+        offset: f32,
+        rail_id: Option<Uuid>,
+        cx: &App,
+    ) -> Option<gpui_kit::Div> {
+        if self.read.is_name_only() {
+            return None;
+        }
+        let hue = group_colour(self.read.groups()[group].colour(), cx);
+        let surface = cx.theme().background;
+        let rail = div()
+            .absolute()
+            .left(gpui_kit::rems(offset + 2.))
+            .top_0()
+            .bottom_0()
+            .w(gpui_kit::rems(0.375))
+            .bg(surface.blend(hue.opacity(0.55)));
+        let rail: AnyElement = match rail_id {
+            Some(parent) => rail
+                .id(key(format!("subitem-rail-{parent}")))
+                .test_support()
+                .into_any_element(),
+            None => rail.into_any_element(),
+        };
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .right_0()
+                .bottom_0()
+                .child(
+                    div()
+                        .absolute()
+                        .left(gpui_kit::rems(offset))
+                        .top_0()
+                        .bottom_0()
+                        .w(gpui_kit::rems(2.))
+                        .bg(surface)
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(2.))
+                                .top_0()
+                                .bottom_0()
+                                .w(px(1.))
+                                .bg(hue),
+                        ),
                 )
-            })
+                .child(rail),
+        )
+    }
+
+    /// A subitem row's elbow from the trunk to the inner rail. The add row
+    /// reuses it at 20% opacity.
+    fn tree_connector(
+        &self,
+        group: usize,
+        offset: f32,
+        id: SharedString,
+        opacity: f32,
+        cx: &App,
+    ) -> impl IntoElement {
+        let hue = group_colour(self.read.groups()[group].colour(), cx);
+        div()
+            .id(id)
+            .test_support()
+            .absolute()
+            .left(gpui_kit::rems(offset + 0.125))
+            .top_0()
+            .w(gpui_kit::rems(1.875))
+            .h(gpui_kit::rems(1.125))
+            .border_l_1()
+            .border_b_1()
+            .border_color(hue)
+            .rounded_bl(gpui_kit::rems(0.5))
+            .opacity(opacity)
     }
 
     fn render_band(
@@ -809,8 +908,20 @@ impl Table {
                 } else {
                     self.render_loading_row(id, slot, height, width, offset, tracks, cx)
                 };
-                self.group_grid(group, offset, height, row, cx)
-                    .into_any_element()
+                let mut grid = self.group_grid(group, offset, height, !subitem, row, cx);
+                if subitem && let Some(item) = item {
+                    if let Some(chrome) = self.tree_chrome(group, offset, None, cx) {
+                        grid = grid.child(chrome);
+                    }
+                    grid = grid.child(self.tree_connector(
+                        group,
+                        offset,
+                        key(format!("tree-connector-{item}")),
+                        1.,
+                        cx,
+                    ));
+                }
+                grid.into_any_element()
             }
             Band::SubitemHeader { group, parent } => {
                 self.render_subitem_columns(group, parent, height, width, offset, tracks, cx)
@@ -826,6 +937,7 @@ impl Table {
                     group,
                     offset,
                     height,
+                    true,
                     div()
                         .id(key(format!("add-notice-{id}")))
                         .relative()
@@ -860,17 +972,13 @@ impl Table {
             Band::Summary(group) => {
                 let id = self.read.groups()[group].id();
                 let summary = self.column_summary(id, offset, width, tracks, cx);
-                div()
-                    .w_full()
-                    .h(height)
-                    .flex_none()
-                    .when(!self.read.is_name_only(), |row| {
-                        row.pl(gpui_kit::rems(0.375))
-                    })
-                    .children(summary)
+                let body = div().w_full().h_full().flex().children(summary);
+                self.group_grid(group, offset, height, true, body, cx)
                     .into_any_element()
             }
-            Band::Gap => div().h(height).flex_none().into_any_element(),
+            Band::Gap(Some(_)) | Band::Gap(None) => {
+                div().h(height).w_full().flex_none().into_any_element()
+            }
         }
     }
 
@@ -890,7 +998,12 @@ impl Table {
         let collapsed = self.folded(g.id(), g.is_collapsed());
         let touch = self.presentation.is_touch();
         let text_icons = cfg!(target_os = "android") || touch;
-        let mut header = div().flex().size_full().items_center().gap_1();
+        let mut header = div()
+            .flex()
+            .size_full()
+            .items_center()
+            .gap_1()
+            .pl(gpui_kit::rems(0.375));
         let geometry = self.drag.clone();
         let gid = id.clone();
         header = header.on_prepaint(move |bounds, _, _| {
@@ -1054,18 +1167,20 @@ impl Table {
                                 }),
                         );
                     }
-                    let weak = weak.clone();
+                    let archive_weak = weak.clone();
                     let id = menu_id.clone();
-                    menu.item(
+                    menu = menu.item(
                         PopupMenuItem::new("Archive group")
                             .disabled(!manageable)
                             .on_click(move |_, w, cx| {
-                                let _ = weak.update(cx, |t, cx| {
+                                let _ = archive_weak.update(cx, |t, cx| {
                                     t.submit(
                                         TableCommand::Group {
                                             id: id.clone(),
                                             board_revision: t.read.revision(),
                                             restore: false,
+                                            delete: false,
+                                            move_items_to_group_id: None,
                                         },
                                         None,
                                         w,
@@ -1073,6 +1188,26 @@ impl Table {
                                     )
                                 });
                             }),
+                    );
+                    let delete_weak = weak.clone();
+                    let id = menu_id.clone();
+                    let label_id = id.clone();
+                    menu.item(
+                        PopupMenuItem::element(move |_, cx| {
+                            div()
+                                .id(key(format!("delete-group-{label_id}")))
+                                .role(Role::MenuItem)
+                                .aria_label("Delete group")
+                                .test_support()
+                                .text_color(cx.theme().danger)
+                                .child("Delete group")
+                        })
+                        .disabled(!manageable)
+                        .on_click(move |_, w, cx| {
+                            let _ = delete_weak.update(cx, |t, cx| {
+                                t.open_editor(Kind::DeleteGroup(id.clone()), w, cx)
+                            });
+                        }),
                     )
                 }),
         );
@@ -1089,6 +1224,16 @@ impl Table {
             .block_mouse_except_scroll()
             .relative()
             .left(gpui_kit::rems(horizontal_offset))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(gpui_kit::rems(0.375))
+                    .rounded_tl(gpui_kit::rems(0.375))
+                    .bg(hue),
+            )
             .child(header)
             .into_any_element()
     }
@@ -1133,6 +1278,7 @@ impl Table {
             ix,
             horizontal_offset,
             height,
+            true,
             div()
                 .id(key(format!("columns-{id}")))
                 .role(Role::Row)
@@ -1205,10 +1351,11 @@ impl Table {
     ) -> AnyElement {
         let id = self.read.groups()[ix].id().to_owned();
         let name_only = self.read.is_name_only();
-        self.group_grid(
+        let mut grid = self.group_grid(
             ix,
             horizontal_offset,
             height,
+            false,
             div()
                 .id(key(format!("subitem-columns-{parent}")))
                 .role(Role::Row)
@@ -1220,15 +1367,6 @@ impl Table {
                 .border_r_1()
                 .border_color(cx.theme().border)
                 .child(
-                    div()
-                        .absolute()
-                        .left(gpui_kit::rems(2.))
-                        .top_0()
-                        .bottom_0()
-                        .w(px(1.))
-                        .bg(cx.theme().border),
-                )
-                .child(
                     BoardRow::new(
                         div()
                             .id(key(format!("subitem-name-header-{parent}")))
@@ -1236,7 +1374,7 @@ impl Table {
                             .flex()
                             .flex_1()
                             .items_center()
-                            .pl_2()
+                            .justify_center()
                             .child("Subitem"),
                     )
                     .header()
@@ -1247,8 +1385,11 @@ impl Table {
                     .when(!name_only, |row| self.column_headers(row, &id, tracks, cx)),
                 ),
             cx,
-        )
-        .into_any_element()
+        );
+        if let Some(chrome) = self.tree_chrome(ix, horizontal_offset, Some(parent), cx) {
+            grid = grid.child(chrome);
+        }
+        grid.into_any_element()
     }
 
     fn render_add_subitem_row(
@@ -1306,10 +1447,11 @@ impl Table {
                 .text_color(cx.theme().muted_foreground)
                 .child("+ Add subitem"),
         };
-        self.group_grid(
+        let mut grid = self.group_grid(
             ix,
             horizontal_offset,
             height,
+            false,
             div()
                 .id(key(format!("add-subitem-{parent}")))
                 .role(Role::Row)
@@ -1318,16 +1460,8 @@ impl Table {
                 .border_r_1()
                 .border_color(cx.theme().border)
                 .child(
-                    div()
-                        .absolute()
-                        .left(gpui_kit::rems(2.))
-                        .top_0()
-                        .bottom_0()
-                        .w(px(1.))
-                        .bg(cx.theme().border),
-                )
-                .child(
                     BoardRow::new(cell)
+                        .leading(div())
                         .presentation(self.presentation)
                         .viewport_width(width)
                         .horizontal_offset(horizontal_offset)
@@ -1335,8 +1469,18 @@ impl Table {
                         .map(|row| self.blank_column_cells(row, tracks)),
                 ),
             cx,
-        )
-        .into_any_element()
+        );
+        if let Some(chrome) = self.tree_chrome(ix, horizontal_offset, None, cx) {
+            grid = grid.child(chrome);
+        }
+        grid = grid.child(self.tree_connector(
+            ix,
+            horizontal_offset,
+            key(format!("tree-connector-add-{parent}")),
+            0.2,
+            cx,
+        ));
+        grid.into_any_element()
     }
 
     fn render_add_row(
@@ -1358,6 +1502,7 @@ impl Table {
             ix,
             horizontal_offset,
             height,
+            true,
             div()
                 .id(key(format!("add-row-{id}")))
                 .role(Role::Row)
@@ -1484,6 +1629,7 @@ impl Table {
             return div().h(row_height).into_any_element();
         };
         let title = name_row.read(cx).accepted_title().to_owned();
+        let subitem_count = self.item_subitem_count(item_id, cx);
         let checked = self.selection.contains(&item_id);
         let hover = if checked {
             cx.theme().list_active
@@ -1507,17 +1653,6 @@ impl Table {
                 cx.theme().list_active
             } else {
                 cx.theme().background
-            })
-            .when(subitem, |row| {
-                row.child(
-                    div()
-                        .absolute()
-                        .left(gpui_kit::rems(2.))
-                        .top_0()
-                        .bottom_0()
-                        .w(px(1.))
-                        .bg(cx.theme().border),
-                )
             })
             .on_prepaint(move |bounds, _, _| {
                 if let Some(s) = geometry.borrow_mut().section_mut(&rid) {
@@ -1573,7 +1708,6 @@ impl Table {
                     })),
             );
         let weak = cx.weak_entity();
-        let edit_name = name_row.clone();
         let editable = self.read.is_editable();
         let manageable = self.read.is_manageable();
         let activity_title = title.clone();
@@ -1595,7 +1729,6 @@ impl Table {
                             .flex()
                             .flex_1()
                             .min_w_0()
-                            .when(subitem, |name| name.pl_2())
                             .when(!editing, |name| {
                                 name.on_prepaint(move |bounds, _, _| {
                                     if let Some(section) = geometry.borrow_mut().section_mut(&rid) {
@@ -1622,6 +1755,25 @@ impl Table {
                                                     IconName::ChevronRight
                                                 })
                                             }
+                                        })
+                                        .when(subitem_count > 0, |button| {
+                                            button
+                                                .child(
+                                                    div()
+                                                        .id(key(format!("subitem-count-{item_id}")))
+                                                        .test_support()
+                                                        .h(gpui_kit::rems(1.))
+                                                        .flex_shrink_0()
+                                                        .flex()
+                                                        .items_center()
+                                                        .px(px(4.))
+                                                        .rounded(px(3.))
+                                                        .bg(cx.theme().group_box)
+                                                        .text_xs()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(subitem_count.to_string()),
+                                                )
+                                                .tooltip(format!("{subitem_count} subitems"))
                                         })
                                         .accessibility_label(format!("Toggle subitems for {title}"))
                                         .accessibility_id(format!("subitems-{item_id}"))
@@ -1658,43 +1810,150 @@ impl Table {
                             .accessibility_id(format!("menu-{item_id}"))
                             .disabled(self.exact_commands_blocked(cx))
                             .dropdown_menu(move |menu, _, _| {
-                                let edit_name = edit_name.clone();
-                                let moving = weak.clone();
-                                let archive = weak.clone();
                                 let activity = weak.clone();
                                 let activity_title = activity_title.clone();
-                                menu.item(
-                                    PopupMenuItem::new("Edit name")
-                                        .disabled(!editable)
-                                        .on_click(move |_, w, cx| {
-                                            let _ = edit_name
-                                                .update(cx, |row, cx| row.begin_edit(w, cx));
-                                        }),
-                                )
-                                .item(PopupMenuItem::new("Move to…").disabled(!editable).on_click(
-                                    move |_, w, cx| {
-                                        let _ = moving.update(cx, |t, cx| {
-                                            t.open_editor(Kind::Move(item_id), w, cx)
+                                let mut menu = menu.item(
+                                    PopupMenuItem::new("Open updates").on_click(move |_, _, cx| {
+                                        let _ = activity.update(cx, |t, cx| {
+                                            cx.emit(OpenActivity {
+                                                board: t.board,
+                                                item: Some(item_id),
+                                                title: activity_title.clone(),
+                                            });
+                                        });
+                                    }),
+                                );
+                                let copy = weak.clone();
+                                menu = menu.item(PopupMenuItem::new("Copy link to item").on_click(
+                                    move |_, _, cx| {
+                                        let _ = copy.update(cx, |t, cx| {
+                                            t.binding.write_text_to_clipboard(
+                                                format!(
+                                                    "/web/boards/{}/pulses/{}",
+                                                    t.board, item_id
+                                                ),
+                                                cx,
+                                            );
                                         });
                                     },
-                                ))
-                                .item(PopupMenuItem::new("Activity").on_click(move |_, _, cx| {
-                                    let _ = activity.update(cx, |t, cx| {
-                                        cx.emit(OpenActivity {
-                                            board: t.board,
-                                            item: Some(item_id),
-                                            title: activity_title.clone(),
-                                        });
-                                    });
-                                }))
-                                .item(
-                                    PopupMenuItem::new("Archive item…")
+                                ));
+                                let open = weak.clone();
+                                menu =
+                                    menu.item(PopupMenuItem::new("Open item in new tab").on_click(
+                                        move |_, _, cx| {
+                                            let _ = open.update(cx, |t, cx| {
+                                                t.binding.open_external_url(
+                                                    &format!(
+                                                        "/web/boards/{}/pulses/{}",
+                                                        t.board, item_id
+                                                    ),
+                                                    session::ExternalUrlTarget::NewWindow,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ));
+                                let add = weak.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new("Add subitem")
+                                        .disabled(subitem || !editable)
+                                        .on_click(move |_, w, cx| {
+                                            let _ = add.update(cx, |t, cx| {
+                                                t.open_subitem_entry(item_id, w, cx)
+                                            });
+                                        }),
+                                );
+                                let duplicate = weak.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new("Duplicate")
+                                        .disabled(!editable)
+                                        .on_click(move |_, w, cx| {
+                                            let _ = duplicate.update(cx, |t, cx| {
+                                                t.edit_item_selection(
+                                                    item_id,
+                                                    Kind::DuplicateSelection,
+                                                    w,
+                                                    cx,
+                                                )
+                                            });
+                                        }),
+                                );
+                                let moving = weak.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new("Move to").disabled(!editable).on_click(
+                                        move |_, w, cx| {
+                                            let _ = moving.update(cx, |t, cx| {
+                                                t.edit_item_selection(
+                                                    item_id,
+                                                    Kind::MoveSelection,
+                                                    w,
+                                                    cx,
+                                                )
+                                            });
+                                        },
+                                    ),
+                                );
+                                let convert = weak.clone();
+                                let convert_label = if subitem {
+                                    "Convert to item"
+                                } else {
+                                    "Convert to subitem"
+                                };
+                                menu = menu.item(
+                                    PopupMenuItem::new(convert_label)
+                                        .disabled(!editable)
+                                        .on_click(move |_, w, cx| {
+                                            let _ = convert.update(cx, |t, cx| {
+                                                t.edit_item_selection(
+                                                    item_id,
+                                                    Kind::ConvertSelection,
+                                                    w,
+                                                    cx,
+                                                )
+                                            });
+                                        }),
+                                );
+                                let export = weak.clone();
+                                menu = menu.item(PopupMenuItem::new("Export").on_click(
+                                    move |_, w, cx| {
+                                        let _ = export
+                                            .update(cx, |t, cx| t.export_item(item_id, w, cx));
+                                    },
+                                ));
+                                let archive = weak.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new("Archive")
                                         .disabled(!manageable)
                                         .on_click(move |_, w, cx| {
                                             let _ = archive.update(cx, |t, cx| {
                                                 t.open_editor(Kind::ArchiveRoot(item_id), w, cx)
                                             });
                                         }),
+                                );
+                                let delete = weak.clone();
+                                menu.item(
+                                    PopupMenuItem::element(move |_, cx| {
+                                        div()
+                                            .id(key(format!("item-delete-{item_id}")))
+                                            .role(Role::MenuItem)
+                                            .aria_label("Delete")
+                                            .test_support()
+                                            .text_color(cx.theme().danger)
+                                            .child("Delete")
+                                    })
+                                    .disabled(!manageable)
+                                    .on_click(
+                                        move |_, w, cx| {
+                                            let _ = delete.update(cx, |t, cx| {
+                                                t.edit_item_selection(
+                                                    item_id,
+                                                    Kind::DeleteSelection,
+                                                    w,
+                                                    cx,
+                                                )
+                                            });
+                                        },
+                                    ),
                                 )
                             })
                     })),
@@ -1708,6 +1967,70 @@ impl Table {
             }),
         )
         .into_any_element()
+    }
+
+    /// The reference shows `item.subitemCount` beside the parent's chevron.
+    /// The structure read carries the same per-parent total, so this is a
+    /// constant-time lookup rather than a scan of every loaded row.
+    fn item_subitem_count(&self, item: Uuid, cx: &App) -> usize {
+        let mut had_counts = false;
+        for group in self.read.groups() {
+            if group.has_subitem_counts() {
+                had_counts = true;
+                let count = group.subitem_count_for(item);
+                if count > 0 {
+                    return count;
+                }
+            }
+        }
+        if had_counts {
+            return 0;
+        }
+        // Older hosts (and the small GPUI fixtures) do not carry the per-parent
+        // totals. Count accepted loaded rows instead of scanning every ordinal.
+        self.rows
+            .values()
+            .filter(|row| row.read(cx).parent_item_id() == Some(item))
+            .count()
+    }
+
+    /// The row menu expands the block and moves focus into its add field.
+    fn open_subitem_entry(&mut self, parent: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() || !self.read.is_editable() {
+            return;
+        }
+        self.ensure_subitem_entry(parent, w, cx);
+        self.subitem_open.insert(parent);
+        if let Some(entry) = self.subitem_entries.get(&parent) {
+            entry.input.update(cx, |input, cx| input.focus(w, cx));
+        }
+        cx.notify();
+    }
+
+    /// One item through the existing batch editor; the previous selection is
+    /// restored so the menu does not turn a single action into a selection.
+    fn edit_item_selection(
+        &mut self,
+        item: Uuid,
+        kind: Kind,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy() {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.selection, vec![item]);
+        self.open_editor(kind, w, cx);
+        self.selection = previous;
+    }
+
+    fn export_item(&mut self, item: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+        if self.exporting_selection {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.selection, vec![item]);
+        self.export_selection(w, cx);
+        self.selection = previous;
     }
 
     fn row_drag_enabled(&self, cx: &App) -> bool {
@@ -1984,5 +2307,73 @@ impl Table {
                 t.scroll_held_drag(drag, w, cx);
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::*;
+
+    fn item(ordinal: usize) -> Band {
+        Band::Item {
+            group: ordinal / 100,
+            slot: ordinal,
+            ordinal,
+            item: None,
+            editing: false,
+            subitem: false,
+        }
+    }
+
+    #[test]
+    fn a_viewport_inside_the_next_heading_does_not_observe_its_items() {
+        let mut plan = BoardBands::default();
+        for ordinal in 0..3 {
+            plan.push(item(ordinal), px(36.));
+        }
+        plan.push(Band::Gap(None), px(26.));
+        plan.push(
+            Band::Heading {
+                group: 1,
+                count: 1,
+                subitems: 0,
+            },
+            px(38.),
+        );
+        plan.push(item(3), px(36.));
+
+        // Rows end at 108, the gap at 134 and the next heading at 172; the
+        // trailing edge sits 10px inside that heading.
+        let range = plan.visible_range(px(0.), px(144.));
+        let ordinals: Vec<_> = plan.bands[range]
+            .iter()
+            .filter_map(|slot| match slot.band {
+                Band::Item { ordinal, .. } => Some(ordinal),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ordinals,
+            [0, 1, 2],
+            "the clipped heading paints, but the item below it is not observed"
+        );
+    }
+
+    #[test]
+    fn the_band_crossing_the_trailing_edge_still_paints() {
+        let mut plan = BoardBands::default();
+        for ordinal in 0..3 {
+            plan.push(item(ordinal), px(36.));
+        }
+        // The trailing edge sits 10px inside the third row.
+        let range = plan.visible_range(px(0.), px(82.));
+        let ordinals: Vec<_> = plan.bands[range]
+            .iter()
+            .filter_map(|slot| match slot.band {
+                Band::Item { ordinal, .. } => Some(ordinal),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ordinals, [0, 1, 2]);
     }
 }

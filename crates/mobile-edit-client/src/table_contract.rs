@@ -11,6 +11,13 @@ pub struct GroupColumnSummary {
     pub value: Option<String>,
 }
 
+/// One parent row's total subitem count, carried with the group structure.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SubitemCount {
+    pub item_id: Uuid,
+    pub count: usize,
+}
+
 /// Shared selected-board group response for native and wasm transports.
 #[derive(Clone, Deserialize)]
 pub struct MainTableGroup {
@@ -23,6 +30,8 @@ pub struct MainTableGroup {
     pub(crate) item_count: Option<usize>,
     #[serde(default)]
     pub(crate) subitem_count: usize,
+    #[serde(default)]
+    pub(crate) subitem_counts: Vec<SubitemCount>,
     #[serde(default)]
     pub(crate) items: Vec<SavedItem>,
     pub(crate) summaries: Option<Vec<GroupColumnSummary>>,
@@ -46,6 +55,16 @@ impl MainTableGroup {
     }
     pub fn items(&self) -> &[SavedItem] {
         &self.items
+    }
+    /// The parent row's true subitem total, independent of loaded windows.
+    pub fn subitem_count_for(&self, item: Uuid) -> usize {
+        self.subitem_counts
+            .iter()
+            .find(|count| count.item_id == item)
+            .map_or(0, |count| count.count)
+    }
+    pub fn has_subitem_counts(&self) -> bool {
+        !self.subitem_counts.is_empty()
     }
     pub fn item_count(&self) -> usize {
         self.item_count.unwrap_or(self.items.len())

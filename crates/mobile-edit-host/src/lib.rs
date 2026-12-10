@@ -2,6 +2,7 @@
 mod access;
 mod activity;
 pub(crate) mod automation_routes;
+mod board_organization;
 mod column_cells;
 mod columns;
 mod connections;
@@ -605,6 +606,13 @@ fn dispatch(
             };
             files::route(db, req, &path, actor)
         }
+        _ if mode != Mode::Scoped && board_organization::is_route(req.method(), &path) => {
+            let actor = match &session_actor {
+                Some(actor) => Ok(actor.clone()),
+                None => access::bearer(req).map(access::Actor::Session),
+            };
+            board_organization::route(db, req, &path, actor).map_err(ApiError::from)
+        }
         _ => Err(ApiError::Status(404)),
     }
 }
@@ -634,6 +642,9 @@ fn operation(
         "/navigation/boards" if navigation => navigation_boards(db, req, actor())
             .map(|body| (body, None))
             .map_err(ApiError::from),
+        _ if navigation && board_organization::is_route(req.method(), &path) => {
+            board_organization::route(db, req, &path, actor()).map_err(ApiError::from)
+        }
         _ if navigation && path.starts_with("/navigation/workspaces/") => {
             workspaces::route(db, req, &path, actor()).map_err(ApiError::from)
         }
@@ -739,7 +750,8 @@ fn handle(
     shape: ReadShape,
     events: &realtime::Hub,
 ) -> ApiResult {
-    let mut path: Vec<_> = path.split('/').collect();
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    let mut path: Vec<_> = route.split('/').collect();
     // Native Archive is opt-in, like the grouped table. Normalize only these
     // lifecycle routes so authorization, queries and commands have one owner.
     let native_archive = mode != Mode::Scoped
@@ -789,7 +801,7 @@ fn handle(
                     "main-table",
                     "items" | "groups",
                     _,
-                    "archive" | "restore" | "restore-deleted"
+                    "archive" | "restore" | "restore-deleted" | "delete"
                 ]
             )
         );
@@ -918,7 +930,7 @@ fn handle(
                 board,
                 "groups",
                 _,
-                "archive" | "restore",
+                "archive" | "restore" | "delete",
             ],
         )
         | (Method::Post, ["", "navigation", "boards", board, "groups" | "group-order"])
@@ -990,8 +1002,8 @@ fn handle(
         GroupOrder(Result<GroupOrderDraft, u16>),
         Fold(Result<FoldDraft, u16>),
         EditGroup(String, Result<EditGroupDraft, u16>),
-        ArchivePage(Option<(i64, i64)>),
-        TrashPage,
+        ArchivePage(Option<(i64, i64)>, i32, String),
+        TrashPage(i32, String),
         Group(String, store::Lifecycle, Result<GroupDraft, u16>),
         Lifecycle(ItemId, store::Lifecycle, Result<RootDraft, u16>),
         Rename(ItemId, Result<NameEdit, u16>),
@@ -1000,6 +1012,23 @@ fn handle(
         Move(ItemId, Result<MoveDraft, u16>),
         Reorder(ItemId, Result<ReorderDraft, u16>),
     }
+    let legacy_value = |key: &str| {
+        query.split('&').find_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            (name == key).then(|| value.to_owned())
+        })
+    };
+    let legacy_offset = legacy_value("item_offset")
+        .and_then(|value| value.parse::<i32>().ok())
+        .unwrap_or(0)
+        .clamp(0, 100_000);
+    let legacy_search = match legacy_value("search") {
+        Some(value) => percent_encoding::percent_decode_str(&value)
+            .decode_utf8()
+            .map_err(|_| 400u16)?
+            .into_owned(),
+        None => String::new(),
+    };
     let action = match target {
         Some(item) if req.method() == &Method::Get => Action::ReadName(item),
         Some(item) if path.last() == Some(&"archive") => {
@@ -1032,24 +1061,30 @@ fn handle(
             } else {
                 Action::Group(
                     id,
-                    if path[6] == "archive" {
-                        store::Lifecycle::Archive
-                    } else {
-                        store::Lifecycle::Restore
+                    match path[6] {
+                        "archive" => store::Lifecycle::Archive,
+                        "delete" => store::Lifecycle::Delete,
+                        _ => store::Lifecycle::Restore,
                     },
                     read_json(req),
                 )
             }
         }
-        None if path.get(4) == Some(&"trash") => Action::TrashPage,
-        None if path.get(4) == Some(&"archive") => Action::ArchivePage(if path.len() == 8 {
-            Some((
-                path[6].parse().map_err(|_| 400u16)?,
-                path[7].parse().map_err(|_| 400u16)?,
-            ))
-        } else {
-            None
-        }),
+        None if path.get(4) == Some(&"trash") => {
+            Action::TrashPage(legacy_offset, legacy_search.clone())
+        }
+        None if path.get(4) == Some(&"archive") => Action::ArchivePage(
+            if path.len() == 8 {
+                Some((
+                    path[6].parse().map_err(|_| 400u16)?,
+                    path[7].parse().map_err(|_| 400u16)?,
+                ))
+            } else {
+                None
+            },
+            legacy_offset,
+            legacy_search.clone(),
+        ),
         Some(item) if path.last() == Some(&"reorder") => Action::Reorder(item, read_json(req)),
         Some(item) if path.last() == Some(&"group") => Action::Move(item, read_json(req)),
         Some(item) => Action::Rename(item, read_edit(req)),
@@ -1092,8 +1127,8 @@ fn handle(
         Action::Read
             | Action::ReadName(_)
             | Action::Views
-            | Action::ArchivePage(_)
-            | Action::TrashPage
+            | Action::ArchivePage(..)
+            | Action::TrashPage(..)
             | Action::Rename(..)
     );
     let changed_item = target.map(ItemId::as_uuid);
@@ -1184,42 +1219,53 @@ fn handle(
             serde_json::to_vec(&serde_json::json!({"board_id":requested,"group_id":d.id})).unwrap()
         }
         Action::Group(group, action, draft) => {
-            let baseline = draft?.board_revision;
-            store::transition_group(&mut tx, board, &group, action, baseline)
-                .map_err(|e| order_error(e, requested, "transition_group"))?;
-            serde_json::to_vec(&serde_json::json!({"board_id":requested,"group_id":group,"board_revision":baseline+1})).unwrap()
+            let d = draft?;
+            if matches!(action, store::Lifecycle::Delete) {
+                store::delete_group(
+                    &mut tx,
+                    board,
+                    &group,
+                    d.board_revision,
+                    d.move_items_to_group_id.as_deref(),
+                )
+                .map_err(|e| order_error(e, requested, "delete_group"))?;
+            } else {
+                store::transition_group(&mut tx, board, &group, action, d.board_revision)
+                    .map_err(|e| order_error(e, requested, "transition_group"))?;
+            }
+            serde_json::to_vec(&serde_json::json!({"board_id":requested,"group_id":group,"board_revision":d.board_revision+1})).unwrap()
         }
-        Action::TrashPage => {
-            tx.query_opt(
-                "SELECT revision FROM boards WHERE id=$1 FOR SHARE",
-                &[&requested],
-            )
-            .map_err(|e| order_error(e.into(), requested, "trash_page"))?
-            .ok_or(404u16)?;
-            let page = store::trash_page(&mut tx, board)
+        Action::TrashPage(offset, search) => {
+            let gp = store::deleted_groups(&mut tx, board, None)
+                .map_err(|e| order_error(e, requested, "deleted_groups"))?;
+            let groups:Vec<_>=gp.groups.into_iter().map(|g|serde_json::json!({"id":g.id,"name":g.name,"position":g.position,"revision":g.revision,"deleted":g.deleted})).collect();
+            let page = store::search_recovery_inventory(&mut tx, board, true, offset, &search)
                 .map_err(|e| order_error(e, requested, "trash_page"))?;
-            let items:Vec<_>=page.items.into_iter().map(|r|serde_json::json!({"id":r.id,"title":r.title,"group_id":r.group_id,"group_name":r.group_name,"revision":r.revision,"state":r.state,"effective_state":2,"restorable":owner && r.group_active && r.state==2,"group_active":r.group_active})).collect();
-            serde_json::to_vec(&serde_json::json!({"board_revision":page.revision,"can_manage":owner,"total":page.total,"has_more":page.total>items.len() as i64,"items":items,"groups":[],"next_group_offset":null})).unwrap()
+            let items:Vec<_>=page.items.into_iter().map(|r|serde_json::json!({"id":r.id,"title":r.title,"source_id":r.source_id,"group_id":r.group_id,"group_name":r.group_name,"parent_name":r.parent_name,"revision":r.revision,"state":r.state,"effective_state":2,"restorable":owner && r.group_active && r.state==2,"group_active":r.group_active})).collect();
+            let columns:Vec<_>=store::recovery_columns(&mut tx, board)
+                .map_err(|e| order_error(e, requested, "recovery_columns"))?
+                .into_iter()
+                .map(|c|serde_json::json!({"id":c.id,"title":c.title,"kind":c.kind,"state":c.state}))
+                .collect();
+            serde_json::to_vec(&serde_json::json!({"board_revision":page.revision,"can_manage":owner,"total":page.total,"has_more":page.total>i64::from(offset)+items.len() as i64,"item_offset":offset,"items":items,"groups":groups,"next_group_offset":gp.next_offset,"columns":columns})).unwrap()
         }
-        Action::ArchivePage(cursor) => {
+        Action::ArchivePage(cursor, offset, search) => {
             let gp = store::archived_groups(&mut tx, board, cursor)
                 .map_err(|e| order_error(e, requested, "archived_groups"))?;
-            let groups:Vec<_>=gp.groups.into_iter().map(|g|serde_json::json!({"id":g.id,"name":g.name,"position":g.position,"revision":g.revision})).collect();
-            let page = store::archive_page(&mut tx, board)
+            let groups:Vec<_>=gp.groups.into_iter().map(|g|serde_json::json!({"id":g.id,"name":g.name,"position":g.position,"revision":g.revision,"deleted":g.deleted})).collect();
+            let page = store::search_recovery_inventory(&mut tx, board, false, offset, &search)
                 .map_err(|e| order_error(e, requested, "archive_page"))?;
-            let items:Vec<_>=page.items.into_iter().map(|r|serde_json::json!({"id":r.id,"title":r.title,"group_id":r.group_id,"group_name":r.group_name,"revision":r.revision,"state":r.state,"effective_state":1,"restorable":owner && r.group_active,"group_active":r.group_active})).collect();
-            serde_json::to_vec(&serde_json::json!({"board_revision":page.revision,"can_manage":owner,"total":page.total,"has_more":page.total>items.len() as i64,"items":items,"groups":groups,"next_group_offset":gp.next_offset})).unwrap()
+            let items:Vec<_>=page.items.into_iter().map(|r|serde_json::json!({"id":r.id,"title":r.title,"source_id":r.source_id,"group_id":r.group_id,"group_name":r.group_name,"parent_name":r.parent_name,"revision":r.revision,"state":r.state,"effective_state":1,"restorable":owner && r.group_active,"group_active":r.group_active})).collect();
+            let columns:Vec<_>=store::recovery_columns(&mut tx, board)
+                .map_err(|e| order_error(e, requested, "recovery_columns"))?
+                .into_iter()
+                .map(|c|serde_json::json!({"id":c.id,"title":c.title,"kind":c.kind,"state":c.state}))
+                .collect();
+            serde_json::to_vec(&serde_json::json!({"board_revision":page.revision,"can_manage":owner,"total":page.total,"has_more":page.total>i64::from(offset)+items.len() as i64,"item_offset":offset,"items":items,"groups":groups,"next_group_offset":gp.next_offset,"columns":columns})).unwrap()
         }
         Action::Lifecycle(item, action, draft) => {
             let d = draft?;
-            let actor_name = if matches!(
-                action,
-                store::Lifecycle::Archive | store::Lifecycle::Restore
-            ) {
-                history_actor_name(&mut tx, account.id)?
-            } else {
-                String::new()
-            };
+            let actor_name = history_actor_name(&mut tx, account.id)?;
             store::transition_root(
                 &mut tx,
                 account.id,
@@ -1240,11 +1286,13 @@ fn handle(
             let deleting = matches!(action, store::Lifecycle::Delete);
             let d = draft?;
             let items: Vec<_> = d.items.into_iter().map(|r| (r.id, r.revision)).collect();
+            let actor_name = history_actor_name(&mut tx, account.id)?;
             let (result, operation) = if deleting {
                 (
                     store::delete_selected_roots(
                         &mut tx,
                         account.id,
+                        &actor_name,
                         board,
                         d.operation_id,
                         d.board_revision,
@@ -1253,7 +1301,6 @@ fn handle(
                     "delete_selected_roots",
                 )
             } else {
-                let actor_name = history_actor_name(&mut tx, account.id)?;
                 (
                     store::archive_selected_roots(
                         &mut tx,
@@ -1334,7 +1381,7 @@ fn handle(
         }
         Action::Move(item, draft) => {
             let draft = draft?;
-            let (mut saved, previous) = store::move_group_item_with_previous(
+            let (mut saved, previous, moved_children) = store::move_group_item_with_previous(
                 &mut tx,
                 board,
                 item,
@@ -1356,14 +1403,20 @@ fn handle(
             })?;
             if previous != draft.group_id {
                 let actor_name = history_actor_name(&mut tx, account.id)?;
+                let mut moved_ids = vec![item.as_uuid()];
+                let mut moved_previous = vec![previous.clone()];
+                for child in &moved_children {
+                    moved_ids.push(child.id);
+                    moved_previous.push(child.previous_group.clone());
+                }
                 history::record_group_moves(
                     &mut tx,
                     board,
                     account.id,
                     &actor_name,
                     &draft.group_id,
-                    &[item.as_uuid()],
-                    std::slice::from_ref(&previous),
+                    &moved_ids,
+                    &moved_previous,
                 )
                 .map_err(|err| {
                     order_error(
@@ -1579,6 +1632,8 @@ struct SelectionLifecycleDraft {
 #[serde(deny_unknown_fields)]
 struct GroupDraft {
     board_revision: i64,
+    #[serde(default)]
+    move_items_to_group_id: Option<String>,
 }
 
 #[derive(serde::Deserialize)]

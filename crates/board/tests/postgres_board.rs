@@ -128,6 +128,29 @@ fn main_table_summaries_aggregate_matching_roots() {
         .collect();
     assert_eq!(labels, [(Some("done"), 1), (None, 1)]);
 
+    // The paged structure read carries those same totals in one statement.
+    let (revision, view_revision, groups, fused) =
+        store::load_main_table_structure_summaries(&mut db, board, "", &filters)
+            .unwrap_or_else(|_| panic!("fused structure read"));
+    let (structure_revision, structure_view, structure_groups) =
+        store::load_main_table_structure_with_filters(&mut db, board, "", &filters)
+            .unwrap_or_else(|_| panic!("structure read"));
+    assert_eq!(
+        (revision, view_revision),
+        (structure_revision, structure_view)
+    );
+    assert_eq!(
+        groups
+            .iter()
+            .map(|group| (group.id.as_str(), group.item_count, group.subitem_count))
+            .collect::<Vec<_>>(),
+        structure_groups
+            .iter()
+            .map(|group| (group.id.as_str(), group.item_count, group.subitem_count))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(fused, summaries);
+
     let filters = boardcraft_board::views::ViewFilters {
         status_values: vec!["done".into()],
         group_ids: vec!["main".into()],
@@ -143,6 +166,12 @@ fn main_table_summaries_aggregate_matching_roots() {
             .as_deref(),
         Some("2.50")
     );
+    let (_, _, filtered_groups, fused) =
+        store::load_main_table_structure_summaries(&mut db, board, "Report", &filters)
+            .unwrap_or_else(|_| panic!("fused filtered structure read"));
+    assert_eq!(filtered_groups.len(), 1);
+    assert_eq!(filtered_groups[0].item_count, 1);
+    assert_eq!(fused, filtered);
 }
 
 #[test]
@@ -10880,11 +10909,29 @@ fn monday_capture_lease_pause_and_snapshot_publication_are_durable() {
         .unwrap()
         .get(0);
     assert_eq!(group, "Topics");
-    let title: String = db
-        .query_one("SELECT title FROM board_items WHERE board_id=$1", &[&board])
-        .unwrap()
-        .get(0);
+    let (item, title, source_id): (Uuid, String, Option<String>) = {
+        let row = db
+            .query_one(
+                "SELECT id,title,source_id FROM board_items WHERE board_id=$1",
+                &[&board],
+            )
+            .unwrap();
+        (row.get(0), row.get(1), row.get(2))
+    };
     assert_eq!(title, "Captured item");
+    assert_eq!(source_id.as_deref(), Some("1"));
+    db.execute(
+        "UPDATE board_items SET state=1 WHERE board_id=$1 AND id=$2",
+        &[&board, &item],
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    let recovered =
+        store::search_recovery_items(&mut tx, BoardId::new(board).unwrap(), false, 0, "1").unwrap();
+    assert_eq!(recovered.total, 1);
+    assert_eq!(recovered.items[0].id, item);
+    assert_eq!(recovered.items[0].source_id.as_deref(), Some("1"));
+    tx.commit().unwrap();
     let _ = std::fs::remove_dir_all(directory);
 }
 
@@ -11287,4 +11334,647 @@ fn account_status_default_template_is_revisioned_and_validated() {
     assert_eq!(reopened.revision, saved.revision);
     assert_eq!(reopened.labels, labels);
     tx.commit().unwrap();
+}
+
+/// A same-board parent move relocates its direct children in the same accepted
+/// command, keeping their parent link, lifecycle and cells, and a retry cannot
+/// bump them twice.
+#[test]
+fn parent_move_carries_direct_children_and_retries_without_double_bumping() {
+    let schema = format!("parent_move_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&test_config(), "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let [parent, child] = std::array::from_fn(|_| Uuid::new_v4());
+    let mut seed = Board::new(board);
+    seed.add_item(ItemId::new(parent).unwrap(), "Parent")
+        .unwrap();
+    seed.add_item(ItemId::new(child).unwrap(), "Child").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let board_id = board.as_uuid();
+    db.execute(
+        "INSERT INTO board_groups(board_id,id,name,position,active) VALUES($1,'target','Next group',1,true)",
+        &[&board_id],
+    )
+    .unwrap();
+    let column = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position,state) VALUES($1,$2,'Notes','text',1,0)",
+        &[&board_id, &column],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_items SET parent_item_id=$2,state=1 WHERE board_id=$1 AND id=$3",
+        &[&board_id, &parent, &child],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,revision)
+         VALUES($1,$2,$3,'text','Accepted child content',1)",
+        &[&board_id, &column, &child],
+    )
+    .unwrap();
+
+    let mut tx = db.transaction().unwrap();
+    let (saved, previous, children) = store::move_group_item_with_previous(
+        &mut tx,
+        board,
+        ItemId::new(parent).unwrap(),
+        "target",
+        1,
+    )
+    .map_err(|_| ())
+    .unwrap();
+    assert_eq!(saved.group_id, "target");
+    assert_eq!(saved.item.revision, 2);
+    assert_eq!(previous, "main");
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].id, child);
+    assert_eq!(children[0].previous_group, "main");
+    tx.commit().unwrap();
+
+    let row = db
+        .query_one(
+            "SELECT group_id,parent_item_id,state,revision,group_revision
+             FROM board_items WHERE board_id=$1 AND id=$2",
+            &[&board_id, &child],
+        )
+        .unwrap();
+    assert_eq!(row.get::<_, String>(0), "target");
+    assert_eq!(row.get::<_, Uuid>(1), parent);
+    assert_eq!(row.get::<_, i32>(2), 1);
+    assert_eq!(row.get::<_, i64>(3), 2);
+    assert_eq!(row.get::<_, i64>(4), 2);
+    assert_eq!(
+        db.query_one(
+            "SELECT text_value FROM item_cells WHERE board_id=$1 AND item_id=$2 AND column_id=$3",
+            &[&board_id, &child, &column],
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        "Accepted child content"
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT revision FROM item_field_revisions WHERE item_id=$1 AND field='groupId'",
+            &[&child],
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        2
+    );
+
+    let mut tx = db.transaction().unwrap();
+    let (unchanged, _, children) = store::move_group_item_with_previous(
+        &mut tx,
+        board,
+        ItemId::new(parent).unwrap(),
+        "target",
+        saved.item.revision,
+    )
+    .map_err(|_| ())
+    .unwrap();
+    assert_eq!(unchanged.item.revision, saved.item.revision);
+    assert!(children.is_empty());
+    tx.commit().unwrap();
+    assert_eq!(
+        db.query_one(
+            "SELECT revision FROM board_items WHERE board_id=$1 AND id=$2",
+            &[&board_id, &child],
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        2
+    );
+
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::move_group_item_with_previous(
+            &mut tx,
+            board,
+            ItemId::new(parent).unwrap(),
+            "target",
+            1,
+        ),
+        Err(store::MoveError::Conflict)
+    ));
+    tx.rollback().unwrap();
+}
+
+/// The selection move carries direct children of each changed root in the same
+/// receipt, so an idempotent retry returns the same affected IDs without a
+/// second child revision or history row.
+#[test]
+fn parent_selection_move_carries_direct_children_and_keeps_receipt_identity() {
+    let schema = format!("parent_selection_move_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&test_config(), "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let [parent, child] = std::array::from_fn(|_| Uuid::new_v4());
+    let mut seed = Board::new(board);
+    seed.add_item(ItemId::new(parent).unwrap(), "Parent")
+        .unwrap();
+    seed.add_item(ItemId::new(child).unwrap(), "Child").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let board_id = board.as_uuid();
+    db.execute(
+        "INSERT INTO board_groups(board_id,id,name,position,active) VALUES($1,'target','Next group',1,true)",
+        &[&board_id],
+    )
+    .unwrap();
+    let column = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position,state) VALUES($1,$2,'Notes','text',1,0)",
+        &[&board_id, &column],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_items SET parent_item_id=$2,state=1 WHERE board_id=$1 AND id=$3",
+        &[&board_id, &parent, &child],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,kind,text_value,revision)
+         VALUES($1,$2,$3,'text','Accepted child content',1)",
+        &[&board_id, &column, &child],
+    )
+    .unwrap();
+
+    let operation = Uuid::new_v4();
+    let actor = Uuid::new_v4();
+    let items = [(parent, 1i64)];
+    let command = store::SelectionMove {
+        operation,
+        group: "target",
+        board_revision: 1,
+        items: &items,
+    };
+    let mut tx = db.transaction().unwrap();
+    let affected = store::move_selected_items(&mut tx, actor, "Actor", board, &command).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(affected, vec![parent]);
+
+    let row = db
+        .query_one(
+            "SELECT group_id,parent_item_id,state,revision,group_revision
+             FROM board_items WHERE board_id=$1 AND id=$2",
+            &[&board_id, &child],
+        )
+        .unwrap();
+    assert_eq!(row.get::<_, String>(0), "target");
+    assert_eq!(row.get::<_, Uuid>(1), parent);
+    assert_eq!(row.get::<_, i32>(2), 1);
+    assert_eq!(row.get::<_, i64>(3), 2);
+    assert_eq!(row.get::<_, i64>(4), 2);
+    assert_eq!(
+        db.query_one(
+            "SELECT text_value FROM item_cells WHERE board_id=$1 AND item_id=$2 AND column_id=$3",
+            &[&board_id, &child, &column],
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        "Accepted child content"
+    );
+    let history = |db: &mut Client| {
+        db.query(
+            "SELECT item_id,revision,before_value,after_value FROM item_activity
+             WHERE board_id=$1 AND field='GroupId' ORDER BY item_id",
+            &[&board_id],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| {
+            (
+                row.get::<_, Uuid>(0),
+                row.get::<_, i64>(1),
+                row.get::<_, String>(2),
+                row.get::<_, String>(3),
+            )
+        })
+        .collect::<Vec<_>>()
+    };
+    let mut actual_history = history(&mut db);
+    actual_history.sort_by_key(|row| row.0);
+    let mut expected_history = vec![
+        (parent, 2, "main".to_owned(), "target".to_owned()),
+        (child, 2, "main".to_owned(), "target".to_owned()),
+    ];
+    expected_history.sort_by_key(|row| row.0);
+    assert_eq!(actual_history, expected_history);
+
+    let mut tx = db.transaction().unwrap();
+    let retry = store::move_selected_items(&mut tx, actor, "Actor", board, &command).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(retry, affected);
+    assert_eq!(
+        db.query_one(
+            "SELECT revision FROM board_items WHERE board_id=$1 AND id=$2",
+            &[&board_id, &child],
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        2
+    );
+    assert_eq!(history(&mut db).len(), 2);
+    let receipt: Vec<Uuid> = db
+        .query_one(
+            "SELECT affected_ids FROM group_reorder_receipts WHERE operation_id=$1",
+            &[&operation],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(receipt, affected);
+
+    // A root already in the destination is a no-op for its descendants even
+    // though the reference still advances the selected root itself.
+    let board_revision: i64 = db
+        .query_one("SELECT revision FROM boards WHERE id=$1", &[&board_id])
+        .unwrap()
+        .get(0);
+    let again = store::SelectionMove {
+        operation: Uuid::new_v4(),
+        group: "target",
+        board_revision,
+        items: &[(parent, 2i64)],
+    };
+    let mut tx = db.transaction().unwrap();
+    store::move_selected_items(&mut tx, actor, "Actor", board, &again).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        db.query_one(
+            "SELECT revision FROM board_items WHERE board_id=$1 AND id=$2",
+            &[&board_id, &child],
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        2
+    );
+    assert_eq!(history(&mut db).len(), 2);
+
+    let stale = store::SelectionMove {
+        operation: Uuid::new_v4(),
+        group: "target",
+        board_revision: 1,
+        items: &items,
+    };
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        store::move_selected_items(&mut tx, actor, "Actor", board, &stale),
+        Err(store::ReorderError::Conflict)
+    ));
+    tx.rollback().unwrap();
+}
+
+#[test]
+fn group_delete_hides_items_and_restores_from_trash() {
+    use boardcraft_board::store::Lifecycle;
+    let config = test_config();
+    let schema = format!("group_delete_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let board_id = board.as_uuid();
+    let mut seed = Board::new(board);
+    seed.add_item(ItemId::new(Uuid::new_v4()).unwrap(), "Kept")
+        .unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let hidden = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO board_groups(board_id,id,name,position,active) VALUES($1,'g-gone','Gone',1,true)",
+        &[&board_id],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position) VALUES($1,$2,'g-gone','Hidden',0)",
+        &[&hidden, &board_id],
+    )
+    .unwrap();
+    let baseline: i64 = db
+        .query_one("SELECT revision FROM boards WHERE id=$1", &[&board_id])
+        .unwrap()
+        .get(0);
+    let mut tx = db.transaction().unwrap();
+    store::delete_group(&mut tx, board, "g-gone", baseline, None).unwrap();
+    tx.commit().unwrap();
+    assert!(
+        store::load_groups(&mut db, board)
+            .ok()
+            .unwrap()
+            .iter()
+            .all(|group| group.id != "g-gone")
+    );
+    let mut tx = db.transaction().unwrap();
+    let trash = store::deleted_groups(&mut tx, board, None).unwrap();
+    assert_eq!(trash.revision, baseline + 1);
+    assert_eq!(trash.groups.len(), 1);
+    assert_eq!(trash.groups[0].id, "g-gone");
+    assert!(trash.groups[0].deleted);
+    assert!(
+        store::archive_page(&mut tx, board)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert!(
+        store::trash_page(&mut tx, board)
+            .unwrap()
+            .items
+            .iter()
+            .any(|item| item.id == hidden)
+    );
+    store::transition_group(&mut tx, board, "g-gone", Lifecycle::Restore, baseline + 1).unwrap();
+    tx.commit().unwrap();
+    let groups = store::load_groups(&mut db, board).ok().unwrap();
+    let restored = groups.iter().find(|group| group.id == "g-gone").unwrap();
+    assert_eq!(
+        restored
+            .items
+            .iter()
+            .map(|item| item.id.as_uuid())
+            .collect::<Vec<_>>(),
+        [hidden]
+    );
+    let mut tx = db.transaction().unwrap();
+    assert!(
+        store::deleted_groups(&mut tx, board, None)
+            .unwrap()
+            .groups
+            .is_empty()
+    );
+    tx.commit().unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn duplicate_board_copies_structure_items_and_files() {
+    let config = test_config();
+    let schema = format!("duplicate_board_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let source = BoardId::new(Uuid::new_v4()).unwrap();
+    let copy = BoardId::new(Uuid::new_v4()).unwrap();
+    let source_id = source.as_uuid();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let mut seed = Board::new(source);
+    seed.add_item(ItemId::new(first).unwrap(), "Alpha").unwrap();
+    seed.add_item(ItemId::new(second).unwrap(), "Beta").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1",
+            &[&source_id],
+        )
+        .unwrap()
+        .get(0);
+    let number = Uuid::new_v4();
+    let files = Uuid::new_v4();
+    let formula = Uuid::new_v4();
+    let progress = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position) VALUES
+            ($1,$2,'Score','number',1),($1,$3,'Files','files',2)",
+        &[&source_id, &number, &files],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position,formula_expression)
+         VALUES($1,$2,'Double','formula',3,$3)",
+        &[&source_id, &formula, &format!("{{{number}}}")],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position,progress_sources,progress_weights)
+         VALUES($1,$2,'Progress','progress_tracking',4,ARRAY[$3::uuid],ARRAY[10000::smallint])",
+        &[&source_id, &progress, &number],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,value,number_value)
+         VALUES($1,$2,$3,'status',1,'done',NULL),($1,$4,$5,'number',1,NULL,7.5)",
+        &[&source_id, &status, &first, &number, &second],
+    )
+    .unwrap();
+    let file_id = Uuid::new_v4();
+    let owner = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO column_files(id,board_id,item_id,column_id,original_column_id,owner_id,
+             name,size,content_type,content)
+         VALUES($1,$2,$3,$4,$4,$5,'brief.txt',5,'text/plain',$6)",
+        &[
+            &file_id,
+            &source_id,
+            &first,
+            &files,
+            &owner,
+            &b"hello".to_vec(),
+        ],
+    )
+    .unwrap();
+    let view = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO saved_views(id,board_id,name,filter,created_by,shared,group_ids)
+         VALUES($1,$2,'Review','', $3,true,ARRAY['main'])",
+        &[&view, &source_id, &owner],
+    )
+    .unwrap();
+    let baseline: i64 = db
+        .query_one("SELECT revision FROM boards WHERE id=$1", &[&source_id])
+        .unwrap()
+        .get(0);
+    let mut tx = db.transaction().unwrap();
+    store::duplicate_board_structure(&mut tx, source, copy, true, owner).unwrap();
+    tx.commit().unwrap();
+    let copy_id = copy.as_uuid();
+    let copied_items: Vec<(Uuid, String)> = db
+        .query(
+            "SELECT id,title FROM board_items WHERE board_id=$1 ORDER BY title",
+            &[&copy_id],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    assert_eq!(
+        copied_items
+            .iter()
+            .map(|(_, title)| title.as_str())
+            .collect::<Vec<_>>(),
+        ["Alpha", "Beta"]
+    );
+    assert!(
+        copied_items
+            .iter()
+            .all(|(id, _)| *id != first && *id != second)
+    );
+    let copied_first = copied_items[0].0;
+    let copied_number: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1 AND title='Score'",
+            &[&copy_id],
+        )
+        .unwrap()
+        .get(0);
+    let copied_formula: String = db
+        .query_one(
+            "SELECT formula_expression FROM board_columns WHERE board_id=$1 AND title='Double'",
+            &[&copy_id],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(copied_formula, format!("{{{copied_number}}}"));
+    let copied_sources: Vec<Uuid> = db
+        .query_one(
+            "SELECT progress_sources FROM board_columns WHERE board_id=$1 AND title='Progress'",
+            &[&copy_id],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(copied_sources, [copied_number]);
+    let copied_files: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1 AND title='Files'",
+            &[&copy_id],
+        )
+        .unwrap()
+        .get(0);
+    let copied_view_groups: Vec<String> = db
+        .query_one(
+            "SELECT group_ids FROM saved_views WHERE board_id=$1 AND name='Review'",
+            &[&copy_id],
+        )
+        .unwrap()
+        .get(0);
+    let copied_group: String = db
+        .query_one("SELECT id FROM board_groups WHERE board_id=$1", &[&copy_id])
+        .unwrap()
+        .get(0);
+    assert_eq!(copied_view_groups, [copied_group]);
+    let mut tx = db.transaction().unwrap();
+    let page = store::read_files(
+        &mut tx,
+        copy,
+        copied_files,
+        ItemId::new(copied_first).unwrap(),
+        0,
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(page.total_count, 1);
+    assert_ne!(page.files[0].id, file_id);
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM column_files WHERE board_id=$1 AND item_id=$2",
+            &[&copy_id, &copied_first],
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        1
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM column_files WHERE board_id=$1",
+            &[&source_id]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        1
+    );
+    let source_revision: i64 = db
+        .query_one("SELECT revision FROM boards WHERE id=$1", &[&source_id])
+        .unwrap()
+        .get(0);
+    assert_eq!(source_revision, baseline);
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn selection_duplicate_gives_each_item_its_own_files() {
+    use boardcraft_board::store::{SelectionChange, SelectionTool};
+    let config = test_config();
+    let schema = format!("selection_files_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let board_id = board.as_uuid();
+    let item = Uuid::new_v4();
+    let mut seed = Board::new(board);
+    seed.add_item(ItemId::new(item).unwrap(), "Source").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let files = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position)
+         VALUES($1,$2,'Files','files',1)",
+        &[&board_id, &files],
+    )
+    .unwrap();
+    let source_file = Uuid::new_v4();
+    let owner = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO column_files(id,board_id,item_id,column_id,original_column_id,owner_id,
+             name,size,content_type,content)
+         VALUES($1,$2,$3,$4,$4,$5,'source.txt',6,'text/plain',$6)",
+        &[
+            &source_file,
+            &board_id,
+            &item,
+            &files,
+            &owner,
+            &b"source".to_vec(),
+        ],
+    )
+    .unwrap();
+    let revision: i64 = db
+        .query_one("SELECT revision FROM boards WHERE id=$1", &[&board_id])
+        .unwrap()
+        .get(0);
+    let mut tx = db.transaction().unwrap();
+    let command = SelectionChange {
+        operation: Uuid::new_v4(),
+        board_revision: revision,
+        items: &[(item, 1)],
+        tool: SelectionTool::Duplicate,
+    };
+    let (affected, _) = store::change_selection(&mut tx, owner, board, &command).unwrap();
+    assert_eq!(affected.len(), 1);
+    let copy = affected[0];
+    assert_ne!(copy, item);
+    let page = store::read_files(&mut tx, board, files, ItemId::new(copy).unwrap(), 0).unwrap();
+    assert_eq!(page.total_count, 1);
+    assert_ne!(page.files[0].id, source_file);
+    assert_eq!(page.files[0].name, "source.txt");
+    tx.commit().unwrap();
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM column_files WHERE board_id=$1 AND item_id=$2",
+            &[&board_id, &copy],
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        1
+    );
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
 }

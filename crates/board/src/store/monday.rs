@@ -1371,8 +1371,8 @@ pub fn apply_snapshot(
         };
         tx.execute(
             "INSERT INTO board_items(id,board_id,group_id,creation_group_id,created_by,title,
-                creation_title,position,parent_item_id,state)
-             VALUES($1,$2,$3,$3,$4,$5,$5,$6,$7,0)",
+                creation_title,position,parent_item_id,state,source_id)
+             VALUES($1,$2,$3,$3,$4,$5,$5,$6,$7,0,$8)",
             &[
                 &id,
                 &board.as_uuid(),
@@ -1381,6 +1381,7 @@ pub fn apply_snapshot(
                 &text(source, "name").chars().take(255).collect::<String>(),
                 position,
                 &parent_id,
+                &source_id,
             ],
         )?;
         *position += 1;

@@ -131,6 +131,20 @@ fn build(
                 Some(input),
             )
         }
+        ("GET", ["navigation", "boards", board, "record"]) => call(
+            "boardRecord",
+            "query",
+            &[("boardId", "UUID!")],
+            &[],
+            Some(json!({ "boardId": board })),
+        ),
+        ("GET", ["navigation", "workspaces", workspace, "archived-boards"]) => call(
+            "archivedBoards",
+            "query",
+            &[("workspaceId", "UUID!")],
+            &[],
+            Some(json!({ "workspaceId": workspace })),
+        ),
         ("GET", ["navigation", "home"]) => call("home", "query", &[], &[], None),
         ("GET", ["navigation", "my-work"]) => call(
             "myWork",
@@ -325,6 +339,41 @@ fn build(
             &[],
             Some(json!({ "boardId": board })),
         ),
+        ("PUT", ["navigation", "boards", board, "name"]) => board_input(
+            "renameBoard",
+            board,
+            input_text.clone().ok_or(EditError::InvalidDraft)?,
+        ),
+        ("PUT", ["navigation", "boards", board, "state"]) => board_input(
+            "changeBoardState",
+            board,
+            input_text.clone().ok_or(EditError::InvalidDraft)?,
+        ),
+        ("PUT", ["navigation", "boards", board, "workspace"]) => board_input(
+            "moveBoard",
+            board,
+            input_text.clone().ok_or(EditError::InvalidDraft)?,
+        ),
+        ("PUT", ["navigation", "boards", board, "folder"]) => board_input(
+            "setBoardFolder",
+            board,
+            input_text.clone().ok_or(EditError::InvalidDraft)?,
+        ),
+        ("PUT", ["navigation", "boards", board, "template"]) => board_input(
+            "setBoardTemplate",
+            board,
+            input_text.clone().ok_or(EditError::InvalidDraft)?,
+        ),
+        ("PUT", ["navigation", "boards", board, "type"]) => board_input(
+            "setBoardAccess",
+            board,
+            input_text.clone().ok_or(EditError::InvalidDraft)?,
+        ),
+        ("POST", ["navigation", "boards", board, "duplicate"]) => board_input(
+            "copyBoardStructure",
+            board,
+            input_text.clone().ok_or(EditError::InvalidDraft)?,
+        ),
         ("GET", ["navigation", "boards", board]) => snapshot_call(board),
         ("GET", ["boards", board]) => snapshot_call(board),
         ("GET", ["navigation", "boards", board, "main-table"]) => snapshot_call(board),
@@ -333,7 +382,7 @@ fn build(
             let (declarations, arguments, stamp) = main_table_projection(&query, &mut variables)?;
             Ok(Call {
                 field: "board",
-                document: format!("query($boardId:UUID!{declarations}){{board(boardId:$boardId,includeItems:false,includeColumnSummaries:true{arguments}){{{stamp}groups{{id name color revision collapsed itemCount subitemCount summaries{{columnId labelId count start end value}}}}}}}}"),
+                document: format!("query($boardId:UUID!{declarations}){{board(boardId:$boardId,includeItems:false,includeColumnSummaries:true{arguments}){{{stamp}groups{{id name color revision collapsed itemCount subitemCount subitemCounts{{itemId count}} summaries{{columnId labelId count start end value}}}}}}}}"),
                 variables,
             })
         },
@@ -739,7 +788,7 @@ fn build(
             ],
         )
         | ("POST", ["navigation", "boards", board, "groups", group, state])
-            if matches!(*state, "archive" | "restore") =>
+            if matches!(*state, "archive" | "restore" | "delete") =>
         {
             call(
                 "changeGroupState",
@@ -754,7 +803,11 @@ fn build(
                 Some(json!({
                     "boardId": board,
                     "groupId": decode_segment(group)?,
-                    "state": if *state == "archive" { "ARCHIVED" } else { "ACTIVE" },
+                    "state": match *state {
+                        "archive" => "ARCHIVED",
+                        "delete" => "DELETED",
+                        _ => "ACTIVE",
+                    },
                     "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
                 })),
             )
@@ -1139,8 +1192,8 @@ fn call(
 
 fn selection_for(field: &str) -> Option<&'static str> {
     const ITEM: &str = "{id title revision groupId parentItemId}";
-    const SNAPSHOT: &str = "{board{id workspaceId name position revision state} groups{id boardId revision state collapsed name position color itemCount subitemCount} items{id boardId name groupId revision parentItemId}}";
-    const NAVIGATION: &str = "{me{id name role canAssign canMention canEditBoard profileLabel avatarDataUrl} people{id name role canAssign canMention canEditBoard profileLabel avatarDataUrl} workspaces{id name position revision state isClosed folders memberIds createdBy} boards{id workspaceId name position revision state} recentWorkspaceIds favoriteBoardIds}";
+    const SNAPSHOT: &str = "{board{id workspaceId name position revision state} groups{id boardId revision state collapsed name position color itemCount subitemCount subitemCounts{itemId count}} items{id boardId name groupId revision parentItemId}}";
+    const NAVIGATION: &str = "{me{id name role canAssign canMention canEditBoard profileLabel avatarDataUrl} people{id name role canAssign canMention canEditBoard profileLabel avatarDataUrl} workspaces{id name position revision state isClosed folders memberIds createdBy} boards{id workspaceId name position revision state folder accessType isTemplate favorite subscriberIds} recentWorkspaceIds favoriteBoardIds}";
     const WORKSPACE_DETAILS: &str = concat!(
         "{assets{boardId creator createdAt modifiedAt folder isTemplate favorite} ",
         "collaborators{name title email owner}}"
@@ -1174,7 +1227,8 @@ fn selection_for(field: &str) -> Option<&'static str> {
     );
     const ACTIVITY: &str =
         "{id boardId itemId actorId actorName occurredAt field before after revision}";
-    const ARCHIVE: &str = "{boardRevision canManage total hasMore itemOffset items{id title groupName parentName revision state effectiveState restorable groupActive restoreBlockReason} groups{id name revision deleted} nextGroupOffset columns{id title kind}}";
+    const ARCHIVE: &str = "{boardRevision canManage total hasMore itemOffset items{id title sourceId groupName parentName revision state effectiveState restorable groupActive restoreBlockReason} groups{id name revision deleted} nextGroupOffset columns{id title kind state}}";
+    const BOARD_RECORD: &str = "{id workspaceId name position revision state folder accessType isTemplate favorite subscriberIds}";
     const GROUP_RECEIPT: &str = "{boardId groupId boardRevision}";
     const FOLD_RECEIPT: &str = "{boardId viewRevision}";
     const ORDER_RECEIPT: &str = "{boardId boardRevision}";
@@ -1204,6 +1258,10 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "createMyWorkItem" => Some("{id boardId groupId name revision}"),
         "quickSearch" => Some("{rows{kind id boardId title subtitle} recents total hasMore}"),
         "setBoardFavorite" | "recordBoardVisit" => None,
+        "boardRecord" | "archivedBoards" | "renameBoard" | "changeBoardState" | "moveBoard"
+        | "setBoardFolder" | "setBoardTemplate" | "setBoardAccess" | "copyBoardStructure" => {
+            Some(BOARD_RECORD)
+        }
         "board" => Some(SNAPSHOT),
         "mainTableItem" | "saveItem" | "moveItem" => Some(ITEM),
         "savedViews" | "saveView" => Some(VIEW),
@@ -1343,6 +1401,16 @@ fn board_call(board: &str, field: &'static str, kind: &str, arg: &str) -> Result
         "UUID!"
     };
     call(field, kind, &[(arg, ty)], &[], Some(json!({ arg: board })))
+}
+
+fn board_input(field: &'static str, board: &str, input: String) -> Result<Call, EditError> {
+    call(
+        field,
+        "mutation",
+        &[("boardId", "UUID!"), ("input", "String!")],
+        &[],
+        Some(json!({ "boardId": board, "input": input })),
+    )
 }
 
 fn item_read(board: &str, item: &str, field: &'static str) -> Result<Call, EditError> {
