@@ -248,7 +248,8 @@ impl Workspace {
             let close_owner = owner.clone();
             let close_view = dialog_view.clone();
             let cancel_view = dialog_view.clone();
-            dialog
+            let footer_view = dialog_view.clone();
+            let mut dialog = dialog
                 .title(dialog_view.read(cx).title())
                 .centered()
                 .width(px(if dialog_view.read(cx).touch {
@@ -268,8 +269,47 @@ impl Workspace {
                             cx.notify();
                         }
                     });
-                })
-                .child(dialog_view.clone())
+                });
+            // Editor actions live in the dialog's own footer, outside the
+            // scrolling body, so Save and Discard stay with the accepted
+            // dialog rather than the editor content.
+            if dialog_view.read(cx).has_draft() {
+                let discard_view = footer_view.clone();
+                let save_view = footer_view.clone();
+                let saving = dialog_view.read(cx).saving;
+                let can_save = dialog_view.read(cx).can_save();
+                dialog = dialog.footer(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("integration-discard")
+                                .outline()
+                                .small()
+                                .label("Discard")
+                                .disabled(saving)
+                                .on_click(move |_, w, cx| {
+                                    let _ = discard_view.update(cx, |view, cx| view.discard(w, cx));
+                                }),
+                        )
+                        .child(
+                            Button::new("integration-save")
+                                .primary()
+                                .small()
+                                .label(if saving {
+                                    "Saving…"
+                                } else {
+                                    "Save integration"
+                                })
+                                .disabled(saving || !can_save)
+                                .on_click(move |_, w, cx| {
+                                    let _ = save_view.update(cx, |view, cx| view.submit(w, cx));
+                                }),
+                        ),
+                );
+            }
+            dialog.child(dialog_view.clone())
         });
         cx.notify();
     }
