@@ -49,12 +49,20 @@ pub mod monday;
 pub use item_import::ItemImportError;
 mod main_table;
 pub use group_order::reorder_groups;
-pub use main_table::{GroupColumnSummary, load_main_table_summaries, set_main_table_fold};
+pub use main_table::{
+    GroupColumnSummary, load_main_table_structure_summaries, load_main_table_summaries,
+    load_subitem_counts, set_main_table_fold,
+};
+mod duplicate;
 mod lifecycle;
-pub use group_lifecycle::{archived_groups, recovery_groups, transition_group};
+pub use duplicate::duplicate_board_structure;
+pub use group_lifecycle::{
+    archived_groups, delete_group, deleted_groups, recovery_groups, transition_group,
+};
 pub use lifecycle::{
     ArchivePage, Lifecycle, RecoveryColumn, RootCommand, archive_page, archive_selected_roots,
-    delete_selected_roots, recovery_columns, search_recovery_items, transition_root, trash_page,
+    delete_selected_roots, recovery_columns, search_recovery_inventory, search_recovery_items,
+    transition_root, trash_page,
 };
 mod reorder;
 mod selection_move;
@@ -717,6 +725,13 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         tx.batch_execute(include_str!("../migrations/0068_selection_tools.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (68)", &[])?;
     }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=69", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0069_item_source_id.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (69)", &[])?;
+    }
     tx.commit()
 }
 
@@ -905,6 +920,50 @@ pub enum MoveError {
     Database(Error),
 }
 
+/// A direct child relocated because its parent changed group.
+pub struct MovedChild {
+    pub id: uuid::Uuid,
+    pub previous_group: String,
+}
+
+/// Relocate the direct children of each changed parent into the parent's new
+/// group. Content, lifecycle and relative order are untouched: only the group
+/// and its shared revision move, exactly as the reference's transition
+/// completion does for a same-board move.
+pub(crate) fn cascade_children(
+    tx: &mut postgres::Transaction<'_>,
+    board: BoardId,
+    parents: &[uuid::Uuid],
+    destination: &str,
+) -> Result<Vec<MovedChild>, Error> {
+    if parents.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parents = parents.to_vec();
+    let children = tx.query(
+        "SELECT id,group_id FROM board_items
+         WHERE board_id=$1 AND parent_item_id=ANY($2) AND group_id IS DISTINCT FROM $3
+         ORDER BY position,created_at NULLS FIRST,id FOR UPDATE",
+        &[&board.0, &parents, &destination],
+    )?;
+    if children.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<uuid::Uuid> = children.iter().map(|row| row.get(0)).collect();
+    tx.execute(
+        "UPDATE board_items SET group_id=$3,revision=revision+1,group_revision=revision+1
+         WHERE board_id=$1 AND id=ANY($2)",
+        &[&board.0, &ids, &destination],
+    )?;
+    Ok(children
+        .into_iter()
+        .map(|row| MovedChild {
+            id: row.get(0),
+            previous_group: row.get(1),
+        })
+        .collect())
+}
+
 /// Move the existing row within the caller's authorized transaction. The
 /// group stamp, unlike equality of group IDs, detects an intervening round trip.
 pub fn move_group_item(
@@ -914,18 +973,18 @@ pub fn move_group_item(
     destination: &str,
     expected: i64,
 ) -> Result<GroupItem, MoveError> {
-    move_group_item_with_previous(tx, board, item, destination, expected).map(|(saved, _)| saved)
+    move_group_item_with_previous(tx, board, item, destination, expected).map(|(saved, _, _)| saved)
 }
 
-/// The accepted move also names the group the item left, so an automation
-/// watching `Group` sees the same before/after pair as the editor.
+/// The accepted move also names the group the item left, plus every direct
+/// child that followed it, so history sees the whole subtree.
 pub fn move_group_item_with_previous(
     tx: &mut postgres::Transaction<'_>,
     board: BoardId,
     item: ItemId,
     destination: &str,
     expected: i64,
-) -> Result<(GroupItem, String), MoveError> {
+) -> Result<(GroupItem, String, Vec<MovedChild>), MoveError> {
     use MoveError::*;
     lock_structure_writer(tx, board).map_err(Database)?;
     let mut row = tx.query_opt("SELECT i.group_id,i.title,i.revision,i.group_revision,i.parent_item_id FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0 FOR UPDATE OF i FOR SHARE OF g", &[&board.0,&item.0]).map_err(Database)?.ok_or(MissingItem)?;
@@ -939,10 +998,12 @@ pub fn move_group_item_with_previous(
         return Err(Conflict);
     }
     let previous: String = row.get("group_id");
+    let mut moved_children = Vec::new();
     if previous != destination {
         row = tx.query_one("UPDATE board_items SET group_id=$3,revision=revision+1,group_revision=revision+1 WHERE board_id=$1 AND id=$2 RETURNING group_id,title,revision,parent_item_id", &[&board.0,&item.0,&destination]).map_err(Database)?;
+        moved_children = cascade_children(tx, board, &[item.0], destination).map_err(Database)?;
     }
-    Ok((group_item(row, item, false), previous))
+    Ok((group_item(row, item, false), previous, moved_children))
 }
 
 pub fn load_items(

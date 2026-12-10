@@ -1,6 +1,8 @@
 //! Shared archive and trash dialog for the selected board.
 use super::*;
-use boardcraft_mobile_edit_client::{ColumnKind, ColumnState, RecoveryRequest, SetColumnState};
+use boardcraft_mobile_edit_client::{
+    ArchivedItem, ColumnKind, ColumnState, RecoveryRequest, SetColumnState,
+};
 use gpui_kit::{
     base::StyledExt as _,
     component::{Selectable, scroll::ScrollableElement},
@@ -144,6 +146,12 @@ impl RecoveryDialog {
         self.loading = true;
         self.read_error = None;
         self.restore_error = None;
+        if cursor.is_none() {
+            // A new query replaces the visible inventory; only a group
+            // continuation appends to the current one.
+            self.page = None;
+            self.group_pages.clear();
+        }
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
@@ -236,6 +244,8 @@ impl RecoveryDialog {
                             id,
                             board_revision,
                             restore: true,
+                            delete: false,
+                            move_items_to_group_id: None,
                         },
                         &executor,
                     )
@@ -259,7 +269,6 @@ impl RecoveryDialog {
                 if result.is_ok() {
                     table.undo_group = None;
                     table.reconcile = true;
-                    table.message = "Reload the board to refresh current items.";
                     table.reload(w, cx);
                 }
                 if let Err(error @ EditError::SessionRejected) = &result {
@@ -288,6 +297,22 @@ impl RecoveryDialog {
         });
         cx.notify();
     }
+}
+
+fn column_state_label(state: i32) -> &'static str {
+    if state == 1 { "archived" } else { "deleted" }
+}
+
+fn item_metadata(item: &ArchivedItem) -> String {
+    let parent = item
+        .parent_name()
+        .map(|parent| format!("Subitem of {parent} · "))
+        .unwrap_or_default();
+    let source = item
+        .source_id()
+        .map(|source| format!(" · Monday ID {source}"))
+        .unwrap_or_default();
+    format!("{parent}{}{source}", item.group_name())
 }
 
 fn recovery_row(
@@ -402,7 +427,7 @@ impl Render for RecoveryDialog {
                 );
                 content = content.child(recovery_row(
                     &column.title,
-                    format!("{kind} column · deleted"),
+                    format!("{kind} column · {}", column_state_label(column.state)),
                     None,
                     button,
                     cx,
@@ -551,10 +576,7 @@ impl Render for RecoveryDialog {
             } else {
                 "Restore item"
             };
-            let metadata = item.parent_name().map_or_else(
-                || item.group_name().to_owned(),
-                |parent| format!("Subitem of {parent} · {}", item.group_name()),
-            );
+            let metadata = item_metadata(item);
             let button = Button::new(key(format!("restore-{id}")))
                 .label(label)
                 .accessibility_id(id.to_string())
@@ -615,5 +637,41 @@ impl Render for RecoveryDialog {
                         )
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ArchiveRead, column_state_label, item_metadata};
+    use uuid::Uuid;
+
+    #[test]
+    fn recovery_column_states_are_named_like_the_reference() {
+        assert_eq!(column_state_label(1), "archived");
+        assert_eq!(column_state_label(2), "deleted");
+    }
+
+    #[test]
+    fn recovery_item_metadata_shows_the_monday_source_id() {
+        let page = serde_json::from_value::<ArchiveRead>(serde_json::json!({
+            "board_revision":4,"can_manage":true,"total":2,"has_more":false,
+            "items":[
+                {"id":Uuid::from_u128(1),"title":"Parent","group_name":"Work",
+                 "revision":2,"state":1,"effective_state":1,"restorable":true,
+                 "group_active":true,"source_id":"monday-7"},
+                {"id":Uuid::from_u128(2),"title":"Child","group_name":"Work",
+                 "parent_name":"Parent","revision":2,"state":1,"effective_state":1,
+                 "restorable":true,"group_active":true,"source_id":"monday-8"}
+            ],
+            "groups":[],"next_group_offset":null
+        }))
+        .unwrap()
+        .checked(false, None)
+        .unwrap();
+        assert_eq!(item_metadata(&page.items()[0]), "Work · Monday ID monday-7");
+        assert_eq!(
+            item_metadata(&page.items()[1]),
+            "Subitem of Parent · Work · Monday ID monday-8"
+        );
     }
 }

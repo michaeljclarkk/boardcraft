@@ -819,7 +819,7 @@ impl Table {
                 editor.sync(saved, self.read.is_editable(), cx)
             });
         }
-        self.accept_window_cells(window.columns, window.status, w, cx);
+        self.accept_page_cells(window.columns, window.status, w, cx);
         true
     }
 
@@ -1078,7 +1078,7 @@ impl Table {
                 .set_order(rows.iter().map(|item| item.id.to_string().into()));
         }
         self.read.replace_loaded_items(&order.group, rows);
-        self.accept_window_cells(first.columns, first.status, w, cx);
+        self.accept_page_cells(first.columns, first.status, w, cx);
         true
     }
 
@@ -1113,6 +1113,9 @@ impl Table {
         if !self.read.is_structure() {
             return;
         }
+        // The mount supplies column definitions without cells. Index them once
+        // here so each arriving page merges instead of rebuilding the index.
+        self.prepare_column_pages(w, cx);
         let count = self
             .read
             .groups()
@@ -1323,7 +1326,7 @@ impl Table {
                         .map(|item| item.id.to_string().into()),
                 );
             }
-            self.accept_window_cells(window.columns, window.status, w, cx);
+            self.accept_page_cells(window.columns, window.status, w, cx);
         }
         true
     }
@@ -1395,14 +1398,26 @@ impl Table {
             }
             self.read.replace_loaded_items(&group, rows);
         }
-        if self.can_merge_column_page(&window.columns) {
-            self.merge_column_page(window.columns, w, cx);
-            if let Some(status) = window.status {
+        self.accept_page_cells(window.columns, window.status, w, cx);
+    }
+
+    /// Accept the cells of an arriving page or row. A matching column structure
+    /// merges into the one index; only a changed definition takes the full path.
+    fn accept_page_cells(
+        &mut self,
+        columns: ColumnTable,
+        status: Option<StatusTable>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_merge_column_page(&columns) {
+            self.merge_column_page(columns, w, cx);
+            if let Some(status) = status {
                 self.status.extend(status, cx);
             }
             cx.notify();
         } else {
-            self.accept_window_cells(window.columns, window.status, w, cx);
+            self.accept_window_cells(columns, status, w, cx);
         }
     }
 
@@ -1547,6 +1562,218 @@ mod tests {
             let table = table.read(cx);
             assert_eq!(table.loaded_item(959), Some(Uuid::from_u128(959)));
             assert_eq!(table.row_windows.failed, HashSet::from([0]));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_mounted_structure_merges_its_first_page_into_one_index(cx: &mut TestAppContext) {
+        let structure = mount_structure_pages(cx);
+        let (handle, table, first, second, column) = structure;
+        cx.update_window(handle, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.columns.menu = Some(("g-a".into(), column));
+                table.complete_window_in_test(page_window(&table, 0, first, "Ink", "1.25"), w, cx);
+                assert_eq!(table.columns.menu, Some(("g-a".into(), column)));
+                assert_eq!(
+                    table.accepted_value(column, first).unwrap().value.content(),
+                    Some("1.25")
+                );
+                table.complete_window_in_test(
+                    page_window(&table, 1, second, "Sketch", "20"),
+                    w,
+                    cx,
+                );
+                assert_eq!(table.columns.menu, Some(("g-a".into(), column)));
+                assert_eq!(
+                    table.accepted_value(column, first).unwrap().value.content(),
+                    Some("1.25")
+                );
+                assert_eq!(
+                    table
+                        .accepted_value(column, second)
+                        .unwrap()
+                        .value
+                        .content(),
+                    Some("20")
+                );
+                assert_eq!(table.columns.accepted.as_ref().unwrap().cells.len(), 2);
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn remounting_a_structure_rebuilds_the_one_page_index_without_dropping_cells(
+        cx: &mut TestAppContext,
+    ) {
+        let (handle, table, first, second, column) = mount_structure_pages(cx);
+        cx.update_window(handle, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.complete_window_in_test(page_window(&table, 0, first, "Ink", "1.25"), w, cx);
+                assert_eq!(table.columns.accepted.as_ref().unwrap().cells.len(), 1);
+                // Switching back to Main supplies the definitions without cells.
+                let structure = table.columns.accepted.as_ref().unwrap().clone();
+                let structure = ColumnTable {
+                    cells: Vec::new(),
+                    ..structure
+                };
+                table.set_column_structure(structure, None, w, cx);
+                assert!(table.columns.accepted.as_ref().unwrap().cells.is_empty());
+                table.complete_window_in_test(
+                    page_window(&table, 1, second, "Sketch", "20"),
+                    w,
+                    cx,
+                );
+                assert_eq!(table.columns.accepted.as_ref().unwrap().cells.len(), 1);
+                assert!(table.accepted_value(column, first).is_none());
+                assert_eq!(
+                    table
+                        .accepted_value(column, second)
+                        .unwrap()
+                        .value
+                        .content(),
+                    Some("20")
+                );
+            });
+        })
+        .unwrap();
+    }
+
+    fn mount_structure_pages(
+        cx: &mut TestAppContext,
+    ) -> (gpui_kit::AnyWindowHandle, Entity<Table>, Uuid, Uuid, Uuid) {
+        let (handle, table) = super::super::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        let [first, second] = [59, 61].map(Uuid::from_u128);
+        let mut structure = super::super::columns::tests::number_snapshot(160);
+        structure.cells.clear();
+        let column = structure.columns[1].id;
+        let groups = serde_json::from_value(serde_json::json!([
+            {"id":"g-a", "name":"First", "colour":"#443322", "revision":1, "collapsed":false, "item_count":1},
+            {"id":"g-b", "name":"Last", "colour":"#443322", "revision":1, "collapsed":false, "item_count":1}
+        ]))
+        .unwrap();
+        cx.update_window(handle, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.read =
+                    MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
+                table.set_column_structure(structure, None, w, cx);
+                assert!(table.columns.accepted.as_ref().unwrap().cells.is_empty());
+            });
+        })
+        .unwrap();
+        (handle, table, first, second, column)
+    }
+
+    fn page_window(
+        table: &Table,
+        offset: usize,
+        id: Uuid,
+        title: &str,
+        number: &str,
+    ) -> TableWindow {
+        let mut columns = table.columns.accepted.as_ref().unwrap().clone();
+        columns.cells.clear();
+        columns.cells.push(TypedCell {
+            column_id: columns.columns[1].id,
+            item_id: id,
+            revision: 1,
+            value: CellValue::Number(Some(number.into())),
+        });
+        TableWindow {
+            offset,
+            board_revision: 7,
+            view_revision: 1,
+            search_revision: None,
+            items: vec![SavedItem {
+                id,
+                title: title.into(),
+                revision: 1,
+                parent_item_id: None,
+            }],
+            columns,
+            status: None,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn jumping_to_a_large_groups_footer_requests_only_its_visible_page(cx: &mut TestAppContext) {
+        let mut columns = super::super::columns::tests::number_snapshot(160);
+        columns.board_revision = 7;
+        columns.cells.clear();
+        let groups = serde_json::from_value(serde_json::json!([
+            {"id":"g-a", "name":"Done", "colour":"#443322", "revision":1, "collapsed":false, "item_count":1175},
+            {"id":"g-b", "name":"Empty", "colour":"#443322", "revision":1, "collapsed":false, "item_count":0}
+        ]))
+        .unwrap();
+        let destination = TableWindow {
+            offset: 1152,
+            board_revision: 7,
+            view_revision: 1,
+            search_revision: None,
+            items: (1152..1175)
+                .map(|id| SavedItem {
+                    id: Uuid::from_u128(id),
+                    title: format!("Item {id}"),
+                    revision: 1,
+                    parent_item_id: None,
+                })
+                .collect(),
+            columns: columns.clone(),
+            status: None,
+        };
+        let binding = session::Session::with_item_audit_window_for_tests(destination);
+        let (handle, table) =
+            super::super::tests::visit_session_titles(cx, true, ["Ink", "Sketch"], binding);
+        cx.update_window(handle, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.read =
+                    MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
+                table.set_column_structure(columns, None, w, cx);
+                // Keep the mount's page-0 request outstanding so the jump's own
+                // observation is the only one measured.
+                table.row_windows.request =
+                    Some((0, cx.spawn(async |_, _| std::future::pending::<()>().await)));
+                cx.notify();
+            });
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.update_window(handle, |_, w, cx| {
+            w.scroll(
+                "content-scroll",
+                ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+                cx,
+            );
+            let bottom = table.read(cx).scroll.max_offset().y;
+            w.scroll(
+                "content-scroll",
+                ScrollDelta::Pixels(point(px(0.), -bottom)),
+                cx,
+            );
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            let windows = &table.read(cx).row_windows;
+            assert_eq!(windows.visible_pages, vec![1152]);
+            table.update(cx, |table, cx| {
+                table.row_windows.request = None;
+                cx.notify();
+            });
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let table = table.read(cx);
+            assert_eq!(table.loaded_item(1174), Some(Uuid::from_u128(1174)));
+            assert!(
+                table.row_windows.failed.is_empty(),
+                "{:?}",
+                table.row_windows.failed
+            );
+            assert!(table.row_windows.request.is_none());
         });
     }
 

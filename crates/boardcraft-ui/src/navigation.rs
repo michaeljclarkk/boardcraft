@@ -2,11 +2,11 @@
 
 use std::time::Duration;
 
-use boardcraft_mobile_edit_client::{BoardSummary, HomeWorkspace};
+use boardcraft_mobile_edit_client::{BoardRecord, HomeWorkspace};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
     assets::IconName,
     base::{
         Disableable, Selectable,
@@ -44,11 +44,32 @@ pub(crate) enum NavigationEvent {
     Manage(Uuid),
     BrowseWorkspaces,
     MyWork,
+    BoardAction { board: Uuid, action: BoardRowAction },
+    ArchivedBoards,
+}
+
+/// One owner-scoped board-list row command; the workspace owns the dialog and
+/// the request so every host shares the same behaviour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BoardRowAction {
+    Rename,
+    MoveToFolder,
+    MoveToWorkspace,
+    MoveToTemplate,
+    ConvertToBoard,
+    ChangeType,
+    ToggleFavorite,
+    Duplicate,
+    SaveAsTemplate,
+    UseTemplate,
+    Archive,
+    Delete,
+    Recovery,
 }
 
 enum BoardList {
     Loading,
-    Ready(Vec<BoardSummary>),
+    Ready(Vec<BoardRecord>),
     Failed,
     Denied,
 }
@@ -179,7 +200,7 @@ impl Navigation {
 
     pub(crate) fn loaded(
         &mut self,
-        boards: Option<&[BoardSummary]>,
+        boards: Option<&[BoardRecord]>,
         selected: Option<Uuid>,
         denied: bool,
         w: &mut Window,
@@ -555,6 +576,156 @@ impl Navigation {
             )
     }
 
+    fn board_row(
+        &self,
+        board: &BoardRecord,
+        active: bool,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let id = board.id;
+        let name = board.name.clone();
+        // Owner-scoped commands follow the reference: they stay visible and are
+        // disabled for every other role, exactly like Tuesday's row menu.
+        let owner = self.can_create_board;
+        let favorite = board.favorite;
+        let is_template = board.is_template;
+        let weak = cx.weak_entity();
+        let (first_copy, first_action) = if is_template {
+            ("Use template", BoardRowAction::UseTemplate)
+        } else {
+            ("Duplicate", BoardRowAction::Duplicate)
+        };
+        let (second_copy, second_action) = if is_template {
+            ("Duplicate", BoardRowAction::Duplicate)
+        } else {
+            ("Save as a template", BoardRowAction::SaveAsTemplate)
+        };
+        let favorite_label = if favorite {
+            "Remove from favorites"
+        } else {
+            "Add to favorites"
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new(SharedString::from(format!("board-{id}")))
+                    .ghost()
+                    .selected(active)
+                    .when(active, |button| {
+                        button
+                            .bg(cx.theme().sidebar_accent)
+                            .text_color(cx.theme().sidebar_accent_foreground)
+                    })
+                    .disabled(disabled)
+                    .flex_1()
+                    .min_w_0()
+                    .accessibility_label(if active {
+                        format!("{}, current board", name)
+                    } else {
+                        name.clone()
+                    })
+                    .when(!cfg!(target_os = "android"), |button| {
+                        button.child(IconName::PanelsTopLeft)
+                    })
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.dismiss(w, cx);
+                        cx.emit(NavigationEvent::Open(Some(id)));
+                    })),
+            )
+            .child(
+                Button::new(SharedString::from(format!("board-menu-{id}")))
+                    .ghost()
+                    .icon(IconName::Ellipsis)
+                    .accessibility_label(format!("Actions for {name}"))
+                    .disabled(disabled)
+                    .dropdown_menu(move |menu, window, cx| {
+                        let submenu_weak = weak.clone();
+                        let template = if is_template {
+                            ("Convert to board", BoardRowAction::ConvertToBoard)
+                        } else {
+                            ("Move to template", BoardRowAction::MoveToTemplate)
+                        };
+                        menu.item(row_action_item(
+                            &weak,
+                            "Rename",
+                            id,
+                            BoardRowAction::Rename,
+                            !owner,
+                        ))
+                        .submenu("Move to", window, cx, move |menu, _, _| {
+                            menu.item(row_action_item(
+                                &submenu_weak,
+                                "Move to folder",
+                                id,
+                                BoardRowAction::MoveToFolder,
+                                !owner,
+                            ))
+                            .item(row_action_item(
+                                &submenu_weak,
+                                "Move to workspace",
+                                id,
+                                BoardRowAction::MoveToWorkspace,
+                                !owner,
+                            ))
+                            .item(row_action_item(
+                                &submenu_weak,
+                                template.0,
+                                id,
+                                template.1,
+                                !owner,
+                            ))
+                        })
+                        .item(row_action_item(
+                            &weak,
+                            "Change type",
+                            id,
+                            BoardRowAction::ChangeType,
+                            !owner,
+                        ))
+                        .item(row_action_item(
+                            &weak,
+                            favorite_label,
+                            id,
+                            BoardRowAction::ToggleFavorite,
+                            false,
+                        ))
+                        .item(row_action_item(&weak, first_copy, id, first_action, !owner))
+                        .item(row_action_item(
+                            &weak,
+                            second_copy,
+                            id,
+                            second_action,
+                            !owner,
+                        ))
+                        .item(row_action_item(
+                            &weak,
+                            "Archive",
+                            id,
+                            BoardRowAction::Archive,
+                            !owner,
+                        ))
+                        .item(row_action_item(
+                            &weak,
+                            "Delete",
+                            id,
+                            BoardRowAction::Delete,
+                            !owner,
+                        ))
+                        .item(row_action_item(
+                            &weak,
+                            "Archived & deleted boards",
+                            id,
+                            BoardRowAction::Recovery,
+                            false,
+                        ))
+                    }),
+            )
+    }
+
     fn panel(
         &self,
         overlay: bool,
@@ -576,41 +747,9 @@ impl Navigation {
                 let matches = filter_workspace_boards(boards, self.workspace, &query);
                 let empty = matches.is_empty();
                 for board in matches {
-                    let id = board.id;
-                    let active = self.selected == Some(id);
-                    list = list.child(
-                        div().py_0p5().child(
-                            Button::new(SharedString::from(format!("board-{id}")))
-                                .ghost()
-                                .selected(active)
-                                .when(active, |button| {
-                                    button
-                                        .bg(cx.theme().sidebar_accent)
-                                        .text_color(cx.theme().sidebar_accent_foreground)
-                                })
-                                .disabled(disabled)
-                                .w_full()
-                                .accessibility_label(if active {
-                                    format!("{}, current board", board.name)
-                                } else {
-                                    board.name.clone()
-                                })
-                                .when(!cfg!(target_os = "android"), |button| {
-                                    button.child(IconName::PanelsTopLeft)
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(board.name.clone()),
-                                )
-                                .on_click(cx.listener(move |s, _, w, cx| {
-                                    s.dismiss(w, cx);
-                                    cx.emit(NavigationEvent::Open(Some(id)));
-                                })),
-                        ),
-                    );
+                    let active = self.selected == Some(board.id);
+                    let row = self.board_row(board, active, disabled, cx);
+                    list = list.child(div().py_0p5().child(row));
                 }
                 if empty {
                     let any = boards
@@ -675,18 +814,30 @@ impl Navigation {
                             .icon(IconName::Ellipsis)
                             .accessibility_label("Workspace options")
                             .disabled(disabled)
-                            .dropdown_menu(|menu, _, _| {
-                                menu.item(PopupMenuItem::new("Add workspace").disabled(true))
-                                    .item(PopupMenuItem::new("Rename workspace").disabled(true))
-                                    .item(PopupMenuItem::new("Delete workspace").disabled(true))
-                                    .item(
-                                        PopupMenuItem::new("View archived & deleted workspaces")
+                            .dropdown_menu({
+                                let weak = cx.weak_entity();
+                                move |menu, _, _| {
+                                    menu.item(PopupMenuItem::new("Add workspace").disabled(true))
+                                        .item(PopupMenuItem::new("Rename workspace").disabled(true))
+                                        .item(PopupMenuItem::new("Delete workspace").disabled(true))
+                                        .item(
+                                            PopupMenuItem::new(
+                                                "View archived & deleted workspaces",
+                                            )
                                             .disabled(true),
-                                    )
-                                    .item(
-                                        PopupMenuItem::new("View archived & deleted boards")
-                                            .disabled(true),
-                                    )
+                                        )
+                                        .item(
+                                            PopupMenuItem::new("View archived & deleted boards")
+                                                .on_click({
+                                                    let weak = weak.clone();
+                                                    move |_, _, cx| {
+                                                        let _ = weak.update(cx, |_, cx| {
+                                                            cx.emit(NavigationEvent::ArchivedBoards)
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                }
                             }),
                     )
                     .child(
@@ -818,6 +969,25 @@ impl Navigation {
     }
 }
 
+/// One board-row command; each activation emits the shared workspace event so
+/// the dialog and request stay in the workspace, not in navigation.
+fn row_action_item(
+    weak: &WeakEntity<Navigation>,
+    label: &'static str,
+    board: Uuid,
+    action: BoardRowAction,
+    disabled: bool,
+) -> PopupMenuItem {
+    let weak = weak.clone();
+    PopupMenuItem::new(label)
+        .disabled(disabled)
+        .on_click(move |_, _, cx| {
+            let _ = weak.update(cx, |_, cx| {
+                cx.emit(NavigationEvent::BoardAction { board, action });
+            });
+        })
+}
+
 pub(crate) fn add_content_menu(
     workspace: Option<Uuid>,
     disabled: bool,
@@ -904,7 +1074,7 @@ impl Render for Navigation {
 
 /// The workspace list names the opened board; fall back to its address.
 #[allow(dead_code)]
-pub(crate) fn board_name(boards: Option<&[BoardSummary]>, id: Uuid) -> SharedString {
+pub(crate) fn board_name(boards: Option<&[BoardRecord]>, id: Uuid) -> SharedString {
     boards
         .and_then(|boards| boards.iter().find(|board| board.id == id))
         .map_or_else(|| id.to_string().into(), |board| board.name.clone().into())

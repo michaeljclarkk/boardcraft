@@ -336,6 +336,8 @@ pub fn large_board_recovery() {
                 id: "g-90".into(),
                 board_revision: 2,
                 restore: false,
+                delete: false,
+                move_items_to_group_id: None,
             },
         )
         .unwrap();
@@ -358,6 +360,8 @@ pub fn large_board_recovery() {
         id: "g-90".into(),
         board_revision: recovery.revision(),
         restore: true,
+        delete: false,
+        move_items_to_group_id: None,
     };
     let restore_in_browser = || {
         c.request(

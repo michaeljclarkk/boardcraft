@@ -2,7 +2,7 @@
 id: boards
 name: Boards, groups and items
 order: 4
-percent: 76
+percent: 92
 code: crates/board/src, crates/boardcraft-ui/src/workspace.rs, crates/boardcraft-ui/src/navigation.rs, crates/boardcraft-ui/src/groups.rs, crates/boardcraft-ui/src/groups, crates/boardcraft-ui/src/board_view.rs
 ---
 # Boards, groups and items
@@ -21,6 +21,8 @@ The board list, groups, items, rename, ordering, selection, move, archive and tr
 - [x] Duplicate, Export, Convert and cross-board Move on the shared Main table
 
 ## Notes
+
+On 2026-12-10 the Main table gained the reference's subitem tree and full item menu, and the board surface gained group delete plus board organization. Windows rendered the continuous 6 px group rail, the frozen 32 px tree gutter with the thin trunk and rounded connectors, the Subitem header over the parent's column tracks, the per-parent subitem count beside the chevron, and the tree block's drag-handle gutter and `+ Add subitem`. The thin tree rail is clipped to the block instead of bleeding into the top and bottom gaps. The same build was checked on the dedicated Pixel. The row menu now reads Open updates, Copy link to item, Open item in new tab, Add subitem, Duplicate, Move to, Convert to item/subitem, Export, Archive and Delete; Archive/Delete stay Owner-only and Delete is danger-styled. Group menu added `Delete group` after Archive with the reference copy, contained-item destination, Owner rule, restore from Archived & deleted content, and the shared `TableCommand::Group` delete destination. Board actions now list Activity log, Integrate, Import items, Rename board, Import data to a new board, Archived & deleted content, Archive board and Delete board; the board list has the reference row menu, and Rename round-tripped through SQL. A parent Move now carries its direct children in both the row-menu and selection move paths, keeping `parentItemId`, state, cells, revisions, history and idempotent receipts. Files are copied by item and board Duplicate. Large-board paging fuses the filtered structure and summary read, merges each arriving page into one cell index, and requests only the visible footer page. Imported source IDs are persisted for new Monday captures and searched in recovery; historical imports without captured IDs remain a data gap. Open: Integrate and Import data to a new board stay disabled because those surfaces do not exist; Change type now preselects stored subscribers but workspace destinations are not active-filtered; the live release jump and Chrome trusted interactions remain unmeasured; desktop dialog Select hit boxes and the Pixel selection-bar check still need a clean run. [Workflow checks](../docs/workflows.md#2026-12-10--subitem-tree-item-menu-group-and-board-actions)
 
 On 2026-12-09 row-menu Move and drag reorder both saved while leaving the Main table controls disabled. The shared Rust table now uses its windowed read after Move and accepts a live refresh that already reflects the saved reorder. Windows, the dedicated Pixel and maximized Chrome each performed both actions and accepted a subsequent row selection without a reload. The same-board parent Move still leaves the child's group at the source. [Workflow checks](../docs/workflows.md#2026-12-09--main-table-remains-usable-after-move-and-reorder)
 

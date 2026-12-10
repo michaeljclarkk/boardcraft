@@ -2206,7 +2206,9 @@ impl Table {
                             if let TableCommand::Group {
                                 id,
                                 restore: false,
+                                delete: false,
                                 board_revision,
+                                ..
                             } = &command
                                 && board_revision.checked_add(1) == Some(read.revision())
                                 && let Some(group) = t.read.groups().iter().find(|g| g.id() == id)
@@ -3085,6 +3087,8 @@ impl Render for Table {
                                         id: id.clone(),
                                         board_revision: revision,
                                         restore: true,
+                                        delete: false,
+                                        move_items_to_group_id: None,
                                     },
                                     None,
                                     w,

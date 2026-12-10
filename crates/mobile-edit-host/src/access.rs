@@ -40,6 +40,7 @@ pub(super) fn migrate(db: &mut Client) -> Result<(), postgres::Error> {
     ))?;
     tx.batch_execute(include_str!("../migrations/0011_scheduled_updates.sql"))?;
     tx.batch_execute(include_str!("../migrations/0012_pal_turns.sql"))?;
+    tx.batch_execute(include_str!("../migrations/0013_board_state.sql"))?;
     tx.batch_execute(
         "DO $$ BEGIN
          IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='item_updates'::regclass

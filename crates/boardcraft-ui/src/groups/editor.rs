@@ -43,6 +43,25 @@ fn group_choices(read: &MainTableRead) -> Vec<Destination> {
         .collect()
 }
 
+/// The reference keeps items with the deleted group unless a destination is
+/// chosen; the empty id is that keep option.
+fn delete_group_choices(read: &MainTableRead, deleting: &str) -> Vec<Destination> {
+    let mut choices = vec![Destination {
+        id: "".into(),
+        name: "Keep with deleted group for recovery".into(),
+    }];
+    choices.extend(
+        read.groups()
+            .iter()
+            .filter(|group| group.id() != deleting)
+            .map(|group| Destination {
+                id: key(group.id()),
+                name: key(format!("Move to {}", group.name())),
+            }),
+    );
+    choices
+}
+
 struct ColumnChoice {
     source: Uuid,
     name: SharedString,
@@ -76,6 +95,8 @@ pub(super) enum Kind {
     ConvertSelection,
     ArchiveSelection,
     DeleteSelection,
+    /// Delete a group, keeping or moving its contained items.
+    DeleteGroup(String),
     ArchiveRoot(Uuid),
 }
 impl Kind {
@@ -93,8 +114,16 @@ impl Kind {
     fn needs_owner(&self) -> bool {
         matches!(
             self,
-            Self::Group(_) | Self::ArchiveRoot(_) | Self::ArchiveSelection | Self::DeleteSelection
+            Self::Group(_)
+                | Self::DeleteGroup(_)
+                | Self::ArchiveRoot(_)
+                | Self::ArchiveSelection
+                | Self::DeleteSelection
         )
+    }
+
+    fn is_group(&self) -> bool {
+        matches!(self, Self::Group(_) | Self::DeleteGroup(_))
     }
 }
 #[derive(PartialEq)]
@@ -227,6 +256,22 @@ impl Editor {
                 revision: self.items.first()?.1,
                 action: RootAction::Archive,
             },
+            Kind::DeleteGroup(_) => {
+                // The keep option is the empty id, which becomes null.
+                let move_items_to_group_id = self
+                    .target
+                    .read(cx)
+                    .selected_value()
+                    .map(|value| value.to_string())
+                    .filter(|value| !value.is_empty());
+                TableCommand::Group {
+                    id: self.id.clone(),
+                    board_revision: self.board_revision,
+                    restore: false,
+                    delete: true,
+                    move_items_to_group_id,
+                }
+            }
         })
     }
 
@@ -344,6 +389,19 @@ impl Editor {
             target: cx.new(|cx| SelectState::new(choices, Some(IndexPath::new(0)), w, cx)),
         }
     }
+    #[cfg(test)]
+    pub(super) fn choose_delete_group_destination(
+        &mut self,
+        id: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = SharedString::from(id);
+        self.target
+            .update(cx, |select, cx| select.set_selected_value(&value, w, cx));
+        cx.notify();
+    }
+
     fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(command) = self.command(cx) else {
             return;
@@ -395,7 +453,7 @@ impl Editor {
             Kind::Group(None) if exists => {
                 Some("Proposed group already exists. Close and inspect the board.")
             }
-            Kind::Group(Some(_)) if !exists => Some("Group unavailable"),
+            Kind::Group(Some(_)) | Kind::DeleteGroup(_) if !exists => Some("Group unavailable"),
             _ => None,
         }
     }
@@ -420,7 +478,10 @@ impl Editor {
                 .find(|g| g.id() == self.id)
                 .map(|g| g.revision());
         }
-        if self.chooses_group()
+        if let Kind::DeleteGroup(id) = &self.kind {
+            let choices = delete_group_choices(read, id);
+            self.target.update(cx, |s, cx| s.set_items(choices, w, cx));
+        } else if self.chooses_group()
             && !self
                 .destination
                 .as_ref()
@@ -461,24 +522,28 @@ impl Table {
         if !self.read.is_editable() || (kind.needs_owner() && !self.read.is_manageable()) {
             return;
         }
-        let group = if let Kind::Group(Some(id)) = &kind {
-            self.read.groups().iter().find(|g| g.id() == id)
-        } else {
-            None
+        let group = match &kind {
+            Kind::Group(Some(id)) | Kind::DeleteGroup(id) => {
+                self.read.groups().iter().find(|g| g.id() == id)
+            }
+            _ => None,
         };
-        if matches!(&kind, Kind::Group(Some(_))) && group.is_none() {
+        if matches!(&kind, Kind::Group(Some(_)) | Kind::DeleteGroup(_)) && group.is_none() {
             return;
         }
-        let id = group.map_or_else(
-            || {
-                if matches!(kind, Kind::Group(None)) {
-                    format!("g-{}", Uuid::new_v4())
-                } else {
-                    String::new()
-                }
-            },
-            |g| g.id().into(),
-        );
+        let id = match &kind {
+            Kind::DeleteGroup(id) => id.clone(),
+            _ => group.map_or_else(
+                || {
+                    if matches!(kind, Kind::Group(None)) {
+                        format!("g-{}", Uuid::new_v4())
+                    } else {
+                        String::new()
+                    }
+                },
+                |g| g.id().into(),
+            ),
+        };
         let name = cx.new(|cx| {
             InputState::new(w, cx)
                 .default_value(group.map_or("New group", |g| g.name()))
@@ -511,12 +576,19 @@ impl Table {
                 })
                 .collect()
         };
-        if ids.len() != rows.len() || (rows.is_empty() && !matches!(kind, Kind::Group(_))) {
+        if ids.len() != rows.len()
+            || (rows.is_empty() && !matches!(kind, Kind::Group(_) | Kind::DeleteGroup(_)))
+        {
             return;
         }
         let converting = matches!(kind, Kind::ConvertSelection);
         let convert_to_item = converting && rows.iter().all(|row| row.parent_item_id.is_some());
-        let (choices, first) = if converting && !convert_to_item {
+        let (choices, first) = if let Kind::DeleteGroup(deleting) = &kind {
+            (
+                delete_group_choices(&self.read, deleting),
+                Some(IndexPath::new(0)),
+            )
+        } else if converting && !convert_to_item {
             let selected: HashSet<_> = ids.iter().copied().collect();
             let choices: Vec<_> = self
                 .read
@@ -559,7 +631,11 @@ impl Table {
             cx.new(|cx| SelectState::new(choices, Some(IndexPath::new(first)), w, cx))
         });
         let items = rows.iter().map(|r| (r.id, r.revision)).collect();
-        let names = rows.iter().map(|r| r.title.clone()).collect();
+        let names = if matches!(kind, Kind::DeleteGroup(_)) {
+            group.map(|g| vec![g.name().to_owned()]).unwrap_or_default()
+        } else {
+            rows.iter().map(|r| r.title.clone()).collect()
+        };
         let board_revision = self.read.revision();
         let owner = cx.weak_entity();
         let editor = cx.new(|cx| {
@@ -650,11 +726,13 @@ impl Table {
                 Kind::ConvertSelection => "Convert to subitems",
                 Kind::ArchiveRoot(_) | Kind::ArchiveSelection => "Archive selected items?",
                 Kind::DeleteSelection => "Delete selected items?",
+                Kind::DeleteGroup(_) => "Delete this group?",
             };
             let group = matches!(d.kind, Kind::Group(_));
+            let delete_group = matches!(d.kind, Kind::DeleteGroup(_));
             let pending = matches!(d.phase, Phase::Saving | Phase::Reading);
             let text_close = d.presentation.is_touch() || cfg!(target_os = "android");
-            let centered = group || (d.kind.is_batch() && !text_close);
+            let centered = group || delete_group || (d.kind.is_batch() && !text_close);
             let wide = d
                 .destination
                 .as_ref()
@@ -679,7 +757,7 @@ impl Table {
             dialog
                 .title(title)
                 .when(centered, |dialog| dialog.w(width).centered())
-                .close_button(!pending && (group || !text_close))
+                .close_button(!pending && (group || delete_group || !text_close))
                 .overlay_closable(false)
                 .keyboard(false)
                 .child(editor.clone())
@@ -795,7 +873,7 @@ impl Table {
                         let _ = editor.update(cx, move |e, cx| {
                             let read = &review.read;
                             let mut summary = vec![format!("Board revision {}", read.revision())];
-                            if matches!(e.kind, Kind::Group(_)) {
+                            if e.kind.is_group() {
                                 for group in read
                                     .groups()
                                     .iter()
@@ -863,6 +941,7 @@ impl Render for Editor {
         let pending = matches!(self.phase, Phase::Saving | Phase::Reading);
         let touch = self.presentation.is_touch();
         let group = matches!(self.kind, Kind::Group(_));
+        let delete_group = matches!(self.kind, Kind::DeleteGroup(_));
         let move_selection = matches!(self.kind, Kind::MoveSelection);
         let batch = self.kind.is_batch();
         let mut body = div()
@@ -956,6 +1035,40 @@ impl Render for Editor {
                     },
                 )
                 .child(palette);
+        }
+        if delete_group {
+            let name = self.names.first().cloned().unwrap_or_default();
+            let description = format!(
+                "{name} will be hidden. Its items stay with the group unless you choose a destination below. Restore it from Archived & deleted content."
+            );
+            body = body
+                .child(
+                    div()
+                        .id("delete-group-description")
+                        .role(Role::Status)
+                        .aria_label(description)
+                        .test_support()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .gap_1()
+                                .child(div().font_semibold().child(name))
+                                .child(
+                                    "will be hidden. Its items stay with the group unless you choose a destination below.",
+                                ),
+                        )
+                        .child("Restore it from Archived & deleted content."),
+                )
+                .child("Contained items")
+                .child(
+                    Select::new(&self.target)
+                        .id("delete-group-destination")
+                        .accessibility_label("Contained items")
+                        .disabled(pending),
+                );
         }
         if !self.items.is_empty() {
             let count = self.items.len();
@@ -1118,7 +1231,7 @@ impl Render for Editor {
             }
         }
         if !batch
-            && ((!group && !move_selection)
+            && ((!group && !delete_group && !move_selection)
                 || (!self.message.is_empty() && self.phase != Phase::Saving))
         {
             body = body.child(status(self.message.clone()));
@@ -1143,7 +1256,7 @@ impl Render for Editor {
                     })
                     .on_click(cx.listener(|e, _, w, cx| {
                         e.phase = Phase::Reading;
-                        let group = matches!(e.kind, Kind::Group(_));
+                        let group = e.kind.is_group();
                         let selected_items = e
                             .kind
                             .is_batch()
@@ -1174,8 +1287,15 @@ impl Render for Editor {
         }
         let label = match self.kind {
             Kind::Group(_) => "Save group",
-            Kind::Move(_)
-            | Kind::MoveSelection
+            Kind::DeleteGroup(_) => "Delete group",
+            Kind::Move(_) => {
+                if pending {
+                    "Saving…"
+                } else {
+                    "Confirm move"
+                }
+            }
+            Kind::MoveSelection
             | Kind::DuplicateSelection
             | Kind::ConvertSelection
             | Kind::ArchiveSelection
@@ -1208,11 +1328,11 @@ impl Render for Editor {
                 div()
                     .flex()
                     .gap_2()
-                    .when(group || batch, |row| row.justify_end())
+                    .when(group || delete_group || batch, |row| row.justify_end())
                     .child(
                         Button::new("cancel")
                             .label("Cancel")
-                            .when(group || batch, |button| button.ghost())
+                            .when(group || delete_group || batch, |button| button.ghost())
                             .when(touch, |button| button.large().min_h(gpui_kit::rems(2.75)))
                             .disabled(pending)
                             .on_click(cx.listener(|e, _, w, cx| e.cancel(w, cx))),

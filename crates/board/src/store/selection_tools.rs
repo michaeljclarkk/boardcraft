@@ -272,6 +272,20 @@ fn duplicate(
          JOIN unnest($1::uuid[],$2::uuid[]) AS m(id,copy) ON m.id=c.item_id",
         &[&ids, &copies],
     )?;
+    // A Files cell owns its attachments. Each duplicated item gets independent
+    // file identities; the same board columns remain the cell membership.
+    tx.execute(
+        "INSERT INTO column_files(id,board_id,item_id,column_id,original_column_id,
+             owner_id,name,size,content_type,content,created_at,deleted,post_id,
+             content_purged_at)
+         SELECT gen_random_uuid(),f.board_id,m.copy,f.column_id,f.original_column_id,
+             f.owner_id,f.name,f.size,f.content_type,f.content,f.created_at,f.deleted,
+             f.post_id,f.content_purged_at
+         FROM column_files f
+         JOIN unnest($1::uuid[],$2::uuid[]) AS m(id,copy) ON m.id=f.item_id
+         WHERE f.column_id IS NOT NULL",
+        &[&ids, &copies],
+    )?;
     let copies: HashMap<_, _> = ids.iter().copied().zip(copies).collect();
     Ok(selected.iter().map(|id| copies[id]).collect())
 }

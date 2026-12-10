@@ -616,7 +616,28 @@ impl Table {
                     && current.can_manage == read.can_manage
                     && current.columns == read.columns
                     && current.hidden_columns == read.hidden_columns
+                    && current.cells.len() == self.columns.cell_index.len()
             })
+    }
+
+    /// A mount hands the table the column definitions without cells. Prepare
+    /// the one cell index (and draft recovery) before the first page arrives so
+    /// every page merges into the accepted cells instead of rebuilding them.
+    pub(super) fn prepare_column_pages(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(actor) = self.columns.accepted.as_ref().map(|read| read.actor_id) else {
+            return;
+        };
+        let indexed = self
+            .columns
+            .accepted
+            .as_ref()
+            .is_some_and(|read| read.cells.len() == self.columns.cell_index.len());
+        if self.columns.draft_actor == Some(actor) && indexed {
+            return;
+        }
+        if let Some(read) = self.columns.accepted.clone() {
+            self.accept_columns(read, w, cx);
+        }
     }
 
     pub(super) fn merge_column_page(
@@ -644,14 +665,14 @@ impl Table {
             let slot = (cell.column_id, cell.item_id);
             mirror_changed |= mirror_slot == Some(slot);
             timers_changed |= matches!(&cell.value, CellValue::TimeTracking(value) if value.running_since.is_some());
-            match self.columns.cell_index.entry(slot) {
-                std::collections::hash_map::Entry::Occupied(index) => {
-                    let current = &mut accepted.cells[*index.get()];
+            match self.columns.cell_index.get(&slot).copied() {
+                Some(index) if index < accepted.cells.len() => {
+                    let current = &mut accepted.cells[index];
                     timers_changed |= matches!(&current.value, CellValue::TimeTracking(value) if value.running_since.is_some());
                     *current = cell;
                 }
-                std::collections::hash_map::Entry::Vacant(index) => {
-                    index.insert(accepted.cells.len());
+                _ => {
+                    self.columns.cell_index.insert(slot, accepted.cells.len());
                     accepted.cells.push(cell);
                 }
             }

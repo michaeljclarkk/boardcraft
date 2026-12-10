@@ -1,7 +1,7 @@
 use super::*;
 use crate::{NotificationAction, workspace::WorkspaceFuture};
 use boardcraft_mobile_edit_client::{
-    ActivityEntry, BoardSummary, DirectoryUser, MyWorkBoard, MyWorkPerson, NotificationInbox,
+    ActivityEntry, BoardRecord, DirectoryUser, MyWorkBoard, MyWorkPerson, NotificationInbox,
 };
 use gpui_kit::{
     AnyWindowHandle, Bounds, Context, IntoElement, Render, TestAppContext, WindowBounds,
@@ -121,7 +121,7 @@ impl WorkspaceTransport for Services {
         })
     }
 
-    fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>> {
+    fn list_boards(&self) -> WorkspaceFuture<Vec<BoardRecord>> {
         Box::pin(async { Ok(Vec::new()) })
     }
     fn notifications(&self) -> WorkspaceFuture<NotificationInbox> {

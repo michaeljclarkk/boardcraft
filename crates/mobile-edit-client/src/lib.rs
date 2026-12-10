@@ -103,7 +103,11 @@ pub use table_command::{
 };
 pub use table_contract::{GroupColumnSummary, MainTableGroup};
 pub use views::{SavedView, ViewFilters};
-pub use workspace::{CreateBoard, WorkspaceAsset, WorkspaceCollaborator, WorkspaceDetails};
+pub use workspace::{
+    BoardCatalog, BoardRecord, ChangeBoardState, CopyBoardStructure, CreateBoard, MoveBoard,
+    RenameBoard, SetBoardAccess, SetBoardFolder, SetBoardTemplate, WorkspaceAsset,
+    WorkspaceCollaborator, WorkspaceDetails,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedItem {

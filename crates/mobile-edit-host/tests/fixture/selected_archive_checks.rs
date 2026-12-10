@@ -446,6 +446,18 @@ fn trash_recovery() {
         )
         .unwrap();
     state = state.deleted_selection(&c.f, c.member, op, &[67, 59]);
+    let deleted_audit: i64 =
+        c.f.connect()
+            .query_one(
+                "SELECT count(*) FROM item_activity
+             WHERE board_id=$1 AND item_id=ANY($2)
+               AND field='State' AND before_value='Active' AND after_value='Deleted'
+               AND actor_name<>''",
+                &[&SELECTED, &vec![Uuid::from_u128(67), Uuid::from_u128(59)]],
+            )
+            .unwrap()
+            .get(0);
+    assert_eq!(deleted_audit, 2);
     let page = get("trash");
     assert_eq!(page.status, 200);
     let page: Value = serde_json::from_str(&page.body).unwrap();
@@ -513,6 +525,32 @@ fn trash_recovery() {
     let ack = c.request(Some(&c.pair), "POST", &restore_path, &body);
     assert_eq!(ack.status, 200);
     state = state.lifecycle_records(&c.f, c.member, "restore-deleted");
+    let restored_audit: i64 =
+        c.f.connect()
+            .query_one(
+                "SELECT count(*) FROM item_activity
+             WHERE board_id=$1 AND item_id=$2
+               AND field='State' AND before_value='Deleted' AND after_value='Active'
+               AND actor_name<>''",
+                &[&SELECTED, &Uuid::from_u128(67)],
+            )
+            .unwrap()
+            .get(0);
+    assert_eq!(restored_audit, 1);
+    let board_activity = client.board_activity(SELECTED, 0, 500).unwrap();
+    assert!(board_activity.iter().any(|entry| {
+        entry.item_id == Uuid::from_u128(67)
+            && entry.field == "State"
+            && entry.before == "Deleted"
+            && entry.after == "Active"
+    }));
+    assert!(
+        client
+            .item_activity(SELECTED, Uuid::from_u128(67))
+            .unwrap()
+            .iter()
+            .all(|entry| entry.field != "State")
+    );
     client
         .restore_main_table_deleted_item(SELECTED, Uuid::from_u128(67), restore, 2, 2)
         .unwrap();
@@ -679,7 +717,7 @@ fn migration(trash: bool) {
     db.execute("INSERT INTO group_reorder_receipts(operation_id,actor_id,board_id,group_id,board_revision,selected_ids,selected_revisions,affected_ids) VALUES($1,$2,$3,'g',1,ARRAY[$4::uuid],ARRAY[1],ARRAY[$4::uuid])",&[&moving,&actor,&SELECTED,&other]).unwrap();
     let rows = |db: &mut postgres::Client| {
         db.query(
-            "SELECT (to_jsonb(i)-'parent_item_id')::text FROM board_items i ORDER BY id",
+            "SELECT (to_jsonb(i)-'parent_item_id'-'source_id')::text FROM board_items i ORDER BY id",
             &[],
         )
         .unwrap()
@@ -775,7 +813,15 @@ fn migration(trash: bool) {
             .unwrap();
             for op in [single, moving, archived] {
                 assert!(matches!(
-                    store::delete_selected_roots(&mut tx, actor, board, op, 2, &[(other, 1)]),
+                    store::delete_selected_roots(
+                        &mut tx,
+                        actor,
+                        "Migrated actor",
+                        board,
+                        op,
+                        2,
+                        &[(other, 1)]
+                    ),
                     Err(store::ReorderError::Conflict)
                 ));
             }

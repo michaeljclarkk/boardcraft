@@ -1,5 +1,17 @@
 # Workflow and gap register
 
+## 2026-12-10 — Subitem tree, item menu, group and board actions
+
+The shared Main table now renders the reference tree: a continuous 6 px group rail, a frozen 32 px gutter with the thin trunk, a 55% group-colour inner rail, a 30×18 rounded connector into every subitem row, a drag-handle gutter, the `Subitem` header over the parent's column tracks, reuse of the parent cells/checkboxes/menus/summaries, and the per-parent count beside the chevron. The thin rail is limited to the header/rows/add row, so it no longer extends into the gaps above and below the block. Windows and the dedicated Pixel rendered the expanded Pixel bulk parent and child with the same geometry; Chrome rendered the same shared table at its narrower viewport. User cleanup applied to the top and bottom rail bleed.
+
+The item row menu is the reference order: Open updates, Copy link to item, Open item in new tab, Add subitem, Duplicate, Move to, Convert to item/subitem, Export, Archive, Delete; Archive/Delete are Owner-only and Delete is danger-styled. Group menu added Delete group beside Archive with the reference title, description, `Contained items` keep/move choice, Owner rule and recovery. Board actions and the board-list row menu match the requested reference order; Rename board round-tripped through SQL (`Boardcraft test - Bulk move destination rename check`, revision 5) and was restored.
+
+A parent row Menu Move on Windows moved `Pixel bulk parent` and `Pixel bulk child` from `Boardcraft test - Pixel bulk tools` to `Proposed Fixes & Features` together, keeping the parent link and accepting the next selection; the fixture was restored. Store and GraphQL tests cover the row-menu and selection cascade, retry identity, stale revisions and history. Group Delete on Windows removed `Boardcraft test - Pixel bulk tools`, showed it in Archived & deleted content, and Restore returned the group and its child.
+
+Large-board paging uses one fused structure+summary statement, one cell index prepared at mount, page merging instead of full index rebuilds, and a trimmed visible band range; 7 row-window tests pass, including the 1,175-root footer. Imported source IDs are persisted and searched in recovery tests; the historical large board has no captured per-item source IDs, so its live Monday-ID search cannot be exercised without re-import. Files are now copied by item and board Duplicate and the focused PostgreSQL checks pass.
+
+Open: no integrations surface and no import-to-new-board flow, so those two labels stay disabled; workspace destinations are not active-filtered; Change type preselects stored subscribers after the latest host record field; the release-mode bottom jump and Chrome trusted interactions were not measured; desktop dialog Select hit boxes and the Pixel selection-bar check remain a clean-run gap.
+
 ## 2026-12-09 — Main table loading after a fast scroll
 
 The Rust Main table gives current viewport pages priority and limits each view to one outstanding row request. A fast jump skips intermediate viewports, and the Retry banner reflects failed pages in the current viewport. The same table renders Status, Number, Date, Week, Progress and Vote footers from aggregates in the authorized board-structure read. PostgreSQL computes them from the same matching roots before paging. Accepted cell writes refresh summaries independently and preserve the loaded rows. A regular arriving page updates its cell indexes and retained editors in place. The full snapshot path still handles changed column definitions.

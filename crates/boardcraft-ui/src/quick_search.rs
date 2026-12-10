@@ -500,7 +500,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
     use boardcraft_mobile_edit_client::{
-        ActivityEntry, BoardSummary, DirectoryUser, EditError, NotificationInbox, QuickSearchKind,
+        ActivityEntry, BoardRecord, DirectoryUser, EditError, NotificationInbox, QuickSearchKind,
         QuickSearchPage, QuickSearchRow,
     };
     use gpui_kit::{
@@ -549,7 +549,7 @@ mod tests {
             })
         }
 
-        fn list_boards(&self) -> WorkspaceFuture<Vec<BoardSummary>> {
+        fn list_boards(&self) -> WorkspaceFuture<Vec<BoardRecord>> {
             unimplemented!()
         }
 

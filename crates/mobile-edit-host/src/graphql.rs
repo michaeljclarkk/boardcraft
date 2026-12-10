@@ -185,23 +185,21 @@ impl GraphqlContext {
                 }
                 Err(status) => return Err(status_error(ApiError::from(status))),
             };
-        let snapshot = if include_items {
-            store::load_main_table(&mut tx, board)
-        } else {
-            store::load_main_table_structure_with_filters(&mut tx, board, search, filters)
-        };
-        let (board_revision, view_revision, groups) = snapshot.map_err(|error| match error {
+        let map_error = |error| match error {
             store::GroupReadError::Missing => status_error(ApiError::Status(404)),
             store::GroupReadError::TooLarge => internal(),
             store::GroupReadError::Database(_) => internal(),
-        })?;
-        let search_revision = store::main_table_filter_revision(&mut tx, board, search, filters)
-            .map_err(|_| internal())?;
-        let mut summaries = if include_column_summaries && can_read_summaries {
+        };
+        // The paged structure read carries its footer aggregates. Reading both
+        // in one statement keeps groups, counts and summaries on one snapshot
+        // instead of a second aggregate scan.
+        let fused = !include_items && include_column_summaries && can_read_summaries;
+        let (board_revision, view_revision, groups, mut summaries) = if fused {
+            let (board_revision, view_revision, groups, summaries) =
+                store::load_main_table_structure_summaries(&mut tx, board, search, filters)
+                    .map_err(map_error)?;
             let mut by_group = HashMap::<_, Vec<_>>::new();
-            for summary in store::load_main_table_summaries(&mut tx, board, search, filters)
-                .map_err(|_| internal())?
-            {
+            for summary in summaries {
                 by_group
                     .entry(summary.group_id)
                     .or_default()
@@ -214,10 +212,39 @@ impl GraphqlContext {
                         value: summary.value,
                     });
             }
-            Some(by_group)
+            (board_revision, view_revision, groups, Some(by_group))
         } else {
-            None
+            let snapshot = if include_items {
+                store::load_main_table(&mut tx, board)
+            } else {
+                store::load_main_table_structure_with_filters(&mut tx, board, search, filters)
+            };
+            let (board_revision, view_revision, groups) = snapshot.map_err(map_error)?;
+            let summaries = if include_column_summaries && can_read_summaries {
+                let mut by_group = HashMap::<_, Vec<_>>::new();
+                for summary in store::load_main_table_summaries(&mut tx, board, search, filters)
+                    .map_err(|_| internal())?
+                {
+                    by_group
+                        .entry(summary.group_id)
+                        .or_default()
+                        .push(GqlGroupColumnSummary {
+                            column_id: summary.column_id,
+                            label_id: summary.label_id,
+                            count: i32::try_from(summary.count).map_err(|_| internal())?,
+                            start: summary.start,
+                            end: summary.end,
+                            value: summary.value,
+                        });
+                }
+                Some(by_group)
+            } else {
+                None
+            };
+            (board_revision, view_revision, groups, summaries)
         };
+        let search_revision = store::main_table_filter_revision(&mut tx, board, search, filters)
+            .map_err(|_| internal())?;
         let rows = if include_items {
             store::load_items(&mut tx, board)
                 .map_err(|_| internal())?
@@ -228,10 +255,16 @@ impl GraphqlContext {
         let record = tx
             .query_one(
                 "SELECT b.id, COALESCE(p.workspace_id, b.id), COALESCE(p.name, 'Board'),
-                        COALESCE(p.position, 0), b.revision, COALESCE(p.active, true)
+                        COALESCE(p.position, 0), b.revision, COALESCE(p.state, 'active'),
+                        COALESCE(p.kind, 'main'), p.folder, COALESCE(p.is_template, false),
+                        EXISTS (SELECT 1 FROM board_favorites f
+                                WHERE f.board_id=b.id AND f.account_id=$2),
+                        coalesce(array(SELECT s.account_id FROM board_subscribers s
+                                       WHERE s.board_id=b.id ORDER BY s.account_id),
+                                 ARRAY[]::uuid[])
                  FROM boards b LEFT JOIN board_policies p ON p.board_id=b.id
                  WHERE b.id=$1",
-                &[&requested],
+                &[&requested, &self.account.id],
             )
             .map_err(|_| internal())?;
         let record_revision = i32_revision(record.get::<_, i64>(4))?;
@@ -241,11 +274,12 @@ impl GraphqlContext {
             name: record.get(2),
             position: record.get(3),
             revision: record_revision,
-            state: if record.get(5) {
-                GqlResourceState::Active
-            } else {
-                GqlResourceState::Archived
-            },
+            state: board_state(record.get(5)),
+            folder: record.get(7),
+            access_type: record.get(6),
+            is_template: record.get(8),
+            favorite: record.get(9),
+            subscriber_ids: record.get(10),
         };
         let group_ids: std::collections::HashMap<Uuid, String> = groups
             .iter()
@@ -256,6 +290,18 @@ impl GraphqlContext {
                     .map(move |item| (item.id.as_uuid(), group.id.clone()))
             })
             .collect();
+        let mut subitem_counts = HashMap::<String, Vec<GqlSubitemCount>>::new();
+        for (item_id, group_id, count) in
+            store::load_subitem_counts(&mut tx, board).map_err(|_| internal())?
+        {
+            subitem_counts
+                .entry(group_id)
+                .or_default()
+                .push(GqlSubitemCount {
+                    item_id,
+                    count: i32::try_from(count).map_err(|_| internal())?,
+                });
+        }
         let groups = groups
             .into_iter()
             .enumerate()
@@ -263,6 +309,7 @@ impl GraphqlContext {
                 let summaries = summaries
                     .as_mut()
                     .map(|by_group| by_group.remove(&group.id).unwrap_or_default());
+                let subitem_counts = subitem_counts.remove(&group.id).unwrap_or_default();
                 Ok(GqlBoardGroup {
                     id: group.id,
                     board_id: requested,
@@ -274,6 +321,7 @@ impl GraphqlContext {
                     color: group.colour,
                     item_count: i32::try_from(group.item_count).map_err(|_| internal())?,
                     subitem_count: i32::try_from(group.subitem_count).map_err(|_| internal())?,
+                    subitem_counts: subitem_counts,
                     summaries,
                 })
             })
@@ -327,9 +375,15 @@ impl GraphqlContext {
         for summary in summaries {
             let row = tx
                 .query_one(
-                    "SELECT b.revision, p.position, p.active FROM boards b
+                    "SELECT b.revision, p.position, p.state, p.kind, p.folder, p.is_template,
+                            EXISTS (SELECT 1 FROM board_favorites f
+                                    WHERE f.board_id=b.id AND f.account_id=$2),
+                            coalesce(array(SELECT s.account_id FROM board_subscribers s
+                                           WHERE s.board_id=b.id ORDER BY s.account_id),
+                                     ARRAY[]::uuid[])
+                     FROM boards b
                      JOIN board_policies p ON p.board_id=b.id WHERE b.id=$1",
-                    &[&summary.id],
+                    &[&summary.id, &self.account.id],
                 )
                 .map_err(|_| internal())?;
             boards.push(GqlBoardRecord {
@@ -338,11 +392,12 @@ impl GraphqlContext {
                 name: summary.name,
                 position: row.get(1),
                 revision: i32_revision(row.get(0))?,
-                state: if row.get(2) {
-                    GqlResourceState::Active
-                } else {
-                    GqlResourceState::Archived
-                },
+                state: board_state(row.get(2)),
+                folder: row.get(4),
+                access_type: row.get(3),
+                is_template: row.get(5),
+                favorite: row.get(6),
+                subscriber_ids: row.get(7),
             });
         }
         tx.commit().map_err(|_| internal())?;
@@ -473,6 +528,27 @@ impl Query {
         payload(context.call(
             Method::Get,
             format!("/navigation/workspaces/{workspace_id}/details"),
+            None,
+        )?)
+    }
+
+    /// The board plus its organization and revision metadata.
+    fn board_record(context: &GraphqlContext, board_id: Uuid) -> FieldResult<GqlBoardRecord> {
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/boards/{board_id}/record"),
+            None,
+        )?)
+    }
+
+    /// Archived and deleted boards in one visible workspace.
+    fn archived_boards(
+        context: &GraphqlContext,
+        workspace_id: Uuid,
+    ) -> FieldResult<Vec<GqlBoardRecord>> {
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/workspaces/{workspace_id}/archived-boards"),
             None,
         )?)
     }
@@ -1325,6 +1401,7 @@ fn read_recovery_dialog(
             revision: i32_revision(item.revision)?, state: item.state, effective_state,
             restorable: restore_block_reason.is_none(), group_active: item.group_active,
             parent_name: item.parent_name, restore_block_reason: restore_block_reason.map(str::to_owned),
+            source_id: item.source_id,
         })
     }).collect::<FieldResult<_>>()?;
     let groups_out = groups
@@ -1354,6 +1431,7 @@ fn read_recovery_dialog(
                 id: column.id,
                 title: column.title,
                 kind: column.kind,
+                state: column.state,
             })
             .collect(),
     })
@@ -1487,12 +1565,15 @@ impl Mutation {
         state: String,
         input: String,
     ) -> FieldResult<GqlGroupReceipt> {
-        let action =
-            if state.eq_ignore_ascii_case("ARCHIVED") || state.eq_ignore_ascii_case("ARCHIVE") {
-                "archive"
-            } else {
-                "restore"
-            };
+        let action = if state.eq_ignore_ascii_case("ARCHIVED")
+            || state.eq_ignore_ascii_case("ARCHIVE")
+        {
+            "archive"
+        } else if state.eq_ignore_ascii_case("DELETED") || state.eq_ignore_ascii_case("DELETE") {
+            "delete"
+        } else {
+            "restore"
+        };
         payload(context.call_text(
             Method::Post,
             context.table_path(
@@ -2051,6 +2132,90 @@ impl Mutation {
         )?)
     }
 
+    fn rename_board(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlBoardRecord> {
+        payload(context.call_text(
+            Method::Put,
+            format!("/navigation/boards/{board_id}/name"),
+            &input,
+        )?)
+    }
+
+    fn change_board_state(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlBoardRecord> {
+        payload(context.call_text(
+            Method::Put,
+            format!("/navigation/boards/{board_id}/state"),
+            &input,
+        )?)
+    }
+
+    fn move_board(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlBoardRecord> {
+        payload(context.call_text(
+            Method::Put,
+            format!("/navigation/boards/{board_id}/workspace"),
+            &input,
+        )?)
+    }
+
+    fn set_board_folder(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlBoardRecord> {
+        payload(context.call_text(
+            Method::Put,
+            format!("/navigation/boards/{board_id}/folder"),
+            &input,
+        )?)
+    }
+
+    fn set_board_template(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlBoardRecord> {
+        payload(context.call_text(
+            Method::Put,
+            format!("/navigation/boards/{board_id}/template"),
+            &input,
+        )?)
+    }
+
+    fn set_board_access(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlBoardRecord> {
+        payload(context.call_text(
+            Method::Put,
+            format!("/navigation/boards/{board_id}/type"),
+            &input,
+        )?)
+    }
+
+    fn copy_board_structure(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlBoardRecord> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/duplicate"),
+            &input,
+        )?)
+    }
+
     fn record_board_visit(context: &GraphqlContext, board_id: Uuid) -> FieldResult<bool> {
         payload(context.call(
             Method::Put,
@@ -2262,6 +2427,15 @@ fn payload<T: DeserializeOwned>(text: String) -> FieldResult<T> {
 
 fn i32_revision(value: i64) -> FieldResult<i32> {
     i32::try_from(value).map_err(|_| internal())
+}
+
+fn board_state(value: String) -> GqlResourceState {
+    match value.as_str() {
+        "archived" => GqlResourceState::Archived,
+        "deleted" => GqlResourceState::Deleted,
+        "staging" => GqlResourceState::Staging,
+        _ => GqlResourceState::Active,
+    }
 }
 
 fn encode_segment(value: &str) -> String {

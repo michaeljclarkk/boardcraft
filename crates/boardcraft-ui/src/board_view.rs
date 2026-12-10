@@ -140,10 +140,6 @@ impl NameRow {
         });
         cx.notify();
     }
-    /// The item menu keeps rename reachable on touch.
-    pub(super) fn begin_edit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.open(w, cx);
-    }
     fn submit(&mut self, return_focus: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.blocked {
             return;

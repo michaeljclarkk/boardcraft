@@ -344,7 +344,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestCredentials, RequestInit, RequestMode, RequestRedirect, Response};
 
 #[cfg(target_family = "wasm")]
-use boardcraft_mobile_edit_client::{BoardSummary, Credentials};
+use boardcraft_mobile_edit_client::{BoardCatalog, BoardRecord, Credentials};
 #[cfg(target_family = "wasm")]
 pub(super) enum Resolution {
     Accepted,
@@ -1279,10 +1279,10 @@ pub(super) async fn logout(
 pub(super) async fn list(
     binding: &str,
     executor: &gpui_kit::BackgroundExecutor,
-) -> Result<Vec<BoardSummary>, EditError> {
-    request(binding, "GET", "/navigation/boards", None, executor)
+) -> Result<Vec<BoardRecord>, EditError> {
+    request::<BoardCatalog>(binding, "GET", "/navigation/boards", None, executor)
         .await
-        .map(|(rows, _)| rows)
+        .map(|(catalog, _)| catalog.boards)
 }
 pub(super) async fn name_for_retry(
     binding: &str,

@@ -15,6 +15,23 @@ pub struct GroupPage {
     pub next_offset: Option<i64>,
 }
 
+#[derive(Clone, Copy)]
+enum GroupFilter {
+    Archived,
+    Deleted,
+    AnyInactive,
+}
+
+impl GroupFilter {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Archived => "archived",
+            Self::Deleted => "deleted",
+            Self::AnyInactive => "any",
+        }
+    }
+}
+
 /// Pin the board revision through the accompanying root inventory read. A
 /// continuation from before a lifecycle change must restart at the first page.
 pub fn archived_groups(
@@ -22,7 +39,16 @@ pub fn archived_groups(
     board: BoardId,
     cursor: Option<(i64, i64)>,
 ) -> Result<GroupPage, ReorderError> {
-    read_groups(tx, board, cursor, false)
+    read_groups(tx, board, cursor, GroupFilter::Archived)
+}
+
+/// Deleted groups stay in the trash inventory until they are restored.
+pub fn deleted_groups(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+    cursor: Option<(i64, i64)>,
+) -> Result<GroupPage, ReorderError> {
+    read_groups(tx, board, cursor, GroupFilter::Deleted)
 }
 
 pub fn recovery_groups(
@@ -30,14 +56,14 @@ pub fn recovery_groups(
     board: BoardId,
     cursor: Option<(i64, i64)>,
 ) -> Result<GroupPage, ReorderError> {
-    read_groups(tx, board, cursor, true)
+    read_groups(tx, board, cursor, GroupFilter::AnyInactive)
 }
 
 fn read_groups(
     tx: &mut Transaction<'_>,
     board: BoardId,
     cursor: Option<(i64, i64)>,
-    include_deleted: bool,
+    filter: GroupFilter,
 ) -> Result<GroupPage, ReorderError> {
     let revision: i64 = tx
         .query_opt(
@@ -54,9 +80,12 @@ fn read_groups(
     };
     let rows = tx.query(
         "SELECT id,name,position,revision,deleted FROM board_groups
-         WHERE board_id=$1 AND NOT active AND ($3 OR NOT deleted)
+         WHERE board_id=$1 AND NOT active AND CASE $3
+             WHEN 'archived' THEN NOT deleted
+             WHEN 'deleted' THEN deleted
+             ELSE true END
          ORDER BY position,id LIMIT 101 OFFSET $2",
-        &[&board.0, &offset, &include_deleted],
+        &[&board.0, &offset, &filter.as_str()],
     )?;
     Ok(GroupPage {
         revision,
@@ -107,6 +136,60 @@ pub fn transition_group(
     if active {
         check_active_group_limit(tx, board)?;
     }
+    tx.execute(
+        "UPDATE boards SET revision=revision+1 WHERE id=$1",
+        &[&board.0],
+    )?;
+    Ok(())
+}
+
+/// Delete one group without removing its retained items. The optional
+/// destination keeps the same rows but moves them before the group is hidden.
+/// This is a separate durable state from Archive and restores through the same
+/// group Restore command.
+pub fn delete_group(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+    group: &str,
+    baseline: i64,
+    move_items_to: Option<&str>,
+) -> Result<(), ReorderError> {
+    if lock_board(tx, board)? != baseline {
+        return Err(ReorderError::Conflict);
+    }
+    let row = tx
+        .query_opt(
+            "SELECT active,deleted FROM board_groups WHERE board_id=$1 AND id=$2 FOR UPDATE",
+            &[&board.0, &group],
+        )?
+        .ok_or(ReorderError::Missing)?;
+    if !row.get::<_, bool>(0) || row.get::<_, bool>(1) {
+        return Err(ReorderError::Invalid);
+    }
+    if let Some(destination) = move_items_to {
+        if destination == group
+            || tx
+                .query_opt(
+                    "SELECT id FROM board_groups
+                     WHERE board_id=$1 AND id=$2 AND active AND NOT deleted FOR SHARE",
+                    &[&board.0, &destination],
+                )?
+                .is_none()
+        {
+            return Err(ReorderError::Invalid);
+        }
+        tx.execute(
+            "UPDATE board_items
+             SET group_id=$3,revision=revision+1,group_revision=revision+1
+             WHERE board_id=$1 AND group_id=$2",
+            &[&board.0, &group, &destination],
+        )?;
+    }
+    tx.execute(
+        "UPDATE board_groups SET active=false,deleted=true,revision=revision+1
+         WHERE board_id=$1 AND id=$2",
+        &[&board.0, &group],
+    )?;
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
         &[&board.0],

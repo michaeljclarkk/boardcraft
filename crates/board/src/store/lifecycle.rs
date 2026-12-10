@@ -13,6 +13,8 @@ pub struct ArchivedRoot {
     pub group_active: bool,
     pub parent_name: Option<String>,
     pub parent_active: bool,
+    /// The imported source item id, when the item came from a capture.
+    pub source_id: Option<String>,
 }
 
 pub struct ArchivePage {
@@ -42,6 +44,19 @@ pub fn search_recovery_items(
     read_recovery_items(tx, board, trash, offset, search, true)
 }
 
+/// The tab-scoped inventory behind the legacy archive/trash URL. It keeps the
+/// original inherited-state predicate, but now shares offset, source-id search
+/// and the same row projection as the recovery dialog.
+pub fn search_recovery_inventory(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+    trash: bool,
+    offset: i32,
+    search: &str,
+) -> Result<ArchivePage, ReorderError> {
+    read_recovery_items(tx, board, trash, offset, search, false)
+}
+
 fn read_recovery_items(
     tx: &mut Transaction<'_>,
     board: BoardId,
@@ -59,7 +74,7 @@ fn read_recovery_items(
             SELECT i.id,i.title,i.group_id,g.name AS group_name,i.revision,i.state,
                    g.active AS group_active,parent.title AS parent_name,
                    COALESCE(parent.state=0,true) AS parent_active,
-                   i.position,i.created_at
+                   i.source_id,i.position,i.created_at
             FROM board_items i
             JOIN board_groups g ON (i.board_id,i.group_id)=(g.board_id,g.id)
             LEFT JOIN board_items parent ON $5
@@ -68,10 +83,12 @@ fn read_recovery_items(
                 WHEN $2 THEN g.deleted OR i.state=2 OR parent.state=2
                 ELSE NOT g.deleted AND i.state<>2 AND parent.state IS DISTINCT FROM 2
                      AND (i.state=1 OR NOT g.active OR parent.state=1)
-            END AND ($3='' OR strpos(i.title,$3)>0)
+            END AND ($3='' OR strpos(i.title,$3)>0
+                     OR strpos(COALESCE(i.source_id,''),$3)>0)
         )
         SELECT b.revision,p.id,p.title,p.group_id,p.group_name,p.revision,p.state,
-               p.group_active,p.parent_name,p.parent_active,(SELECT count(*) FROM matching)
+               p.group_active,p.parent_name,p.parent_active,p.source_id,
+               (SELECT count(*) FROM matching)
         FROM boards b LEFT JOIN (
             SELECT * FROM matching ORDER BY position,created_at NULLS FIRST,id LIMIT 100 OFFSET $4::int4
         ) p ON true WHERE b.id=$1 ORDER BY p.position,p.created_at NULLS FIRST,p.id",
@@ -80,7 +97,7 @@ fn read_recovery_items(
     let first = rows.first().ok_or(ReorderError::Missing)?;
     Ok(ArchivePage {
         revision: first.get(0),
-        total: first.get(10),
+        total: first.get(11),
         items: rows
             .into_iter()
             .filter_map(|r| {
@@ -94,6 +111,7 @@ fn read_recovery_items(
                     group_active: r.get(7),
                     parent_name: r.get(8),
                     parent_active: r.get(9),
+                    source_id: r.get(10),
                 })
             })
             .collect(),
@@ -104,6 +122,8 @@ pub struct RecoveryColumn {
     pub id: Uuid,
     pub title: String,
     pub kind: String,
+    /// 1 = archived/hidden, 2 = deleted.
+    pub state: i32,
 }
 
 pub fn recovery_columns(
@@ -112,7 +132,8 @@ pub fn recovery_columns(
 ) -> Result<Vec<RecoveryColumn>, ReorderError> {
     Ok(tx
         .query(
-            "SELECT id,title,kind FROM board_columns WHERE board_id=$1 AND state=2 ORDER BY position,id",
+            "SELECT id,title,kind,state FROM board_columns
+             WHERE board_id=$1 AND state IN (1,2) ORDER BY position,id",
             &[&board.0],
         )?
         .into_iter()
@@ -120,6 +141,7 @@ pub fn recovery_columns(
             id: row.get(0),
             title: row.get(1),
             kind: row.get(2),
+            state: i32::from(row.get::<_, i16>(3)),
         })
         .collect())
 }
@@ -220,6 +242,7 @@ pub fn archive_selected_roots(
 pub fn delete_selected_roots(
     tx: &mut Transaction<'_>,
     actor: Uuid,
+    actor_name: &str,
     board: BoardId,
     operation: Uuid,
     board_revision: i64,
@@ -227,7 +250,7 @@ pub fn delete_selected_roots(
 ) -> Result<Vec<Uuid>, ReorderError> {
     transition_selected_roots(
         tx,
-        (actor, None),
+        (actor, Some(actor_name)),
         board,
         operation,
         board_revision,
@@ -310,7 +333,8 @@ fn record_archive_state(
     let (before, after) = match action {
         Lifecycle::Archive => ("Active", "Archived"),
         Lifecycle::Restore => ("Archived", "Active"),
-        Lifecycle::Delete | Lifecycle::RestoreDeleted => return Ok(()),
+        Lifecycle::Delete => ("Active", "Deleted"),
+        Lifecycle::RestoreDeleted => ("Deleted", "Active"),
     };
     tx.execute(
         "INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,occurred_at,field,before_value,after_value)

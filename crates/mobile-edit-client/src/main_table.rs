@@ -858,6 +858,7 @@ mod tests {
     fn projected_item_move_requires_the_two_exact_group_count_changes() {
         let group = |id: &str, count| MainTableGroup {
             subitem_count: 0,
+            subitem_counts: Vec::new(),
             id: id.into(),
             name: id.into(),
             colour: "#234567".into(),

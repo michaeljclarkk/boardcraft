@@ -93,8 +93,9 @@ pub(crate) struct GqlSavedItem {
     pub parent_item_id: Option<Uuid>,
 }
 
-#[derive(Clone, Debug, GraphQLEnum)]
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
 #[graphql(name = "ResourceState")]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum GqlResourceState {
     #[graphql(name = "ACTIVE")]
     Active,
@@ -106,7 +107,7 @@ pub(crate) enum GqlResourceState {
     Staging,
 }
 
-#[derive(Clone, Debug, GraphQLObject)]
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "BoardRecord")]
 pub(crate) struct GqlBoardRecord {
     pub id: Uuid,
@@ -115,6 +116,16 @@ pub(crate) struct GqlBoardRecord {
     pub position: i32,
     pub revision: i32,
     pub state: GqlResourceState,
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(rename = "type", default)]
+    pub access_type: String,
+    #[serde(default)]
+    pub is_template: bool,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub subscriber_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, GraphQLInputObject, Serialize)]
@@ -145,6 +156,13 @@ pub(crate) struct GqlGroupColumnSummary {
 }
 
 #[derive(Clone, Debug, GraphQLObject)]
+#[graphql(name = "SubitemCount")]
+pub(crate) struct GqlSubitemCount {
+    pub item_id: Uuid,
+    pub count: i32,
+}
+
+#[derive(Clone, Debug, GraphQLObject)]
 #[graphql(name = "BoardGroup")]
 pub(crate) struct GqlBoardGroup {
     pub id: String,
@@ -157,6 +175,7 @@ pub(crate) struct GqlBoardGroup {
     pub color: String,
     pub item_count: i32,
     pub subitem_count: i32,
+    pub subitem_counts: Vec<GqlSubitemCount>,
     pub summaries: Option<Vec<GqlGroupColumnSummary>>,
 }
 
@@ -1575,6 +1594,8 @@ pub(crate) struct GqlArchivedItem {
     pub parent_name: Option<String>,
     #[serde(default)]
     pub restore_block_reason: Option<String>,
+    #[serde(default)]
+    pub source_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
@@ -1593,6 +1614,8 @@ pub(crate) struct GqlRecoveryColumn {
     pub id: Uuid,
     pub title: String,
     pub kind: String,
+    /// 1 = archived/hidden, 2 = deleted.
+    pub state: i32,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
