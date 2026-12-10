@@ -299,26 +299,27 @@ impl RenderOnce for BoardSelectionBar {
         ] {
             if let Some(button) = button {
                 let compact = self.compact;
-                let mut content = div().flex().flex_col().items_center().gap_1();
-                if !cfg!(target_os = "android") {
-                    content = content.child(Icon::default().path(icon).small());
-                }
+                // The reference's phone bar stacks the icon above the label at
+                // every width; the strip scrolls when it cannot fit.
+                let content = div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1p5()
+                    .child(Icon::default().path(icon).small());
                 actions = actions.child(
                     button
                         .ghost()
                         .accessibility_label(caption)
                         .h_full()
                         .min_w(if compact {
-                            gpui_kit::rems(2.5)
+                            // 66px at the 16px rem used by the reference.
+                            gpui_kit::rems(4.125)
                         } else {
                             gpui_kit::rems(4.75)
                         })
                         .flex_shrink_0()
-                        .px(if compact {
-                            gpui_kit::rems(0.5)
-                        } else {
-                            gpui_kit::rems(0.75)
-                        })
+                        .px(gpui_kit::rems(0.75))
                         .rounded_none()
                         .child(content.child(div().text_xs().child(caption))),
                 );
@@ -352,7 +353,7 @@ impl RenderOnce for BoardSelectionBar {
                     .items_center()
                     .flex_shrink_0()
                     .min_w(if self.compact {
-                        gpui_kit::rems(2.75)
+                        gpui_kit::rems(3.5)
                     } else {
                         gpui_kit::rems(4.)
                     })
@@ -374,11 +375,7 @@ impl RenderOnce for BoardSelectionBar {
                     .label("×")
                     .accessibility_label("Clear item selection")
                     .h_full()
-                    .w(if self.compact {
-                        gpui_kit::rems(2.)
-                    } else {
-                        gpui_kit::rems(2.5)
-                    })
+                    .w(gpui_kit::rems(2.5))
                     .flex_shrink_0()
                     .rounded_none()
                     .border_l_1()
