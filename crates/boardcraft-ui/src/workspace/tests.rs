@@ -1,12 +1,13 @@
 use super::*;
 use crate::groups::OpenView;
 use boardcraft_mobile_edit_client::{
-    BoardSummary, HomeData, HomeDestination, HomeWorkspace, InboxNotification, MainTableRead,
-    SavedView, SearchScopeChoice, ThemePalette, ViewFilters, WorkspaceAsset, WorkspaceCollaborator,
+    BoardIntegration, BoardSummary, HomeData, HomeDestination, HomeWorkspace, InboxNotification,
+    MainTableRead, SaveBoardIntegration, SavedView, SearchScopeChoice, ThemePalette, ViewFilters,
+    WorkspaceAsset, WorkspaceCollaborator,
 };
 use gpui_kit::{
-    AnyWindowHandle, Bounds, InputEvent, MouseButton, TestAppContext, TouchEvent, TouchId,
-    TouchPhase, WindowBounds, WindowOptions, px, size,
+    AnyWindowHandle, Bounds, InputEvent, MouseButton, ScrollDelta, ScrollEvent, ScrollSource,
+    TestAppContext, TouchEvent, TouchId, TouchPhase, WindowBounds, WindowOptions, point, px, size,
     test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
 use std::{
@@ -106,6 +107,13 @@ struct AuxiliaryState {
     favorite: Cell<bool>,
     multiple_workspaces: bool,
     extra_workspaces: bool,
+    archived_workspace: bool,
+    change_type_record: RefCell<Option<BoardRecord>>,
+    integrations: RefCell<Vec<BoardIntegration>>,
+    saved_integrations: RefCell<Vec<SaveBoardIntegration>>,
+    record_calls: Cell<usize>,
+    activity_rows: Cell<usize>,
+    activity_calls: Cell<usize>,
     conflicts: Cell<usize>,
 }
 
@@ -287,8 +295,111 @@ impl WorkspaceTransport for AuxiliaryServices {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    fn board_activity(
+        &self,
+        _: Uuid,
+        offset: i64,
+        limit: i64,
+    ) -> WorkspaceFuture<Vec<ActivityEntry>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            state.activity_calls.set(state.activity_calls.get() + 1);
+            let total = state.activity_rows.get();
+            let offset = usize::try_from(offset).unwrap_or(usize::MAX).min(total);
+            let limit = usize::try_from(limit).unwrap_or(0);
+            Ok((offset..total.min(offset.saturating_add(limit)))
+                .map(|index| ActivityEntry {
+                    id: Uuid::from_u128(950 + index as u128),
+                    board_id: Uuid::from_u128(201),
+                    item_id: Uuid::from_u128(59),
+                    actor_id: Uuid::from_u128(601),
+                    actor_name: "Review".into(),
+                    occurred_at: "2026-12-04T03:00:00Z".into(),
+                    field: "Status".into(),
+                    before: "Working on it".into(),
+                    after: "Done".into(),
+                    revision: 3,
+                })
+                .collect())
+        })
+    }
+
     fn people(&self, _: String) -> WorkspaceFuture<Vec<DirectoryUser>> {
-        Box::pin(async { Ok(Vec::new()) })
+        let state = self.state.clone();
+        Box::pin(async move {
+            Ok(if state.change_type_record.borrow().is_some() {
+                vec![DirectoryUser {
+                    id: Uuid::from_u128(701),
+                    username: "Review".into(),
+                    email: "review@example.invalid".into(),
+                    role: "Member".into(),
+                    active: true,
+                    teams: Vec::new(),
+                }]
+            } else {
+                Vec::new()
+            })
+        })
+    }
+
+    /// The board's own record. The Change type editor reads it on open so its
+    /// access type, revision and subscriber preselect never depend on which
+    /// catalogue field (or how old a list entry) it was opened from.
+    fn board_record(&self, board: Uuid) -> WorkspaceFuture<BoardRecord> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            state.record_calls.set(state.record_calls.get() + 1);
+            state
+                .change_type_record
+                .borrow()
+                .clone()
+                .filter(|record| record.id == board)
+                .ok_or(EditError::Missing)
+        })
+    }
+
+    fn integrations(&self, _: Uuid) -> WorkspaceFuture<Vec<BoardIntegration>> {
+        let state = self.state.clone();
+        Box::pin(async move { Ok(state.integrations.borrow().clone()) })
+    }
+
+    fn save_integration(
+        &self,
+        board: Uuid,
+        input: SaveBoardIntegration,
+    ) -> WorkspaceFuture<BoardIntegration> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let stored = state.integrations.borrow().clone();
+            let existing = stored.iter().find(|row| row.id == input.id);
+            if existing.map_or(input.revision != 0, |row| row.revision != input.revision) {
+                return Err(EditError::Conflict);
+            }
+            if input.enabled && input.token.is_none() && !existing.is_some_and(|row| row.has_token)
+            {
+                return Err(EditError::InvalidDraft);
+            }
+            let entry = BoardIntegration {
+                id: input.id,
+                board_id: board,
+                revision: existing.map_or(1, |row| row.revision + 1),
+                name: input.name.clone(),
+                kind: input.kind.clone(),
+                group_id: input.group_id.clone(),
+                phone_column_id: input.phone_column_id,
+                reported_by_column_id: input.reported_by_column_id,
+                message_column_id: input.message_column_id,
+                enabled: input.enabled,
+                has_token: input.token.is_some() || existing.is_some_and(|row| row.has_token),
+                actor_id: Uuid::from_u128(601),
+                created_by: Uuid::from_u128(601),
+            };
+            state.saved_integrations.borrow_mut().push(input.clone());
+            let mut rows = state.integrations.borrow_mut();
+            rows.retain(|row| row.id != entry.id);
+            rows.insert(0, entry.clone());
+            Ok(entry)
+        })
     }
 
     fn search_home(&self) -> WorkspaceFuture<SearchHome> {
@@ -365,21 +476,32 @@ impl WorkspaceTransport for AuxiliaryServices {
             let mut workspaces = vec![HomeWorkspace {
                 id: Uuid::from_u128(1),
                 name: "rustday".into(),
+                state: "active".into(),
             }];
             if state.multiple_workspaces {
                 workspaces.push(HomeWorkspace {
                     id: Uuid::from_u128(2),
                     name: "Projects".into(),
+                    state: "active".into(),
                 });
             }
             if state.extra_workspaces {
                 workspaces.extend((3..=10).map(|id| HomeWorkspace {
                     id: Uuid::from_u128(id),
                     name: format!("Workspace {id}"),
+                    state: "active".into(),
                 }));
                 workspaces.push(HomeWorkspace {
                     id: Uuid::from_u128(11),
                     name: "Remote Research".into(),
+                    state: "active".into(),
+                });
+            }
+            if state.archived_workspace {
+                workspaces.push(HomeWorkspace {
+                    id: Uuid::from_u128(12),
+                    name: "Archived research".into(),
+                    state: "archived".into(),
                 });
             }
             Ok(HomeData {
@@ -3460,4 +3582,198 @@ fn archive_confirm_uses_the_reference_copy(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+}
+
+/// Move destinations offer active workspaces only, and Change type starts from
+/// the board's own accepted record rather than whichever catalogue entry the
+/// list happened to carry.
+#[gpui_kit::test]
+fn organization_uses_active_workspaces_and_the_latest_board_record(cx: &mut TestAppContext) {
+    use super::board_organization::BoardCommand;
+
+    let state = Rc::new(AuxiliaryState {
+        archived_workspace: true,
+        ..AuxiliaryState::default()
+    });
+    state.change_type_record.replace(Some(BoardRecord {
+        id: Uuid::from_u128(201),
+        workspace_id: Uuid::from_u128(1),
+        name: "Review".into(),
+        access_type: "private".into(),
+        subscriber_ids: vec![Uuid::from_u128(701)],
+        revision: 4,
+        ..BoardRecord::default()
+    }));
+    let (window, visit) = visit_with_services(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        None,
+        Rc::new(AuxiliaryServices::new(state.clone())),
+    );
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        let workspace = visit.read(cx).workspace.clone();
+        let (choices, listed) = {
+            let workspace = workspace.read(cx);
+            (
+                workspace.board_workspace_choices(),
+                workspace
+                    .home
+                    .as_ref()
+                    .map(|home| home.workspaces.len())
+                    .unwrap_or_default(),
+            )
+        };
+        assert_eq!(listed, 2, "Home lists the active and archived workspaces");
+        assert_eq!(
+            choices,
+            vec![(Uuid::from_u128(1), "rustday".to_owned())],
+            "an archived workspace is not a destination"
+        );
+        let entry = workspace
+            .read(cx)
+            .board_entry(Uuid::from_u128(201))
+            .unwrap();
+        assert!(entry.subscriber_ids.is_empty(), "the list entry is stale");
+        workspace.update(cx, |view, cx| {
+            view.open_board_organization(BoardCommand::ChangeType, entry, w, cx);
+        });
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        // The subscriber section only renders for a non-Main type, so it proves
+        // the record's access type replaced the stale list entry.
+        assert!(
+            w.try_find("board-subscriber-00000000-0000-0000-0000-0000000002bd")
+                .is_some(),
+            "the stored subscriber is offered"
+        );
+        assert_eq!(
+            w.find("board-subscriber-00000000-0000-0000-0000-0000000002bd")
+                .checked(),
+            Some(true),
+            "the stored subscriber is preselected"
+        );
+        assert_eq!(state.record_calls.get(), 1, "the board record was read");
+    })
+    .unwrap();
+}
+
+/// The Integrate surface is a real catalogue and save path: a template opens
+/// the setup editor, Save posts the accepted revision and the Manage tab shows
+/// the stored integration.
+#[gpui_kit::test]
+fn integrate_template_saves_once_and_lists_the_accepted_record(cx: &mut TestAppContext) {
+    let state = Rc::new(AuxiliaryState::default());
+    let (window, visit) = visit_with_services(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        None,
+        Rc::new(AuxiliaryServices::new(state.clone())),
+    );
+    cx.simulate_window_resize(window, size(px(1200.), px(1600.)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        let workspace = visit.read(cx).workspace.clone();
+        workspace.update(cx, |view, cx| {
+            view.open_board_integrations(Uuid::from_u128(201), w, cx)
+        });
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("integrations-tab-create").is_some());
+        w.click("integration-use-call", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("integration-save").is_some());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("integration-save", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.try_find("integration-save").is_none(),
+            "the editor closes after the accepted save"
+        );
+    })
+    .unwrap();
+    let saved = state.saved_integrations.borrow();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].revision, 0, "the template creates at revision 0");
+    assert_eq!(saved[0].kind, "call");
+    assert_eq!(saved[0].name, "Aircall · Log a call");
+    assert_eq!(saved[0].group_id, "work");
+    assert!(!saved[0].enabled);
+    let stored = state.integrations.borrow();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].revision, 1);
+    assert!(!stored[0].has_token);
+}
+/// The board log pages from the host instead of ending at the first read: the
+/// Older changes button stays available while the host has more entries.
+#[gpui_kit::test]
+fn board_activity_reads_the_next_page_instead_of_capping_the_log(cx: &mut TestAppContext) {
+    let state = Rc::new(AuxiliaryState {
+        activity_rows: Cell::new(230),
+        ..AuxiliaryState::default()
+    });
+    let (window, visit) = visit_with_services(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        None,
+        Rc::new(AuxiliaryServices::new(state.clone())),
+    );
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        let workspace = visit.read(cx).workspace.clone();
+        workspace.update(cx, |view, cx| {
+            view.open_activity(Uuid::from_u128(201), None, "Activity Log".into(), w, cx)
+        });
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    // Page to the end of the first loaded window, then read the next host page.
+    for offset in [50usize, 100, 150, 200] {
+        cx.update_window(window, |_, w, cx| {
+            let workspace = visit.read(cx).workspace.clone();
+            workspace.update(cx, |view, cx| view.page_activity(offset, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let workspace = visit.read(cx).workspace.clone();
+        let workspace = workspace.read(cx);
+        assert_eq!(workspace.activity.len(), 230, "the older page was appended");
+        assert!(workspace.activity_complete);
+        assert_eq!(
+            w.find("activity-older").disabled(),
+            Some(true),
+            "the log ends when the host returns the last page"
+        );
+        assert_ne!(
+            w.find("activity-newer").disabled(),
+            Some(true),
+            "older entries stay reachable from the last page"
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        state.activity_calls.get(),
+        2,
+        "only the needed page was read"
+    );
 }

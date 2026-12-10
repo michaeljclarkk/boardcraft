@@ -616,6 +616,40 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
         let s = self.clone();
         Box::pin(async move { session::list(&s.binding, &s.executor).await })
     }
+    fn integrations(
+        &self,
+        board: Uuid,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<BoardIntegration>> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(
+                &s.binding,
+                "GET",
+                &format!("/navigation/boards/{board}/integrations"),
+                None,
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn save_integration(
+        &self,
+        board: Uuid,
+        input: SaveBoardIntegration,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardIntegration> {
+        let s = self.clone();
+        Box::pin(async move {
+            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
+            session::navigation_request(
+                &s.binding,
+                "PUT",
+                &format!("/navigation/boards/{board}/integrations"),
+                Some(body),
+                &s.executor,
+            )
+            .await
+        })
+    }
     fn workspace_details(
         &self,
         workspace: Uuid,
@@ -1025,10 +1059,7 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
             .map(drop)
         })
     }
-    fn board_record(
-        &self,
-        board: Uuid,
-    ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
+    fn board_record(&self, board: Uuid) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
         let s = self.clone();
         Box::pin(async move {
             session::navigation_request(

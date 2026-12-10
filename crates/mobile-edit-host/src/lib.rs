@@ -11,6 +11,7 @@ mod files;
 mod global_search;
 mod graphql;
 mod home;
+mod integrations;
 mod item_import;
 mod job_workers;
 mod monday_capture;
@@ -613,6 +614,13 @@ fn dispatch(
             };
             board_organization::route(db, req, &path, actor).map_err(ApiError::from)
         }
+        _ if mode != Mode::Scoped && integrations::is_route(req.method(), &path) => {
+            let actor = match &session_actor {
+                Some(actor) => Ok(actor.clone()),
+                None => access::bearer(req).map(access::Actor::Session),
+            };
+            integrations::route(db, req, &path, actor).map_err(ApiError::from)
+        }
         _ => Err(ApiError::Status(404)),
     }
 }
@@ -644,6 +652,9 @@ fn operation(
             .map_err(ApiError::from),
         _ if navigation && board_organization::is_route(req.method(), &path) => {
             board_organization::route(db, req, &path, actor()).map_err(ApiError::from)
+        }
+        _ if navigation && integrations::is_route(req.method(), &path) => {
+            integrations::route(db, req, &path, actor()).map_err(ApiError::from)
         }
         _ if navigation && path.starts_with("/navigation/workspaces/") => {
             workspaces::route(db, req, &path, actor()).map_err(ApiError::from)

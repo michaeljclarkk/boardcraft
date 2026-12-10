@@ -425,7 +425,10 @@ fn main_table_structure_preserves_counts_without_item_or_cell_values() {
         .read_main_table_structure_with_search(f.board, "Review")
         .unwrap();
     assert!(filtered.search_revision().is_some());
-    assert_eq!(filtered.groups()[0].item_count(), 1);
+    // The matching root keeps the child the reference reads with it; only the
+    // root gates the search and the footer summary.
+    assert_eq!(filtered.groups()[0].item_count(), 2);
+    assert_eq!(filtered.groups()[0].subitem_count(), 1);
     assert_eq!(total(&filtered), "5");
 
     let mut loaded = structure.clone();

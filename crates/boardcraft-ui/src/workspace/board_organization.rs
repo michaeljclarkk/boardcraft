@@ -8,6 +8,9 @@ use boardcraft_mobile_edit_client::{
 };
 use gpui_kit::{TestSupportExt, WeakEntity, assets::IconName, component::checkbox::Checkbox};
 
+mod integrations;
+pub(crate) use integrations::BoardIntegrationsDialog;
+
 const NAME_LIMIT: usize = 160;
 pub(super) const STATE_ARCHIVED: &str = "archived";
 pub(super) const STATE_DELETED: &str = "deleted";
@@ -153,37 +156,6 @@ fn error_notice(error: Option<&EditError>, cx: &App) -> Option<impl IntoElement>
     })
 }
 
-fn integration_card(
-    title: &'static str,
-    detail: &'static str,
-    border: gpui_kit::Hsla,
-    secondary: gpui_kit::Hsla,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .p_3()
-        .border_1()
-        .border_color(border)
-        .rounded_md()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().text_sm().text_color(secondary).child(detail)),
-        )
-        .child(
-            Button::new(title)
-                .small()
-                .label("Unavailable")
-                .disabled(true),
-        )
-}
-
 impl Workspace {
     /// True for an account-wide owner. The catalogue read carries
     /// `can_create_board`, which the host sets only for `Role::Owner`.
@@ -201,6 +173,7 @@ impl Workspace {
             .map(|home| {
                 home.workspaces
                     .iter()
+                    .filter(|workspace| workspace.is_active())
                     .map(|workspace| (workspace.id, workspace.name.clone()))
                     .collect()
             })
@@ -235,65 +208,68 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The reference's board Integrate surface. The integration service is not
-    /// part of this build, so the catalogue is visible and honestly unavailable.
+    /// The reference's board Integrate surface: a catalogue of templates and the
+    /// saved integrations of this board, with the owner's accepted record saved
+    /// at its revision. Provider delivery belongs to the integration service.
     pub(super) fn open_board_integrations(
         &mut self,
         board: Uuid,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = self
-            .board_entry(board)
-            .map_or_else(|| "Board".to_owned(), |entry| entry.name.clone());
+        if self.board_integrations.is_some() {
+            return;
+        }
+        let Some(entry) = self.board_entry(board) else {
+            return;
+        };
+        let (groups, columns) = self
+            .table
+            .as_ref()
+            .map(|table| table.read(cx).integration_destinations())
+            .unwrap_or_default();
+        let owner = cx.weak_entity();
+        let view = cx.new(|cx| {
+            BoardIntegrationsDialog::new(
+                owner.clone(),
+                self.services.clone(),
+                entry,
+                groups,
+                columns,
+                self.presentation.is_touch(),
+                w,
+                cx,
+            )
+        });
+        self.board_integrations = Some(view.clone());
+        let dialog_view = view.clone();
         w.open_dialog(cx, move |dialog, _, cx| {
-            let theme = cx.theme();
+            let saving = dialog_view.read(cx).saving;
+            let close_owner = owner.clone();
+            let close_view = dialog_view.clone();
+            let cancel_view = dialog_view.clone();
             dialog
-                .title(format!("Integrate · {name}"))
+                .title(dialog_view.read(cx).title())
                 .centered()
-                .width(px(620.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .p(px(24.))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Integrations"),
-                        )
-                        .child(div().text_sm().text_color(theme.muted_foreground).child(
-                            "Aircall and personal API integrations need the integration \
-                                     service. This build does not have it configured.",
-                        ))
-                        .child(integration_card(
-                            "Aircall · Log a call",
-                            "Log calls to a phone column from Aircall.",
-                            theme.border,
-                            theme.muted_foreground,
-                        ))
-                        .child(integration_card(
-                            "Aircall · Log an SMS",
-                            "Log text messages as updates on the board.",
-                            theme.border,
-                            theme.muted_foreground,
-                        ))
-                        .child(integration_card(
-                            "API · Personal API key",
-                            "Connect custom apps through the GraphQL API.",
-                            theme.border,
-                            theme.muted_foreground,
-                        ))
-                        .child(
-                            div().flex().justify_end().child(
-                                Button::new("integrations-close")
-                                    .primary()
-                                    .label("Close")
-                                    .on_click(|_, w, cx| w.close_dialog(cx)),
-                            ),
-                        ),
-                )
+                .width(px(if dialog_view.read(cx).touch {
+                    360.
+                } else {
+                    620.
+                }))
+                .overlay_closable(!saving)
+                .close_button(!saving)
+                .keyboard(!saving)
+                .on_ok(|_, _, _| false)
+                .on_cancel(move |_, _, cx| !cancel_view.read(cx).saving)
+                .on_close(move |_, _, cx| {
+                    let _ = close_owner.update(cx, |owner, cx| {
+                        if owner.board_integrations.as_ref() == Some(&close_view) {
+                            owner.board_integrations = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .child(dialog_view.clone())
         });
         cx.notify();
     }
@@ -683,7 +659,8 @@ impl Workspace {
         let open = self.board_organization.is_some()
             || self.board_name.is_some()
             || self.board_state.is_some()
-            || self.board_recovery.is_some();
+            || self.board_recovery.is_some()
+            || self.board_integrations.is_some();
         if !open {
             return false;
         }
@@ -702,12 +679,17 @@ impl Workspace {
             || self
                 .board_recovery
                 .as_ref()
-                .is_some_and(|dialog| dialog.read(cx).saving());
+                .is_some_and(|dialog| dialog.read(cx).saving())
+            || self
+                .board_integrations
+                .as_ref()
+                .is_some_and(|dialog| dialog.read(cx).saving);
         if !busy {
             self.board_organization = None;
             self.board_name = None;
             self.board_state = None;
             self.board_recovery = None;
+            self.board_integrations = None;
             w.close_dialog(cx);
             cx.notify();
         }
@@ -858,12 +840,23 @@ impl BoardOrganizationDialog {
         }
         if dialog.command == BoardCommand::ChangeType {
             let services = services.clone();
+            let board = entry.id;
             cx.spawn_in(w, async move |view, cx| {
-                let people = services.people(String::new()).await;
+                let (people, record) =
+                    futures::join!(services.people(String::new()), services.board_record(board));
                 let _ = view.update(cx, |view, cx| {
                     match people {
                         Ok(people) => view.people = people,
                         Err(_) => view.people_failed = true,
+                    }
+                    // The board's own record is the accepted access type,
+                    // revision and subscriber list. Reading it here keeps the
+                    // preselect independent of which catalogue field (or how
+                    // old a catalogue entry) the list was built from.
+                    if let Ok(record) = record {
+                        view.entry = record.clone();
+                        view.access_type = record.access_type;
+                        view.members = record.subscriber_ids;
                     }
                     cx.notify();
                 });
@@ -1024,29 +1017,54 @@ impl BoardOrganizationDialog {
         change: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let owner = cx.weak_entity();
-        let change = Rc::new(change);
-        Button::new(id)
-            .outline()
-            .justify_start()
-            .w_full()
-            .label(current)
-            .accessibility_label(label)
-            .icon(IconName::ChevronDown)
-            .disabled(self.saving)
-            .dropdown_menu(move |menu, _, _| {
-                choices
-                    .iter()
-                    .fold(menu.scrollable(true), |menu, (value, title)| {
-                        let value = value.clone();
-                        let owner = owner.clone();
-                        let change = change.clone();
-                        menu.item(PopupMenuItem::new(title.clone()).on_click(move |_, w, cx| {
-                            let _ = owner.update(cx, |view, cx| change(view, value.clone(), w, cx));
-                        }))
-                    })
-            })
+        choice_button(
+            cx.weak_entity(),
+            id,
+            label,
+            current,
+            choices,
+            self.saving,
+            change,
+        )
     }
+}
+
+/// One full-width outline button that opens a menu of choices. The board
+/// organization and Integrate editors share this single control.
+fn choice_button<T, F>(
+    owner: WeakEntity<T>,
+    id: &'static str,
+    label: &'static str,
+    current: String,
+    choices: Vec<(String, String)>,
+    disabled: bool,
+    change: F,
+) -> impl IntoElement
+where
+    T: 'static,
+    F: Fn(&mut T, String, &mut Window, &mut Context<T>) + 'static,
+{
+    let change = Rc::new(change);
+    Button::new(id)
+        .outline()
+        .justify_start()
+        .w_full()
+        .label(current)
+        .accessibility_label(label)
+        .icon(IconName::ChevronDown)
+        .disabled(disabled)
+        .dropdown_menu(move |menu, _, _| {
+            choices
+                .iter()
+                .fold(menu.scrollable(true), |menu, (value, title)| {
+                    let value = value.clone();
+                    let owner = owner.clone();
+                    let change = change.clone();
+                    menu.item(PopupMenuItem::new(title.clone()).on_click(move |_, w, cx| {
+                        let _ = owner.update(cx, |view, cx| change(view, value.clone(), w, cx));
+                    }))
+                })
+        })
 }
 
 impl Render for BoardOrganizationDialog {

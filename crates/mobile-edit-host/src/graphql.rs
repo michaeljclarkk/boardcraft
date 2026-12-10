@@ -553,6 +553,18 @@ impl Query {
         )?)
     }
 
+    /// The board's saved integrations, newest first (Owner only).
+    fn board_integrations(
+        context: &GraphqlContext,
+        board_id: Uuid,
+    ) -> FieldResult<Vec<GqlBoardIntegration>> {
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/boards/{board_id}/integrations"),
+            None,
+        )?)
+    }
+
     /// Tuesday mobile's Home read: person, unread, favorites, recents, workspaces.
     fn home(context: &GraphqlContext) -> FieldResult<GqlHome> {
         payload(context.call(Method::Get, "/navigation/home".into(), None)?)
@@ -2200,6 +2212,20 @@ impl Mutation {
         payload(context.call_text(
             Method::Put,
             format!("/navigation/boards/{board_id}/type"),
+            &input,
+        )?)
+    }
+
+    /// Create or update one saved integration at the accepted revision. The
+    /// resolver keeps the raw draft so host validation owns every field.
+    fn save_board_integration(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlBoardIntegration> {
+        payload(context.call_text(
+            Method::Put,
+            format!("/navigation/boards/{board_id}/integrations"),
             &input,
         )?)
     }

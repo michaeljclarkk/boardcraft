@@ -25,6 +25,7 @@ mod group_fields;
 #[cfg(not(target_family = "wasm"))]
 mod group_order;
 mod home;
+mod integrations;
 mod item_import;
 mod item_placement;
 mod main_table;
@@ -69,6 +70,7 @@ pub use directory::{DirectoryUser, encode_query};
 pub use global_search::*;
 pub use group_fields::GroupFields;
 pub use home::{HomeData, HomeDestination, HomeWorkspace, ThemePalette};
+pub use integrations::{BoardIntegration, SaveBoardIntegration};
 pub use item_import::{
     ITEM_IMPORT_SIZE_MESSAGE, ItemImportColumn, ItemImportConfig, ItemImportDuplicates,
     ItemImportError, ItemImportIssue, ItemImportPerson, ItemImportPreview, ItemImportReceipt,

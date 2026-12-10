@@ -9,13 +9,14 @@ use crate::{
     workspace::{WorkspaceFuture, WorkspaceTransport},
 };
 use boardcraft_mobile_edit_client::{
-    ActivityEntry, ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardRecord,
-    BoardSummary, ButtonOutcome, CellEdit, ChangeBoardState, ColumnTable, CopyBoardStructure,
-    CreateBoard, CreateColumn, CreateMyWorkItem, CreatedMyWorkItem, DirectoryUser, EditClient,
-    EditError, FileEntry, FilePage, GroupSelection, MY_WORK_WEB_PATH, MainTableRead, MoveBoard,
-    MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences, NameEdit, NotificationInbox,
-    PersonalProfile, QuickSearchKind, QuickSearchPage, RangeSelection, RecoveryRequest,
-    RemoveColumnFile, RenameBoard, ReorderColumns, SaveAutomationRule, SaveDropdownOptions,
+    ActivityEntry, ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule,
+    BoardIntegration, BoardRecord, BoardSummary, ButtonOutcome, CellEdit, ChangeBoardState,
+    ColumnTable, CopyBoardStructure, CreateBoard, CreateColumn, CreateMyWorkItem,
+    CreatedMyWorkItem, DirectoryUser, EditClient, EditError, FileEntry, FilePage, GroupSelection,
+    MY_WORK_WEB_PATH, MainTableRead, MoveBoard, MyWorkData, MyWorkGroup, MyWorkInput,
+    MyWorkPreferences, NameEdit, NotificationInbox, PersonalProfile, QuickSearchKind,
+    QuickSearchPage, RangeSelection, RecoveryRequest, RemoveColumnFile, RenameBoard,
+    ReorderColumns, SaveAutomationRule, SaveBoardIntegration, SaveDropdownOptions,
     SaveMyWorkPreferences, SaveProfileTitle, SaveStatusDefaults, SavedItem, SavedStatusLabel,
     SavedView, SetBoardAccess, SetBoardFolder, SetBoardTemplate, SetColumnState, StatusCell,
     StatusDefaults, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
@@ -771,6 +772,16 @@ impl WorkspaceTransport for NativeSessionTransport {
     }
     fn board_record(&self, board: Uuid) -> WorkspaceFuture<BoardRecord> {
         self.request(move |client| client.board_record(board))
+    }
+    fn integrations(&self, board: Uuid) -> WorkspaceFuture<Vec<BoardIntegration>> {
+        self.request(move |client| client.integrations(board))
+    }
+    fn save_integration(
+        &self,
+        board: Uuid,
+        input: SaveBoardIntegration,
+    ) -> WorkspaceFuture<BoardIntegration> {
+        self.request(move |client| client.save_integration(board, &input))
     }
     fn rename_board(&self, board: Uuid, input: RenameBoard) -> WorkspaceFuture<BoardRecord> {
         self.request(move |client| client.rename_board(board, &input))

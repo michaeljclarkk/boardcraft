@@ -171,7 +171,8 @@ fn home(
     let workspaces = tx
         .query(
             &format!(
-                "SELECT w.id,w.name FROM workspaces w WHERE {}
+                "SELECT w.id,w.name,CASE WHEN w.active THEN 'active' ELSE 'archived' END
+                 FROM workspaces w WHERE {}
                  ORDER BY w.position,w.name,w.id LIMIT 2000",
                 access::workspace_visible("")
             ),
@@ -182,6 +183,7 @@ fn home(
         .map(|row| HomeWorkspace {
             id: row.get(0),
             name: row.get(1),
+            state: row.get(2),
         })
         .collect::<Vec<_>>();
     let favorites = tx

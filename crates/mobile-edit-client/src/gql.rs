@@ -138,6 +138,17 @@ fn build(
             &[],
             Some(json!({ "boardId": board })),
         ),
+        ("GET", ["navigation", "boards", board, "integrations"]) => board_call(
+            board,
+            "boardIntegrations",
+            "query",
+            "boardId",
+        ),
+        ("PUT", ["navigation", "boards", board, "integrations"]) => board_input(
+            "saveBoardIntegration",
+            board,
+            input_text.clone().ok_or(EditError::InvalidDraft)?,
+        ),
         ("GET", ["navigation", "workspaces", workspace, "archived-boards"]) => call(
             "archivedBoards",
             "query",
@@ -1198,6 +1209,10 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "{assets{boardId creator createdAt modifiedAt folder isTemplate favorite} ",
         "collaborators{name title email owner}}"
     );
+    const INTEGRATION: &str = concat!(
+        "{id boardId revision name kind groupId phoneColumnId reportedByColumnId ",
+        "messageColumnId enabled hasToken actorId createdBy}"
+    );
     const VIEW: &str =
         "{id name filter shared owner filters{statusValues includeEmptyStatus groupIds}}";
     const COLUMNS: &str = "{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on ProgressTrackingCellValue{basisPoints} ... on FormulaCellValue{numberText error applicable} ... on MirrorCellValue{kind values{itemId boardId itemName columnId text color done} numberResult doneOnly issue} ... on TimeTrackingCellValue{completedSeconds runningSince runningId} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}}";
@@ -1317,6 +1332,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "reorderGroups" => Some(ORDER_RECEIPT),
         "setMainTableFold" => Some(FOLD_RECEIPT),
         "reorderItem" => Some(REORDER_RECEIPT),
+        "boardIntegrations" | "saveBoardIntegration" => Some(INTEGRATION),
         _ => None,
     }
 }
@@ -1876,6 +1892,8 @@ fn snapshot_keys_to_client_dto(value: Value) -> Value {
             }
             if let Some(Value::String(name)) = object.get("name").cloned()
                 && !object.contains_key("title")
+                && !object.contains_key("has_token")
+                && !object.contains_key("enabled")
                 && object.contains_key("revision")
                 && (object.contains_key("board_id")
                     || object.contains_key("group_id")
@@ -2208,4 +2226,83 @@ mod tests {
             EditError::ButtonAutomationRequired
         );
     }
+}
+
+/// Every GraphQL field the client selects must name its selection set;
+/// otherwise the host rejects the document and the surface reads as a
+/// connection failure.
+#[test]
+fn integrations_read_and_save_carry_their_selection_sets() {
+    let board = Uuid::from_u128(7);
+    let read = translate(
+        "GET",
+        &format!("/navigation/boards/{board}/integrations"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        read.document,
+        "query($boardId: UUID!){boardIntegrations(boardId:$boardId){id boardId revision name \
+             kind groupId phoneColumnId reportedByColumnId messageColumnId enabled hasToken \
+             actorId createdBy}}"
+    );
+    assert_eq!(read.variables, json!({ "boardId": board.to_string() }));
+
+    let draft = json!({
+        "id": Uuid::from_u128(8),
+        "revision": 2,
+        "name": "Aircall · Log a call",
+        "kind": "call",
+        "group_id": "main",
+        "enabled": false,
+    });
+    let save = translate(
+        "PUT",
+        &format!("/navigation/boards/{board}/integrations"),
+        Some(&draft),
+    )
+    .unwrap();
+    assert_eq!(save.variables["boardId"], json!(board.to_string()));
+    assert_eq!(save.variables["input"], json!(draft.to_string()));
+    assert_eq!(
+        save.document,
+        "mutation($boardId: UUID!,$input: String!){saveBoardIntegration(boardId:$boardId,input:$input){id boardId revision name kind groupId phoneColumnId reportedByColumnId messageColumnId enabled hasToken actorId createdBy}}"
+    );
+    assert!(save.document.contains("{id boardId revision name"));
+}
+
+/// An accepted integration decodes as the typed DTO. The snapshot `name` to
+/// `title` alias must not be injected into a typed row, because the DTO
+/// refuses unknown fields and the surface would read as a connection error.
+#[test]
+fn integration_rows_decode_as_typed_records() {
+    use crate::BoardIntegration;
+    let board = Uuid::from_u128(7);
+    let call = translate(
+        "GET",
+        &format!("/navigation/boards/{board}/integrations"),
+        None,
+    )
+    .unwrap();
+    let row = json!({
+        "actorId": Uuid::from_u128(601),
+        "boardId": board,
+        "createdBy": Uuid::from_u128(601),
+        "enabled": false,
+        "groupId": "main",
+        "hasToken": false,
+        "id": Uuid::from_u128(8),
+        "kind": "call",
+        "messageColumnId": Value::Null,
+        "name": "Aircall · Log a call",
+        "phoneColumnId": Value::Null,
+        "reportedByColumnId": Value::Null,
+        "revision": 1
+    });
+    let response = json!({ "data": { "boardIntegrations": [row] } });
+    let (rows, _): (Vec<BoardIntegration>, _) = decode(&call, &response).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].revision, 1);
+    assert_eq!(rows[0].name, "Aircall · Log a call");
+    assert!(!rows[0].enabled && !rows[0].has_token);
 }

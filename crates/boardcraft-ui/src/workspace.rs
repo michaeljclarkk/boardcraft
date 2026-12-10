@@ -22,15 +22,15 @@ use crate::{
     tab_bar::{ShellTab, ShellTabBar},
 };
 use boardcraft_mobile_edit_client::{
-    ActivityEntry, BoardRecord, BoardSummary, ChangeBoardState, ChangeEvent, ChangeKind,
-    CopyBoardStructure, CreateBoard, CreateMyWorkItem, CreatedMyWorkItem, DirectoryUser, EditError,
-    GlobalSearchInput, GlobalSearchPage, GlobalSearchResult, HomeData, HomeDestination, MoveBoard,
-    MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences, NotificationInbox,
-    NotificationSettings, PersonalProfile, QuickSearchKind, QuickSearchPage, QuickSearchRow,
-    RenameBoard, SaveMyWorkPreferences, SaveNotificationSettings, SaveProfileTitle,
-    SaveStatusDefaults, SavedGlobalSearch, SearchHome, SearchMode, SearchResultKind,
-    SearchScopeChoicePage, SetBoardAccess, SetBoardFolder, SetBoardTemplate, ThemePalette,
-    ThemeState, WorkspaceDetails,
+    ActivityEntry, BoardIntegration, BoardRecord, BoardSummary, ChangeBoardState, ChangeEvent,
+    ChangeKind, CopyBoardStructure, CreateBoard, CreateMyWorkItem, CreatedMyWorkItem,
+    DirectoryUser, EditError, GlobalSearchInput, GlobalSearchPage, GlobalSearchResult, HomeData,
+    HomeDestination, MoveBoard, MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences,
+    NotificationInbox, NotificationSettings, PersonalProfile, QuickSearchKind, QuickSearchPage,
+    QuickSearchRow, RenameBoard, SaveBoardIntegration, SaveMyWorkPreferences,
+    SaveNotificationSettings, SaveProfileTitle, SaveStatusDefaults, SavedGlobalSearch, SearchHome,
+    SearchMode, SearchResultKind, SearchScopeChoicePage, SetBoardAccess, SetBoardFolder,
+    SetBoardTemplate, ThemePalette, ThemeState, WorkspaceDetails,
 };
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -205,6 +205,16 @@ pub trait WorkspaceTransport {
     fn board_record(&self, _: Uuid) -> WorkspaceFuture<BoardRecord> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn integrations(&self, _: Uuid) -> WorkspaceFuture<Vec<BoardIntegration>> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn save_integration(
+        &self,
+        _: Uuid,
+        _: SaveBoardIntegration,
+    ) -> WorkspaceFuture<BoardIntegration> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn rename_board(&self, _: Uuid, _: RenameBoard) -> WorkspaceFuture<BoardRecord> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -329,6 +339,7 @@ pub struct Workspace {
     board_name: Option<Entity<board_organization::BoardNameDialog>>,
     board_state: Option<Entity<board_organization::BoardStateConfirm>>,
     board_recovery: Option<Entity<board_organization::BoardRecoveryDialog>>,
+    board_integrations: Option<Entity<board_organization::BoardIntegrationsDialog>>,
     page: Page,
     message: String,
     pending: bool,
@@ -377,6 +388,8 @@ pub struct Workspace {
     activity: Vec<ActivityEntry>,
     activity_target: Option<(Uuid, Option<Uuid>, String)>,
     activity_offset: usize,
+    activity_loading: bool,
+    activity_complete: bool,
     item_screen: Option<Entity<ItemScreen>>,
     item_events: Vec<Subscription>,
     auxiliary_scroll: gpui_kit::ScrollHandle,
@@ -543,6 +556,7 @@ impl Workspace {
             board_name: None,
             board_state: None,
             board_recovery: None,
+            board_integrations: None,
             page: Page::Loading,
             message: String::new(),
             pending: false,
@@ -591,6 +605,8 @@ impl Workspace {
             activity: Vec::new(),
             activity_target: None,
             activity_offset: 0,
+            activity_loading: false,
+            activity_complete: false,
             item_screen: None,
             item_events: Vec::new(),
             auxiliary_scroll: gpui_kit::ScrollHandle::new(),
@@ -2933,6 +2949,8 @@ impl Workspace {
         let generation = self.begin_auxiliary(Page::Activity, window, cx);
         self.activity.clear();
         self.activity_offset = 0;
+        self.activity_loading = false;
+        self.activity_complete = false;
         self.activity_target = Some((board, item, title));
         let work = match item {
             Some(item) => self.services.activity(board, item),
@@ -2947,12 +2965,75 @@ impl Workspace {
                     }
                     view.finish_auxiliary(cx);
                     match result {
-                        Ok(entries) => view.activity = entries,
+                        Ok(entries) => {
+                            let board_log = view
+                                .activity_target
+                                .as_ref()
+                                .is_some_and(|(_, item, _)| item.is_none());
+                            view.activity_complete = !board_log || entries.len() < 200;
+                            view.activity = entries;
+                        }
                         Err(error) => {
                             if matches!(error, EditError::SessionRejected) {
                                 cx.emit(WorkspaceEvent::SessionRejected);
                             }
                             view.message = "Could not load activity. Try again.".into();
+                        }
+                    }
+                    cx.notify();
+                });
+            }));
+        cx.notify();
+    }
+
+    /// Move to one page of the board log. Reading past the loaded window asks
+    /// the host for the next page, so the log pages instead of ending at the
+    /// first 200 entries the way a capped list would.
+    pub(crate) fn page_activity(
+        &mut self,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activity_offset = offset;
+        self.auxiliary_scroll.set_offset(Default::default());
+        let Some((board, None, _)) = self.activity_target.clone() else {
+            cx.notify();
+            return;
+        };
+        if self.activity_loading
+            || self.activity_complete
+            || offset + crate::activity::PAGE_SIZE <= self.activity.len()
+        {
+            cx.notify();
+            return;
+        }
+        self.activity_loading = true;
+        let services = self.services.clone();
+        let generation = self.generation;
+        let from = i64::try_from(self.activity.len()).unwrap_or(i64::MAX);
+        self.requests
+            .push(cx.spawn_in(window, async move |view, cx| {
+                let result = services.board_activity(board, from, 200).await;
+                _ = view.update(cx, |view, cx| {
+                    if view.generation != generation || !matches!(view.page, Page::Activity) {
+                        return;
+                    }
+                    view.activity_loading = false;
+                    match result {
+                        Ok(more) => {
+                            view.activity_complete = more.len() < 200;
+                            for entry in more {
+                                if !view.activity.iter().any(|known| known.id == entry.id) {
+                                    view.activity.push(entry);
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            if matches!(error, EditError::SessionRejected) {
+                                cx.emit(WorkspaceEvent::SessionRejected);
+                            }
+                            view.message = "Could not load more activity. Try again.".into();
                         }
                     }
                     cx.notify();
@@ -3388,7 +3469,8 @@ impl Render for Workspace {
                 let mut activity = ActivityContent::new(&self.activity_query)
                     .touch(touch)
                     .disabled(self.pending)
-                    .offset(self.activity_offset);
+                    .offset(self.activity_offset)
+                    .has_more(!self.activity_complete);
                 if let Some((_, item, title)) = &self.activity_target {
                     activity = activity.title(title.clone()).board(item.is_none());
                 }
@@ -3396,12 +3478,8 @@ impl Render for Workspace {
                     activity = activity.entries(self.activity.clone());
                 }
                 let weak = cx.weak_entity();
-                activity = activity.on_page(move |offset, _, cx| {
-                    _ = weak.update(cx, |v, cx| {
-                        v.activity_offset = *offset;
-                        v.auxiliary_scroll.set_offset(Default::default());
-                        cx.notify();
-                    });
+                activity = activity.on_page(move |offset, w, cx| {
+                    _ = weak.update(cx, |v, cx| v.page_activity(*offset, w, cx));
                 });
                 if !self.message.is_empty() {
                     activity = activity.error(
