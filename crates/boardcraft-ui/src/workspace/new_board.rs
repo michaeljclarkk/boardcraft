@@ -8,6 +8,7 @@ pub(super) struct NewBoardDialog {
     services: Rc<dyn WorkspaceTransport>,
     id: Uuid,
     workspace_id: Uuid,
+    import_after_create: bool,
     touch: bool,
     name: Entity<InputState>,
     saving: bool,
@@ -22,6 +23,25 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_new_board_with(workspace, false, w, cx);
+    }
+
+    pub(super) fn open_new_board_for_import(
+        &mut self,
+        workspace: Uuid,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_new_board_with(workspace, true, w, cx);
+    }
+
+    fn open_new_board_with(
+        &mut self,
+        workspace: Uuid,
+        import_after_create: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_busy(cx) || self.new_board.is_some() {
             return;
         }
@@ -32,6 +52,7 @@ impl Workspace {
                 owner.clone(),
                 self.services.clone(),
                 workspace,
+                import_after_create,
                 touch,
                 w,
                 cx,
@@ -40,6 +61,7 @@ impl Workspace {
         self.new_board = Some(view.clone());
         let dialog_view = view.clone();
         w.open_dialog(cx, move |dialog, _, cx| {
+            let importing = dialog_view.read(cx).import_after_create;
             let saving = dialog_view.read(cx).saving;
             let close_owner = owner.clone();
             let close_view = dialog_view.clone();
@@ -51,13 +73,21 @@ impl Workspace {
                         .items_center()
                         .justify_between()
                         .text_size(px(if touch { 18. } else { 21. }))
-                        .child("Create board")
+                        .child(if importing {
+                            "Import data to a new board"
+                        } else {
+                            "Create board"
+                        })
                         .child(
                             Button::new("new-board-close")
                                 .ghost()
                                 .size(px(32.))
                                 .icon(IconName::Close)
-                                .accessibility_label("Close Create board")
+                                .accessibility_label(if importing {
+                                    "Close Import data to a new board"
+                                } else {
+                                    "Close Create board"
+                                })
                                 .disabled(saving)
                                 .on_click(move |_, w, cx| {
                                     cancel_view.update(cx, |view, cx| view.close(None, w, cx));
@@ -115,6 +145,7 @@ impl NewBoardDialog {
         owner: WeakEntity<Workspace>,
         services: Rc<dyn WorkspaceTransport>,
         workspace_id: Uuid,
+        import_after_create: bool,
         touch: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -132,6 +163,7 @@ impl NewBoardDialog {
             services,
             id: Uuid::new_v4(),
             workspace_id,
+            import_after_create,
             touch,
             name,
             saving: false,
@@ -190,6 +222,9 @@ impl NewBoardDialog {
             owner.new_board = None;
             w.close_dialog(cx);
             if let Some(destination) = destination {
+                if self.import_after_create {
+                    owner.pending_board_import = Some(destination.board_id);
+                }
                 owner.navigation.update(cx, |nav, cx| nav.dismiss(w, cx));
                 owner.navigate(Some(destination), w, cx);
             }
@@ -205,8 +240,13 @@ impl Render for NewBoardDialog {
         let border = theme.border;
         let secondary = theme.muted_foreground;
         let danger = theme.danger;
-        let explanation = "Your board starts with an item-name column and an empty group. \
-                           Add the columns and automations you need.";
+        let explanation = if self.import_after_create {
+            "Create the destination board, then choose the file to import into its first group. \
+             The import wizard maps its columns and groups."
+        } else {
+            "Your board starts with an item-name column and an empty group. \
+             Add the columns and automations you need."
+        };
         let actions = div()
             .flex()
             .justify_end()
@@ -226,7 +266,13 @@ impl Render for NewBoardDialog {
                 Button::new("new-board-create")
                     .primary()
                     .small()
-                    .label(if saving { "Saving…" } else { "Create board" })
+                    .label(if saving {
+                        "Saving…"
+                    } else if self.import_after_create {
+                        "Create and import"
+                    } else {
+                        "Create board"
+                    })
                     .disabled(saving || self.name.read(cx).value().trim().is_empty())
                     .on_click(cx.listener(|view, _, w, cx| view.submit(w, cx))),
             );

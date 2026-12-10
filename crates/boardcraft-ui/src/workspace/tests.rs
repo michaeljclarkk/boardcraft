@@ -3334,8 +3334,11 @@ fn board_actions_owner_only_items_follow_the_account_role(cx: &mut TestAppContex
     assert!(disabled(BoardHeadingAction::ImportItems, true, false));
     assert!(!disabled(BoardHeadingAction::ActivityLog, false, false));
     assert!(!disabled(BoardHeadingAction::Recovery, false, false));
-    assert!(disabled(BoardHeadingAction::Integrate, true, true));
-    assert!(disabled(BoardHeadingAction::ImportData, true, true));
+    assert!(!disabled(BoardHeadingAction::Integrate, false, false));
+    assert!(!disabled(BoardHeadingAction::Integrate, true, true));
+    assert!(BoardHeadingAction::Integrate.disabled(true, true, false));
+    assert!(!disabled(BoardHeadingAction::ImportData, true, false));
+    assert!(disabled(BoardHeadingAction::ImportData, false, true));
     assert!(BoardHeadingAction::ActivityLog.disabled(true, true, false));
 
     // The shared menu still renders the owner-scoped rows, disabled for a

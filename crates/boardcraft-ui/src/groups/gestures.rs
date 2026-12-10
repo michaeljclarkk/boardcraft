@@ -49,9 +49,14 @@ enum Band {
     Add(usize),
     Notice(usize),
     Summary(usize),
-    /// `Some` is an open subitem block's inset gap; the thin tree trunk and
-    /// its rail continue through it. `None` is the space between groups.
-    Gap(Option<usize>),
+    /// The space between groups.
+    Gap,
+    /// An inset gap inside an expanded parent's subitem block. The thin tree
+    /// trunk continues through it only while the parent has subitems.
+    SubitemGap {
+        group: usize,
+        parent: Uuid,
+    },
 }
 
 struct GroupBands {
@@ -577,7 +582,7 @@ impl Table {
                 continue;
             }
             if !board.bands.is_empty() {
-                board.push(Band::Gap(None), rem * if touch { 1.5 } else { 1.625 });
+                board.push(Band::Gap, rem * if touch { 1.5 } else { 1.625 });
             }
             let top = board.height;
             let filtered = local_filter.then(|| self.group_visible_ids(group, cx));
@@ -624,7 +629,13 @@ impl Table {
                                     },
                                     row_height,
                                 );
-                                board.push(Band::Gap(Some(group)), bottom_gap);
+                                board.push(
+                                    Band::SubitemGap {
+                                        group,
+                                        parent: previous,
+                                    },
+                                    bottom_gap,
+                                );
                             }
                             board.push(Band::SubitemHeader { group, parent }, row_height);
                             open_block = Some(parent);
@@ -638,7 +649,13 @@ impl Table {
                                 },
                                 row_height,
                             );
-                            board.push(Band::Gap(Some(group)), bottom_gap);
+                            board.push(
+                                Band::SubitemGap {
+                                    group,
+                                    parent: previous,
+                                },
+                                bottom_gap,
+                            );
                         }
                     }
                     let editing = item.is_some_and(|item| focused.contains(&item));
@@ -660,7 +677,13 @@ impl Table {
                         && let Some(item) = item
                         && self.subitem_open.contains(&item)
                     {
-                        board.push(Band::Gap(Some(group)), top_gap);
+                        board.push(
+                            Band::SubitemGap {
+                                group,
+                                parent: item,
+                            },
+                            top_gap,
+                        );
                         board.push(
                             Band::SubitemHeader {
                                 group,
@@ -679,7 +702,13 @@ impl Table {
                         },
                         row_height,
                     );
-                    board.push(Band::Gap(Some(group)), bottom_gap);
+                    board.push(
+                        Band::SubitemGap {
+                            group,
+                            parent: previous,
+                        },
+                        bottom_gap,
+                    );
                 }
                 if let Some(entry) = self.entries.get(g.id()) {
                     if entry.input.read(cx).focus_handle(cx).is_focused(w) {
@@ -758,6 +787,8 @@ impl Table {
         offset: f32,
         height: Pixels,
         rail: bool,
+        muted: bool,
+        rail_top: bool,
         child: impl IntoElement,
         cx: &App,
     ) -> gpui_kit::Div {
@@ -776,15 +807,18 @@ impl Table {
                     .child(child),
             );
             if rail {
-                grid = grid.child(
-                    div()
-                        .absolute()
-                        .left(gpui_kit::rems(offset))
-                        .top_0()
-                        .bottom_0()
-                        .w(gpui_kit::rems(0.375))
-                        .bg(group_colour(self.read.groups()[group].colour(), cx)),
-                );
+                let colour = group_colour(self.read.groups()[group].colour(), cx);
+                let mut strip = div()
+                    .absolute()
+                    .left(gpui_kit::rems(offset))
+                    .top_0()
+                    .bottom_0()
+                    .w(gpui_kit::rems(0.375))
+                    .bg(if muted { colour.opacity(0.5) } else { colour });
+                if rail_top {
+                    strip = strip.rounded_tl(gpui_kit::rems(0.375));
+                }
+                grid = grid.child(strip);
             }
         }
         grid
@@ -798,6 +832,7 @@ impl Table {
         group: usize,
         offset: f32,
         rail_id: Option<Uuid>,
+        trunk: bool,
         cx: &App,
     ) -> Option<gpui_kit::Div> {
         if self.read.is_name_only() {
@@ -819,6 +854,45 @@ impl Table {
                 .into_any_element(),
             None => rail.into_any_element(),
         };
+        let mut chrome = div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .right_0()
+            .bottom_0()
+            .child(rail);
+        if trunk {
+            chrome = chrome.child(
+                div()
+                    .absolute()
+                    .left(gpui_kit::rems(offset))
+                    .top_0()
+                    .bottom_0()
+                    .w(gpui_kit::rems(2.))
+                    .bg(surface)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(2.))
+                            .top_0()
+                            .bottom_0()
+                            .w(px(1.))
+                            .bg(hue),
+                    ),
+            );
+        }
+        Some(chrome)
+    }
+
+    /// The frozen 32 px gutter's 1 px trunk without the inner rail. Expanded
+    /// blocks use the full tree chrome; the gap above and below continues only
+    /// this trunk so it joins the parent row and the next row like Tuesday.
+    fn tree_trunk(&self, group: usize, offset: f32, cx: &App) -> Option<AnyElement> {
+        if self.read.is_name_only() {
+            return None;
+        }
+        let hue = group_colour(self.read.groups()[group].colour(), cx);
+        let surface = cx.theme().background;
         Some(
             div()
                 .absolute()
@@ -844,7 +918,7 @@ impl Table {
                                 .bg(hue),
                         ),
                 )
-                .child(rail),
+                .into_any_element(),
         )
     }
 
@@ -908,9 +982,10 @@ impl Table {
                 } else {
                     self.render_loading_row(id, slot, height, width, offset, tracks, cx)
                 };
-                let mut grid = self.group_grid(group, offset, height, !subitem, row, cx);
+                let mut grid =
+                    self.group_grid(group, offset, height, !subitem, false, false, row, cx);
                 if subitem && let Some(item) = item {
-                    if let Some(chrome) = self.tree_chrome(group, offset, None, cx) {
+                    if let Some(chrome) = self.tree_chrome(group, offset, None, true, cx) {
                         grid = grid.child(chrome);
                     }
                     grid = grid.child(self.tree_connector(
@@ -938,6 +1013,8 @@ impl Table {
                     offset,
                     height,
                     true,
+                    true,
+                    false,
                     div()
                         .id(key(format!("add-notice-{id}")))
                         .relative()
@@ -973,12 +1050,19 @@ impl Table {
                 let id = self.read.groups()[group].id();
                 let summary = self.column_summary(id, offset, width, tracks, cx);
                 let body = div().w_full().h_full().flex().children(summary);
-                self.group_grid(group, offset, height, true, body, cx)
+                self.group_grid(group, offset, height, true, true, false, body, cx)
                     .into_any_element()
             }
-            Band::Gap(Some(_)) | Band::Gap(None) => {
-                div().h(height).w_full().flex_none().into_any_element()
+            Band::SubitemGap { group, parent } => {
+                let mut gap = div().h(height).w_full().flex_none().relative();
+                if self.item_subitem_count(parent, cx) > 0
+                    && let Some(trunk) = self.tree_trunk(group, offset, cx)
+                {
+                    gap = gap.child(trunk);
+                }
+                gap.into_any_element()
             }
+            Band::Gap => div().h(height).w_full().flex_none().into_any_element(),
         }
     }
 
@@ -1080,7 +1164,7 @@ impl Table {
         }
         header = header.child(
             div()
-                .text_sm()
+                .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(count_label),
         );
@@ -1224,16 +1308,6 @@ impl Table {
             .block_mouse_except_scroll()
             .relative()
             .left(gpui_kit::rems(horizontal_offset))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(gpui_kit::rems(0.375))
-                    .rounded_tl(gpui_kit::rems(0.375))
-                    .bg(hue),
-            )
             .child(header)
             .into_any_element()
     }
@@ -1278,6 +1352,8 @@ impl Table {
             ix,
             horizontal_offset,
             height,
+            true,
+            false,
             true,
             div()
                 .id(key(format!("columns-{id}")))
@@ -1356,6 +1432,8 @@ impl Table {
             horizontal_offset,
             height,
             false,
+            false,
+            false,
             div()
                 .id(key(format!("subitem-columns-{parent}")))
                 .role(Role::Row)
@@ -1386,7 +1464,13 @@ impl Table {
                 ),
             cx,
         );
-        if let Some(chrome) = self.tree_chrome(ix, horizontal_offset, Some(parent), cx) {
+        if let Some(chrome) = self.tree_chrome(
+            ix,
+            horizontal_offset,
+            Some(parent),
+            self.item_subitem_count(parent, cx) > 0,
+            cx,
+        ) {
             grid = grid.child(chrome);
         }
         grid.into_any_element()
@@ -1452,6 +1536,8 @@ impl Table {
             horizontal_offset,
             height,
             false,
+            false,
+            false,
             div()
                 .id(key(format!("add-subitem-{parent}")))
                 .role(Role::Row)
@@ -1470,16 +1556,19 @@ impl Table {
                 ),
             cx,
         );
-        if let Some(chrome) = self.tree_chrome(ix, horizontal_offset, None, cx) {
+        let populated = self.item_subitem_count(parent, cx) > 0;
+        if let Some(chrome) = self.tree_chrome(ix, horizontal_offset, None, populated, cx) {
             grid = grid.child(chrome);
         }
-        grid = grid.child(self.tree_connector(
-            ix,
-            horizontal_offset,
-            key(format!("tree-connector-add-{parent}")),
-            0.2,
-            cx,
-        ));
+        if populated {
+            grid = grid.child(self.tree_connector(
+                ix,
+                horizontal_offset,
+                key(format!("tree-connector-add-{parent}")),
+                0.2,
+                cx,
+            ));
+        }
         grid.into_any_element()
     }
 
@@ -1503,6 +1592,8 @@ impl Table {
             horizontal_offset,
             height,
             true,
+            true,
+            false,
             div()
                 .id(key(format!("add-row-{id}")))
                 .role(Role::Row)
@@ -2331,7 +2422,7 @@ mod band_tests {
         for ordinal in 0..3 {
             plan.push(item(ordinal), px(36.));
         }
-        plan.push(Band::Gap(None), px(26.));
+        plan.push(Band::Gap, px(26.));
         plan.push(
             Band::Heading {
                 group: 1,
