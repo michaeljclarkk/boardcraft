@@ -270,17 +270,21 @@ pub fn save_integration(
         }
     }
     let hash_arg = hash;
+    // A conflicting insert is still checked against the table's constraints, so
+    // the proposed row cannot be enabled without a hash of its own. The update
+    // carries the requested flag and keeps the stored hash instead.
+    let insert_enabled = cmd.enabled && hash_arg.is_some();
     let row = tx.query_one(
         &format!(
             "INSERT INTO board_integrations
                (id,board_id,revision,name,kind,group_id,phone_column_id,
                 reported_by_column_id,message_column_id,enabled,token_hash,actor_id,created_by)
-             VALUES($1,$2,1,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)
+             VALUES($1,$2,1,$3,$4,$5,$6,$7,$8,$12,$10,$11,$11)
              ON CONFLICT(id) DO UPDATE SET
                revision=board_integrations.revision+1,name=excluded.name,
                group_id=excluded.group_id,phone_column_id=excluded.phone_column_id,
                reported_by_column_id=excluded.reported_by_column_id,
-               message_column_id=excluded.message_column_id,enabled=excluded.enabled,
+               message_column_id=excluded.message_column_id,enabled=$9,
                token_hash=coalesce(excluded.token_hash,board_integrations.token_hash),
                updated_at=clock_timestamp()
              RETURNING {FIELDS}"
@@ -297,6 +301,7 @@ pub fn save_integration(
             &cmd.enabled,
             &hash_arg,
             &actor,
+            &insert_enabled,
         ],
     )?;
     Ok(integration(row))
