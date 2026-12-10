@@ -229,7 +229,7 @@ impl BoardSelectionBar {
             compact: false,
         }
     }
-    /// Compact touch widths keep every action on the phone's one-row bar.
+    /// Compact touch widths match the reference's scrolling phone bar.
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
         self
@@ -279,6 +279,33 @@ impl RenderOnce for BoardSelectionBar {
             .min_w_0()
             .items_stretch()
             .overflow_x_scroll()
+            .child(
+                div()
+                    .id("board-selection-count")
+                    .role(Role::Status)
+                    .aria_label(format!("{} selected", self.count))
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .items_center()
+                    .flex_shrink_0()
+                    .min_w(if self.compact {
+                        gpui_kit::rems(3.5)
+                    } else {
+                        gpui_kit::rems(4.)
+                    })
+                    .px(if self.compact {
+                        gpui_kit::rems(0.5)
+                    } else {
+                        gpui_kit::rems(1.0625)
+                    })
+                    .rounded_l_lg()
+                    .bg(cx.theme().primary)
+                    .text_color(cx.theme().primary_foreground)
+                    .child(div().text_2xl().child(self.count.to_string()))
+                    .child(div().text_xs().child("selected")),
+            )
             .children(self.status_controls);
         let (export, exporting) = self.export.unzip();
         for (button, caption, icon) in [
@@ -341,35 +368,7 @@ impl RenderOnce for BoardSelectionBar {
             .border_color(cx.theme().border)
             .bg(cx.theme().background)
             .shadow_lg()
-            .child(
-                div()
-                    .id("board-selection-count")
-                    .role(Role::Status)
-                    .aria_label(format!("{} selected", self.count))
-                    .test_support()
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .items_center()
-                    .flex_shrink_0()
-                    .min_w(if self.compact {
-                        gpui_kit::rems(3.5)
-                    } else {
-                        gpui_kit::rems(4.)
-                    })
-                    .px(if self.compact {
-                        gpui_kit::rems(0.5)
-                    } else {
-                        gpui_kit::rems(1.0625)
-                    })
-                    .rounded_l_lg()
-                    .bg(cx.theme().primary)
-                    .text_color(cx.theme().primary_foreground)
-                    .child(div().text_2xl().child(self.count.to_string()))
-                    .child(div().text_xs().child("selected")),
-            )
-            .child(actions)
-            .children(self.clear.map(|button| {
+            .child(actions.children(self.clear.map(|button| {
                 button
                     .ghost()
                     .label("×")
@@ -380,7 +379,7 @@ impl RenderOnce for BoardSelectionBar {
                     .rounded_none()
                     .border_l_1()
                     .border_color(cx.theme().border)
-            }))
+            })))
             .children(self.error.map(|error| {
                 div()
                     .id("selection-export-error")
