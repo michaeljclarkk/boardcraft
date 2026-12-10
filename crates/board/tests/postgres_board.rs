@@ -12168,6 +12168,21 @@ fn board_integrations_save_enable_and_reject_stale_revisions() {
     assert_eq!(toggled.revision, 2);
     assert!(toggled.has_token);
 
+    // The editor's own save enables with the stored token and no new one. The
+    // upsert's proposed insert row must stay disabled without a hash, or the
+    // table's token check rejects the statement before the conflict branch.
+    let mut tx = db.transaction().unwrap();
+    let paused = save_integration(&mut tx, actor, &command(2, false, None, phone)).unwrap();
+    tx.commit().unwrap();
+    assert!(!paused.enabled);
+    assert!(paused.has_token);
+    let mut tx = db.transaction().unwrap();
+    let enabled = save_integration(&mut tx, actor, &command(3, true, None, phone)).unwrap();
+    tx.commit().unwrap();
+    assert!(enabled.enabled);
+    assert!(enabled.has_token);
+    assert_eq!(enabled.revision, 4);
+
     let mut tx = db.transaction().unwrap();
     assert!(matches!(
         save_integration(&mut tx, actor, &command(1, false, None, phone)),
@@ -12181,10 +12196,10 @@ fn board_integrations_save_enable_and_reject_stale_revisions() {
 
     // Saving at the accepted revision keeps the stored token and clears enabled.
     let mut tx = db.transaction().unwrap();
-    let paused = save_integration(&mut tx, actor, &command(2, false, None, phone)).unwrap();
+    let paused = save_integration(&mut tx, actor, &command(4, false, None, phone)).unwrap();
     let listed = list_integrations(&mut tx, board).unwrap();
     tx.commit().unwrap();
-    assert_eq!(paused.revision, 3);
+    assert_eq!(paused.revision, 5);
     assert!(!paused.enabled);
     assert!(paused.has_token);
     assert_eq!(listed, vec![paused]);
