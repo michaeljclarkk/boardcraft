@@ -3720,6 +3720,84 @@ fn integrate_template_saves_once_and_lists_the_accepted_record(cx: &mut TestAppC
     assert_eq!(stored[0].revision, 1);
     assert!(!stored[0].has_token);
 }
+
+/// Manage is a real accepted-record surface: an enabled call pauses at its
+/// revision, and the setup editor's Discard leaves without saving. Both act from
+/// the dialog footer/card controls, not the board behind it.
+#[gpui_kit::test]
+fn integrate_manage_pauses_the_record_and_discard_closes_the_editor(cx: &mut TestAppContext) {
+    let state = Rc::new(AuxiliaryState::default());
+    let id = Uuid::from_u128(701);
+    state.integrations.borrow_mut().push(BoardIntegration {
+        id,
+        board_id: Uuid::from_u128(201),
+        revision: 3,
+        name: "Aircall · Log a call".into(),
+        kind: "call".into(),
+        group_id: "work".into(),
+        phone_column_id: None,
+        reported_by_column_id: None,
+        message_column_id: None,
+        enabled: true,
+        has_token: true,
+        actor_id: Uuid::from_u128(601),
+        created_by: Uuid::from_u128(601),
+    });
+    let (window, visit) = visit_with_services(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        None,
+        Rc::new(AuxiliaryServices::new(state.clone())),
+    );
+    cx.simulate_window_resize(window, size(px(1200.), px(1600.)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        let workspace = visit.read(cx).workspace.clone();
+        workspace.update(cx, |view, cx| {
+            view.open_board_integrations(Uuid::from_u128(201), w, cx)
+        });
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("integrations-tab-manage", cx);
+        w.render_frame(cx);
+        w.click(format!("integration-toggle-{id}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let saved = state.saved_integrations.borrow().clone();
+        assert_eq!(saved.len(), 1, "Pause saves once");
+        assert!(!saved[0].enabled, "Pause writes the disabled record");
+        assert_eq!(saved[0].revision, 3, "Pause saves the accepted revision");
+        w.click(format!("integration-edit-{id}"), cx);
+        w.render_frame(cx);
+        assert!(
+            w.try_find("integration-save").is_some(),
+            "the editor opened"
+        );
+        w.click("integration-discard", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.try_find("integration-save").is_none(),
+            "Discard leaves the editor without saving"
+        );
+        assert_eq!(
+            state.saved_integrations.borrow().len(),
+            1,
+            "Discard must not submit another record"
+        );
+    })
+    .unwrap();
+}
 /// The board log pages from the host instead of ending at the first read: the
 /// Older changes button stays available while the host has more entries.
 #[gpui_kit::test]

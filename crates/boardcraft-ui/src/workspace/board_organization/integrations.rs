@@ -233,14 +233,26 @@ impl BoardIntegrationsDialog {
         cx.notify();
     }
 
-    fn discard(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn discard(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.draft = None;
         self.error = None;
         self.notice = Some("Draft discarded.".into());
         cx.notify();
     }
 
-    fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    /// The setup editor is open, so the dialog owns the Save/Discard footer.
+    pub(crate) fn has_draft(&self) -> bool {
+        self.draft.is_some()
+    }
+
+    /// The editor can save once it has a group and, for SMS, a body column.
+    pub(crate) fn can_save(&self) -> bool {
+        self.draft.as_ref().is_some_and(|draft| {
+            draft.group.is_some() && (draft.kind != "sms" || draft.message.is_some())
+        })
+    }
+
+    pub(crate) fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(draft) = &self.draft else {
             return;
         };
@@ -640,7 +652,6 @@ impl BoardIntegrationsDialog {
     fn render_editor(&self, draft: &IntegrationDraft, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let secondary = theme.muted_foreground;
-        let border = theme.border;
         let saving = self.saving;
         let sms = draft.kind == "sms";
         let group = draft
@@ -808,7 +819,6 @@ impl BoardIntegrationsDialog {
             "Ready to receive describes the saved configuration, not a verified Aircall \
              connection. Pausing affects new events only.",
         ));
-        let can_save = !saving && draft.group.is_some() && (!sms || draft.message.is_some());
         div()
             .flex()
             .flex_col()
@@ -836,35 +846,6 @@ impl BoardIntegrationsDialog {
                     })),
             )
             .child(fields)
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("integration-discard")
-                            .outline()
-                            .small()
-                            .label("Discard")
-                            .disabled(saving)
-                            .on_click(cx.listener(|view, _, _, cx| view.discard(cx))),
-                    )
-                    .child(
-                        Button::new("integration-save")
-                            .primary()
-                            .small()
-                            .label(if saving {
-                                "Saving…"
-                            } else {
-                                "Save integration"
-                            })
-                            .disabled(!can_save)
-                            .on_click(cx.listener(|view, _, w, cx| view.submit(w, cx))),
-                    )
-                    .border_t_1()
-                    .border_color(border)
-                    .pt_3(),
-            )
     }
 
     fn render_manage(&self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
