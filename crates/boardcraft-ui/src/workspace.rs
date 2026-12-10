@@ -334,6 +334,8 @@ pub struct Workspace {
     pending: bool,
     write_pending: bool,
     pending_item: Option<PendingItem>,
+    pending_board_import: Option<Uuid>,
+    pending_board_import_wait: u8,
     linked_item_open: bool,
     generation: u64,
     focus: FocusHandle,
@@ -546,6 +548,8 @@ impl Workspace {
             pending: false,
             write_pending: false,
             pending_item: None,
+            pending_board_import: None,
+            pending_board_import_wait: 0,
             linked_item_open: false,
             generation: 0,
             focus: cx.focus_handle(),
@@ -672,6 +676,24 @@ impl Workspace {
         self.changed(&event, w, cx);
     }
 
+    fn try_pending_board_import(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_board_import_wait == 0 {
+            return;
+        }
+        if self
+            .table
+            .as_ref()
+            .is_some_and(|table| table.read(cx).item_import_source().is_some())
+        {
+            self.pending_board_import_wait = 0;
+            self.open_item_import(w, cx);
+        } else {
+            // The table observes its own column load and notifies this view, so
+            // the next render retries without forcing a frame loop.
+            self.pending_board_import_wait -= 1;
+        }
+    }
+
     pub fn show_snapshot(
         &mut self,
         board: Uuid,
@@ -704,6 +726,11 @@ impl Workspace {
         self.attach_table(&table, w, cx);
         self.table = Some(table);
         self.page = Page::Board;
+        if self.pending_board_import == Some(board) {
+            self.pending_board_import = None;
+            self.pending_board_import_wait = 30;
+            cx.notify();
+        }
         cx.notify();
     }
 
@@ -1203,6 +1230,11 @@ impl Workspace {
                             view.attach_table(&table, w, cx);
                             view.table = Some(table.clone());
                             view.page = Page::Board;
+                            if view.pending_board_import == Some(board) {
+                                view.pending_board_import = None;
+                                view.pending_board_import_wait = 0;
+                                view.open_item_import(w, cx);
+                            }
                             match view.pending_item.take() {
                                 Some(PendingItem::Linked { item, title }) => {
                                     view.show_linked_item(
@@ -3060,7 +3092,8 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.try_pending_board_import(window, cx);
         let safe_top = self.safe_top;
         let touch = self.presentation.is_touch();
         let name_only = self
@@ -3265,7 +3298,7 @@ impl Render for Workspace {
                 body = body
                     .flex_1()
                     .min_h_0()
-                    .child(self.render_manage_workspace(_window, cx));
+                    .child(self.render_manage_workspace(window, cx));
             }
             Page::WorkspaceDirectory => {
                 body_owns_scroll = true;
@@ -3532,7 +3565,7 @@ impl Render for Workspace {
                 }),
             )
             .children(
-                (chrome && !self.desktop.theme_loading).then(|| self.desktop_top_bar(_window, cx)),
+                (chrome && !self.desktop.theme_loading).then(|| self.desktop_top_bar(window, cx)),
             )
             .child(
                 div()

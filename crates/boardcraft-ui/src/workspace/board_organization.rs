@@ -67,7 +67,8 @@ impl BoardHeadingAction {
     pub(super) fn disabled(self, owner: bool, can_import: bool, has_board: bool) -> bool {
         match self {
             Self::ActivityLog | Self::Recovery => !has_board,
-            Self::Integrate | Self::ImportData => true,
+            Self::Integrate => !has_board,
+            Self::ImportData => !owner,
             Self::ImportItems => !owner || !can_import,
             Self::Rename | Self::Archive | Self::Delete => !owner,
         }
@@ -152,6 +153,37 @@ fn error_notice(error: Option<&EditError>, cx: &App) -> Option<impl IntoElement>
     })
 }
 
+fn integration_card(
+    title: &'static str,
+    detail: &'static str,
+    border: gpui_kit::Hsla,
+    secondary: gpui_kit::Hsla,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .p_3()
+        .border_1()
+        .border_color(border)
+        .rounded_md()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().text_sm().text_color(secondary).child(detail)),
+        )
+        .child(
+            Button::new(title)
+                .small()
+                .label("Unavailable")
+                .disabled(true),
+        )
+}
+
 impl Workspace {
     /// True for an account-wide owner. The catalogue read carries
     /// `can_create_board`, which the host sets only for `Role::Owner`.
@@ -200,6 +232,69 @@ impl Workspace {
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// The reference's board Integrate surface. The integration service is not
+    /// part of this build, so the catalogue is visible and honestly unavailable.
+    pub(super) fn open_board_integrations(
+        &mut self,
+        board: Uuid,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self
+            .board_entry(board)
+            .map_or_else(|| "Board".to_owned(), |entry| entry.name.clone());
+        w.open_dialog(cx, move |dialog, _, cx| {
+            let theme = cx.theme();
+            dialog
+                .title(format!("Integrate · {name}"))
+                .centered()
+                .width(px(620.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .p(px(24.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Integrations"),
+                        )
+                        .child(div().text_sm().text_color(theme.muted_foreground).child(
+                            "Aircall and personal API integrations need the integration \
+                                     service. This build does not have it configured.",
+                        ))
+                        .child(integration_card(
+                            "Aircall · Log a call",
+                            "Log calls to a phone column from Aircall.",
+                            theme.border,
+                            theme.muted_foreground,
+                        ))
+                        .child(integration_card(
+                            "Aircall · Log an SMS",
+                            "Log text messages as updates on the board.",
+                            theme.border,
+                            theme.muted_foreground,
+                        ))
+                        .child(integration_card(
+                            "API · Personal API key",
+                            "Connect custom apps through the GraphQL API.",
+                            theme.border,
+                            theme.muted_foreground,
+                        ))
+                        .child(
+                            div().flex().justify_end().child(
+                                Button::new("integrations-close")
+                                    .primary()
+                                    .label("Close")
+                                    .on_click(|_, w, cx| w.close_dialog(cx)),
+                            ),
+                        ),
+                )
+        });
         cx.notify();
     }
 
@@ -269,7 +364,19 @@ impl Workspace {
                     self.open_board_state_confirm(board, STATE_DELETED, w, cx);
                 }
             }
-            BoardHeadingAction::Integrate | BoardHeadingAction::ImportData => {}
+            BoardHeadingAction::Integrate => {
+                if let Some(board) = board {
+                    self.open_board_integrations(board, w, cx);
+                }
+            }
+            BoardHeadingAction::ImportData => {
+                if let Some(workspace) = board
+                    .and_then(|board| self.board_entry(board))
+                    .map(|entry| entry.workspace_id)
+                {
+                    self.open_new_board_for_import(workspace, w, cx);
+                }
+            }
         }
     }
 
