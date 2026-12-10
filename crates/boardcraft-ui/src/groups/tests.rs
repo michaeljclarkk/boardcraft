@@ -2157,6 +2157,63 @@ fn mobile_selection_bar_sits_above_the_quick_find_dock(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn phone_selection_bar_scrolls_the_count_and_reaches_the_last_actions(cx: &mut TestAppContext) {
+    let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+    cx.simulate_window_resize(handle, size(px(360.), px(820.)));
+    let ink = Uuid::from_u128(59);
+    cx.update_window(handle, |_, w, cx| {
+        table.update(cx, |table, cx| {
+            table.set_presentation(crate::UiPresentation::Mobile, cx)
+        });
+        w.render_frame(cx);
+        w.click(format!("check-{ink}"), cx);
+        let bar = w.find("board-selection-bar").bounds();
+        assert!(w.find("board-selection-count").bounds().left() >= bar.left());
+        w.scroll(
+            "board-selection-bar",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(-1000.), px(0.))),
+            cx,
+        );
+        assert!(
+            w.find("board-selection-count").bounds().right() <= bar.left(),
+            "the count scrolls with the actions rather than pinning a narrow action viewport"
+        );
+        for action in [
+            "delete-selected",
+            "convert-selected",
+            "move-selected",
+            "clear-selected",
+        ] {
+            let bounds = w.find(action).bounds();
+            assert!(
+                bounds.left() >= bar.left() && bounds.right() <= bar.right(),
+                "{action} fits after scrolling: {bounds:?} in {bar:?}"
+            );
+        }
+    })
+    .unwrap();
+    for action in ["delete-selected", "convert-selected", "move-selected"] {
+        cx.update_window(handle, |_, w, cx| w.click(action, cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(table.read(cx).editor.is_some(), "{action} opens its dialog");
+            w.press("escape", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| assert!(table.read(cx).editor.is_none()));
+    }
+    cx.update_window(handle, |_, w, cx| {
+        w.click("clear-selected", cx);
+        assert!(table.read(cx).selection.is_empty());
+        assert!(w.try_find("board-selection-bar").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn selection_bar_keeps_readonly_commands_disabled_and_clear_available(cx: &mut TestAppContext) {
     let (handle, table) = visit(cx, false);
     cx.update_window(handle, |_, w, cx| {

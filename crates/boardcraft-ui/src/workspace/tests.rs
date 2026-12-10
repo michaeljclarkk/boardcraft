@@ -3674,7 +3674,7 @@ fn integrate_template_saves_once_and_lists_the_accepted_record(cx: &mut TestAppC
         None,
         Rc::new(AuxiliaryServices::new(state.clone())),
     );
-    cx.simulate_window_resize(window, size(px(1200.), px(1600.)));
+    cx.simulate_window_resize(window, size(px(1200.), px(900.)));
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         let workspace = visit.read(cx).workspace.clone();
@@ -3691,6 +3691,9 @@ fn integrate_template_saves_once_and_lists_the_accepted_record(cx: &mut TestAppC
         w.click("integration-use-call", cx);
         w.render_frame(cx);
         assert!(w.try_find("integration-save").is_some());
+        w.click("integration-token", cx);
+        assert_eq!(w.find("integration-token").focused(), Some(true));
+        w.input("pointer-token", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -3715,10 +3718,11 @@ fn integrate_template_saves_once_and_lists_the_accepted_record(cx: &mut TestAppC
     assert_eq!(saved[0].name, "Aircall · Log a call");
     assert_eq!(saved[0].group_id, "work");
     assert!(!saved[0].enabled);
+    assert_eq!(saved[0].token.as_deref(), Some("pointer-token"));
     let stored = state.integrations.borrow();
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].revision, 1);
-    assert!(!stored[0].has_token);
+    assert!(stored[0].has_token);
 }
 
 /// Manage is a real accepted-record surface: an enabled call pauses at its
@@ -3749,7 +3753,7 @@ fn integrate_manage_pauses_the_record_and_discard_closes_the_editor(cx: &mut Tes
         None,
         Rc::new(AuxiliaryServices::new(state.clone())),
     );
-    cx.simulate_window_resize(window, size(px(1200.), px(1600.)));
+    cx.simulate_window_resize(window, size(px(1200.), px(900.)));
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         let workspace = visit.read(cx).workspace.clone();
