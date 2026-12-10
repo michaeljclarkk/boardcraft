@@ -2124,6 +2124,15 @@ impl Table {
         self.selection = previous;
     }
 
+    /// A dialog owns the pointer. Any heading or row drag still held from the
+    /// click that opened it must not keep consuming moves or the release.
+    fn cancel_pointer_drags(&mut self) {
+        self.drag.borrow_mut().cancel();
+        for drag in self.row_drags.values() {
+            drag.borrow_mut().cancel();
+        }
+    }
+
     fn row_drag_enabled(&self, cx: &App) -> bool {
         self.read.is_editable()
             && !self.read.is_name_only()
@@ -2252,6 +2261,13 @@ impl Table {
                     if phase != DispatchPhase::Capture {
                         return;
                     }
+                    // A dialog paints above the board but this window-level
+                    // listener still receives pointer moves. A held heading or
+                    // row drag must not consume the dialog's hover or click.
+                    if w.has_active_dialog(cx) {
+                        let _ = weak.update(cx, |t, _| t.cancel_pointer_drags());
+                        return;
+                    }
                     let _ = weak.update(cx, |t, cx| {
                         if t.columns.resize.is_some() {
                             if e.pressed_button == Some(MouseButton::Left) {
@@ -2282,6 +2298,14 @@ impl Table {
                 let weak = view.clone();
                 w.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
                     if phase != DispatchPhase::Capture || e.button != MouseButton::Left {
+                        return;
+                    }
+                    // The press handler already ignores a dialog. Releasing a
+                    // stale drag here would stop this click from reaching the
+                    // dialog's button, so cancel the drags and leave the event
+                    // to normal dispatch.
+                    if w.has_active_dialog(cx) {
+                        let _ = weak.update(cx, |t, _| t.cancel_pointer_drags());
                         return;
                     }
                     let _ = weak.update(cx, |t, cx| {

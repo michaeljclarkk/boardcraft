@@ -3718,3 +3718,50 @@ fn delete_group_confirm_keeps_items_with_the_deleted_group(cx: &mut TestAppConte
     })
     .unwrap();
 }
+
+/// A heading drag held when a dialog opens must not consume the dialog's
+/// release; the dialog button's click still has to reach it.
+#[gpui_kit::test]
+fn a_held_heading_drag_does_not_swallow_a_dialog_button_click(cx: &mut TestAppContext) {
+    use gpui_kit::InputEvent as _;
+    let (handle, table) = visit(cx, true);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let heading = w.find("heading-g-a").bounds().center();
+        w.dispatch_event(
+            gpui_kit::MouseDownEvent {
+                button: MouseButton::Left,
+                position: heading,
+                modifiers: w.modifiers(),
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.dispatch_event(
+            gpui_kit::MouseMoveEvent {
+                pressed_button: Some(MouseButton::Left),
+                position: heading + gpui_kit::point(px(12.), px(0.)),
+                modifiers: w.modifiers(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.draw(cx).clear(cx);
+        table.update(cx, |table, cx| {
+            table.open_editor(super::editor::Kind::Group(Some("g-a".into())), w, cx)
+        });
+        w.render_frame(cx);
+        assert!(w.try_find("cancel").is_some(), "the group editor opened");
+        w.click("cancel", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(
+            table.read(cx).editor.is_none(),
+            "the dialog Cancel click must not be swallowed by the held heading drag"
+        )
+    });
+}
