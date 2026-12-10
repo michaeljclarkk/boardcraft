@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
-const PAGE_SIZE: usize = 50;
+pub(crate) const PAGE_SIZE: usize = 50;
 type PageChange = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 
 enum ActivityRead {
@@ -33,6 +33,7 @@ pub struct ActivityContent {
     disabled: bool,
     touch: bool,
     board: bool,
+    has_more: bool,
 }
 
 impl ActivityContent {
@@ -47,7 +48,16 @@ impl ActivityContent {
             disabled: false,
             touch: false,
             board: false,
+            has_more: false,
         }
+    }
+
+    /// The host has older entries than the loaded window. The board log reads
+    /// its next page when the reader asks for it, so the list is never capped
+    /// by the first read.
+    pub fn has_more(mut self, has_more: bool) -> Self {
+        self.has_more = has_more;
+        self
     }
 
     pub fn board(mut self, board: bool) -> Self {
@@ -193,7 +203,7 @@ impl RenderOnce for ActivityContent {
             list = list.child(activity_entry(entry, cx));
         }
         body = body.child(list);
-        if count > PAGE_SIZE {
+        if count > PAGE_SIZE || (self.has_more && count > 0) {
             let end = (offset + PAGE_SIZE).min(count);
             let page_button = |id, label, next, disabled| {
                 let listener = self.page.clone();
@@ -224,12 +234,16 @@ impl RenderOnce for ActivityContent {
                         offset.saturating_sub(PAGE_SIZE),
                         offset == 0,
                     ))
-                    .child(Label::new(format!("{}–{end} of {count}", offset + 1)))
+                    .child(Label::new(if self.has_more && end == count {
+                        format!("{}–{end}", offset + 1)
+                    } else {
+                        format!("{}–{end} of {count}", offset + 1)
+                    }))
                     .child(page_button(
                         "activity-older",
                         "Older changes",
                         end,
-                        end == count,
+                        end == count && !self.has_more,
                     )),
             );
         }

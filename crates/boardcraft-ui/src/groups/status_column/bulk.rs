@@ -235,6 +235,14 @@ mod tests {
             w.click(format!("check-{second}"), cx);
             w.click("bulk-status-column", cx);
             if touch {
+                // The phone chooser keeps the full "Change label…" caption and
+                // its chevron inside the bar instead of truncating mid-word.
+                let chooser = w.find("bulk-status-column");
+                assert!(
+                    chooser.bounds().size.width >= gpui_kit::px(128.),
+                    "the compact chooser keeps its full caption: {:?}",
+                    chooser.bounds().size.width
+                );
                 let list = w.within("bulk-status-column-choices");
                 let default = list.find_by_label("Change label…");
                 assert_eq!(default.checked(), Some(true));
@@ -1995,7 +2003,7 @@ impl Table {
             .track_focus(&self.status.bulk.chooser)
             .small()
             .w(rems(if self.presentation.is_touch() {
-                6.
+                8.
             } else {
                 9.5
             }))

@@ -74,6 +74,7 @@ pub use selection_tools::{
     ColumnMapping, SelectionChange, SelectionTool, SelectionToolError, change_selection,
     export_selection,
 };
+pub mod integrations;
 
 /// Apply each schema change and record its version in the same transaction.
 pub fn migrate(client: &mut Client) -> Result<(), Error> {
@@ -732,6 +733,13 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         tx.batch_execute(include_str!("../migrations/0069_item_source_id.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (69)", &[])?;
     }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=70", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0070_board_integrations.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (70)", &[])?;
+    }
     tx.commit()
 }
 
@@ -1136,13 +1144,19 @@ pub fn load_main_table(
 }
 
 // The structure and its pages must count and order the exact same matching rows.
-const MAIN_TABLE_SEARCH_MATCH: &str = "($2::text = '' OR
-    (i.parent_item_id IS NULL AND (strpos(lower(i.title), lower($2)) > 0 OR EXISTS (
+// The reference filters roots and then reads each matching root's children, so a
+// subitem follows its parent through search and filters regardless of its own
+// values. Resolving the row's root here keeps every read (structure, page,
+// summaries, revision and range selection) on that one rule.
+const MAIN_TABLE_SEARCH_MATCH: &str = "($2::text = '' OR EXISTS (
+    SELECT 1 FROM board_items r
+    WHERE r.board_id=$1 AND r.id=coalesce(i.parent_item_id,i.id) AND r.parent_item_id IS NULL
+      AND (strpos(lower(r.title), lower($2)) > 0 OR EXISTS (
         SELECT 1 FROM item_cells c
         JOIN board_columns col ON (col.board_id,col.id)=(c.board_id,c.column_id)
              AND col.kind='tags' AND col.state=0
         CROSS JOIN LATERAL unnest(c.label_ids) AS tag(value)
-        WHERE c.board_id=$1 AND c.item_id=i.id AND c.kind='tags'
+        WHERE c.board_id=$1 AND c.item_id=r.id AND c.kind='tags'
           AND strpos(lower('#' || tag.value), lower($2)) > 0
     ))))";
 
@@ -1151,11 +1165,15 @@ const PRIMARY_MAIN_TABLE_STATUS: &str = "WITH primary_status AS (
     WHERE board_id=$1 AND kind='status' AND state=0 ORDER BY position,id LIMIT 1
 )";
 
-const MAIN_TABLE_FILTER_MATCH: &str = "(cardinality($5::text[]) = 0 OR g.id = ANY($5))
+const MAIN_TABLE_FILTER_MATCH: &str = "(cardinality($5::text[]) = 0 OR EXISTS (
+        SELECT 1 FROM board_items r WHERE r.board_id=$1
+           AND r.id=coalesce(i.parent_item_id,i.id) AND r.group_id = ANY($5)))
     AND (NOT ($4::boolean OR cardinality($3::text[]) > 0) OR EXISTS (
-        SELECT 1 FROM primary_status s
-        LEFT JOIN item_cells c ON c.board_id=$1 AND c.column_id=s.id AND c.item_id=i.id
-        WHERE CASE WHEN $4 THEN c.value IS NULL ELSE c.value = ANY($3) END
+        SELECT 1 FROM board_items r
+        JOIN primary_status s ON true
+        LEFT JOIN item_cells c ON c.board_id=$1 AND c.column_id=s.id AND c.item_id=r.id
+        WHERE r.board_id=$1 AND r.id=coalesce(i.parent_item_id,i.id) AND r.parent_item_id IS NULL
+          AND CASE WHEN $4 THEN c.value IS NULL ELSE c.value = ANY($3) END
     ))";
 
 const MAIN_TABLE_ROW_ORDER: &str = "g.position,g.id,coalesce(p.position,i.position),

@@ -144,6 +144,25 @@ pub(crate) struct GqlCreatedBoard {
     pub name: String,
 }
 
+/// One saved board integration, as the shared Integrate surface reads it.
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "BoardIntegration")]
+pub(crate) struct GqlBoardIntegration {
+    pub id: Uuid,
+    pub board_id: Uuid,
+    pub revision: i32,
+    pub name: String,
+    pub kind: String,
+    pub group_id: String,
+    pub phone_column_id: Option<Uuid>,
+    pub reported_by_column_id: Option<Uuid>,
+    pub message_column_id: Option<Uuid>,
+    pub enabled: bool,
+    pub has_token: bool,
+    pub actor_id: Uuid,
+    pub created_by: Uuid,
+}
+
 #[derive(Clone, Debug, GraphQLObject)]
 #[graphql(name = "GroupColumnSummary")]
 pub(crate) struct GqlGroupColumnSummary {

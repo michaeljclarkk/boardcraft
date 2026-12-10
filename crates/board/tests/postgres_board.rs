@@ -170,7 +170,10 @@ fn main_table_summaries_aggregate_matching_roots() {
         store::load_main_table_structure_summaries(&mut db, board, "Report", &filters)
             .unwrap_or_else(|_| panic!("fused filtered structure read"));
     assert_eq!(filtered_groups.len(), 1);
-    assert_eq!(filtered_groups[0].item_count, 1);
+    // The matching root keeps its child, and the summary still aggregates the
+    // matched root only.
+    assert_eq!(filtered_groups[0].item_count, 2);
+    assert_eq!(filtered_groups[0].subitem_count, 1);
     assert_eq!(fused, filtered);
 }
 
@@ -11633,6 +11636,94 @@ fn parent_selection_move_carries_direct_children_and_keeps_receipt_identity() {
     tx.rollback().unwrap();
 }
 
+/// The reference filters root items and then reads every matching root's
+/// children, so a subitem stays beside its parent through a text search or a
+/// Status filter even when the child's own values do not match.
+#[test]
+fn search_and_filters_keep_a_matching_roots_children() {
+    use boardcraft_board::views::ViewFilters;
+    let schema = format!("search_children_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&test_config(), "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let [matched, matched_child, other, other_child] = std::array::from_fn(|_| Uuid::new_v4());
+    let mut seed = Board::new(board);
+    for (id, name) in [
+        (matched, "Budget plan"),
+        (matched_child, "Budget child"),
+        (other, "Holiday plan"),
+        (other_child, "Holiday child"),
+    ] {
+        seed.add_item(ItemId::new(id).unwrap(), name).unwrap();
+    }
+    store::create_board(&mut db, &seed).unwrap();
+    let board_id = board.as_uuid();
+    db.execute(
+        "UPDATE board_items SET parent_item_id=$1 WHERE id=$2",
+        &[&matched, &matched_child],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_items SET parent_item_id=$1 WHERE id=$2",
+        &[&other, &other_child],
+    )
+    .unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1 AND kind='status'",
+            &[&board_id],
+        )
+        .unwrap()
+        .get(0);
+    db.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,value)
+         VALUES($1,$2,$3,'status',1,'done') ON CONFLICT DO NOTHING",
+        &[&board_id, &status, &matched],
+    )
+    .unwrap();
+
+    let mut titles = |search: &str, filters: &ViewFilters| {
+        let (_, _, _, items) = store::load_main_table_window_with_filters(
+            &mut db, board, 0, 50, search, filters, None,
+        )
+        .unwrap_or_else(|_| panic!("table window"));
+        items
+            .iter()
+            .map(|item| item.title.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        titles("budget", &ViewFilters::default()),
+        vec!["Budget plan", "Budget child"]
+    );
+    assert_eq!(
+        titles("Holiday", &ViewFilters::default()),
+        vec!["Holiday plan", "Holiday child"]
+    );
+    let status_only_done = ViewFilters {
+        status_values: vec!["done".into()],
+        ..ViewFilters::default()
+    };
+    assert_eq!(
+        titles("", &status_only_done),
+        vec!["Budget plan", "Budget child"]
+    );
+
+    let (_, _, groups) = store::load_main_table_structure_with_filters(
+        &mut db,
+        board,
+        "budget",
+        &ViewFilters::default(),
+    )
+    .unwrap_or_else(|_| panic!("structure read"));
+    assert_eq!(groups[0].item_count, 2);
+    assert_eq!(groups[0].subitem_count, 1);
+}
+
 #[test]
 fn group_delete_hides_items_and_restores_from_trash() {
     use boardcraft_board::store::Lifecycle;
@@ -11974,6 +12065,138 @@ fn selection_duplicate_gives_each_item_its_own_files() {
         .unwrap()
         .get::<_, i64>(0),
         1
+    );
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+/// A saved board integration keeps its accepted revision, destination group,
+/// typed columns and hashed token; enabling needs a stored token and a stale
+/// save or toggle is a conflict, exactly like the reference's Aircall setup.
+#[test]
+fn board_integrations_save_enable_and_reject_stale_revisions() {
+    use boardcraft_board::store::integrations::{
+        IntegrationError, IntegrationKind, SaveIntegration, list_integrations, save_integration,
+        set_integration_enabled,
+    };
+    let schema = format!("board_integrations_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&test_config(), "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let board_id = board.as_uuid();
+    let mut seed = Board::new(board);
+    seed.add_item(ItemId::new(Uuid::new_v4()).unwrap(), "Call")
+        .unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let phone = Uuid::new_v4();
+    let reporter = Uuid::new_v4();
+    let mail = Uuid::new_v4();
+    for (id, title, kind) in [
+        (phone, "Phone", "text"),
+        (reporter, "Reported by", "text"),
+        (mail, "Email", "email"),
+    ] {
+        db.execute(
+            "INSERT INTO board_columns(board_id,id,title,kind,position,state)
+             VALUES($1,$2,$3,$4,1,0)",
+            &[&board_id, &id, &title, &kind],
+        )
+        .unwrap();
+    }
+    let actor = Uuid::new_v4();
+    let id = Uuid::new_v4();
+    let command = |revision: i64,
+                   enabled: bool,
+                   token: Option<&'static str>,
+                   phone: Uuid|
+     -> SaveIntegration<'static> {
+        SaveIntegration {
+            id,
+            board,
+            revision,
+            name: "Aircall · Log a call",
+            kind: IntegrationKind::Call,
+            group: "main",
+            phone_column_id: Some(phone),
+            reported_by_column_id: Some(reporter),
+            message_column_id: None,
+            enabled,
+            token,
+        }
+    };
+
+    // Enabling without a token and a wrong-typed destination are refused.
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        save_integration(&mut tx, actor, &command(0, true, None, phone)),
+        Err(IntegrationError::Invalid)
+    ));
+    assert!(matches!(
+        save_integration(&mut tx, actor, &command(0, false, None, mail)),
+        Err(IntegrationError::Invalid)
+    ));
+    tx.rollback().unwrap();
+
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        save_integration(&mut tx, actor, &command(0, false, Some("  "), phone)),
+        Err(IntegrationError::Invalid)
+    ));
+    tx.rollback().unwrap();
+
+    let mut tx = db.transaction().unwrap();
+    let saved = save_integration(
+        &mut tx,
+        actor,
+        &command(0, false, Some("secret-token"), phone),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(saved.revision, 1);
+    assert!(!saved.enabled);
+    assert!(saved.has_token);
+    assert_eq!(saved.group_id, "main");
+
+    let mut tx = db.transaction().unwrap();
+    let toggled = set_integration_enabled(&mut tx, board, id, true, 1).unwrap();
+    tx.commit().unwrap();
+    assert!(toggled.enabled);
+    assert_eq!(toggled.revision, 2);
+    assert!(toggled.has_token);
+
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        save_integration(&mut tx, actor, &command(1, false, None, phone)),
+        Err(IntegrationError::Conflict)
+    ));
+    assert!(matches!(
+        set_integration_enabled(&mut tx, board, id, false, 1),
+        Err(IntegrationError::Conflict)
+    ));
+    tx.rollback().unwrap();
+
+    // Saving at the accepted revision keeps the stored token and clears enabled.
+    let mut tx = db.transaction().unwrap();
+    let paused = save_integration(&mut tx, actor, &command(2, false, None, phone)).unwrap();
+    let listed = list_integrations(&mut tx, board).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(paused.revision, 3);
+    assert!(!paused.enabled);
+    assert!(paused.has_token);
+    assert_eq!(listed, vec![paused]);
+    assert_eq!(
+        db.query_one(
+            "SELECT length(token_hash) FROM board_integrations WHERE id=$1",
+            &[&id],
+        )
+        .unwrap()
+        .get::<_, i32>(0),
+        32,
+        "the token is stored as a SHA-256 digest"
     );
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();

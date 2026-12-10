@@ -415,6 +415,40 @@ impl Table {
         (self.read.is_manageable() && columns.can_manage).then_some((&self.read, columns))
     }
 
+    /// The active groups and columns the Integrate editor offers as
+    /// destinations. Read from the accepted table snapshot so the dialog never
+    /// presents a group or column the board no longer has.
+    pub(crate) fn integration_destinations(
+        &self,
+    ) -> (
+        Vec<(String, String)>,
+        Vec<(
+            uuid::Uuid,
+            String,
+            boardcraft_mobile_edit_client::ColumnKind,
+        )>,
+    ) {
+        let groups = self
+            .read
+            .groups()
+            .iter()
+            .map(|group| (group.id().to_owned(), group.name().to_owned()))
+            .collect();
+        let columns = self
+            .columns
+            .accepted
+            .as_ref()
+            .map(|table| {
+                table
+                    .columns
+                    .iter()
+                    .map(|column| (column.id, column.title.clone(), column.kind))
+                    .collect()
+            })
+            .unwrap_or_default();
+        (groups, columns)
+    }
+
     fn has_unloaded_rows(&self) -> bool {
         self.read
             .groups()

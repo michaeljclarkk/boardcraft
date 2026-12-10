@@ -2,12 +2,26 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// One workspace destination on Home.
+/// One workspace destination on Home. `state` is the catalogue's resource
+/// state (`active` or `archived`); organization destinations only offer active
+/// workspaces, exactly like the reference's `ResourceState.Active` filter.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HomeWorkspace {
     pub id: Uuid,
     pub name: String,
+    #[serde(default = "active_workspace_state")]
+    pub state: String,
+}
+
+fn active_workspace_state() -> String {
+    "active".into()
+}
+
+impl HomeWorkspace {
+    pub fn is_active(&self) -> bool {
+        self.state.eq_ignore_ascii_case("active")
+    }
 }
 
 /// One board destination on Home: a favorite or a recently visited board.
