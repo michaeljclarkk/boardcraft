@@ -467,6 +467,19 @@ fn build(
         ("GET", ["navigation", "boards", board, "views"]) => {
             board_call(board, "savedViews", "query", "boardId")
         }
+        ("POST", ["navigation", "boards", board, "views", view, "form-submissions"]) => call(
+            "submitBoardForm", "mutation",
+            &[("boardId", "UUID!"), ("viewId", "UUID!"), ("input", "String!")], &[],
+            Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().ok_or(EditError::InvalidDraft)?})),
+        ),
+        ("GET", ["navigation", "item-files", board, item]) => call(
+            "itemFiles", "query", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("offset", "Int!")], &[],
+            Some(json!({"boardId":board,"itemId":item,"offset":query.int("offset", 0)?})),
+        ),
+        ("DELETE", ["navigation", "item-files", board, item, file]) => call(
+            "removeItemFile", "mutation", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("fileId", "UUID!"), ("input", "String!")], &[],
+            Some(json!({"boardId":board,"itemId":item,"fileId":file,"input":input_text.clone().ok_or(EditError::InvalidDraft)?})),
+        ),
         ("POST", ["navigation", "boards", board, "views", view, "map"]) => call(
             "mapReport", "query",
             &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")], &[],
@@ -1250,15 +1263,15 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "{id boardId revision name kind groupId phoneColumnId reportedByColumnId ",
         "messageColumnId enabled hasToken actorId createdBy}"
     );
-    const VIEW: &str = "{id name filter shared owner kind settings{chartWidgets{id name kind groupIds filters{columnId operator values currentUser relativeDate} filterMode filterGroup{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate}}}}}} breakdownColumnId dateColumnId stackColumnId aggregation valueColumnId dateBucket includeEmpty includeSubitems configurationNote} search locationColumnId statusColumnId dateColumnId endDateColumnId configurationNote filters{columnId operator values currentUser relativeDate} filterMode filterGroup{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate}}}}} sorts{columnId direction statusSort} groupIds hiddenColumnIds columnOrder columnWidths{columnId width} collapsedGroupIds presentation groupByColumnId showEmptyGroups groupByStatusSort groupByDirection} revision filters{statusValues includeEmptyStatus groupIds}}";
-    const COLUMNS: &str = "{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on ProgressTrackingCellValue{basisPoints} ... on FormulaCellValue{numberText error applicable} ... on MirrorCellValue{kind values{itemId boardId itemName columnId text color done} numberResult doneOnly issue} ... on TimeTrackingCellValue{completedSeconds runningSince runningId} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}}";
+    const VIEW: &str = "{id name filter shared owner kind issues settings{form{title description accentColor backgroundColor headerAlignment destinationGroupId acceptResponses submitButtonText successTitle successMessage submitAgain importIssues questions{columnId kind title description visible required showWhen{columnId values}}} chartWidgets{id name kind groupIds filters{columnId operator values currentUser relativeDate} filterMode filterGroup{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate}}}}}} breakdownColumnId dateColumnId stackColumnId aggregation valueColumnId dateBucket includeEmpty includeSubitems configurationNote} search locationColumnId statusColumnId dateColumnId endDateColumnId configurationNote filters{columnId operator values currentUser relativeDate} filterMode filterGroup{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate}}}}} sorts{columnId direction statusSort} groupIds hiddenColumnIds columnOrder columnWidths{columnId width} collapsedGroupIds presentation groupByColumnId showEmptyGroups groupByStatusSort groupByDirection} revision filters{statusValues includeEmptyStatus groupIds}}";
+    const COLUMNS: &str = "{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision legacyField isImportedConnection labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} hiddenColumns{id title kind position width revision legacyField isImportedConnection labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on ProgressTrackingCellValue{basisPoints} ... on FormulaCellValue{numberText error applicable} ... on MirrorCellValue{kind values{itemId boardId itemName columnId text color done} numberResult doneOnly issue} ... on TimeTrackingCellValue{completedSeconds runningSince runningId} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}}";
     const STATUS_CHOICE: &str = "{key label color state}";
     const STATUS_CELL: &str = "{itemId revision value}";
     const STATUS_TABLE: &str =
         "{columnId title choices{key label color state} cells{itemId revision value}}";
     const STATUS_LABELS: &str = "{actorId columnId choices{key label color state} canEdit}";
     const CONNECTION_CELL: &str = "{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}";
-    const CONNECTION_PREVIEW: &str = "{boardId itemId boardName itemName groupId groupName groupColor canEdit columns{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on ProgressTrackingCellValue{basisPoints} ... on FormulaCellValue{numberText error applicable} ... on MirrorCellValue{kind values{itemId boardId itemName columnId text color done} numberResult doneOnly issue} ... on TimeTrackingCellValue{completedSeconds runningSince runningId} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}} statusLabels{actorId columnId choices{key label color state} canEdit} people{id username email role active teams}}";
+    const CONNECTION_PREVIEW: &str = "{boardId itemId boardName itemName groupId groupName groupColor canEdit columns{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision legacyField isImportedConnection labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} hiddenColumns{id title kind position width revision legacyField isImportedConnection labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on ProgressTrackingCellValue{basisPoints} ... on FormulaCellValue{numberText error applicable} ... on MirrorCellValue{kind values{itemId boardId itemName columnId text color done} numberResult doneOnly issue} ... on TimeTrackingCellValue{completedSeconds runningSince runningId} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}} statusLabels{actorId columnId choices{key label color state} canEdit} people{id username email role active teams}}";
     const FILE_PAGE: &str = "{boardId columnId itemId itemRevision columnRevision totalCount files{id name size contentType ownerId createdAt postId canRemove} hasMore offset}";
     const AUTOMATION_CATALOG: &str = "{boardName columns{id name kind choices{value name}} triggers actions maximumConditions maximumActions maximumRules people{id name canAssign canMention team} items{id name}}";
     const AUTOMATION_RULE: &str = "{id name trigger conditions actions enabled revision disposition dependencyIssue productColumnId assigneeIds sourceRecipes evidence decision canonicalRuleId definition{trigger{kind columnId value previousValue} conditions{columnId operator value} actions{kind columnId value personIds days recipient title message dateBasis} conditionsMode actionGroups{conditions{columnId operator value} actions{kind columnId value personIds days recipient title message dateBasis} mode}} position archived createdBy createdAt}";
@@ -1357,7 +1370,10 @@ fn selection_for(field: &str) -> Option<&'static str> {
         ),
         "saveStatusLabel" => Some(STATUS_CHOICE),
         "users" => Some("{id username email role active teams}"),
-        "boardFileColumn" => Some(FILE_PAGE),
+        "boardFileColumn" | "itemFiles" => Some(FILE_PAGE),
+        "submitBoardForm" => Some(
+            "{submissionId boardId viewId itemId formRevision successTitle successMessage submitAgain}",
+        ),
         "automationCatalog" => Some(AUTOMATION_CATALOG),
         "automationRules"
         | "saveAutomationRule"
@@ -1768,6 +1784,44 @@ pub fn decode_time_session(
     decode(call, response)
 }
 
+pub fn decode_board_form<T: DeserializeOwned>(
+    call: &Call,
+    response: &Value,
+) -> Result<(T, Meta), crate::BoardFormError> {
+    if let Some(error) = response
+        .get("errors")
+        .and_then(Value::as_array)
+        .and_then(|errors| errors.first())
+        && let (Some(code), Some(message)) = (
+            error["extensions"]["code"].as_str(),
+            error["message"].as_str(),
+        )
+        && matches!(
+            code,
+            "VALIDATION" | "CONFLICT" | "INACTIVE" | "NOT_FOUND" | "ACCESS"
+        )
+    {
+        return Err(crate::BoardFormError::Rejected {
+            code: code.into(),
+            message: message.into(),
+        });
+    }
+    if let Some(error) = response
+        .get("errors")
+        .and_then(Value::as_array)
+        .and_then(|errors| errors.first())
+    {
+        return Err(match error["extensions"]["http"].as_i64() {
+            Some(401) => crate::EditError::SessionRejected,
+            Some(403) => crate::EditError::PermissionDenied,
+            Some(503) => crate::EditError::AccessUnavailable,
+            _ => crate::EditError::Transport,
+        }
+        .into());
+    }
+    decode(call, response).map_err(crate::BoardFormError::from)
+}
+
 pub fn decode_extraction<T: DeserializeOwned>(
     call: &Call,
     response: &Value,
@@ -2051,7 +2105,61 @@ impl Query {
 
 #[cfg(test)]
 mod tests {
-    use super::{Call, decode, decode_status_label_save, translate};
+    #[test]
+    fn form_definition_submission_and_rejection_keep_source_contract() {
+        use crate::{
+            BoardFormDefinition, BoardFormError, BoardFormResult, FormAnswerInput,
+            FormSubmitAgainMode, SubmitBoardForm, ViewKind,
+        };
+        let board = Uuid::from_u128(81);
+        let view = Uuid::from_u128(82);
+        let submission = Uuid::from_u128(83);
+        let mut answer = FormAnswerInput::new("$name".into());
+        answer.text = Some("  Retained answer  ".into());
+        let input = SubmitBoardForm::new(4, submission, vec![answer]);
+        let call = translate(
+            "POST",
+            &format!("/navigation/boards/{board}/views/{view}/form-submissions"),
+            Some(&serde_json::to_value(&input).unwrap()),
+        )
+        .unwrap();
+        assert_eq!(call.field, "submitBoardForm");
+        let sent: Value = serde_json::from_str(call.variables["input"].as_str().unwrap()).unwrap();
+        assert_eq!(sent["answers"][0]["text"], "  Retained answer  ");
+        let reply = json!({"data":{"submitBoardForm":{"submissionId":submission,"boardId":board,"viewId":view,"itemId":Uuid::from_u128(84),"formRevision":4,"successTitle":"Thank you!","successMessage":"Saved","submitAgain":"button"}}});
+        let (result, _) = decode_board_form::<BoardFormResult>(&call, &reply).unwrap();
+        assert_eq!(
+            result
+                .clone()
+                .checked(board, view, &input)
+                .unwrap()
+                .submit_again,
+            FormSubmitAgainMode::Button
+        );
+        assert!(result.checked(board, Uuid::from_u128(85), &input).is_err());
+        let rejection = json!({"errors":[{"message":"Name is required.","extensions":{"http":422,"code":"VALIDATION"}}]});
+        let error = decode_board_form::<BoardFormResult>(&call, &rejection).unwrap_err();
+        assert_eq!(error.message(), "Name is required.");
+        assert!(!error.uncertain());
+        assert!(matches!(error, BoardFormError::Rejected { .. }));
+        assert!(
+            decode_board_form::<BoardFormResult>(&call, &json!({"data":{"submitBoardForm":null}}))
+                .unwrap_err()
+                .uncertain()
+        );
+        let mut form = BoardFormDefinition::default();
+        form.title = "Intake".into();
+        let save = translate("PUT", &format!("/navigation/boards/{board}/visual-views"), Some(&json!({"id":view,"name":"Form","expected_revision":4,"kind":"form","settings":{"form":form}}))).unwrap();
+        assert!(save.document.contains("showWhen{columnId values}"));
+        assert!(save.document.contains("issues"));
+        let input: Value = serde_json::from_str(save.variables["input"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ViewKind>(input["kind"].clone()).unwrap(),
+            ViewKind::Form
+        );
+        assert_eq!(input["settings"]["form"]["accept_responses"], true);
+    }
+    use super::{Call, decode, decode_board_form, decode_status_label_save, translate};
     use crate::{
         BoardSummary, ButtonOutcome, CreateBoard, CreatedMyWorkItem, EditError, MyWorkBucketKind,
         MyWorkData, MyWorkInput, QuickSearchKind, QuickSearchPage, StatusLabelRevisions,

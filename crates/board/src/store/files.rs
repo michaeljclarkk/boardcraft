@@ -43,10 +43,10 @@ impl FileEntry {
 #[non_exhaustive]
 pub struct FilePage {
     pub board_id: Uuid,
-    pub column_id: Uuid,
+    pub column_id: Option<Uuid>,
     pub item_id: Uuid,
     pub item_revision: i64,
-    pub column_revision: i64,
+    pub column_revision: Option<i64>,
     pub total_count: u64,
     pub files: Vec<FileEntry>,
     pub has_more: bool,
@@ -70,10 +70,10 @@ impl FilePage {
     ) -> Self {
         Self {
             board_id,
-            column_id,
+            column_id: Some(column_id),
             item_id,
             item_revision,
-            column_revision,
+            column_revision: Some(column_revision),
             total_count,
             files,
             has_more,
@@ -200,10 +200,10 @@ pub fn read_files(
         &[&board.as_uuid(), &column, &item.as_uuid(), &i64::from(offset)])?;
     Ok(FilePage {
         board_id: board.as_uuid(),
-        column_id: column,
+        column_id: Some(column),
         item_id: item.as_uuid(),
         item_revision,
-        column_revision,
+        column_revision: Some(column_revision),
         total_count: total_count as u64,
         has_more: rows.len() > PAGE_SIZE,
         files: rows.iter().take(PAGE_SIZE).map(entry).collect(),
@@ -221,6 +221,101 @@ fn sanitized_name(name: &str) -> Result<String, FileError> {
         return Err(FileError::Invalid);
     }
     Ok(name)
+}
+
+pub(crate) fn prepare_form_file(id: Uuid, name: &str, content: &[u8]) -> Result<String, FileError> {
+    if id.is_nil() || content.is_empty() || content.len() > MAXIMUM_BYTES {
+        return Err(FileError::Invalid);
+    }
+    sanitized_name(name)
+}
+
+pub(crate) fn attach_form_file(
+    db: &mut Transaction<'_>,
+    board: BoardId,
+    item: ItemId,
+    column: Option<Uuid>,
+    actor: Uuid,
+    id: Uuid,
+    name: &str,
+    content: &[u8],
+) -> Result<(), FileError> {
+    if db
+        .query_opt("SELECT id FROM column_files WHERE id=$1", &[&id])?
+        .is_some()
+    {
+        return Err(FileError::Conflict);
+    }
+    db.execute("INSERT INTO column_files(id,board_id,item_id,column_id,original_column_id,owner_id,name,size,content_type,content) VALUES($1,$2,$3,$4,$4,$5,$6,$7,$8,$9)",
+        &[&id,&board.as_uuid(),&item.as_uuid(),&column,&actor,&name,&(content.len() as i64),&content_type(content),&content])?;
+    Ok(())
+}
+
+pub fn read_item_files(
+    db: &mut Transaction<'_>,
+    board: BoardId,
+    item: ItemId,
+    offset: u32,
+) -> Result<FilePage, FileError> {
+    if offset > 100000 || !offset.is_multiple_of(PAGE_SIZE as u32) {
+        return Err(FileError::Invalid);
+    }
+    let revision = item_context(db, board, item)?;
+    let total: i64 = db
+        .query_one(
+            "SELECT count(*) FROM column_files WHERE board_id=$1 AND item_id=$2 AND NOT deleted",
+            &[&board.as_uuid(), &item.as_uuid()],
+        )?
+        .get(0);
+    let rows=db.query(&format!("SELECT {METADATA} FROM column_files WHERE board_id=$1 AND item_id=$2 AND NOT deleted ORDER BY created_at DESC,id LIMIT 51 OFFSET $3"),&[&board.as_uuid(),&item.as_uuid(),&i64::from(offset)])?;
+    Ok(FilePage {
+        board_id: board.as_uuid(),
+        column_id: None,
+        item_id: item.as_uuid(),
+        item_revision: revision,
+        column_revision: None,
+        total_count: total as u64,
+        files: rows.iter().take(PAGE_SIZE).map(entry).collect(),
+        has_more: rows.len() > PAGE_SIZE,
+        offset,
+    })
+}
+pub fn read_item_file(
+    db: &mut Transaction<'_>,
+    board: BoardId,
+    item: ItemId,
+    file: Uuid,
+) -> Result<Vec<u8>, FileError> {
+    item_context(db, board, item)?;
+    Ok(db.query_opt("SELECT content FROM column_files WHERE board_id=$1 AND item_id=$2 AND id=$3 AND NOT deleted",&[&board.as_uuid(),&item.as_uuid(),&file])?.ok_or(FileError::Missing)?.get(0))
+}
+pub fn remove_item_file(
+    db: &mut Transaction<'_>,
+    board: BoardId,
+    item: ItemId,
+    file: Uuid,
+    actor: Uuid,
+    is_owner: bool,
+    expected: i64,
+) -> Result<(), FileError> {
+    let revision = item_context(db, board, item)?;
+    let row=db.query_opt("SELECT owner_id,deleted,post_id FROM column_files WHERE board_id=$1 AND item_id=$2 AND id=$3 FOR UPDATE",&[&board.as_uuid(),&item.as_uuid(),&file])?.ok_or(FileError::Missing)?;
+    if !is_owner && row.get::<_, Uuid>(0) != actor {
+        return Err(FileError::Forbidden);
+    }
+    if row.get::<_, bool>(1) {
+        return Ok(());
+    }
+    if revision != expected {
+        return Err(FileError::Conflict);
+    }
+    // Removing from the item's Files panel removes the asset rather than only its cell association.
+    db.execute("UPDATE column_files SET deleted=true WHERE id=$1", &[&file])?;
+    db.execute(
+        "UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2",
+        &[&board.as_uuid(), &item.as_uuid()],
+    )?;
+    Ok(())
 }
 
 /// A UUID replay is accepted before checking stale item revisions, but never stale columns.
@@ -290,7 +385,7 @@ pub fn remove_file(
     if actor != row.get::<_, Uuid>(0) && !is_owner {
         return Err(FileError::Forbidden);
     }
-    if row.get::<_, Uuid>(4) != column {
+    if row.get::<_, Option<Uuid>>(4) != Some(column) {
         return Err(FileError::Missing);
     }
     if row.get::<_, bool>(2) || row.get::<_, Option<Uuid>>(1).is_none() {

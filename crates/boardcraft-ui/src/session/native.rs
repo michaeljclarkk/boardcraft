@@ -43,11 +43,15 @@ use uuid::Uuid;
 
 /// One OS adapter shared by Windows and Android. Only names and lengths are
 /// collected after selection; each file's bytes are read when its upload starts.
-pub fn native_file_picker(cx: &mut gpui_kit::App) -> FilePickFuture {
+pub fn native_file_picker(
+    options: super::FilePickOptions,
+    cx: &mut gpui_kit::App,
+) -> FilePickFuture {
+    // PathPromptOptions cannot express MIME filters; native selection remains unrestricted.
     let selected = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
         files: true,
         directories: false,
-        multiple: true,
+        multiple: options.multiple,
         prompt: None,
     });
     let executor = cx.background_executor().clone();
@@ -196,6 +200,8 @@ impl NativeSessionTransport {
             .or_else(|| key.strip_prefix("gantt-view:"))
             .or_else(|| key.strip_prefix("charts-view:"))
             .or_else(|| key.strip_prefix("chart-widgets:"))
+            .or_else(|| key.strip_prefix("form-draft:"))
+            .or_else(|| key.strip_prefix("form-response:"))
         {
             (suffix, 3)
         } else if let Some(suffix) = key
@@ -724,6 +730,27 @@ impl BoardTransport for NativeSessionTransport {
         query: VisualQuery,
     ) -> BoardFuture<VisualReport> {
         self.request(move |client| client.read_visual_report(board, view, &query))
+    }
+    fn submit_board_form(
+        &self,
+        b: Uuid,
+        v: Uuid,
+        i: boardcraft_mobile_edit_client::SubmitBoardForm,
+        u: Vec<boardcraft_mobile_edit_client::BoardFormUpload>,
+    ) -> super::FormSubmitFuture {
+        self.request(move |client| client.submit_board_form(b, v, &i, &u))
+    }
+    fn save_board_form(&self, b: Uuid, i: SaveVisualView) -> super::FormSaveFuture {
+        self.request(move |client| client.save_board_form(b, &i))
+    }
+    fn read_item_files(&self, b: Uuid, i: Uuid, o: u32) -> BoardFuture<FilePage> {
+        self.request(move |client| client.read_item_files(b, i, o))
+    }
+    fn read_item_file(&self, b: Uuid, i: Uuid, f: Uuid) -> BoardFuture<Vec<u8>> {
+        self.request(move |client| client.read_item_file(b, i, f))
+    }
+    fn remove_item_file(&self, b: Uuid, i: Uuid, f: Uuid, r: i64) -> BoardFuture<()> {
+        self.request(move |client| client.remove_item_file(b, i, f, r))
     }
     fn read_chart_report(
         &self,
@@ -1375,6 +1402,45 @@ mod tests {
             );
             assert!(transport.draft_file(&format!("{kind}:../draft")).is_err());
         }
+
+        let form_draft_key = format!("form-draft:{actor}:{board}:{view}");
+        let form_response_key = format!("form-response:{actor}:{board}:{view}");
+        let form_draft_file = transport.draft_file(&form_draft_key).unwrap();
+        let form_response_file = transport.draft_file(&form_response_key).unwrap();
+        assert_ne!(form_draft_file, form_response_file);
+        let definition = serde_json::json!({"form":{"title":"Retained intake","questions":[{"column_id":"$name","required":true}]},"revision":7}).to_string();
+        let response = serde_json::json!({"id":item,"revision":7,"answers":{"$name":{"column_id":"$name","text":"  Retained response  "}},"attempt":[{"column_id":"$name","text":"  Retained response  "}]}).to_string();
+        assert!(update_draft(&form_draft_file, None, Some(definition.clone())).unwrap());
+        assert!(update_draft(&form_response_file, None, Some(response.clone())).unwrap());
+        assert_eq!(
+            read_draft(&form_response_file).unwrap(),
+            Some(response.clone())
+        );
+        assert!(!update_draft(&form_response_file, Some("stale".into()), None).unwrap());
+        for prefix in ["form-draft", "form-response"] {
+            for other in [
+                format!("{prefix}:{}:{board}:{view}", Uuid::new_v4()),
+                format!("{prefix}:{actor}:{}:{view}", Uuid::new_v4()),
+                format!("{prefix}:{actor}:{board}:{}", Uuid::new_v4()),
+            ] {
+                assert_eq!(
+                    read_draft(&transport.draft_file(&other).unwrap()).unwrap(),
+                    None
+                );
+            }
+            assert!(
+                transport
+                    .draft_file(&format!("{prefix}:{actor}:{board}:{view}:extra"))
+                    .is_err()
+            );
+            assert!(transport.draft_file(&format!("{prefix}:../draft")).is_err());
+        }
+        assert!(update_draft(&form_response_file, Some(response), None).unwrap());
+        assert_eq!(
+            read_draft(&form_draft_file).unwrap(),
+            Some(definition.clone())
+        );
+        assert!(update_draft(&form_draft_file, Some(definition), None).unwrap());
 
         let entry_key = format!("item-entry:{actor}:{board}");
         let entry_file = transport.draft_file(&entry_key).unwrap();

@@ -80,10 +80,8 @@ pub(crate) enum ItemScreenEvent {
 
 impl EventEmitter<ItemScreenEvent> for ItemScreen {}
 
-/// One Files column shown in the item's Files tab. The tab keeps Tuesday's
-/// per-file gallery while each file preview comes from the shared Files cell.
+/// The item's attachment gallery, including files submitted without a Files column.
 struct ItemFileGroup {
-    column: Uuid,
     title: String,
     page: Option<FilePage>,
     error: Option<SharedString>,
@@ -221,40 +219,20 @@ impl ItemScreen {
         if self.files_request.is_some() {
             return;
         }
-        let columns = self.files_columns();
-        if columns.is_empty() {
-            self.files.clear();
-            self.files_loaded = true;
-            cx.notify();
-            return;
-        }
-        self.files = columns
-            .iter()
-            .map(|(column, title)| ItemFileGroup {
-                column: *column,
-                title: title.clone(),
-                page: None,
-                error: None,
-            })
-            .collect();
+        self.files = vec![ItemFileGroup {
+            title: "Files".into(),
+            page: None,
+            error: None,
+        }];
         self.files_loaded = false;
         self.file_error = None;
         let (session, board, item) = (self.session.clone(), self.board, self.item);
         let executor = cx.background_executor().clone();
         self.files_request = Some(cx.spawn_in(window, async move |screen, cx| {
-            let mut pages = Vec::with_capacity(columns.len());
-            for (column, _) in &columns {
-                let page =
-                    crate::session::read_files(&session, board, *column, item, 0, &executor).await;
-                pages.push((*column, page));
-            }
+            let result = crate::session::read_item_files(&session, board, item, 0, &executor).await;
             let _ = screen.update_in(cx, |screen, _, cx| {
                 screen.files_request = None;
-                for (column, result) in pages {
-                    let Some(group) = screen.files.iter_mut().find(|group| group.column == column)
-                    else {
-                        continue;
-                    };
+                if let Some(group) = screen.files.first_mut() {
                     match result {
                         Ok(page) => group.page = Some(page),
                         Err(error) => {
@@ -269,46 +247,21 @@ impl ItemScreen {
         cx.notify();
     }
 
-    fn open_file_preview(
-        &mut self,
-        column: Uuid,
-        file: &FileEntry,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_file_preview(&mut self, file: &FileEntry, window: &mut Window, cx: &mut Context<Self>) {
         let Some(preview) = &self.preview else {
             return;
         };
-        let Some(column_definition) = preview
-            .columns
-            .columns
-            .iter()
-            .find(|entry| entry.id == column)
-            .cloned()
-        else {
-            return;
-        };
-        let Some(typed) = preview
-            .columns
-            .cells
-            .iter()
-            .find(|cell| cell.item_id == self.item && cell.column_id == column)
-            .cloned()
-        else {
-            return;
-        };
-        let cell = if let Some(cell) = self.file_previews.get(&column) {
+        let cell = if let Some(cell) = self.file_previews.get(&self.item) {
             cell.clone()
         } else {
             let actor = preview.columns.actor_id;
             let item_name = preview.item_name.clone();
             let cell = cx.new(|cx| {
-                FilesCell::new(
+                FilesCell::new_item(
                     self.session.clone(),
                     actor,
                     self.board,
-                    &typed,
-                    &column_definition.title,
+                    self.item,
                     &item_name,
                     window,
                     cx,
@@ -330,7 +283,7 @@ impl ItemScreen {
                     }
                 },
             ));
-            self.file_previews.insert(column, cell.clone());
+            self.file_previews.insert(self.item, cell.clone());
             cell
         };
         let id = file.id;
@@ -395,7 +348,18 @@ impl ItemScreen {
                             selected.name().to_owned(),
                             bytes,
                             current.item_revision,
-                            current.column_revision,
+                            match current.column_revision {
+                                Some(revision) => revision,
+                                None => {
+                                    failure = Some(
+                                        crate::home::reason(
+                                            &boardcraft_mobile_edit_client::EditError::Transport,
+                                        )
+                                        .to_owned(),
+                                    );
+                                    break;
+                                }
+                            },
                         );
                         if let Err(error) = crate::session::upload_file(
                             &session, board, column, item, input, &executor,
@@ -831,16 +795,12 @@ impl ItemScreen {
             return div().into_any_element();
         };
         let can_edit = preview.can_edit;
-        let total: u64 = preview
-            .columns
-            .cells
+        let total: u64 = self
+            .files
             .iter()
-            .filter_map(|cell| match &cell.value {
-                CellValue::Files(count) if cell.item_id == preview.item_id => Some(*count),
-                _ => None,
-            })
+            .filter_map(|group| group.page.as_ref().map(|page| page.total_count))
             .sum();
-        if total == 0 || self.files.is_empty() {
+        if self.files_loaded && total == 0 && self.files.iter().all(|group| group.error.is_none()) {
             let first = self.files_columns().first().map(|(column, _)| *column);
             return div()
                 .id("mobile-item-files-empty")
@@ -902,24 +862,12 @@ impl ItemScreen {
                     .child(error.clone()),
             );
         }
+        let upload_column = self.files_columns().first().map(|(column, _)| *column);
         for group in &self.files {
-            let column = group.column;
+            let column = self.item;
             let title = group.title.clone();
             let page = group.page.as_ref();
-            let count = self
-                .preview
-                .as_ref()
-                .and_then(|preview| {
-                    preview.columns.cells.iter().find_map(|cell| {
-                        (cell.item_id == preview.item_id && cell.column_id == column).then(|| {
-                            match &cell.value {
-                                CellValue::Files(count) => *count,
-                                _ => 0,
-                            }
-                        })
-                    })
-                })
-                .unwrap_or(0);
+            let count = page.map_or(0, |page| page.total_count);
             let detail = if count == 1 {
                 "1 file".to_owned()
             } else {
@@ -929,7 +877,11 @@ impl ItemScreen {
                 div()
                     .id(SharedString::from(format!("mobile-item-file-{column}")))
                     .test_support()
-                    .aria_label(SharedString::from(format!("{title} · {detail}")))
+                    .aria_label(SharedString::from(if page.is_some() {
+                        format!("{title} · {detail}")
+                    } else {
+                        title.clone()
+                    }))
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -939,9 +891,14 @@ impl ItemScreen {
                             .min_w_0()
                             .text_size(px(13.))
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!("{title} · {detail}")),
+                            .child(if page.is_some() {
+                                format!("{title} · {detail}")
+                            } else {
+                                title.clone()
+                            }),
                     )
-                    .when(can_edit, |header| {
+                    .when(can_edit && upload_column.is_some(), |header| {
+                        let column = upload_column.unwrap();
                         header.child(
                             Button::new(SharedString::from(format!(
                                 "mobile-item-files-add-{column}"
@@ -967,8 +924,17 @@ impl ItemScreen {
                         .test_support()
                         .text_size(px(13.))
                         .text_color(cx.theme().danger)
-                        .child(error.clone()),
+                        .child(error.clone())
+                        .child(
+                            Button::new("mobile-item-files-retry")
+                                .ghost()
+                                .label("Retry")
+                                .on_click(cx.listener(|screen, _, window, cx| {
+                                    screen.load_files(window, cx)
+                                })),
+                        ),
                 );
+                continue;
             }
             let Some(page) = page else {
                 body = body.child(
@@ -984,7 +950,7 @@ impl ItemScreen {
                     div()
                         .text_size(px(13.))
                         .text_color(cx.theme().muted_foreground)
-                        .child("No files in this column."),
+                        .child("No files in this item."),
                 );
             }
             for file in &page.files {
@@ -1021,7 +987,7 @@ impl ItemScreen {
                                     .ghost()
                                     .label(file.name.clone())
                                     .on_click(cx.listener(move |screen, _, window, cx| {
-                                        screen.open_file_preview(column, &file_for_open, window, cx)
+                                        screen.open_file_preview(&file_for_open, window, cx)
                                     })),
                                 )
                                 .child(
@@ -1398,6 +1364,7 @@ mod tests {
     struct Fixture {
         responses: Rc<RefCell<VecDeque<FixtureResult>>>,
         calls: Rc<Cell<usize>>,
+        files: Rc<RefCell<Vec<FileEntry>>>,
     }
 
     impl Fixture {
@@ -1405,6 +1372,7 @@ mod tests {
             Self {
                 responses: Rc::new(RefCell::new(responses.into_iter().collect())),
                 calls: Rc::new(Cell::new(0)),
+                files: Rc::new(RefCell::new(Vec::new())),
             }
         }
     }
@@ -1564,6 +1532,23 @@ mod tests {
         fn read_files(&self, _: Uuid, _: Uuid, _: Uuid, _: u32) -> BoardFuture<FilePage> {
             unavailable()
         }
+        fn read_item_files(&self, board: Uuid, item: Uuid, offset: u32) -> BoardFuture<FilePage> {
+            let files = self.files.borrow().clone();
+            Box::pin(async move {
+                Ok(FilePage::new_item(
+                    board,
+                    item,
+                    1,
+                    files.len() as u64,
+                    files,
+                    false,
+                    offset,
+                ))
+            })
+        }
+        fn read_item_file(&self, _: Uuid, _: Uuid, _: Uuid) -> BoardFuture<Vec<u8>> {
+            Box::pin(async { Ok(b"form attachment".to_vec()) })
+        }
         fn upload_file(
             &self,
             _: Uuid,
@@ -1642,6 +1627,8 @@ mod tests {
         let item = Uuid::from_u128(ITEM);
         let actor = Uuid::from_u128(900);
         let column = |id: u128, title: &str, kind, position: i64| BoardColumn {
+            legacy_field: None,
+            is_imported_connection: false,
             id: Uuid::from_u128(id),
             title: title.into(),
             kind,
@@ -1787,6 +1774,80 @@ mod tests {
 
     fn field_id(id: u128) -> String {
         format!("mobile-item-value-{}", Uuid::from_u128(id))
+    }
+
+    #[gpui_kit::test]
+    fn form_attachment_without_a_column_opens_the_existing_item_file_preview(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let mut read = snapshot();
+        read.columns
+            .columns
+            .retain(|column| column.kind != ColumnKind::Files);
+        read.columns
+            .cells
+            .retain(|cell| !matches!(cell.value, CellValue::Files(_)));
+        let fixture = Fixture::new([Ok(read)]);
+        let file = Uuid::from_u128(801);
+        fixture.files.borrow_mut().push(FileEntry::new(
+            file,
+            "response.txt".into(),
+            15,
+            "application/octet-stream".into(),
+            Uuid::from_u128(900),
+            "2026-12-11T00:00:00Z".into(),
+            None,
+            false,
+        ));
+        let (window, _) = visit(cx, fixture);
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-item-tab-files", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("mobile-item-files-empty").is_none());
+            assert_eq!(
+                window
+                    .find(format!("mobile-item-file-{}", Uuid::from_u128(ITEM)))
+                    .label(),
+                Some("Files · 1 file")
+            );
+            window.click(format!("mobile-item-file-open-{file}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let preview = window.find("column-file-preview-text");
+            assert!(
+                gpui_kit::base::test_support::texts(window)
+                    .iter()
+                    .any(|text| text.path().starts_with(preview.path())
+                        && text.text() == "form attachment"
+                        && text.visible()),
+                "preview={:?}, content={:?}, painted={:?}",
+                preview.bounds(),
+                window.find("column-file-preview-content").bounds(),
+                gpui_kit::base::test_support::texts(window)
+                    .iter()
+                    .filter(|text| text.path().starts_with(preview.path()))
+                    .collect::<Vec<_>>()
+            );
+            assert!(window.find("column-file-preview-download").visible());
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("column-file-preview-text").is_none());
+            assert!(
+                window
+                    .find(format!("mobile-item-file-open-{file}"))
+                    .visible()
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -2082,9 +2143,9 @@ mod tests {
             window.click("mobile-item-tab-files", cx);
             assert_eq!(
                 window
-                    .find(format!("mobile-item-file-{}", Uuid::from_u128(FILES)))
+                    .find(format!("mobile-item-file-{}", Uuid::from_u128(ITEM)))
                     .label(),
-                Some("Files · 2 files")
+                Some("Files")
             );
             window.click("mobile-item-tab-item-card", cx);
             assert_eq!(

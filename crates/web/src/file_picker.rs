@@ -1,5 +1,5 @@
 //! Browser document selection only. The shared Rust Files screen owns every draft and command.
-use boardcraft_ui::session::{FilePickFuture, SelectedFile};
+use boardcraft_ui::session::{FilePickFuture, FilePickOptions, SelectedFile};
 use futures::FutureExt;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
@@ -18,7 +18,7 @@ fn cancelled(error: &JsValue) -> bool {
         .is_some_and(|name| name == "AbortError")
 }
 
-pub(super) fn pick(_: &mut gpui_kit::App) -> FilePickFuture {
+pub(super) fn pick(selection: FilePickOptions, _: &mut gpui_kit::App) -> FilePickFuture {
     // Invoke the OS picker during the button gesture, before returning the future.
     // File handles are never journalled; reload asks the user to reselect them.
     let opened = (|| {
@@ -26,7 +26,30 @@ pub(super) fn pick(_: &mut gpui_kit::App) -> FilePickFuture {
         let picker =
             Reflect::get(window.as_ref(), &"showOpenFilePicker".into())?.dyn_into::<Function>()?;
         let options = Object::new();
-        Reflect::set(&options, &"multiple".into(), &JsValue::TRUE)?;
+        Reflect::set(
+            &options,
+            &"multiple".into(),
+            &JsValue::from_bool(selection.multiple),
+        )?;
+        if !selection.accepted_mime_types.is_empty() {
+            let accept = Object::new();
+            for mime_type in selection.accepted_mime_types {
+                let extensions = Array::new();
+                for extension in match *mime_type {
+                    "image/png" => &[".png"][..],
+                    "image/jpeg" => &[".jpg", ".jpeg"][..],
+                    _ => &[],
+                } {
+                    extensions.push(&JsValue::from_str(extension));
+                }
+                Reflect::set(&accept, &JsValue::from_str(mime_type), &extensions)?;
+            }
+            let file_type = Object::new();
+            Reflect::set(&file_type, &"accept".into(), &accept)?;
+            let types = Array::new();
+            types.push(&file_type);
+            Reflect::set(&options, &"types".into(), &types)?;
+        }
         picker
             .call1(window.as_ref(), &options)?
             .dyn_into::<Promise>()

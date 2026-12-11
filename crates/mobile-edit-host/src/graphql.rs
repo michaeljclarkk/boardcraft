@@ -1021,6 +1021,19 @@ impl Query {
         )?)
     }
 
+    fn item_files(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+        offset: i32,
+    ) -> FieldResult<GqlFilePage> {
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/item-files/{board_id}/{item_id}?offset={offset}"),
+            None,
+        )?)
+    }
+
     fn view_facets(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -1721,6 +1734,19 @@ impl Mutation {
         )?)
     }
 
+    fn submit_board_form(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        view_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlBoardFormResult> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/views/{view_id}/form-submissions"),
+            &input,
+        )?)
+    }
+
     fn create_kanban_item(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -2145,6 +2171,20 @@ impl Mutation {
         payload(context.call_text(
             Method::Put,
             format!("/navigation/connections/{board_id}/{column_id}/{item_id}"),
+            &input,
+        )?)
+    }
+
+    fn remove_item_file(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+        file_id: Uuid,
+        input: String,
+    ) -> FieldResult<bool> {
+        payload(context.call_text(
+            Method::Delete,
+            format!("/navigation/item-files/{board_id}/{item_id}/{file_id}"),
             &input,
         )?)
     }
@@ -2634,7 +2674,8 @@ fn status_error(error: ApiError) -> FieldError<DefaultScalarValue> {
         (
             ApiError::FormulaInvalid(message)
             | ApiError::MirrorInvalid(message)
-            | ApiError::ItemImportRejected(_, message),
+            | ApiError::ItemImportRejected(_, message)
+            | ApiError::FormRejected(_, _, message),
             _,
         ) => message.as_str(),
         (

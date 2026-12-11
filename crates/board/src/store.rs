@@ -7,6 +7,7 @@ mod columns;
 pub(crate) use columns::chart_values;
 pub(crate) use columns::valid_location_coordinate;
 pub(crate) use columns::{PROGRESS_VALUE, exact_number, valid_date};
+pub(crate) use files::{attach_form_file, prepare_form_file};
 mod connections;
 pub use connections::{
     ConnectionCell, ConnectionConfig, ConnectionError, ConnectionLink, SaveBoardConnections,
@@ -37,7 +38,7 @@ pub use columns::{
 };
 pub use files::{
     FileEntry, FileError, FilePage, RemoveColumnFile, UploadColumnFile, read_file, read_files,
-    remove_file, upload_file,
+    read_item_file, read_item_files, remove_file, remove_item_file, upload_file,
 };
 pub use status_defaults::{
     StatusDefaultLabel, StatusDefaults, StatusDefaultsError, read_status_defaults,
@@ -793,6 +794,13 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
     {
         tx.batch_execute(include_str!("../migrations/0077_chart_views.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (77)", &[])?;
+    }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=78", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0078_form_views.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (78)", &[])?;
     }
     tx.commit()
 }

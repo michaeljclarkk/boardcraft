@@ -79,10 +79,10 @@ impl FileEntry {
 #[non_exhaustive]
 pub struct FilePage {
     pub board_id: Uuid,
-    pub column_id: Uuid,
+    pub column_id: Option<Uuid>,
     pub item_id: Uuid,
     pub item_revision: i64,
-    pub column_revision: i64,
+    pub column_revision: Option<i64>,
     pub total_count: u64,
     pub files: Vec<FileEntry>,
     pub has_more: bool,
@@ -106,10 +106,10 @@ impl FilePage {
     ) -> Self {
         Self {
             board_id,
-            column_id,
+            column_id: Some(column_id),
             item_id,
             item_revision,
-            column_revision,
+            column_revision: Some(column_revision),
             total_count,
             files,
             has_more,
@@ -123,6 +123,39 @@ impl FilePage {
         item: Uuid,
         offset: u32,
     ) -> Result<Self, EditError> {
+        self.checked_context(board, Some(column), item, offset)
+    }
+    pub fn new_item(
+        board_id: Uuid,
+        item_id: Uuid,
+        item_revision: i64,
+        total_count: u64,
+        files: Vec<FileEntry>,
+        has_more: bool,
+        offset: u32,
+    ) -> Self {
+        Self {
+            board_id,
+            column_id: None,
+            item_id,
+            item_revision,
+            column_revision: None,
+            total_count,
+            files,
+            has_more,
+            offset,
+        }
+    }
+    pub fn checked_item(self, board: Uuid, item: Uuid, offset: u32) -> Result<Self, EditError> {
+        self.checked_context(board, None, item, offset)
+    }
+    fn checked_context(
+        self,
+        board: Uuid,
+        column: Option<Uuid>,
+        item: Uuid,
+        offset: u32,
+    ) -> Result<Self, EditError> {
         let expected_len = self
             .total_count
             .saturating_sub(u64::from(offset))
@@ -132,10 +165,14 @@ impl FilePage {
             || self.column_id != column
             || self.item_id != item
             || board.is_nil()
-            || column.is_nil()
+            || column.is_some_and(|column| column.is_nil())
             || item.is_nil()
             || self.item_revision < 1
-            || self.column_revision < 1
+            || match (column, self.column_revision) {
+                (Some(_), Some(revision)) => revision < 1,
+                (None, None) => false,
+                _ => true,
+            }
             || self.offset != offset
             || offset > 100_000
             || !offset.is_multiple_of(FILE_PAGE_SIZE)
@@ -218,6 +255,45 @@ impl RemoveColumnFile {
 
 #[cfg(not(target_family = "wasm"))]
 impl crate::EditClient {
+    pub fn read_item_files(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        offset: u32,
+    ) -> Result<FilePage, EditError> {
+        let (page, _): (FilePage, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/item-files/{board}/{item}?offset={offset}"),
+            None,
+        )?;
+        page.checked_item(board, item, offset)
+    }
+    pub fn remove_item_file(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        file: Uuid,
+        item_revision: i64,
+    ) -> Result<(), EditError> {
+        let (accepted, _): (bool, _) = self.gql_as(
+            "DELETE",
+            &format!("/navigation/item-files/{board}/{item}/{file}"),
+            Some(serde_json::json!({"item_revision":item_revision})),
+        )?;
+        if accepted {
+            Ok(())
+        } else {
+            Err(EditError::Transport)
+        }
+    }
+    pub fn read_item_file(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        file: Uuid,
+    ) -> Result<Vec<u8>, EditError> {
+        self.read_file_path(&format!("/navigation/item-files/{board}/{item}/{file}"))
+    }
     pub fn read_files(
         &self,
         board: Uuid,
@@ -281,11 +357,11 @@ impl crate::EditClient {
         item: Uuid,
         file: Uuid,
     ) -> Result<Vec<u8>, EditError> {
+        self.read_file_path(&format!("/navigation/files/{board}/{column}/{item}/{file}"))
+    }
+    fn read_file_path(&self, path: &str) -> Result<Vec<u8>, EditError> {
         let mut response = self
-            .authorize(self.http.get(format!(
-                "{}/navigation/files/{board}/{column}/{item}/{file}",
-                self.origin()
-            )))
+            .authorize(self.http.get(format!("{}{path}", self.origin())))
             .call()
             .map_err(crate::request_error)?;
         if response.status().as_u16() != 200
@@ -313,6 +389,23 @@ impl crate::EditClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn item_files_require_real_optional_context_and_cannot_be_a_cell_page() {
+        let board = Uuid::from_u128(91);
+        let item = Uuid::from_u128(92);
+        let column = Uuid::from_u128(93);
+        let page = FilePage::new_item(board, item, 3, 0, Vec::new(), false, 0);
+        assert!(page.clone().checked_item(board, item, 0).is_ok());
+        assert!(page.clone().checked(board, column, item, 0).is_err());
+        let mut mixed = page;
+        mixed.column_revision = Some(3);
+        assert!(mixed.checked_item(board, item, 0).is_err());
+        assert!(
+            FilePage::new(board, column, item, 3, 2, 0, Vec::new(), false, 0)
+                .checked_item(board, item, 0)
+                .is_err()
+        );
+    }
     #[test]
     fn files_count_round_trips_and_rejects_scalar_or_null_payloads() {
         let value = crate::CellValue::Files(3);

@@ -25,6 +25,7 @@ assets::icon_assets!(
         Calendar,
         ChartPie,
         ListOrdered,
+        Plus,
         Check,
         Asterisk,
         User,

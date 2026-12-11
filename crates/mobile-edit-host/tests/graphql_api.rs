@@ -80,6 +80,339 @@ fn payload(reply: &Value, field: &str) -> Value {
 }
 
 #[test]
+fn forms_keep_atomic_typed_answers_files_receipts_and_revision_recovery() {
+    use boardcraft_mobile_edit_client::{
+        BoardFormError, BoardFormUpload, EditClient, FormAnswerInput, SaveVisualView,
+        SubmitBoardForm, ViewKind, ViewSettings,
+    };
+    let f = Fixture::with_titles(["Existing one", "Existing two"]);
+    let owner = f.seed_account("form-owner", "password", Role::Owner);
+    f.set_creator(owner);
+    let mut db = f.connect();
+    let workspace = Uuid::new_v4();
+    db.execute("INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Form workspace',0,true,false)",&[&workspace,&owner]).unwrap();
+    db.execute("UPDATE board_policies SET workspace_id=$2,name='Venue intake',position=0 WHERE board_id=$1",&[&f.board,&workspace]).unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1 AND kind='status'",
+            &[&f.board],
+        )
+        .unwrap()
+        .get(0);
+    let (text, people, date, number, checkbox, dropdown, timeline, files, excluded, imported) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    for (column, kind, position) in [
+        (text, "text", 1_i64),
+        (people, "people", 2),
+        (date, "date", 3),
+        (number, "number", 4),
+        (checkbox, "checkbox", 5),
+        (dropdown, "dropdown", 6),
+        (timeline, "timeline", 7),
+        (files, "files", 8),
+        (excluded, "location", 9),
+        (imported, "text", 10),
+    ] {
+        db.execute("INSERT INTO board_columns(id,board_id,title,kind,position,is_imported_connection) VALUES($1,$2,$3,$3,$4,$5)",&[&column,&f.board,&kind,&position,&(column==imported)]).unwrap();
+    }
+    db.execute("INSERT INTO dropdown_options(column_id,id,name,color,position,archived) VALUES($1,'first','First','#579bfc',0,false),($1,'old','Old','#579bfc',1,true)",&[&dropdown]).unwrap();
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "form-owner", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let id = Uuid::new_v4();
+    let saved = client
+        .save_board_form(
+            f.board,
+            &SaveVisualView::new(
+                id,
+                "Form".into(),
+                0,
+                ViewKind::Form,
+                ViewSettings::default(),
+            ),
+        )
+        .unwrap();
+    assert!(saved.issues.is_empty());
+    let mut settings = saved.settings.clone().unwrap();
+    let form = settings.form.as_mut().unwrap();
+    assert_eq!(form.title, "Venue intake");
+    assert_eq!(form.destination_group_id, "main");
+    assert_eq!(form.questions.len(), 10);
+    assert_eq!(form.questions[0].column_id, "$name");
+    assert!(form.questions[0].required && form.questions[0].visible);
+    assert!(
+        !form
+            .questions
+            .iter()
+            .any(|q| q.column_id == excluded.to_string() || q.column_id == imported.to_string())
+    );
+    form.questions
+        .iter_mut()
+        .find(|q| q.column_id == text.to_string())
+        .unwrap()
+        .required = true;
+    form.questions
+        .iter_mut()
+        .find(|q| q.column_id == text.to_string())
+        .unwrap()
+        .show_when =
+        Some(serde_json::from_value(json!({"column_id":status,"values":["working"]})).unwrap());
+    form.questions.push(
+        serde_json::from_value(
+            json!({"column_id":"$files:receipt","kind":"files","title":"Receipt","required":true}),
+        )
+        .unwrap(),
+    );
+    form.questions.push(serde_json::from_value(json!({"column_id":"$signature:person","kind":"signature","title":"Signature","required":true})).unwrap());
+    let saved = client
+        .save_board_form(
+            f.board,
+            &SaveVisualView::new(id, "Form".into(), 1, ViewKind::Form, settings.clone()),
+        )
+        .unwrap();
+    assert_eq!(saved.revision, 2);
+    let mut invalid = settings.clone();
+    invalid.form.as_mut().unwrap().questions[0].required = false;
+    assert!(
+        matches!(client.save_board_form(f.board,&SaveVisualView::new(id,"Form".into(),2,ViewKind::Form,invalid)),Err(BoardFormError::Rejected{code,message}) if code=="VALIDATION" && message.contains("visible and required"))
+    );
+    let (file_id, signature_id, cell_file_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let answers:Vec<FormAnswerInput>=serde_json::from_value(json!([
+        {"column_id":"$name","text":"Accepted intake"},{"column_id":status,"label_id":"working"},
+        {"column_id":text,"text":"Initial text"},{"column_id":people,"people":[owner.to_string()]},
+        {"column_id":date,"date":"2026-12-12"},{"column_id":number,"number_text":"12345678901234567890.1234567"},
+        {"column_id":checkbox,"checked":true},{"column_id":dropdown,"label_ids":["first"]},
+        {"column_id":timeline,"timeline_start":"2026-12-10","timeline_end":"2026-12-12"},
+        {"column_id":files,"attachment_ids":[cell_file_id]},{"column_id":"$files:receipt","attachment_ids":[file_id]},
+        {"column_id":"$signature:person","attachment_ids":[signature_id]}
+    ])).unwrap();
+    let submission = Uuid::new_v4();
+    let input = SubmitBoardForm::new(2, submission, answers);
+    let uploads = vec![
+        BoardFormUpload::new(
+            file_id,
+            "receipt; \"quoted\".txt".into(),
+            vec![0, 255, 1, 2],
+        ),
+        BoardFormUpload::new(
+            signature_id,
+            "signature.png".into(),
+            b"\x89PNG\r\n\x1a\ncontent".to_vec(),
+        ),
+        BoardFormUpload::new(cell_file_id, "cell.txt".into(), b"cell file".to_vec()),
+    ];
+    let unchanged = |db: &mut postgres::Client| {
+        assert_eq!(
+            db.query_one(
+                "SELECT count(*) FROM board_items WHERE board_id=$1",
+                &[&f.board]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+            2
+        );
+        assert_eq!(
+            db.query_one("SELECT count(*) FROM form_submissions", &[])
+                .unwrap()
+                .get::<_, i64>(0),
+            0
+        );
+        assert_eq!(
+            db.query_one("SELECT count(*) FROM column_files", &[])
+                .unwrap()
+                .get::<_, i64>(0),
+            0
+        );
+    };
+    let mut missing = input.clone();
+    missing
+        .answers
+        .retain(|answer| answer.column_id != text.to_string());
+    assert!(
+        matches!(client.submit_board_form(f.board,id,&missing,&uploads),Err(BoardFormError::Rejected{code,message}) if code=="VALIDATION" && message.contains("required"))
+    );
+    unchanged(&mut db);
+    assert!(
+        matches!(client.submit_board_form(f.board,id,&input,&[]),Err(BoardFormError::Rejected{code,message}) if code=="VALIDATION" && message.contains("Reselect the files"))
+    );
+    unchanged(&mut db);
+    let mut bad = input.clone();
+    bad.answers
+        .iter_mut()
+        .find(|a| a.column_id == dropdown.to_string())
+        .unwrap()
+        .label_ids = Some(vec!["old".into()]);
+    assert!(
+        matches!(client.submit_board_form(f.board,id,&bad,&uploads),Err(BoardFormError::Rejected{code,..}) if code=="VALIDATION")
+    );
+    unchanged(&mut db);
+    let recipe:boardcraft_board::automation::SaveInput=serde_json::from_value(json!({
+        "id":Uuid::new_v4().to_string(),"expected_revision":0,"name":"Initial form snapshot","enabled":true,
+        "definition":{"trigger":{"kind":"item_created"},"conditions":[{"column_id":number.to_string(),"operator":"is","value":"12345678901234567890.1234567"}],
+            "actions":[{"kind":"change_status","column_id":status.to_string(),"value":"done"}]}
+    })).unwrap();
+    boardcraft_board::automation::save(&mut db, f.board, &recipe, owner).unwrap();
+    let on_initial_text:boardcraft_board::automation::SaveInput=serde_json::from_value(json!({
+        "id":Uuid::new_v4().to_string(),"expected_revision":0,"name":"Initial text once","enabled":true,
+        "definition":{"trigger":{"kind":"column_changed","column_id":text.to_string()},
+            "actions":[{"kind":"notify","recipient":"creator","title":"Initial text","message":"Created"}]}
+    })).unwrap();
+    boardcraft_board::automation::save(&mut db, f.board, &on_initial_text, owner).unwrap();
+    let result = client
+        .submit_board_form(f.board, id, &input, &uploads)
+        .unwrap();
+    assert_eq!(result.item_id, submission);
+    assert_eq!(result.form_revision, 2);
+    assert_eq!(
+        db.query_one(
+            "SELECT value FROM item_cells WHERE item_id=$1 AND column_id=$2",
+            &[&submission, &status]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        "done"
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT number_value::text FROM item_cells WHERE item_id=$1 AND column_id=$2",
+            &[&submission, &number]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        "12345678901234567890.1234567"
+    );
+    let page = client.read_item_files(f.board, submission, 0).unwrap();
+    assert_eq!(page.column_id, None);
+    assert_eq!(page.column_revision, None);
+    assert_eq!(page.files.len(), 3);
+    assert!(page.files.iter().all(|entry| entry.can_remove));
+    assert!(
+        page.files
+            .iter()
+            .any(|entry| entry.name == "receipt; \"quoted\".txt")
+    );
+    assert_eq!(
+        client.read_item_file(f.board, submission, file_id).unwrap(),
+        vec![0, 255, 1, 2]
+    );
+    assert_eq!(
+        client
+            .read_files(f.board, files, submission, 0)
+            .unwrap()
+            .files
+            .len(),
+        1
+    );
+    let nullable = db
+        .query_one(
+            "SELECT column_id,original_column_id FROM column_files WHERE id=$1",
+            &[&file_id],
+        )
+        .unwrap();
+    assert_eq!(nullable.get::<_, Option<Uuid>>(0), None);
+    assert_eq!(nullable.get::<_, Option<Uuid>>(1), None);
+    assert_eq!(
+        client.submit_board_form(f.board, id, &input, &[]).unwrap(),
+        result
+    );
+    let mut closed = settings.clone();
+    let mut changed_uploads = uploads.clone();
+    changed_uploads[0].content.push(9);
+    assert!(
+        matches!(client.submit_board_form(f.board,id,&input,&changed_uploads),Err(BoardFormError::Rejected{code,..}) if code=="CONFLICT")
+    );
+    closed.form.as_mut().unwrap().accept_responses = false;
+    closed.form.as_mut().unwrap().success_title = "Later title".into();
+    client
+        .save_board_form(
+            f.board,
+            &SaveVisualView::new(id, "Form".into(), 2, ViewKind::Form, closed),
+        )
+        .unwrap();
+    assert_eq!(
+        client
+            .submit_board_form(f.board, id, &input, &uploads)
+            .unwrap(),
+        result
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM automation_runs WHERE item_id=$1",
+            &[&submission]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        2
+    );
+    let mut changed = input.clone();
+    changed.answers[0].text = Some("Different response".into());
+    assert!(
+        matches!(client.submit_board_form(f.board,id,&changed,&[]),Err(BoardFormError::Rejected{code,..}) if code=="CONFLICT")
+    );
+    let mut fresh = input.clone();
+    fresh.submission_id = Uuid::new_v4();
+    fresh.expected_revision = 3;
+    assert!(
+        matches!(client.submit_board_form(f.board,id,&fresh,&uploads),Err(BoardFormError::Rejected{code,..}) if code=="INACTIVE")
+    );
+    let viewer = f.seed_account("form-viewer", "password", Role::Viewer);
+    db.execute(
+        "INSERT INTO workspace_members(workspace_id,account_id) VALUES($1,$2)",
+        &[&workspace, &viewer],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2)",
+        &[&f.board, &viewer],
+    )
+    .unwrap();
+    let viewer_token = sign_in(&f.schema.config, "form-viewer", "password").unwrap();
+    let reader = EditClient::with_bearer(host.port, viewer_token.encoded()).unwrap();
+    assert!(
+        reader
+            .read_item_files(f.board, submission, 0)
+            .unwrap()
+            .files
+            .iter()
+            .all(|file| !file.can_remove)
+    );
+    assert!(
+        matches!(reader.submit_board_form(f.board,id,&input,&[]),Err(BoardFormError::Rejected{code,..}) if code=="ACCESS")
+    );
+    client
+        .remove_item_file(f.board, submission, file_id, page.item_revision)
+        .unwrap();
+    assert_eq!(
+        client
+            .read_item_files(f.board, submission, 0)
+            .unwrap()
+            .files
+            .len(),
+        2
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM board_items WHERE board_id=$1",
+            &[&f.board]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        3
+    );
+}
+
+#[test]
 fn charts_reports_keep_complete_memberships_metrics_and_canonical_previews() {
     use boardcraft_mobile_edit_client::{
         ChartAggregationKind, ChartDateBucket, ChartWidgetDefinition, ChartWidgetKind, EditClient,

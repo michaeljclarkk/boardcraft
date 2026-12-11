@@ -539,6 +539,8 @@ pub(crate) struct GqlViewFilters {
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "SavedView")]
 pub(crate) struct GqlSavedView {
+    #[serde(default)]
+    pub issues: Vec<String>,
     pub id: Uuid,
     pub name: String,
     pub filter: String,
@@ -568,6 +570,8 @@ pub(crate) enum GqlViewKind {
     Gantt,
     #[graphql(name = "charts")]
     Charts,
+    #[graphql(name = "form")]
+    Form,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
@@ -578,6 +582,84 @@ pub(crate) struct GqlMapPoint {
     pub address: String,
     pub latitude: String,
     pub longitude: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "FormSubmitAgainMode")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlFormSubmitAgainMode {
+    #[graphql(name = "none")]
+    None,
+    #[graphql(name = "button")]
+    Button,
+}
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "FormHeaderAlignment")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlFormHeaderAlignment {
+    #[graphql(name = "left")]
+    Left,
+    #[graphql(name = "center")]
+    Center,
+    #[graphql(name = "right")]
+    Right,
+}
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "BoardFormQuestionKind")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlBoardFormQuestionKind {
+    #[graphql(name = "column")]
+    Column,
+    #[graphql(name = "files")]
+    Files,
+    #[graphql(name = "signature")]
+    Signature,
+}
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "BoardFormDefinition")]
+pub(crate) struct GqlBoardFormDefinition {
+    pub title: String,
+    pub description: String,
+    pub accent_color: String,
+    pub background_color: String,
+    pub header_alignment: GqlFormHeaderAlignment,
+    pub destination_group_id: String,
+    pub accept_responses: bool,
+    pub submit_button_text: String,
+    pub success_title: String,
+    pub success_message: String,
+    pub submit_again: GqlFormSubmitAgainMode,
+    pub import_issues: Vec<String>,
+    pub questions: Vec<GqlBoardFormQuestion>,
+}
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "BoardFormQuestion")]
+pub(crate) struct GqlBoardFormQuestion {
+    pub column_id: String,
+    pub kind: GqlBoardFormQuestionKind,
+    pub title: String,
+    pub description: String,
+    pub visible: bool,
+    pub required: bool,
+    pub show_when: Option<GqlBoardFormCondition>,
+}
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "BoardFormCondition")]
+pub(crate) struct GqlBoardFormCondition {
+    pub column_id: String,
+    pub values: Vec<String>,
+}
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "BoardFormResult")]
+pub(crate) struct GqlBoardFormResult {
+    pub submission_id: Uuid,
+    pub board_id: Uuid,
+    pub view_id: Uuid,
+    pub item_id: Uuid,
+    pub form_revision: i32,
+    pub success_title: String,
+    pub success_message: String,
+    pub submit_again: GqlFormSubmitAgainMode,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLEnum)]
@@ -830,6 +912,7 @@ pub(crate) struct GqlViewColumnWidth {
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "ViewSettings")]
 pub(crate) struct GqlViewSettings {
+    pub form: Option<GqlBoardFormDefinition>,
     #[serde(default)]
     pub chart_widgets: Vec<GqlChartWidgetDefinition>,
     pub search: String,
@@ -1468,6 +1551,10 @@ fn payload(kind: GqlColumnKind, value: Value) -> Result<GqlCellPayload, String> 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "BoardColumn")]
 pub(crate) struct GqlBoardColumn {
+    #[serde(default)]
+    pub legacy_field: Option<String>,
+    #[serde(default)]
+    pub is_imported_connection: bool,
     pub id: Uuid,
     pub title: String,
     pub kind: GqlColumnKind,
@@ -1706,10 +1793,10 @@ pub(crate) struct GqlFileEntry {
 #[graphql(name = "FilePage")]
 pub(crate) struct GqlFilePage {
     pub board_id: Uuid,
-    pub column_id: Uuid,
+    pub column_id: Option<Uuid>,
     pub item_id: Uuid,
     pub item_revision: i32,
-    pub column_revision: i32,
+    pub column_revision: Option<i32>,
     pub total_count: i32,
     pub files: Vec<GqlFileEntry>,
     pub has_more: bool,

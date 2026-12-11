@@ -775,6 +775,8 @@ pub(super) fn project_table(
             .columns
             .into_iter()
             .map(|column| BoardColumn {
+                legacy_field: column.legacy_field,
+                is_imported_connection: column.is_imported_connection,
                 id: column.id,
                 title: column.title,
                 kind: from_kind(column.kind),
@@ -830,6 +832,8 @@ pub(super) fn project_table(
             .hidden_columns
             .into_iter()
             .map(|column| BoardColumn {
+                legacy_field: column.legacy_field,
+                is_imported_connection: column.is_imported_connection,
                 id: column.id,
                 title: column.title,
                 kind: from_kind(column.kind),

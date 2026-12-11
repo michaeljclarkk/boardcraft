@@ -1320,14 +1320,15 @@ pub fn apply_snapshot(
         // The import owns a brand-new board, so it writes the definition
         // directly. Cell values still go through the typed `save_cell` rules.
         tx.execute(
-            "INSERT INTO board_columns(board_id,id,title,kind,position,width)
-             VALUES($1,$2,$3,$4,$5,180)",
+            "INSERT INTO board_columns(board_id,id,title,kind,position,width,is_imported_connection)
+             VALUES($1,$2,$3,$4,$5,180,$6)",
             &[
                 &board.as_uuid(),
                 &id,
                 &title.chars().take(160).collect::<String>(),
                 &column_kind(kind).as_str(),
                 &position,
+                &(kind==Kind::Connect),
             ],
         )?;
         let status_keys = if kind == Kind::Status {

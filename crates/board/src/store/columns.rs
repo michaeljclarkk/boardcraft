@@ -587,6 +587,8 @@ pub fn read_user_presentation(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoardColumn {
+    pub legacy_field: Option<String>,
+    pub is_imported_connection: bool,
     pub id: Uuid,
     pub title: String,
     pub kind: ColumnKind,
@@ -1881,7 +1883,7 @@ fn read_column_definitions(
                     auto_number_prefix,auto_number_across_board,auto_number_descending,progress_sources,progress_weights,
                     formula_expression,formula_scope,mirror_connection_column_id,mirror_board_ids,mirror_column_ids,
                     mirror_numbers,mirror_done_only,extraction_source_column_id,extraction_mode,
-                    extraction_instructions FROM board_columns
+                    extraction_instructions,legacy_field,is_imported_connection FROM board_columns
         WHERE board_id=$1 AND state=$2 ORDER BY position,id",
             &[&board.as_uuid(), &state],
         )?
@@ -1889,6 +1891,8 @@ fn read_column_definitions(
         .map(|row| {
             let kind = ColumnKind::read(row.get(2))?;
             Ok(BoardColumn {
+                legacy_field: row.get(25),
+                is_imported_connection: row.get(26),
                 id: row.get(0),
                 title: row.get(1),
                 kind,

@@ -2,7 +2,7 @@
 id: views
 name: Views and charts
 order: 6
-percent: 60
+percent: 75
 code: crates/board/src/views.rs, crates/boardcraft-ui/src/groups/views.rs, crates/boardcraft-ui/src/groups/map.rs, crates/boardcraft-ui/src/session.rs
 ---
 # Views and charts
@@ -19,6 +19,8 @@ Saved views, filters, sorting, grouping, chart settings and forms. Shared and pe
 - [ ] All supported views.
 
 ## Notes
+
+2026-12-11: Forms now has one shared Rust editor/response workflow on Windows, Chrome and the dedicated Pixel. Canonical settings, conditions, typed answers, independent retained editor/response drafts, peer revision review, internal sharing and atomic item/cells/files/automation/receipt submission are connected. Native Enter validation accepted required Capacity0 and the created item retained admin/Stuck/0. Chrome restored an answer across actual reload, submitted and opened its canonical item URL. Android submitted real standalone document/signature files, opened both stored previews, returned to its custom receipt and cleared the next response. Final mobile Discard is wholly reachable. Live Results exposed a local-mount defect; G routes through normal Workspace navigation and all three final clients visibly select Main table with the five original venues. Seventeen shared regressions, final five Forms/Workspace checks, client/HTTP checks, formatting and all three builds pass. Views **60 → 75%** after these observations. Native signature picker restrictions, exact OS input/preview appearance, historical import metadata and broader live variants remain explicit; full catalogue/Main/presets/personal ordering/defaults/management follows. [Forms evidence and IDs](../docs/workflows.md#2026-12-11--forms-on-the-linked-demo-boards). Concurrent `/root/kanban_ui`, `/root/kanban_platform`, `/root/views_rules`, all GPT-6.1 Sol high.
 
 2026-12-11: Charts now has one shared Rust dashboard/editor for Bar, Pie, Donut, Line, Area, Stacked bar, Numbers and the existing offline Map viewport. Final Windows, Chrome and dedicated Pixel builds agree on Status1/4, five matches/plotted/total, four locations and Capacity sum25. All six calculations were compared with Tuesday; final Windows reads Count5, Sum25, Average6.25, Median5, Min−5 and Max20. Android saved Numbers; Chrome moved it before Map and Android restored the order, observed by Windows. Final phone title focus hides the dock, disclosure blur restores it, dashboard pan reaches controls and embedded Map width matches the reference. Nine Charts checks, six reused-control regressions, client/HTTP checks, formatting and all three builds pass. Views **45 → 60%** after visible verification. Rotated stacked labels, native select-focused dock suppression, shell/theme geometry and broader live variants remain open; Forms and full catalogue/creation/order/defaults are next. [Charts evidence](../docs/workflows.md#2026-12-11--charts-on-the-linked-demo-boards). Concurrent `/root/kanban_ui`, `/root/kanban_platform` and `/root/views_rules`, all GPT-6.1 Sol high.
 

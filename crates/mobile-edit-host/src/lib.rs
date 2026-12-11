@@ -93,6 +93,7 @@ enum ApiError {
     ItemImportRejected(u16, String),
     SelectionRejected(&'static str),
     ViewRejected(&'static str),
+    FormRejected(u16, &'static str, String),
     ExportRejected(&'static str),
 }
 
@@ -142,6 +143,7 @@ impl ApiError {
             Self::ItemImportRejected(status, _) => (*status, Some("item_import_rejected")),
             Self::SelectionRejected(code) => (422, Some(code)),
             Self::ViewRejected(code) => (422, Some(code)),
+            Self::FormRejected(status, code, _) => (*status, Some(code)),
             Self::ExportRejected(_) => (400, Some("VALIDATION")),
         }
     }
@@ -414,7 +416,8 @@ impl Host {
                     Err(error) => {
                         let (status, code) = error.wire();
                         let body = match (&error, code) {
-                            (ApiError::ItemImportRejected(_, message), Some(code)) => {
+                            (ApiError::ItemImportRejected(_, message), Some(code))
+                            | (ApiError::FormRejected(_,_,message),Some(code)) => {
                                 serde_json::json!({ "code": code, "message": message })
                                     .to_string()
                                     .into_bytes()
@@ -592,6 +595,16 @@ fn dispatch(
             };
             item_import::upload(db, req, &path, &actor)
         }
+        _ if mode != Mode::Scoped
+            && path.ends_with("/form-submissions")
+            && req.method() == &Method::Post =>
+        {
+            let actor = match &session_actor {
+                Some(actor) => actor.clone(),
+                None => access::Actor::Session(access::bearer(req)?),
+            };
+            view_settings_route(db, req, &path, actor, hub)
+        }
         _ if mode != Mode::Scoped && selection::export_board(req.method(), &path).is_some() => {
             let actor = match &session_actor {
                 Some(actor) => actor.clone(),
@@ -684,7 +697,10 @@ fn operation(
         _ if navigation && path.starts_with("/navigation/connections/") => {
             connections::route(db, req, &path, actor(), hub)
         }
-        _ if navigation && path.starts_with("/navigation/files/") => {
+        _ if navigation
+            && (path.starts_with("/navigation/files/")
+                || path.starts_with("/navigation/item-files/")) =>
+        {
             files::route(db, req, &path, actor())
         }
         _ if navigation && path.starts_with("/navigation/tags/") => {
@@ -1584,7 +1600,14 @@ fn is_view_settings_route(method: &Method, path: &str) -> bool {
         (Method::Post, ["navigation", "boards", _, "views", _, "map"])
             | (
                 Method::Post,
-                ["navigation", "boards", _, "views", _, "visual" | "charts"]
+                [
+                    "navigation",
+                    "boards",
+                    _,
+                    "views",
+                    _,
+                    "visual" | "charts" | "form-submissions"
+                ]
             )
             | (
                 Method::Post,
@@ -1611,6 +1634,7 @@ fn view_settings_route(
         Save(views::MapViewDraft),
         Visual(Uuid, views::VisualQuery),
         Charts(Uuid, views::VisualQuery),
+        SubmitForm(Uuid, views::SubmitBoardForm, Vec<views::BoardFormUpload>),
         SaveVisual(views::VisualViewDraft),
         CreateKanban(Uuid, views::CreateKanbanItem),
         Facets(views::ViewFacetsQuery),
@@ -1630,6 +1654,10 @@ fn view_settings_route(
         .ok_or(404u16)?;
     // Buffer a bounded draft before taking the board's database locks.
     let request = match (req.method(), parts.as_slice()) {
+        (Method::Post, ["navigation", "boards", _, "views", view, "form-submissions"]) => {
+            let (input, uploads) = read_form_submission(req)?;
+            Request::SubmitForm(Uuid::parse_str(view).map_err(|_| 404u16)?, input, uploads)
+        }
         (Method::Post, ["navigation", "boards", _, "views", view, "charts"]) => Request::Charts(
             Uuid::parse_str(view).map_err(|_| 404u16)?,
             read_json_limit(req, MAP_SETTINGS_REQUEST_LIMIT)?,
@@ -1665,7 +1693,10 @@ fn view_settings_route(
     };
     let write = matches!(
         &request,
-        Request::Save(_) | Request::SaveVisual(_) | Request::CreateKanban(_, _)
+        Request::Save(_)
+            | Request::SaveVisual(_)
+            | Request::CreateKanban(_, _)
+            | Request::SubmitForm(..)
     );
     let mut tx = db
         .build_transaction()
@@ -1686,12 +1717,37 @@ fn view_settings_route(
         } else {
             access::Operation::SelectedRead
         },
-    )?;
+    )
+    .map_err(|status| {
+        if matches!(&request, Request::SubmitForm(..)) && status == 403 {
+            ApiError::FormRejected(
+                403,
+                "ACCESS",
+                "This account needs item editing access to respond.".into(),
+            )
+        } else {
+            ApiError::Status(status)
+        }
+    })?;
     let map_error = |error| match error {
         views::ViewError::Validation(code) => ApiError::ViewRejected(code),
+        views::ViewError::FormInvalid(message) => {
+            ApiError::FormRejected(422, "VALIDATION", message)
+        }
         error => ApiError::Status(view_error(error)),
     };
     let body = match request {
+        Request::SubmitForm(view,input,uploads)=>serde_json::to_vec(
+            &views::submit_board_form(&mut tx,board,view,account.id,&input,&uploads).map_err(|error|match error {
+                views::FormError::Rejected{code,message}=>ApiError::FormRejected(match code {"CONFLICT"=>409,"ACCESS"=>403,"NOT_FOUND"=>404,_=>422},code,message),
+                views::FormError::Database(error)=>{
+                    log::error!("form submission sqlstate={:?}",error.code());
+                    if error.code().is_some_and(|code|matches!(code.code(),"23505"|"40001"|"40P01"|"55P03")) {
+                        ApiError::FormRejected(409,"CONFLICT","The board changed while your response was being saved. Your answers are retained; retry.".into())
+                    } else {ApiError::Status(503)}
+                }
+            })?
+        ).expect("serializable form result"),
         Request::Charts(view, query) => serde_json::to_vec(
             &views::chart_report(&mut tx, board, account.id, view, query).map_err(map_error)?,
         )
@@ -1792,10 +1848,150 @@ fn visual_context(
     })
 }
 
+fn read_form_submission(
+    req: &mut dyn WireRequest,
+) -> Result<(views::SubmitBoardForm, Vec<views::BoardFormUpload>), ApiError> {
+    let invalid = || {
+        ApiError::FormRejected(
+            422,
+            "VALIDATION",
+            "The form response could not be read. Your answers are retained; reload and retry."
+                .into(),
+        )
+    };
+    let content_type = req
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Content-Type"))
+        .map(|h| h.value.as_str())
+        .unwrap_or("application/json")
+        .to_owned();
+    if content_type.starts_with("application/json") {
+        return Ok((
+            read_json_limit(req, MAP_SETTINGS_REQUEST_LIMIT).map_err(|_| invalid())?,
+            Vec::new(),
+        ));
+    }
+    let boundary = content_type
+        .strip_prefix("multipart/form-data;")
+        .and_then(|v| {
+            v.split(';')
+                .find_map(|part| part.trim().strip_prefix("boundary="))
+        })
+        .map(|v| v.trim_matches('"'))
+        .filter(|v| {
+            !v.is_empty() && v.len() <= 70 && v.bytes().all(|b| b.is_ascii_graphic() && b != b'"')
+        })
+        .ok_or_else(invalid)?;
+    let limit = 22 * 1024 * 1024;
+    let body = req.read_limited(limit + 1).map_err(|_| {
+        ApiError::FormRejected(
+            413,
+            "VALIDATION",
+            "The response files exceed 20 MiB.".into(),
+        )
+    })?;
+    if body.len() as u64 > limit {
+        return Err(ApiError::FormRejected(
+            413,
+            "VALIDATION",
+            "The response files exceed 20 MiB.".into(),
+        ));
+    }
+    let delimiter = format!("--{boundary}");
+    let marker = format!("\r\n{delimiter}");
+    if !body.starts_with(delimiter.as_bytes()) {
+        return Err(invalid());
+    }
+    let mut offset = delimiter.len();
+    let mut input = None;
+    let mut uploads = Vec::new();
+    loop {
+        if body.get(offset..offset + 2) == Some(b"--") {
+            if !matches!(body.get(offset + 2..), Some(b"") | Some(b"\r\n")) {
+                return Err(invalid());
+            }
+            break;
+        }
+        if body.get(offset..offset + 2) != Some(b"\r\n") {
+            return Err(invalid());
+        }
+        offset += 2;
+        let header_end = body[offset..]
+            .windows(4)
+            .position(|bytes| bytes == b"\r\n\r\n")
+            .filter(|index| *index <= 16384)
+            .ok_or_else(invalid)?
+            + offset;
+        let headers = std::str::from_utf8(&body[offset..header_end]).map_err(|_| invalid())?;
+        let disposition = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("Content-Disposition: "))
+            .filter(|line| line.starts_with("form-data;"))
+            .ok_or_else(invalid)?;
+        let attribute = |name: &str| multipart_attribute(disposition, name);
+        let name = attribute("name").ok_or_else(invalid)?;
+        let start = header_end + 4;
+        let end = start
+            + body[start..]
+                .windows(marker.len())
+                .position(|bytes| bytes == marker.as_bytes())
+                .ok_or_else(invalid)?;
+        if name == "input" {
+            if input.is_some() || end - start > 2 * 1024 * 1024 || attribute("filename").is_some() {
+                return Err(invalid());
+            }
+            input = Some(serde_json::from_slice(&body[start..end]).map_err(|_| invalid())?);
+        } else {
+            if uploads.len() >= 10 {
+                return Err(invalid());
+            }
+            uploads.push(views::BoardFormUpload {
+                id: Uuid::parse_str(&name).map_err(|_| invalid())?,
+                name: attribute("filename").ok_or_else(invalid)?.to_owned(),
+                content: body[start..end].to_vec(),
+            });
+        }
+        offset = end + 2 + delimiter.len();
+    }
+    Ok((input.ok_or_else(invalid)?, uploads))
+}
+
+fn multipart_attribute(disposition: &str, target: &str) -> Option<String> {
+    let (_, mut rest) = disposition.split_once(';')?;
+    while !rest.trim().is_empty() {
+        rest = rest.trim_start();
+        let (key, value) = rest.split_once('=')?;
+        let value = value.trim_start().strip_prefix('"')?;
+        let mut text = String::new();
+        let mut escaped = false;
+        let mut end = None;
+        for (offset, ch) in value.char_indices() {
+            if escaped {
+                text.push(ch);
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                end = Some(offset + 1);
+                break;
+            } else {
+                text.push(ch);
+            }
+        }
+        let tail = &value[end?..];
+        if key.trim() == target {
+            return Some(text);
+        }
+        rest = tail.trim_start().strip_prefix(';').unwrap_or("");
+    }
+    None
+}
+
 fn view_error(error: views::ViewError) -> u16 {
     match error {
         views::ViewError::Invalid => 422,
-        views::ViewError::Validation(_) => 422,
+        views::ViewError::Validation(_) | views::ViewError::FormInvalid(_) => 422,
         views::ViewError::Conflict => 409,
         views::ViewError::Missing => 404,
         views::ViewError::Permission => 403,

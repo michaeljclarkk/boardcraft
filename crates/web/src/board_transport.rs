@@ -600,6 +600,40 @@ impl BoardTransport for BrowserSessionTransport {
             session::read_visual_report(&s.binding, board, view, &query, &s.executor).await
         })
     }
+    fn submit_board_form(
+        &self,
+        b: Uuid,
+        v: Uuid,
+        i: SubmitBoardForm,
+        u: Vec<BoardFormUpload>,
+    ) -> boardcraft_ui::session::FormSubmitFuture {
+        let s = self.clone();
+        Box::pin(
+            async move { session::submit_board_form(&s.binding, b, v, &i, &u, &s.executor).await },
+        )
+    }
+    fn save_board_form(
+        &self,
+        b: Uuid,
+        i: SaveVisualView,
+    ) -> boardcraft_ui::session::FormSaveFuture {
+        let s = self.clone();
+        Box::pin(async move { session::save_board_form(&s.binding, b, &i, &s.executor).await })
+    }
+    fn read_item_files(&self, b: Uuid, i: Uuid, o: u32) -> BoardFuture<FilePage> {
+        let s = self.clone();
+        Box::pin(async move { session::read_item_files(&s.binding, b, i, o, &s.executor).await })
+    }
+    fn read_item_file(&self, b: Uuid, i: Uuid, f: Uuid) -> BoardFuture<Vec<u8>> {
+        let s = self.clone();
+        Box::pin(async move { session::read_item_file(&s.binding, b, i, f, &s.executor).await })
+    }
+    fn remove_item_file(&self, b: Uuid, i: Uuid, f: Uuid, r: i64) -> BoardFuture<()> {
+        let s = self.clone();
+        Box::pin(
+            async move { session::remove_item_file(&s.binding, b, i, f, r, &s.executor).await },
+        )
+    }
     fn read_chart_report(
         &self,
         board: Uuid,
