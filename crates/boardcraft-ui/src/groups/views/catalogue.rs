@@ -206,6 +206,22 @@ impl ViewsDialog {
                     Ok((catalog, target)) => {
                         dialog.reading = false;
                         dialog.notice.clear();
+                        let mounted_view = match &operation {
+                            Operation::Select(id) => catalog.views.iter().find(|view| view.id == *id).and_then(|saved| {
+                                if saved.board_id != dialog.board || (saved.kind == ViewKind::Map && saved.settings.is_none()) {
+                                    return None;
+                                }
+                                dialog.owner.upgrade().and_then(|owner| {
+                                    let owner = owner.read(cx);
+                                    owner.map_view.as_ref().and_then(|screen| {
+                                        let mounted = screen.read(cx);
+                                        (owner.board == saved.board_id && mounted.view_id() == *id && mounted.kind() == saved.kind)
+                                            .then(|| (screen.clone(), saved.clone()))
+                                    })
+                                })
+                            }),
+                            _ => None,
+                        };
                         let renamed = match &operation {
                             Operation::Save(input, false) if dialog.rename.as_ref().is_some_and(|(view, _)| view.id == input.id) => Some(input.id),
                             _ => None,
@@ -223,7 +239,23 @@ impl ViewsDialog {
                         if let Some(id) = target {
                             dialog.active = Some(id);
                             dialog.close_surface(w, cx);
-                            let _ = dialog.owner.update(cx, |_, cx| cx.emit(OpenView(id)));
+                            if let Some((screen, saved)) = mounted_view {
+                                let owner = dialog.owner.clone();
+                                w.defer(cx, move |w, cx| {
+                                    let Some(table) = owner.upgrade() else { return };
+                                    let still_mounted = table.read(cx).map_view.as_ref().is_some_and(|mounted| mounted.entity_id() == screen.entity_id());
+                                    if !still_mounted { return; }
+                                    if saved.kind == ViewKind::Map {
+                                        // A newer accepted definition remains intact if this catalogue snapshot is older.
+                                        screen.update(cx, |screen, cx| {
+                                            screen.accept_saved_definition(saved.board_id, saved.id, saved.revision, &saved, 0, w, cx);
+                                        });
+                                    }
+                                    table.update(cx, |table, cx| table.reload(w, cx));
+                                });
+                            } else {
+                                let _ = dialog.owner.update(cx, |_, cx| cx.emit(OpenView(id)));
+                            }
                         }
                     }
                     Err(error) => {

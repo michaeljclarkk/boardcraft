@@ -352,7 +352,7 @@ impl ViewScreen {
             cx,
         )
     }
-    fn accept_saved_definition(
+    pub(super) fn accept_saved_definition(
         &mut self,
         board: Uuid,
         view: Uuid,
@@ -4503,6 +4503,136 @@ mod tests {
         w.click("map-location-column", cx);
         w.press("down", cx);
         w.press("enter", cx);
+    }
+
+    #[gpui_kit::test]
+    async fn map_catalogue_select_adopts_peer_definition_without_remounting_personal_draft(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::RefCell, rc::Rc};
+        let board = Uuid::from_u128(201);
+        let executor = cx.background_executor.clone();
+        for (retained, changed_kind) in [(false, false), (true, false), (false, true)] {
+            let (handle, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+            let mut old = view();
+            old.board_id = board;
+            old.settings.as_mut().unwrap().location_column_id = Some(Uuid::from_u128(500));
+            let mut latest = old.clone();
+            latest.name = "Peer renamed Map".into();
+            latest.position = 3;
+            latest.revision = 2;
+            latest.settings.as_mut().unwrap().location_column_id = Some(Uuid::from_u128(501));
+            latest.settings.as_mut().unwrap().search = "Peer saved search".into();
+            if changed_kind {
+                latest.kind = boardcraft_mobile_edit_client::ViewKind::Charts;
+                latest.settings = Some(boardcraft_mobile_edit_client::ViewSettings::default());
+            }
+            let binding = cx
+                .update_window(handle, |_, w, cx| {
+                    table.update(cx, |table, cx| {
+                        assert!(table.saved_views.is_none());
+                        let binding = crate::session::Session::with_snapshot_and_views_for_tests(
+                            table.read.clone(),
+                            vec![latest.clone()],
+                        );
+                        table.binding = binding.clone();
+                        let mut columns = crate::groups::columns::tests::snapshot(160);
+                        for column in &mut columns.columns {
+                            column.kind = boardcraft_mobile_edit_client::ColumnKind::Location;
+                        }
+                        table.columns.accepted = Some(columns);
+                        table.mount_saved_view(&old, None, None, w, cx);
+                        binding
+                    })
+                })
+                .unwrap();
+            cx.run_until_parked();
+            let catalog = crate::session::read_view_catalog(&binding, board, &executor)
+                .await
+                .unwrap();
+            let before_revision = catalog.selection_revision;
+            let screen = cx
+                .update_window(handle, |_, w, cx| {
+                    table.update(cx, |table, cx| {
+                        table.accept_view_catalog(catalog, old.id, w, cx)
+                    });
+                    w.render_frame(cx);
+                    let screen = table.read(cx).map_view.clone().unwrap();
+                    assert_eq!(screen.read(cx).view, old);
+                    if retained {
+                        w.click("board-search-input", cx);
+                        w.press("secondary-a", cx);
+                        w.input("Personal retained search", cx);
+                    }
+                    screen
+                })
+                .unwrap();
+            cx.background_executor
+                .advance_clock(std::time::Duration::from_millis(300));
+            cx.run_until_parked();
+            let navigation = Rc::new(RefCell::new(Vec::new()));
+            let _events = cx.update(|cx| {
+                let navigation = navigation.clone();
+                cx.subscribe(&table, move |_, event: &crate::groups::OpenView, _| {
+                    navigation.borrow_mut().push(event.0);
+                })
+            });
+            cx.update_window(handle, |_, w, cx| {
+                table.update(cx, |table, cx| table.open_views(w, cx));
+                w.render_frame(cx);
+                assert!(w.find(format!("open-view-{}", old.id)).visible());
+                w.click(format!("open-view-{}", old.id), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let accepted = crate::session::read_view_catalog(&binding, board, &executor)
+                .await
+                .unwrap();
+            assert_eq!(accepted.selected_view_id, old.id);
+            assert!(accepted.selection_revision > before_revision);
+            assert_eq!(
+                navigation.borrow().as_slice(),
+                if changed_kind { vec![old.id] } else { vec![] }.as_slice(),
+                "only a changed view kind emits navigation"
+            );
+            cx.update_window(handle, |_, w, cx| {
+                w.render_frame(cx);
+                assert_eq!(table.read(cx).map_view.as_ref(), Some(&screen));
+                if changed_kind {
+                    assert_eq!(
+                        screen.read(cx).view,
+                        old,
+                        "a different kind must not be adopted by Map"
+                    );
+                    return;
+                }
+                assert_eq!(screen.read(cx).view, latest);
+                if retained {
+                    let draft = screen.read(cx).draft.as_ref().unwrap();
+                    assert_eq!(draft.revision, old.revision);
+                    assert_eq!(draft.settings.search, "Personal retained search");
+                    assert_eq!(
+                        draft.settings.location_column_id,
+                        Some(Uuid::from_u128(500))
+                    );
+                    assert_eq!(
+                        w.find("board-search-input").value(),
+                        Some("Personal retained search")
+                    );
+                } else {
+                    assert!(screen.read(cx).draft.is_none());
+                    assert_eq!(
+                        screen.read(cx).settings_snapshot(),
+                        latest.settings.clone().unwrap()
+                    );
+                    assert_eq!(
+                        w.find("board-search-input").value(),
+                        Some("Peer saved search")
+                    );
+                }
+            })
+            .unwrap();
+        }
     }
 
     #[gpui_kit::test]
