@@ -18,6 +18,8 @@ pub(super) struct CalendarState {
     jump_today: bool,
     month_input: Option<Entity<InputState>>,
     _month_events: Option<Subscription>,
+    month_control_focus: Option<FocusHandle>,
+    _month_control_events: Vec<Subscription>,
     month_picker: Option<Entity<MonthPickerState>>,
     _picker_events: Option<Subscription>,
     pub(super) month_popup: bool,
@@ -305,51 +307,199 @@ mod tests {
     fn calendar_month_year_popup_selects_all_months_and_preserves_editable_navigation(
         cx: &mut TestAppContext,
     ) {
-        let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
-        cx.update_window(window, |_, w, cx| {
-            mount(
-                &table,
-                vec![item(1, Some("2024-02-15"), None)],
-                UserWeekStart::Monday,
-                w,
-                cx,
-            );
-            w.render_frame(cx);
-            w.click("calendar-open-month-picker", cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        cx.update_window(window, |_, w, cx| {
-            w.render_frame(cx);
-            for month in 1..=12 {
-                assert!(w.find(format!("calendar-month-{month}")).visible());
+        for kind in [ViewKind::Calendar, ViewKind::Timeline, ViewKind::Gantt] {
+            for presentation in [UiPresentation::Desktop, UiPresentation::Mobile] {
+                let (window, table) =
+                    crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+                let width = if presentation.is_touch() { 360. } else { 1100. };
+                cx.simulate_window_resize(window, gpui_kit::size(px(width), px(1000.)));
+                let retained = cx.update_window(window, |_, w, cx| {
+                    table.update(cx, |table, cx| table.set_presentation(presentation, cx));
+                    let screen = mount_kind(
+                        &table,
+                        vec![item(1, Some("2024-02-15"), None)],
+                        UserWeekStart::Monday,
+                        kind,
+                        w,
+                        cx,
+                    );
+                    w.render_frame(cx);
+                    if presentation.is_touch() {
+                        assert!(w.find("map-find-dock-overlay").visible());
+                    } else {
+                        assert!(w.try_find("map-find-dock-overlay").is_none());
+                    }
+                    if presentation.is_touch() {
+                        let trigger = w.find("calendar-open-month-picker").bounds();
+                        let pan = (trigger.right() - w.viewport_size().width + px(16.)).max(px(0.));
+                        let offset = screen.read(cx).calendar.scroll.offset();
+                        screen.read(cx).calendar.scroll.set_offset(gpui_kit::point(-pan, offset.y));
+                        w.render_frame(cx);
+                    }
+                    let input = w.find("calendar-go-month").bounds();
+                    let trigger = w.find("calendar-open-month-picker").bounds();
+                    assert!(w.find("calendar-open-month-picker").visible());
+                    assert!(trigger.left() >= px(0.) && trigger.right() <= w.viewport_size().width
+                        && trigger.top() >= px(0.) && trigger.bottom() <= w.viewport_size().height,
+                        "{kind:?}/{presentation:?}: month trigger is reachable inside the viewport: {trigger:?}");
+                    assert!(trigger.left() >= input.left() && trigger.right() <= input.right()
+                        && trigger.top() >= input.top() && trigger.bottom() <= input.bottom(),
+                        "{kind:?}/{presentation:?}: trigger {trigger:?} must be inside month input {input:?}");
+                    let retained = (
+                        screen.read(cx).calendar.month_input.as_ref().unwrap().entity_id(),
+                        screen.read(cx).calendar.month_picker.as_ref().unwrap().entity_id(),
+                    );
+                    w.click("calendar-open-month-picker", cx);
+                    retained
+                }).unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    w.render_frame(cx);
+                    let screen = table.read(cx).map_view.clone().unwrap();
+                    assert!(w.find("calendar-month-picker").visible());
+                    assert!(screen.read(cx).calendar_month_control_focused(w, cx));
+                    assert!(w.try_find("map-find-dock-overlay").is_none());
+                    w.press("escape", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    w.render_frame(cx);
+                    let screen = table.read(cx).map_view.clone().unwrap();
+                    assert!(!screen.read(cx).calendar.month_popup);
+                    assert!(w.try_find("calendar-month-picker").is_none());
+                    assert!(
+                        screen.read(cx).calendar_month_control_focused(w, cx),
+                        "{kind:?}/{presentation:?}: Escape retains focus in the month control"
+                    );
+                    assert!(w.try_find("map-find-dock-overlay").is_none());
+                    if kind == ViewKind::Calendar {
+                        let target = month_days((2024, 2), UserWeekStart::Monday)
+                            .into_iter()
+                            .find_map(|day| {
+                                let id = format!("calendar-day-{}", civil_key(day).unwrap());
+                                let bounds = w.find(id.clone()).bounds();
+                                let point = bounds.origin + gpui_kit::point(px(20.), px(60.));
+                                (point.x >= px(8.)
+                                    && point.x <= w.viewport_size().width - px(8.)
+                                    && point.y >= px(0.)
+                                    && point.y < w.viewport_size().height - px(80.))
+                                .then_some(id)
+                            })
+                            .expect("a blank date cell remains reachable after the horizontal pan");
+                        w.click_at(target, gpui_kit::point(px(20.), px(60.)), cx);
+                    } else {
+                        let target = format!("interval-track-{}", Uuid::from_u128(1));
+                        let track = w.find(target.clone()).bounds();
+                        let x = w.find("interval-pinned-header").bounds().right() + px(8.);
+                        assert!(x < w.viewport_size().width - px(8.));
+                        let offset = gpui_kit::point(x - track.left(), track.size.height - px(2.));
+                        assert!(offset.x >= px(0.) && offset.x < track.size.width);
+                        w.click_at(target, offset, cx);
+                    }
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    w.render_frame(cx);
+                    let screen = table.read(cx).map_view.clone().unwrap();
+                    assert!(screen.read(cx).calendar.selected.is_none());
+                    assert!(
+                        !screen.read(cx).calendar_month_control_focused(w, cx),
+                        "{kind:?}/{presentation:?}: a blank grid click blurs the month control"
+                    );
+                    if presentation.is_touch() {
+                        assert!(w.find("map-find-dock-overlay").visible());
+                    } else {
+                        assert!(w.try_find("map-find-dock-overlay").is_none());
+                    }
+                    w.click("calendar-open-month-picker", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    w.render_frame(cx);
+                    for month in 1..=12 {
+                        assert!(w.find(format!("calendar-month-{month}")).visible());
+                    }
+                    w.click("calendar-month-7", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    let screen = table.read(cx).map_view.clone().unwrap();
+                    assert_eq!(screen.read(cx).calendar.month, Some((2024, 7)));
+                    assert!(!screen.read(cx).calendar.month_popup);
+                    w.click("calendar-open-month-picker", cx);
+                    w.click("calendar-YearToggle", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    w.render_frame(cx);
+                    w.click("calendar-year-2025", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    let screen = table.read(cx).map_view.clone().unwrap();
+                    assert_eq!(screen.read(cx).calendar.month, Some((2025, 7)));
+                    w.render_frame(cx);
+                    assert_eq!(w.find("calendar-go-month").value(), Some("2025-07"));
+                    if screen.read(cx).calendar.month_popup {
+                        w.press("escape", cx);
+                        w.render_frame(cx);
+                    }
+                    w.click("calendar-open-month-picker", cx);
+                    w.render_frame(cx);
+                    assert!(w.find("calendar-month-picker").visible());
+                    w.press("escape", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    let screen = table.read(cx).map_view.clone().unwrap();
+                    w.render_frame(cx);
+                    assert!(!screen.read(cx).calendar.month_popup);
+                    assert!(w.try_find("calendar-month-picker").is_none());
+                    assert_eq!(screen.read(cx).calendar.month, Some((2025, 7)));
+                    w.click("calendar-go-month", cx);
+                    w.press("secondary-a", cx);
+                    w.input("2026-11", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    let screen = table.read(cx).map_view.clone().unwrap();
+                    w.render_frame(cx);
+                    assert_eq!(screen.read(cx).calendar.month, Some((2026, 11)));
+                    assert_eq!(w.find("calendar-go-month").value(), Some("2026-11"));
+                    assert!(screen.read(cx).calendar_month_control_focused(w, cx));
+                    assert!(w.try_find("map-find-dock-overlay").is_none());
+                    assert_eq!(
+                        screen
+                            .read(cx)
+                            .calendar
+                            .month_input
+                            .as_ref()
+                            .unwrap()
+                            .entity_id(),
+                        retained.0
+                    );
+                    assert_eq!(
+                        screen
+                            .read(cx)
+                            .calendar
+                            .month_picker
+                            .as_ref()
+                            .unwrap()
+                            .entity_id(),
+                        retained.1
+                    );
+                })
+                .unwrap();
             }
-            w.click("calendar-month-7", cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        cx.update_window(window, |_, w, cx| {
-            let screen = table.read(cx).map_view.clone().unwrap();
-            assert_eq!(screen.read(cx).calendar.month, Some((2024, 7)));
-            assert!(!screen.read(cx).calendar.month_popup);
-            w.click("calendar-open-month-picker", cx);
-            w.click("calendar-YearToggle", cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        cx.update_window(window, |_, w, cx| {
-            w.render_frame(cx);
-            w.click("calendar-year-2025", cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        cx.update_window(window, |_, w, cx| {
-            let screen = table.read(cx).map_view.clone().unwrap();
-            assert_eq!(screen.read(cx).calendar.month, Some((2025, 7)));
-            w.render_frame(cx);
-            assert_eq!(w.find("calendar-go-month").value(), Some("2025-07"));
-        })
-        .unwrap();
+        }
     }
 
     #[gpui_kit::test]
@@ -1235,6 +1385,12 @@ impl ViewScreen {
         if self.calendar.month_input.is_some() {
             return;
         }
+        let focus = cx.focus_handle().tab_stop(false);
+        self.calendar._month_control_events = vec![
+            cx.on_focus_in(&focus, w, |_, _, cx| cx.notify()),
+            cx.on_focus_out(&focus, w, |_, _, _, cx| cx.notify()),
+        ];
+        self.calendar.month_control_focus = Some(focus);
         let value = self.calendar.month.map_or(String::new(), |(year, month)| {
             format!("{year:04}-{month:02}")
         });
@@ -1244,6 +1400,9 @@ impl ViewScreen {
                 .default_value(value)
         });
         let events = cx.subscribe_in(&input, w, |screen, input, event, _, cx| {
+            if matches!(event, InputEvent::Focus | InputEvent::Blur) {
+                cx.notify();
+            }
             if !matches!(event, InputEvent::Change) {
                 return;
             }
@@ -1350,6 +1509,15 @@ impl ViewScreen {
             )
         })
     }
+    pub(super) fn calendar_month_control_focused(&self, w: &Window, cx: &App) -> bool {
+        self.is_date_view()
+            && (self.calendar.month_popup
+                || self
+                    .calendar
+                    .month_control_focus
+                    .as_ref()
+                    .is_some_and(|focus| focus.contains_focused(w, cx)))
+    }
     fn calendar_month_picker(&self, cx: &mut Context<Self>) -> AnyElement {
         let owner = cx.weak_entity();
         let picker = self.calendar.month_picker.as_ref().unwrap().clone();
@@ -1360,7 +1528,10 @@ impl ViewScreen {
                     .icon(IconName::Calendar)
                     .accessibility_label("Choose month and year")
                     .ghost()
-                    .small(),
+                    .small()
+                    .w(rems(1.))
+                    .h(rems(1.))
+                    .p_0(),
             )
             .on_open_change(move |open, w, cx| {
                 let _ = owner.update(cx, |screen, cx| {
@@ -1572,15 +1743,26 @@ impl ViewScreen {
                     .items_center()
                     .gap(rems(0.375))
                     .text_xs()
+                    .track_focus(self.calendar.month_control_focus.as_ref().unwrap())
+                    .capture_any_mouse_down(cx.listener(
+                        |screen, event: &gpui_kit::MouseDownEvent, w, cx| {
+                            if event.button == MouseButton::Left
+                                && let Some(focus) = &screen.calendar.month_control_focus
+                                && !focus.contains_focused(w, cx)
+                            {
+                                w.focus(focus, cx);
+                            }
+                        },
+                    ))
                     .child("Go to month")
                     .child(
                         Input::new(self.calendar.month_input.as_ref().unwrap())
                             .id("calendar-go-month")
                             .aria_label("Go to month")
                             .w(rems(7.5))
-                            .small(),
-                    )
-                    .child(self.calendar_month_picker(cx)),
+                            .small()
+                            .suffix(self.calendar_month_picker(cx)),
+                    ),
             )
             .child(
                 map_button("calendar-view-settings", "View settings")
@@ -1733,6 +1915,19 @@ impl ViewScreen {
         let mut grid = div()
             .id("interval-grid")
             .test_support()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|screen, _, w, cx| {
+                    if screen
+                        .calendar
+                        .month_control_focus
+                        .as_ref()
+                        .is_some_and(|focus| focus.contains_focused(w, cx))
+                    {
+                        w.blur(cx);
+                    }
+                }),
+            )
             .w_full()
             .min_w(rems(66.25))
             .border_1()
@@ -2075,6 +2270,19 @@ impl ViewScreen {
             let mut grid = div()
                 .id("calendar-grid")
                 .test_support()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|screen, _, w, cx| {
+                        if screen
+                            .calendar
+                            .month_control_focus
+                            .as_ref()
+                            .is_some_and(|focus| focus.contains_focused(w, cx))
+                        {
+                            w.blur(cx);
+                        }
+                    }),
+                )
                 .role(Role::Grid)
                 .aria_label(month_text)
                 .grid()

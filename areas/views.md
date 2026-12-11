@@ -2,7 +2,7 @@
 id: views
 name: Views and charts
 order: 6
-percent: 94
+percent: 95
 code: crates/board/src/views.rs, crates/boardcraft-ui/src/groups/views.rs, crates/boardcraft-ui/src/groups/map.rs, crates/boardcraft-ui/src/session.rs
 ---
 # Views and charts
@@ -19,6 +19,8 @@ Saved views, filters, sorting, grouping, chart settings and forms. Shared and pe
 - [ ] All supported views.
 
 ## Notes
+
+2026-12-12: Shared month containment and native focus raise verified Views **94 →95%**. Calendar/Timeline/Gantt reuse one Input suffix, retained picker and non-Tab-stop focus group. Focus is captured before popup opening; standard restoration and non-consuming blank-grid blur keep native dock visibility aligned with source. Final Windows/Chrome typed November and selected December; Chrome Gantt popup/Escape stayed in place. Final Pixel Timeline verified contained icon, popup→dock hidden, native Back→still hidden, blank-track tap→dock restored, November/Sydney and December/four rows. Same1904×1024 Chrome source/Rust Calendar comparison confirms containment; raw ISO120×24 versus source segmented136×28 field and Android native wheel remain explicit. Four focused GPUI checks pass1.49s, including all3 kinds × both presentations; formatting/all builds pass. Concurrent /root/kanban_ui, /root/kanban_platform and read-only /root/views_rules, GPT-6.1 Sol high, no failed calls. Next is the native month dialog/field behavior, after observing Clear. [Month-control evidence](../docs/workflows.md#2026-12-12--month-field-containment-and-mobile-focus).
 
 2026-12-12: Saved-view double-click rename raises verified Views **93 →94%**. Canonical Select/default writes still run, but selecting the mounted board/view/kind refreshes the same ViewScreen; standalone Map adopts accepted settings through its existing revision/draft reconciler before reload. Final Windows/Chrome accepted real double-click, Enter save, immediate reopen and restoration of Chart. Chrome retained its brisbane search; same1904×1024 Chrome reference comparison shows the inline190px editor without removing the dashboard. Pixel current-Map selection retains the panned camera and its native picker. Live Chrome Alternate location save reached Windows as two points; Windows restored Location, and all three returned four. Four focused GPUI checks pass0.70s; formatting and all builds pass. Concurrent /root/kanban_ui, /root/kanban_platform and read-only /root/views_rules, all GPT-6.1 Sol high, no failed agent calls. Month trigger containment follows; prior OS/shell/rotated-label/avatar/broader live gaps remain. [Double-click evidence](../docs/workflows.md#2026-12-12--saved-view-double-click-rename).
 
