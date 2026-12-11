@@ -1009,6 +1009,8 @@ impl BoardTransport for Unavailable {
             || _key.starts_with("map-view:")
             || _key.starts_with("kanban-view:")
             || _key.starts_with("calendar-view:")
+            || _key.starts_with("timeline-view:")
+            || _key.starts_with("gantt-view:")
             || _key.starts_with("item-entry:")
         {
             let value = self.drafts.borrow().get(&_key).cloned();
@@ -1044,6 +1046,8 @@ impl BoardTransport for Unavailable {
             || _key.starts_with("map-view:")
             || _key.starts_with("kanban-view:")
             || _key.starts_with("calendar-view:")
+            || _key.starts_with("timeline-view:")
+            || _key.starts_with("gantt-view:")
             || _key.starts_with("item-entry:")
         {
             let mut drafts = self.drafts.borrow_mut();

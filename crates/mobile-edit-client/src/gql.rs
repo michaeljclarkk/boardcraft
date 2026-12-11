@@ -2143,6 +2143,29 @@ mod tests {
             saved_input["settings"]["end_date_column_id"],
             Uuid::from_u128(4).to_string()
         );
+        for (kind, wire) in [
+            (crate::ViewKind::Timeline, "timeline"),
+            (crate::ViewKind::Gantt, "gantt"),
+        ] {
+            let mut input = calendar.clone();
+            input["kind"] = json!(wire);
+            let write = translate(
+                "PUT",
+                &format!("/navigation/boards/{board}/visual-views"),
+                Some(&input),
+            )
+            .unwrap();
+            assert_eq!(write.field, "saveVisualView");
+            let serialized: Value =
+                serde_json::from_str(write.variables["input"].as_str().unwrap()).unwrap();
+            assert_eq!(serialized["kind"], wire);
+            let mut interval = reply.clone();
+            interval["data"]["visualReport"]["savedView"]["kind"] = json!(wire);
+            let (report, _) = decode::<crate::VisualReport>(&read, &interval).unwrap();
+            assert_eq!(report.saved_view.kind, kind);
+            assert_eq!(report.cards[0].start_date.as_deref(), Some("2026-12-12"));
+            assert_eq!(report.cards[0].end_date.as_deref(), Some("2026-12-10"));
+        }
         let input = json!({"id":Uuid::from_u128(5),"expected_view_revision":4,"name":"Draft","status_label_id":null});
         let create = translate(
             "POST",

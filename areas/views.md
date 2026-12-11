@@ -2,7 +2,7 @@
 id: views
 name: Views and charts
 order: 6
-percent: 35
+percent: 45
 code: crates/board/src/views.rs, crates/boardcraft-ui/src/groups/views.rs, crates/boardcraft-ui/src/groups/map.rs, crates/boardcraft-ui/src/session.rs
 ---
 # Views and charts
@@ -19,6 +19,8 @@ Saved views, filters, sorting, grouping, chart settings and forms. Shared and pe
 - [ ] All supported views.
 
 ## Notes
+
+2026-12-11: Timeline and Gantt now share Calendar's retained state, month controls, complete census, settings, personal drafts and revision review in the same Rust `ViewScreen`. Final Windows, Chrome and dedicated Pixel builds visibly show four December rows, inclusive North/Sydney ranges, London's reversed-date warning and one unscheduled item. November shows only Sydney on day 30; Today restores December. Phone pan reaches day 31 with the 260px item column pinned; bar/name item opens and Back retain the horizontal position. Chrome's personal title search survives Timeline → Gantt → Timeline without affecting Gantt; Discard restores the saved definition. Source Timeline/Gantt differ only in bar corners and Gantt explanatory copy, not a dependency engine. Focused client/HTTP and final five shared UI checks pass; all three builds pass. Views **35 → 45%** after visible verification. Native month-input appearance, small disclosure/shell/theme differences, live large-page/permission/regional variants, Charts, Forms and full catalogue/order/defaults remain open. [Interval evidence](../docs/workflows.md#2026-12-11--timeline-and-gantt-on-the-linked-demo-boards). Concurrent sessions `/root/kanban_ui` and `/root/kanban_platform`, plus `/root/views_rules`, all GPT-6.1 Sol high.
 
 2026-12-11: Calendar now shares `ViewScreen`, canonical settings, filtered census, personal drafts and revision review with Map/Kanban on Windows, Chrome and Android. All three displayed the five-item overlap and full day list, then the matched Date/End date fixture with inclusive ranges, status colors, reversed-date warning and one unscheduled item. Final builds visibly confirm compact left-aligned day controls, the Today circle and the mobile body's single horizontal owner. Chrome's revision 3 save refreshed an open pristine phone selector; Windows retained its revision 2 draft with overwrite disabled, reviewed the newer definition and discarded it. Android restored Date/End date/Status at revision 4, observed by both desktop clients. Reports now carry their exact canonical saved definition so controls and cards cannot silently use different revisions. Twenty-eight focused shared checks, three final rendered-bounds checks, client/HTTP checks and all three builds pass. Views **28 → 35%** after visible verification. Exact native month-input/popup presentation, live large-page/permission/regional variants, full shell geometry and the other view/catalogue gaps remain open; this is not full Calendar/Views parity. [Calendar evidence and fixture dates](../docs/workflows.md#2026-12-11--calendar-on-the-linked-demo-boards). Concurrent sessions `/root/kanban_ui` and `/root/kanban_platform`, plus `/root/views_rules`, all GPT-6.1 Sol high.
 

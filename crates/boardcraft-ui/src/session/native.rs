@@ -192,6 +192,8 @@ impl NativeSessionTransport {
             .or_else(|| key.strip_prefix("map-view:"))
             .or_else(|| key.strip_prefix("kanban-view:"))
             .or_else(|| key.strip_prefix("calendar-view:"))
+            .or_else(|| key.strip_prefix("timeline-view:"))
+            .or_else(|| key.strip_prefix("gantt-view:"))
         {
             (suffix, 3)
         } else if let Some(suffix) = key
@@ -1268,6 +1270,41 @@ mod tests {
                 .is_err()
         );
         assert!(transport.draft_file("calendar-view:../draft").is_err());
+        let interval_draft =
+            serde_json::json!({"date_column_id":column,"end_date_column_id":item}).to_string();
+        let mut interval_files = Vec::new();
+        for kind in ["timeline", "gantt"] {
+            let interval_key = format!("{kind}-view:{actor}:{board}:{column}");
+            let interval_file = transport.draft_file(&interval_key).unwrap();
+            assert_ne!(interval_file, calendar_file);
+            assert_ne!(interval_file, map_file);
+            assert_ne!(interval_file, kanban_file);
+            assert!(!interval_files.contains(&interval_file));
+            interval_files.push(interval_file.clone());
+            assert!(update_draft(&interval_file, None, Some(interval_draft.clone())).unwrap());
+            assert_eq!(
+                read_draft(&transport.draft_file(&interval_key).unwrap()).unwrap(),
+                Some(interval_draft.clone())
+            );
+            assert!(!update_draft(&interval_file, None, None).unwrap());
+            assert!(update_draft(&interval_file, Some(interval_draft.clone()), None).unwrap());
+            assert_eq!(read_draft(&interval_file).unwrap(), None);
+            assert!(
+                transport
+                    .draft_file(&format!("{kind}-view:{actor}:{board}"))
+                    .is_err()
+            );
+            assert!(
+                transport
+                    .draft_file(&format!("{kind}-view:{actor}:{board}:{column}:extra"))
+                    .is_err()
+            );
+            assert!(
+                transport
+                    .draft_file(&format!("{kind}-view:../draft"))
+                    .is_err()
+            );
+        }
 
         let entry_key = format!("item-entry:{actor}:{board}");
         let entry_file = transport.draft_file(&entry_key).unwrap();

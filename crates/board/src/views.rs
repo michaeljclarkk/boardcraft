@@ -212,7 +212,10 @@ pub fn save_visual_view(
     administrator: bool,
     mut draft: VisualViewDraft,
 ) -> Result<SavedView, ViewError> {
-    if !matches!(draft.kind.as_str(), "kanban" | "calendar") {
+    if !matches!(
+        draft.kind.as_str(),
+        "kanban" | "calendar" | "timeline" | "gantt"
+    ) {
         return Err(ViewError::Invalid);
     }
     if draft.kind == "kanban" && draft.settings.group_by_column_id.is_none() {
@@ -315,7 +318,9 @@ fn save_visual(
         {
             return Err(ViewError::Validation("view_kanban"));
         }
-        if kind == "calendar" && draft.settings.date_column_id.is_none() {
+        if matches!(kind, "calendar" | "timeline" | "gantt")
+            && draft.settings.date_column_id.is_none()
+        {
             return Err(ViewError::Validation("view_date_column"));
         }
     }
@@ -417,7 +422,13 @@ pub fn visual_report(
 ) -> Result<VisualReport, ViewError> {
     let saved = list(db, board, account)?
         .into_iter()
-        .find(|saved| saved.id == view && matches!(saved.kind.as_str(), "kanban" | "calendar"))
+        .find(|saved| {
+            saved.id == view
+                && matches!(
+                    saved.kind.as_str(),
+                    "kanban" | "calendar" | "timeline" | "gantt"
+                )
+        })
         .ok_or(ViewError::Missing)?;
     let preview = query.settings.is_some();
     let settings = query

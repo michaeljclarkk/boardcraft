@@ -10,6 +10,8 @@ pub enum ViewKind {
     Map,
     Kanban,
     Calendar,
+    Timeline,
+    Gantt,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -859,7 +861,7 @@ impl super::EditClient {
             || report.saved_view.revision != report.view_revision
             || !matches!(
                 report.saved_view.kind,
-                ViewKind::Kanban | ViewKind::Calendar
+                ViewKind::Kanban | ViewKind::Calendar | ViewKind::Timeline | ViewKind::Gantt
             )
             || report.saved_view.settings.is_none()
         {

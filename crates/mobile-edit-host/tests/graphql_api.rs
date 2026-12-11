@@ -80,6 +80,181 @@ fn payload(reply: &Value, field: &str) -> Value {
 }
 
 #[test]
+fn interval_visual_reports_share_complete_census_and_canonical_date_settings() {
+    use boardcraft_mobile_edit_client::{
+        EditClient, EditError, SaveVisualView, ViewKind, ViewSettings, ViewValidation, VisualQuery,
+    };
+    let f = Fixture::with_titles(["Starts before month", "Ends after month"]);
+    let owner = f.seed_account("interval-owner", "password", Role::Owner);
+    f.set_creator(owner);
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "interval-owner", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let mut db = f.connect();
+    let workspace = Uuid::new_v4();
+    db.execute("INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Intervals',0,true,false)",&[&workspace,&owner]).unwrap();
+    db.execute(
+        "UPDATE board_policies SET workspace_id=$2,name='Intervals',position=0 WHERE board_id=$1",
+        &[&f.board, &workspace],
+    )
+    .unwrap();
+    let (start, end, timeline) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    for (id, title, kind, position) in [
+        (start, "Starts", "date", 1_i64),
+        (end, "Ends", "date", 2),
+        (timeline, "Interval", "timeline", 3),
+    ] {
+        db.execute(
+            "INSERT INTO board_columns(id,board_id,title,kind,position) VALUES($1,$2,$3,$4,$5)",
+            &[&id, &f.board, &title, &kind, &position],
+        )
+        .unwrap();
+    }
+    let reversed = Uuid::new_v4();
+    let missing_start = Uuid::new_v4();
+    let missing_end = Uuid::new_v4();
+    let outside = Uuid::new_v4();
+    for (id, title, position) in [
+        (reversed, "Reversed", 2_i64),
+        (missing_start, "Missing start", 3),
+        (missing_end, "Missing end", 4),
+        (outside, "Outside month", 5),
+    ] {
+        db.execute("INSERT INTO board_items(id,board_id,group_id,title,position) VALUES($1,$2,'main',$3,$4)",&[&id,&f.board,&title,&position]).unwrap();
+    }
+    for (item, column, date) in [
+        (FIRST, start, "2024-01-30"),
+        (FIRST, end, "2024-02-02"),
+        (SECOND, start, "2024-02-29"),
+        (SECOND, end, "2024-03-02"),
+        (reversed, start, "2024-02-15"),
+        (reversed, end, "2024-02-14"),
+        (missing_start, end, "2024-02-10"),
+        (missing_end, start, "2024-02-20"),
+        (outside, start, "2024-03-01"),
+        (outside, end, "2024-03-03"),
+    ] {
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,date_value,time_value) VALUES($1,$2,$3,'date',1,$4::text::date,'23:45:00')",&[&f.board,&column,&item,&date]).unwrap();
+    }
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,timeline_start,timeline_end) VALUES($1,$2,$3,'timeline',1,'2024-02-11','2024-02-14')",&[&f.board,&timeline,&FIRST]).unwrap();
+    let mut settings = ViewSettings::default();
+    settings.date_column_id = Some(start);
+    settings.end_date_column_id = Some(end);
+    let mut baseline = None;
+    let mut accepted_views = Vec::new();
+    for (kind, name) in [(ViewKind::Timeline, "Timeline"), (ViewKind::Gantt, "Gantt")] {
+        let missing = SaveVisualView::new(
+            Uuid::new_v4(),
+            name.into(),
+            0,
+            kind,
+            ViewSettings::default(),
+        );
+        assert_eq!(
+            client.save_visual_view(f.board, &missing),
+            Err(EditError::ViewValidation(ViewValidation::DateColumn))
+        );
+        let mut noted = missing;
+        noted.settings.configuration_note = Some("Review imported dates.".into());
+        let noted = client.save_visual_view(f.board, &noted).unwrap();
+        let setup = client
+            .read_visual_report(f.board, noted.id, &VisualQuery::saved())
+            .unwrap();
+        assert_eq!(setup.saved_view, noted);
+        assert!(setup.cards.is_empty() && !setup.issues.is_empty());
+        let draft = SaveVisualView::new(Uuid::new_v4(), name.into(), 0, kind, settings.clone());
+        let saved = client.save_visual_view(f.board, &draft).unwrap();
+        let report = client
+            .read_visual_report(f.board, saved.id, &VisualQuery::saved())
+            .unwrap();
+        assert_eq!(report.saved_view, saved);
+        assert_eq!(report.saved_view.kind, kind);
+        assert_eq!(report.view_revision, saved.revision);
+        assert!(report.issues.is_empty(), "{:?}", report.issues);
+        assert!(report.lanes.is_empty());
+        assert_eq!(report.matched_items, 6);
+        assert_eq!(
+            report.cards.len(),
+            6,
+            "the backend never sends a month-clipped census"
+        );
+        assert!(report.cards.iter().any(|card| card.id == outside));
+        let first = report.cards.iter().find(|card| card.id == FIRST).unwrap();
+        assert_eq!(first.start_date.as_deref(), Some("2024-01-30"));
+        assert_eq!(first.end_date.as_deref(), Some("2024-02-02"));
+        let reversed = report
+            .cards
+            .iter()
+            .find(|card| card.id == reversed)
+            .unwrap();
+        assert_eq!(reversed.start_date.as_deref(), Some("2024-02-15"));
+        assert_eq!(reversed.end_date.as_deref(), Some("2024-02-14"));
+        assert!(
+            report
+                .cards
+                .iter()
+                .find(|card| card.id == missing_start)
+                .unwrap()
+                .start_date
+                .is_none()
+        );
+        assert!(
+            report
+                .cards
+                .iter()
+                .find(|card| card.id == missing_end)
+                .unwrap()
+                .end_date
+                .is_none()
+        );
+        if let Some(previous) = &baseline {
+            assert_eq!(
+                &report.cards, previous,
+                "both kinds use the same date rules and order"
+            );
+        } else {
+            baseline = Some(report.cards.clone());
+        }
+        let mut preview = settings.clone();
+        preview.date_column_id = Some(timeline);
+        preview.search = "Starts before".into();
+        let projected = client
+            .read_visual_report(f.board, saved.id, &VisualQuery::preview(preview))
+            .unwrap();
+        assert_eq!(projected.saved_view, saved);
+        assert_eq!(projected.cards.len(), 1);
+        assert_eq!(projected.cards[0].start_date.as_deref(), Some("2024-02-11"));
+        assert_eq!(projected.cards[0].end_date.as_deref(), Some("2024-02-14"));
+        let mut peer = draft.clone();
+        peer.expected_revision = saved.revision;
+        peer.settings.end_date_column_id = None;
+        let latest = client.save_visual_view(f.board, &peer).unwrap();
+        assert_eq!(
+            client.save_visual_view(f.board, &peer),
+            Err(EditError::Conflict)
+        );
+        let refreshed = client
+            .read_visual_report(f.board, saved.id, &VisualQuery::saved())
+            .unwrap();
+        assert_eq!(refreshed.saved_view, latest);
+        assert_eq!(refreshed.view_revision, latest.revision);
+        assert!(refreshed.cards.iter().all(|card| card.end_date.is_none()));
+        assert_eq!(client.save_visual_view(f.board, &draft).unwrap(), latest);
+        accepted_views.push(latest);
+    }
+    db.execute("INSERT INTO board_items(id,board_id,group_id,title,position) SELECT gen_random_uuid(),$1,'main','Overflow interval',generate_series(6,50006)",&[&f.board]).unwrap();
+    for saved in accepted_views {
+        let capped = client
+            .read_visual_report(f.board, saved.id, &VisualQuery::saved())
+            .unwrap();
+        assert_eq!(capped.saved_view, saved);
+        assert_eq!(capped.matched_items, 50_007);
+        assert!(capped.cards.is_empty() && !capped.issues.is_empty());
+    }
+}
+
+#[test]
 fn calendar_visual_reports_keep_raw_dates_colors_and_personal_calendar_context() {
     use boardcraft_mobile_edit_client::{
         EditClient, EditError, SaveVisualView, UserWeekStart, ViewKind, ViewSettings, ViewSort,

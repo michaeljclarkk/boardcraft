@@ -359,7 +359,7 @@ impl ViewScreen {
             self.publish_query(w, cx);
         }
         if report.matched_items > 50_000 && previous != current {
-            if self.is_calendar() {
+            if self.is_date_view() {
                 self.calendar.report = None;
             } else {
                 self.kanban.report = None;
@@ -379,7 +379,9 @@ impl ViewScreen {
                     settings.error = None;
                     settings.editors = settings::Editors::new(definition);
                     let selected = match saved.kind {
-                        ViewKind::Calendar => definition.date_column_id,
+                        ViewKind::Calendar | ViewKind::Timeline | ViewKind::Gantt => {
+                            definition.date_column_id
+                        }
                         ViewKind::Kanban => definition.status_column_id,
                         _ => definition.location_column_id,
                     };
@@ -438,8 +440,14 @@ impl ViewScreen {
     fn is_kanban(&self) -> bool {
         self.view.kind == ViewKind::Kanban
     }
-    fn is_calendar(&self) -> bool {
-        self.view.kind == ViewKind::Calendar
+    fn is_date_view(&self) -> bool {
+        matches!(
+            self.view.kind,
+            ViewKind::Calendar | ViewKind::Timeline | ViewKind::Gantt
+        )
+    }
+    fn is_interval(&self) -> bool {
+        matches!(self.view.kind, ViewKind::Timeline | ViewKind::Gantt)
     }
     pub(super) fn kind(&self) -> ViewKind {
         self.view.kind
@@ -638,7 +646,11 @@ impl ViewScreen {
                 Err(error) => (None, Some(error)),
             }
         };
-        let kind = if view.kind == ViewKind::Calendar {
+        let kind = if view.kind == ViewKind::Timeline {
+            "timeline"
+        } else if view.kind == ViewKind::Gantt {
+            "gantt"
+        } else if view.kind == ViewKind::Calendar {
             "calendar"
         } else if view.kind == ViewKind::Kanban {
             "kanban"
@@ -738,7 +750,7 @@ impl ViewScreen {
     }
 
     fn read(&mut self, delay: Duration, w: &mut Window, cx: &mut Context<Self>) {
-        if self.is_calendar() {
+        if self.is_date_view() {
             self.read_calendar(delay, w, cx);
             return;
         }
@@ -2266,7 +2278,7 @@ impl ViewScreen {
                     .filter(|section| {
                         self.presentation.is_touch()
                             || self.is_kanban()
-                            || self.is_calendar()
+                            || self.is_date_view()
                             || matches!(
                                 section,
                                 Section::Person | Section::Filters | Section::Layout
@@ -2293,7 +2305,7 @@ impl ViewScreen {
         let button = Button::new(format!("map-toolbar-{}", section.key()))
             .label(if section == Section::Filters && count > 0 {
                 format!("Filter / {count}")
-            } else if (self.is_kanban() || self.is_calendar())
+            } else if (self.is_kanban() || self.is_date_view())
                 && !self.presentation.is_touch()
                 && section == Section::Columns
             {
@@ -2405,7 +2417,7 @@ impl ViewScreen {
 
 impl ViewScreen {
     fn render_content(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.is_calendar() {
+        if self.is_date_view() {
             return self.render_calendar(w, cx);
         }
         if self.is_kanban() {
@@ -3139,7 +3151,10 @@ impl MapSettings {
         cx: &mut Context<Self>,
     ) -> Self {
         let kanban = accepted.kind == ViewKind::Kanban;
-        let calendar = accepted.kind == ViewKind::Calendar;
+        let calendar = matches!(
+            accepted.kind,
+            ViewKind::Calendar | ViewKind::Timeline | ViewKind::Gantt
+        );
         let selected_column = if kanban {
             initial.settings.status_column_id
         } else if calendar {
@@ -3178,7 +3193,7 @@ impl MapSettings {
                         next.status_column_id = *location;
                         next.group_by_column_id = *location;
                         next.collapsed_group_ids.clear();
-                    } else if map.is_calendar() {
+                    } else if map.is_date_view() {
                         next.date_column_id = *location;
                         next.end_date_column_id = None;
                     } else {
@@ -3186,7 +3201,10 @@ impl MapSettings {
                     }
                     map.preview_settings(next, w, cx)
                 });
-                if settings.accepted.kind == ViewKind::Calendar {
+                if matches!(
+                    settings.accepted.kind,
+                    ViewKind::Calendar | ViewKind::Timeline | ViewKind::Gantt
+                ) {
                     settings
                         .date_end
                         .update(cx, |end, cx| end.set_selected_value(&None, w, cx));
@@ -3285,7 +3303,7 @@ impl MapSettings {
     ) -> Vec<LocationChoice> {
         let (kinds, title): (&[ColumnKind], &str) = match kind {
             ViewKind::Kanban => (&[ColumnKind::Status], "Choose a status column"),
-            ViewKind::Calendar => (
+            ViewKind::Calendar | ViewKind::Timeline | ViewKind::Gantt => (
                 &[ColumnKind::Date, ColumnKind::Timeline],
                 "Choose a date or timeline column",
             ),
@@ -3375,7 +3393,7 @@ impl MapSettings {
                         columns.sort_by_key(|column|(column.position,column.id));
                         let selected=settings.location.read(cx).selected_value().copied().flatten();
                         let kind = settings.accepted.kind;
-                        settings.choices=Self::location_choices(columns.clone(),selected,settings.accepted.settings.as_ref().and_then(|s|match kind { ViewKind::Kanban=>s.status_column_id,ViewKind::Calendar=>s.date_column_id,_=>s.location_column_id }),kind);
+                        settings.choices=Self::location_choices(columns.clone(),selected,settings.accepted.settings.as_ref().and_then(|s|match kind { ViewKind::Kanban=>s.status_column_id,ViewKind::Calendar|ViewKind::Timeline|ViewKind::Gantt=>s.date_column_id,_=>s.location_column_id }),kind);
                         let choices=settings.choices.clone();
                         settings.location.update(cx,|location,cx|{location.set_items(choices,w,cx);location.set_selected_value(&selected,w,cx);});
                         let end=settings.date_end.read(cx).selected_value().copied().flatten();
@@ -3666,14 +3684,17 @@ impl Render for MapSettings {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let location = self.location.read(cx).selected_value().copied().flatten();
         let kanban = self.accepted.kind == ViewKind::Kanban;
-        let calendar = self.accepted.kind == ViewKind::Calendar;
+        let calendar = matches!(
+            self.accepted.kind,
+            ViewKind::Calendar | ViewKind::Timeline | ViewKind::Gantt
+        );
         let (matched, touch, storage_error, configuration_note) =
             self.owner
                 .upgrade()
                 .map_or((0, false, None, None), |owner| {
                     let map = owner.read(cx);
                     (
-                        if map.is_calendar() {
+                        if map.is_date_view() {
                             map.calendar
                                 .report
                                 .as_ref()
@@ -3844,7 +3865,11 @@ impl Render for MapSettings {
                     ),
             );
         }
-        let saved_issues = if kanban || self.accepted.kind == ViewKind::Calendar {
+        let saved_issues = if kanban
+            || matches!(
+                self.accepted.kind,
+                ViewKind::Calendar | ViewKind::Timeline | ViewKind::Gantt
+            ) {
             Vec::new()
         } else {
             saved_map_setup_issues(self.accepted.settings.as_ref())
@@ -3923,11 +3948,12 @@ impl Render for MapSettings {
                         Some(column.id) == location && column.kind == ColumnKind::Timeline
                     })
                 });
-                fields=fields.child(div().flex().flex_col().gap_2().child("Calendar dates")
+                fields=fields.child(div().flex().flex_col().gap_2().child(if self.accepted.kind==ViewKind::Calendar {"Calendar dates"}else{"Start date or timeline"})
                     .child(Select::new(&self.location).id("view-date-column").accessibility_label("View date column").w_full().when(touch,|select|select.min_h(rems(2.75))).disabled(self.saving||!self.writable))
                     .when(!timeline,|fields|fields.child("End date (optional)").child(Select::new(&self.date_end).id("view-end-date-column").accessibility_label("View end date column").w_full().when(touch,|select|select.min_h(rems(2.75))).disabled(self.saving||!self.writable)))
                     .child("Color by status (optional)").child(Select::new(&self.color_status).id("view-color-status-column").accessibility_label("View color status column").w_full().when(touch,|select|select.min_h(rems(2.75))).disabled(self.saving||!self.writable))
-                    .child(div().text_sm().child("Items without dates appear in Unscheduled. Select an item to open its details and edit its dates.")));
+                    .child(div().text_sm().child("Items without dates appear in Unscheduled. Select an item to open its details and edit its dates."))
+                    .when(self.accepted.kind==ViewKind::Gantt,|fields|fields.child(div().text_sm().child("Bars show each saved date range. Dependencies and automatic scheduling are not configured in this view."))));
             } else {
                 fields=fields.child(div().flex().flex_col().gap(rems(0.375)).py(rems(0.375))
                 .child(div().child(if kanban { "Kanban columns" } else { "Locations" }))
@@ -4078,7 +4104,7 @@ impl Table {
             && map.read(cx).settings.is_none();
         let expanded = map.read(cx).expanded;
         let visual = map.read(cx).kind() != ViewKind::Map;
-        let calendar_modal = map.read(cx).is_calendar()
+        let calendar_modal = map.read(cx).is_date_view()
             && self.presentation.is_touch()
             && (map.read(cx).settings.is_some() || map.read(cx).calendar.month_popup);
         let measured_map = map.downgrade();
@@ -4096,7 +4122,7 @@ impl Table {
             let screen = map.read(cx);
             let new_item_enabled = self.read.is_editable()
                 && !busy
-                && (screen.is_calendar()
+                && (screen.is_date_view()
                     || (screen.is_kanban()
                         && self.read.is_editable()
                         && !busy

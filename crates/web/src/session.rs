@@ -1273,6 +1273,8 @@ pub(super) async fn read_visual_report(
             report.saved_view.kind,
             boardcraft_mobile_edit_client::ViewKind::Kanban
                 | boardcraft_mobile_edit_client::ViewKind::Calendar
+                | boardcraft_mobile_edit_client::ViewKind::Timeline
+                | boardcraft_mobile_edit_client::ViewKind::Gantt
         )
         || report.saved_view.settings.is_none()
     {
