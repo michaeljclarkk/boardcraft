@@ -2,7 +2,7 @@
 id: views
 name: Views and charts
 order: 6
-percent: 75
+percent: 90
 code: crates/board/src/views.rs, crates/boardcraft-ui/src/groups/views.rs, crates/boardcraft-ui/src/groups/map.rs, crates/boardcraft-ui/src/session.rs
 ---
 # Views and charts
@@ -12,13 +12,15 @@ Saved views, filters, sorting, grouping, chart settings and forms. Shared and pe
 ## Workflows
 
 - [x] Save and reopen a view
-- [ ] Filter, sort and group
-- [ ] Chart settings and drill-down
-- [ ] Form configuration and submission
-- [ ] Share a view without granting access
+- [x] Filter, sort and group
+- [x] Chart settings and drill-down
+- [x] Form configuration and submission
+- [x] Share a view without granting access
 - [ ] All supported views.
 
 ## Notes
+
+2026-12-11: Canonical catalogue and Table projection raise verified Views **75 →90%**. One shared owner supplies real Main, eight supported creation kinds, rename/duplicate/share, protected Main, overflow/keyboard selection and personal order/defaults. Table reuses ViewScreen/MapDraft and row windows for real filters/sorts/columns/grouping, canonical counts, retained drafts and revision recovery. Windows created/configured/duplicated the linked Table and verified sort/hide with Reset/Discard and Copied feedback. Native Move to first reached the phone and final Chrome; browser restored order. Plain browser board/item links now resolve the remembered view and preserve the item suffix. Final Pixel G matches source picker margins/search height/close glyph and canonical palette, and native Back closes only the picker. All final clients reopen Main with five originals. Final13 shared checks, client/HTTP/store checks, formatting and all three builds pass. Live deletion, presets and drag appearance remain unverified alongside earlier chart/OS/shell gaps; not100%. Concurrent `/root/kanban_ui`, `/root/kanban_platform`, `/root/views_rules`, all GPT-6.1 Sol high; first UI interrupt failed before dispatch, retry succeeded. [Catalogue evidence and IDs](../docs/workflows.md#2026-12-11--saved-view-catalogue-and-table-projection).
 
 2026-12-11: Forms now has one shared Rust editor/response workflow on Windows, Chrome and the dedicated Pixel. Canonical settings, conditions, typed answers, independent retained editor/response drafts, peer revision review, internal sharing and atomic item/cells/files/automation/receipt submission are connected. Native Enter validation accepted required Capacity0 and the created item retained admin/Stuck/0. Chrome restored an answer across actual reload, submitted and opened its canonical item URL. Android submitted real standalone document/signature files, opened both stored previews, returned to its custom receipt and cleared the next response. Final mobile Discard is wholly reachable. Live Results exposed a local-mount defect; G routes through normal Workspace navigation and all three final clients visibly select Main table with the five original venues. Seventeen shared regressions, final five Forms/Workspace checks, client/HTTP checks, formatting and all three builds pass. Views **60 → 75%** after these observations. Native signature picker restrictions, exact OS input/preview appearance, historical import metadata and broader live variants remain explicit; full catalogue/Main/presets/personal ordering/defaults/management follows. [Forms evidence and IDs](../docs/workflows.md#2026-12-11--forms-on-the-linked-demo-boards). Concurrent `/root/kanban_ui`, `/root/kanban_platform`, `/root/views_rules`, all GPT-6.1 Sol high.
 

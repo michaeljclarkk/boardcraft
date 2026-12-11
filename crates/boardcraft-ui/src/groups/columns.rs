@@ -239,6 +239,7 @@ fn touch_type_sections(query: &str) -> Vec<(&'static str, Vec<(String, TypeChoic
 
 pub(super) struct Columns {
     pub(super) accepted: Option<ColumnTable>,
+    pub(super) presented: Option<Vec<BoardColumn>>,
     cell_index: HashMap<(Uuid, Uuid), usize>,
     draft_actor: Option<Uuid>,
     pub(super) text: HashMap<(Uuid, Uuid), Entity<TextCell>>,
@@ -280,6 +281,7 @@ impl Columns {
         let events = cx.subscribe(&search, |_: &mut Table, _, _: &InputEvent, cx| cx.notify());
         Self {
             accepted: None,
+            presented: None,
             cell_index: HashMap::new(),
             draft_actor: None,
             text: HashMap::new(),
@@ -550,6 +552,9 @@ impl Table {
         self.columns.order_error = false;
         self.columns.state_error = false;
         self.columns.accepted = Some(read);
+        if let Some(settings) = self.table_settings(cx) {
+            self.sync_table_presentation(&settings);
+        }
         self.sync_time_tick(cx);
         self.sync_open_mirror(None, true, cx);
         self.load_secondary_status_palettes(w, cx);
@@ -934,11 +939,19 @@ impl Table {
         let (binding, board) = (self.binding.clone(), self.board);
         let search = self.window_search().to_owned();
         let filters = self.view_filters.clone();
+        let query = self.accepted_table_query.clone();
         let projection = self.read.search_revision();
         self.saves.retain(|task| !task.is_ready());
         self.saves.push(cx.spawn_in(w, async move |table, cx| {
-            let result =
-                row_windows::read_changed_row(&binding, board, ordinal, &search, &filters).await;
+            let result = row_windows::read_changed_row(
+                &binding,
+                board,
+                ordinal,
+                &search,
+                &filters,
+                query.as_ref(),
+            )
+            .await;
             let _ = table.update_in(cx, |table, w, cx| {
                 let result = result.and_then(|(layout, window)| {
                     let current = table.read.search_revision();
@@ -1087,6 +1100,10 @@ impl Table {
     }
 
     pub(super) fn refresh_group_summaries(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.accepted_table_query.is_some() {
+            self.project_table_view(w, cx);
+            return;
+        }
         if !self.read.is_structure()
             || !self
                 .read
@@ -1147,6 +1164,10 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.accepted_table_query.is_some() {
+            self.project_table_view(w, cx);
+            return;
+        }
         let Some(columns) = &self.columns.accepted else {
             return;
         };
@@ -1188,7 +1209,7 @@ impl Table {
 
             let result = if check_placement {
                 row_windows::read_projected_saved_row(
-                    &binding, board, item, ordinal, &search, &filters,
+                    &binding, board, item, ordinal, &search, &filters, None,
                 )
                 .await
                 .map(SavedRowRead::Projected)
@@ -1223,7 +1244,9 @@ impl Table {
                                 table.accept_changed_row(item, revision, layout, *window, w, cx)
                             }
                             row_windows::StatusRowRead::Removed(layout, columns, saved) => table
-                                .accept_status_removal(item, revision, layout, columns, saved, cx),
+                                .accept_status_removal(
+                                    item, revision, layout, columns, saved, w, cx,
+                                ),
                         }
                     }
                     Ok(SavedRowRead::Unfiltered(window)) => {
@@ -1400,7 +1423,6 @@ impl Table {
         self.host_busy
             || self.editor.is_some()
             || self.columns.editor.is_some()
-            || self.filter_dialog.is_some()
             || self.views_open
             || self.status.labels_active()
     }
@@ -1462,6 +1484,9 @@ impl Table {
                 .any(|cell| cell.read(cx).has_work())
     }
     pub(super) fn exact_commands_blocked(&self, cx: &App) -> bool {
+        if self.table_settings_open(cx) {
+            return true;
+        }
         self.busy() || self.text_pending(cx) || self.time_write_active()
     }
     pub(super) fn refresh_text_board(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -1479,6 +1504,9 @@ impl Table {
     }
 
     fn column_definitions(&self) -> &[BoardColumn] {
+        if let Some(columns) = &self.columns.presented {
+            return columns;
+        }
         self.columns
             .accepted
             .as_ref()
@@ -1492,8 +1520,13 @@ impl Table {
         window: &Window,
         cx: &App,
     ) -> ColumnViewport {
-        let (fixed, viewport, fallback) =
-            crate::board_chrome::board_column_viewport(width, self.presentation, offset, window);
+        let (fixed, viewport, fallback) = crate::board_chrome::board_column_viewport(
+            width,
+            self.presentation,
+            offset,
+            self.table_name_width(),
+            window,
+        );
         let columns = self.column_definitions();
         let mut starts = Vec::with_capacity(columns.len() + 2);
         starts.push(0.);
@@ -1549,17 +1582,22 @@ impl Table {
         if !self.read.is_manageable() || self.busy() {
             return;
         }
-        let Some(snapshot) = &self.columns.accepted else {
-            return;
-        };
-        let Some(entry) = snapshot.columns.iter().find(|entry| entry.id == column) else {
+        let width = if column.is_nil() && self.table_settings(cx).is_some() {
+            (self.table_name_width().unwrap_or(22.5) * 16.).round() as i64
+        } else if let Some(entry) = self
+            .column_definitions()
+            .iter()
+            .find(|entry| entry.id == column)
+        {
+            entry.width
+        } else {
             return;
         };
         self.columns.resize = Some(ColumnResize {
             column,
             start_x: f32::from(x),
-            start_width: entry.width,
-            width: entry.width,
+            start_width: width,
+            width,
             moved: false,
         });
         cx.notify();
@@ -1601,6 +1639,22 @@ impl Table {
         if !resize.moved || resize.width == resize.start_width {
             cx.notify();
             return false;
+        }
+        if let Some(mut settings) = self.table_settings(cx) {
+            let id = if resize.column.is_nil() {
+                "$name".into()
+            } else {
+                resize.column.to_string()
+            };
+            settings.column_widths.retain(|width| width.column_id != id);
+            settings
+                .column_widths
+                .push(boardcraft_mobile_edit_client::ViewColumnWidth::new(
+                    id,
+                    resize.width as i32,
+                ));
+            self.change_table_settings(settings, super::map::Section::Columns, true, w, cx);
+            return true;
         }
         let Some(snapshot) = self.columns.accepted.clone() else {
             cx.notify();
@@ -1671,10 +1725,7 @@ impl Table {
     }
 
     pub(super) fn ordered_columns(&self) -> Vec<BoardColumn> {
-        self.columns
-            .accepted
-            .as_ref()
-            .map_or_else(Vec::new, |read| read.columns.clone())
+        self.column_definitions().to_vec()
     }
     pub(super) fn column_cells(
         &self,
@@ -1685,7 +1736,9 @@ impl Table {
         retain_editor: bool,
         cx: &mut Context<Self>,
     ) -> crate::BoardRow {
-        row = row.column_extent(tracks.extent());
+        row = row
+            .column_extent(tracks.extent())
+            .when_some(self.table_name_width(), |row, width| row.name_width(width));
         let columns = self.column_definitions();
         if columns.is_empty() {
             return if let Some(style) = tracks.style(0) {
@@ -1808,7 +1861,9 @@ impl Table {
         tracks: &ColumnViewport,
         cx: &mut Context<Self>,
     ) -> crate::BoardRow {
-        row = row.column_extent(tracks.extent());
+        row = row
+            .column_extent(tracks.extent())
+            .when_some(self.table_name_width(), |row, width| row.name_width(width));
         let columns = self.column_definitions();
         if columns.is_empty() && tracks.visible.contains(&0) {
             row = tracks.cell(row, 0, self.status_header());
@@ -1852,6 +1907,14 @@ impl Table {
                             },
                         )),
                 );
+            if Self::table_sortable_column(column.kind) {
+                header = header.children(self.table_sort_controls(
+                    group,
+                    &id.to_string(),
+                    &column.title,
+                    cx,
+                ));
+            }
             if can_manage && column.width >= 80 {
                 header = header.child(self.column_menu_button(column, group, cx));
             }
@@ -1870,8 +1933,27 @@ impl Table {
         group: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let id = column.id;
-        let title = column.title.clone();
+        self.resize_handle(column.id, column.title.clone(), group, cx)
+    }
+
+    pub(super) fn name_resize_handle(
+        &self,
+        group: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        (!self.presentation.is_touch()
+            && self.read.is_manageable()
+            && self.table_settings(cx).is_some())
+        .then(|| self.resize_handle(Uuid::nil(), "Item".into(), group, cx))
+    }
+
+    fn resize_handle(
+        &self,
+        id: Uuid,
+        title: String,
+        group: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         div()
             .id(key(format!("column-resize-{group}-{id}")))
             .aria_label(format!("Resize {title}"))
@@ -2032,6 +2114,14 @@ impl Table {
         cx.notify();
     }
     pub(super) fn hide_column(&mut self, id: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut settings) = self.table_settings(cx) {
+            let id = id.to_string();
+            if !settings.hidden_column_ids.contains(&id) {
+                settings.hidden_column_ids.push(id);
+            }
+            self.change_table_settings(settings, super::map::Section::Columns, true, w, cx);
+            return;
+        }
         let Some(snapshot) = self.columns.accepted.clone() else {
             return;
         };
@@ -2078,6 +2168,15 @@ impl Table {
         cx.notify();
     }
     pub(super) fn restore_column(&mut self, id: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut settings) = self.table_settings(cx)
+            && settings.hidden_column_ids.contains(&id.to_string())
+        {
+            settings
+                .hidden_column_ids
+                .retain(|column| column != &id.to_string());
+            self.change_table_settings(settings, super::map::Section::Columns, true, w, cx);
+            return;
+        }
         let Some(snapshot) = self.columns.accepted.clone() else {
             return;
         };
@@ -2127,6 +2226,33 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(mut settings) = self.table_settings(cx) {
+            let mut order = self
+                .ordered_columns()
+                .iter()
+                .map(|column| column.id.to_string())
+                .collect::<Vec<_>>();
+            let Some(index) = order.iter().position(|column| column == &id.to_string()) else {
+                return;
+            };
+            let next = index as i64 + direction;
+            if next < 0 || next as usize >= order.len() {
+                return;
+            }
+            order.swap(index, next as usize);
+            if let Some(schema) = &self.columns.accepted {
+                for column in &schema.columns {
+                    let id = column.id.to_string();
+                    if !order.contains(&id) {
+                        order.push(id);
+                    }
+                }
+            }
+            order.insert(0, "$name".into());
+            settings.column_order = order;
+            self.change_table_settings(settings, super::map::Section::Columns, true, w, cx);
+            return;
+        }
         let Some(snapshot) = self.columns.accepted.clone() else {
             return;
         };
@@ -2187,7 +2313,9 @@ impl Table {
         mut row: crate::BoardRow,
         tracks: &ColumnViewport,
     ) -> crate::BoardRow {
-        row = row.column_extent(tracks.extent());
+        row = row
+            .column_extent(tracks.extent())
+            .when_some(self.table_name_width(), |row, width| row.name_width(width));
         for index in tracks.visible.clone() {
             row = tracks.cell(row, index, div().w_full().h_full());
         }
@@ -2203,8 +2331,22 @@ impl Table {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let columns = self.column_definitions();
-        let group_read = self.read.groups().iter().find(|read| read.id() == group)?;
-        let summaries = group_read.summaries();
+        let group_read = self
+            .presented_groups()
+            .iter()
+            .find(|read| read.id() == group)?;
+        let projected = self
+            .read
+            .column_summaries()
+            .iter()
+            .filter(|summary| summary.group_id.as_deref() == Some(group))
+            .cloned()
+            .collect::<Vec<_>>();
+        let summaries = if self.read.saved_view().is_some() {
+            Some(projected.as_slice())
+        } else {
+            group_read.summaries()
+        };
         let values_loaded =
             summaries.is_some() || group_read.items().len() == group_read.item_count();
         let items = group_read
@@ -2213,6 +2355,7 @@ impl Table {
             .filter(|item| item.parent_item_id.is_none())
             .filter(|item| self.matches_search(item.id, cx));
         let mut row = crate::BoardRow::new(div())
+            .when_some(self.table_name_width(), |row, width| row.name_width(width))
             .presentation(self.presentation)
             .viewport_width(width)
             .horizontal_offset(horizontal_offset)
@@ -4154,6 +4297,29 @@ pub(super) struct ColumnMenu {
 }
 impl Render for ColumnMenu {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sort_state = self
+            .owner
+            .read_with(cx, |table, cx| {
+                let settings = table.table_settings(cx)?;
+                let column = table
+                    .columns
+                    .accepted
+                    .as_ref()?
+                    .columns
+                    .iter()
+                    .find(|column| column.id == self.id)?;
+                Table::table_sortable_column(column.kind).then(|| {
+                    (
+                        settings.sorts.len(),
+                        settings
+                            .sorts
+                            .iter()
+                            .any(|sort| sort.column_id == self.id.to_string()),
+                    )
+                })
+            })
+            .ok()
+            .flatten();
         let (can_left, can_right) = self
             .owner
             .read_with(cx, |table, _| {
@@ -4167,13 +4333,27 @@ impl Render for ColumnMenu {
             .unwrap_or((false, false));
         let hidden = self
             .owner
-            .read_with(cx, |table, _| {
-                table
+            .read_with(cx, |table, cx| {
+                let mut hidden = table
                     .columns
                     .accepted
                     .as_ref()
                     .map(|read| read.hidden_columns.clone())
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                if let Some(settings) = table.table_settings(cx)
+                    && let Some(schema) = &table.columns.accepted
+                {
+                    hidden.extend(
+                        schema
+                            .columns
+                            .iter()
+                            .filter(|column| {
+                                settings.hidden_column_ids.contains(&column.id.to_string())
+                            })
+                            .cloned(),
+                    );
+                }
+                hidden
             })
             .unwrap_or_default();
         let is_dropdown = self
@@ -4232,6 +4412,66 @@ impl Render for ColumnMenu {
                                 .owner
                                 .update(cx, |table, cx| table.open_dropdown_options(id, w, cx));
                         })),
+                )
+            })
+            .when_some(sort_state, |body, (count, sorted)| {
+                let owner = self.owner.clone();
+                let id = self.id.to_string();
+                body.child(
+                    Button::new("column-menu-sort")
+                        .label("Sort")
+                        .w_full()
+                        .dropdown_menu(move |menu, _, _| {
+                            let primary = owner.clone();
+                            let subsort = owner.clone();
+                            let clear = owner.clone();
+                            let save = owner.clone();
+                            let primary_id = id.clone();
+                            let subsort_id = id.clone();
+                            let clear_id = id.clone();
+                            menu.item(PopupMenuItem::new("Sort column").on_click(
+                                move |_, w, cx| {
+                                    let _ = primary.update(cx, |table, cx| {
+                                        table.sort_table_column(&primary_id, false, w, cx)
+                                    });
+                                },
+                            ))
+                            .item(
+                                PopupMenuItem::new("Add subsort")
+                                    .disabled(count == 0 || sorted || count >= 10)
+                                    .on_click(move |_, w, cx| {
+                                        let _ = subsort.update(cx, |table, cx| {
+                                            table.sort_table_column(&subsort_id, true, w, cx)
+                                        });
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new("Clear column sort")
+                                    .disabled(!sorted)
+                                    .on_click(move |_, w, cx| {
+                                        let _ = clear.update(cx, |table, cx| {
+                                            table.clear_table_column_sort(&clear_id, w, cx)
+                                        });
+                                    }),
+                            )
+                            .when(sorted, |menu| {
+                                menu.item(PopupMenuItem::new("Save sort to this view").on_click(
+                                    move |_, w, cx| {
+                                        let _ = save.update(cx, |table, cx| {
+                                            if let Some(settings) = table.table_settings(cx) {
+                                                table.change_table_settings(
+                                                    settings,
+                                                    super::map::Section::Sort,
+                                                    true,
+                                                    w,
+                                                    cx,
+                                                );
+                                            }
+                                        });
+                                    },
+                                ))
+                            })
+                        }),
                 )
             })
             .child(
@@ -7484,12 +7724,14 @@ pub(super) mod tests {
             search_revision: None,
             items: vec![
                 SavedItem {
+                    group_id: None,
                     parent_item_id: None,
                     id: Uuid::from_u128(59),
                     revision: 1,
                     title: "Ink".into(),
                 },
                 SavedItem {
+                    group_id: None,
                     parent_item_id: None,
                     id: item,
                     revision: 1,
@@ -7505,6 +7747,7 @@ pub(super) mod tests {
             view_revision: 1,
             search_revision: None,
             items: vec![SavedItem {
+                group_id: None,
                 parent_item_id: None,
                 id: item,
                 revision: 2,
@@ -7590,6 +7833,7 @@ pub(super) mod tests {
         .unwrap();
         let layout = MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
         let rows = [(sibling, "Ink"), (item, "Sketch")].map(|(id, title)| SavedItem {
+            group_id: None,
             parent_item_id: None,
             id,
             title: title.into(),
@@ -7615,6 +7859,7 @@ pub(super) mod tests {
             offset: 1,
             search_revision: Some(new_stamp),
             items: vec![SavedItem {
+                group_id: None,
                 parent_item_id: None,
                 revision: 2,
                 ..rows[1].clone()
@@ -7744,6 +7989,7 @@ pub(super) mod tests {
         };
         columns.cells.push(audit_cell(1, "Original actor"));
         let sketch = SavedItem {
+            group_id: None,
             parent_item_id: None,
             id: item,
             title: "Sketch".into(),
@@ -7755,6 +8001,7 @@ pub(super) mod tests {
             view_revision: 1,
             search_revision: Some(old_projection),
             items: std::iter::once(SavedItem {
+                group_id: None,
                 parent_item_id: None,
                 id: other,
                 title: "Paper".into(),
@@ -7762,6 +8009,7 @@ pub(super) mod tests {
             })
             .chain(std::iter::once(sketch.clone()))
             .chain((100..146).map(|id| SavedItem {
+                group_id: None,
                 parent_item_id: None,
                 id: Uuid::from_u128(id),
                 title: format!("Existing row {id}"),
@@ -7781,6 +8029,7 @@ pub(super) mod tests {
             offset: 1,
             search_revision: Some(new_projection),
             items: vec![SavedItem {
+                group_id: None,
                 parent_item_id: None,
                 revision: 2,
                 ..sketch
@@ -7796,6 +8045,7 @@ pub(super) mod tests {
             search_revision: Some(new_projection),
             items: (146..149)
                 .map(|id| SavedItem {
+                    group_id: None,
                     parent_item_id: None,
                     id: Uuid::from_u128(id),
                     title: format!("Later match {id}"),
@@ -7903,6 +8153,7 @@ pub(super) mod tests {
                 .with_search_revision(Some(stamp))
         };
         let row = |id, title: &str| SavedItem {
+            group_id: None,
             parent_item_id: None,
             id,
             title: title.into(),
@@ -7965,6 +8216,7 @@ pub(super) mod tests {
                         shifted,
                         absent,
                         SavedItem {
+                            group_id: None,
                             parent_item_id: None,
                             revision: saved.revision,
                             ..edited
@@ -8607,6 +8859,7 @@ pub(super) mod tests {
             view_revision: 1,
             search_revision: None,
             items: vec![SavedItem {
+                group_id: None,
                 parent_item_id: None,
                 id: item,
                 revision: 2,

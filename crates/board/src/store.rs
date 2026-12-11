@@ -53,6 +53,7 @@ pub mod monday;
 pub use item_import::ItemImportError;
 mod main_table;
 pub use group_order::reorder_groups;
+pub(crate) use main_table::summary_rows_for;
 pub use main_table::{
     GroupColumnSummary, load_main_table_structure_summaries, load_main_table_summaries,
     load_subitem_counts, set_main_table_fold,
@@ -801,6 +802,13 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
     {
         tx.batch_execute(include_str!("../migrations/0078_form_views.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (78)", &[])?;
+    }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=79", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0079_view_catalog.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (79)", &[])?;
     }
     tx.commit()
 }

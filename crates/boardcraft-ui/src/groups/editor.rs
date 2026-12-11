@@ -871,7 +871,17 @@ impl Table {
             return;
         }
         self.pending = true;
-        let windowed = (group || selected_items.is_some())
+        let query = self.accepted_table_query.clone();
+        let selected_items = selected_items.or_else(|| {
+            (query.is_some() && !group).then(|| {
+                editor
+                    .read_with(cx, |editor, _| {
+                        editor.items.iter().map(|(id, _)| *id).collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            })
+        });
+        let windowed = (query.is_some() || group || selected_items.is_some())
             && self.read.is_structure()
             && self.view_filters == ViewFilters::default();
         let search = self.window_search().to_owned();
@@ -892,8 +902,11 @@ impl Table {
                         None,
                     ));
                 }
-                let (read, columns) =
-                    row_windows::refresh_structure(&binding, board, &search).await?;
+                let (read, columns) = if let Some(query) = &query {
+                    session::read_table_structure(&binding, board, query).await?
+                } else {
+                    row_windows::refresh_structure(&binding, board, &search).await?
+                };
                 let Some(ids) = selected_items else {
                     return Ok((
                         Review {
@@ -916,8 +929,11 @@ impl Table {
                     .try_filter_map(|row| async { Ok(row) })
                     .try_collect()
                     .await?;
-                let (latest, columns) =
-                    row_windows::refresh_structure(binding, board, &search).await?;
+                let (latest, columns) = if let Some(query) = &query {
+                    session::read_table_structure(binding, board, query).await?
+                } else {
+                    row_windows::refresh_structure(binding, board, &search).await?
+                };
                 if (
                     latest.revision(),
                     latest.view_revision(),
@@ -954,7 +970,10 @@ impl Table {
                                 (std::mem::take(&mut t.selection), records, anchor)
                             })
                         });
-                        t.read = review.read.clone();
+                        let accepted = review.read.clone();
+                        if query.is_none() {
+                            t.read = accepted.clone();
+                        }
                         let _ = editor.update(cx, move |e, cx| {
                             let read = &review.read;
                             let mut summary = vec![format!("Board revision {}", read.revision())];
@@ -995,7 +1014,13 @@ impl Table {
                             e.phase = Phase::Reviewed;
                             cx.notify();
                         });
-                        t.mount_snapshot(columns.map(|columns| (columns, None)), None, w, cx);
+                        if let Some(query) = &query {
+                            if let Some(columns) = columns {
+                                t.accept_table_view(accepted, columns, None, query, w, cx);
+                            }
+                        } else {
+                            t.mount_snapshot(columns.map(|columns| (columns, None)), None, w, cx);
+                        }
                         if let Some((selection, records, anchor)) = retained_selection {
                             t.selection = selection;
                             t.selection_records = records;

@@ -305,7 +305,7 @@ impl ViewScreen {
                     }
                 }));
                 let (views, people, labels) = futures::join!(
-                    session::list_views(&binding, board, cx.background_executor()),
+                    session::read_view_catalog(&binding, board, cx.background_executor()),
                     session::read_view_principals(&binding, board, &[], cx.background_executor()),
                     labels
                 );
@@ -317,8 +317,9 @@ impl ViewScreen {
                         s.loading = false;
                         s.request = None;
                         match views {
-                            Ok(views) => {
-                                if let Some(saved) = views.into_iter().find(|v| v.id == id) {
+                            Ok(catalog) => {
+                                if let Some(saved) = catalog.views.into_iter().find(|v| v.id == id)
+                                {
                                     s.reconcile_form(saved, w, cx);
                                 } else {
                                     s.error = Some("This form is no longer available.".into())
@@ -510,7 +511,6 @@ impl ViewScreen {
                 .into_any_element()
         } else {
             let owner = self.owner.clone();
-            let board = self.board;
             body = body.child(
                 div()
                     .flex()
@@ -531,8 +531,10 @@ impl ViewScreen {
                             .border_1()
                             .border_color(cx.theme().border)
                             .rounded(px(4.))
-                            .on_click(move |_, _, cx| {
-                                let _ = owner.update(cx, |_, cx| cx.emit(OpenBoard(board)));
+                            .on_click(move |_, w, cx| {
+                                let _ = owner.update(cx, |table, cx| {
+                                    table.open_main_table_destination(w, cx)
+                                });
                             }),
                     )
                     .when(self.form_writable(cx), |row| {

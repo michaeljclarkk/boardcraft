@@ -1340,8 +1340,8 @@ mod tests {
         ButtonOutcome, CellEdit, ColumnTable, CreateColumn, DirectoryUser, FileEntry, FilePage,
         LinkValue, MainTableRead, NameEdit, RecoveryRequest, RemoveColumnFile, ReorderColumns,
         SaveAutomationRule, SaveBoardConnections, SaveDropdownOptions, SavedItem, SavedStatusLabel,
-        SavedView, SetColumnState, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit,
-        StatusLabels, StatusTable, UploadColumnFile, UserPresentation, ViewFilters,
+        SetColumnState, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit, StatusLabels,
+        StatusTable, UploadColumnFile, UserPresentation,
     };
     use gpui_kit::{
         AnyWindowHandle, AppContext, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
@@ -1460,19 +1460,6 @@ mod tests {
             _: String,
             _: StatusLabelEdit,
         ) -> BoardFuture<SavedStatusLabel> {
-            unavailable()
-        }
-        fn list_views(&self, _: Uuid) -> BoardFuture<Vec<SavedView>> {
-            unavailable()
-        }
-        fn save_view(
-            &self,
-            _: Uuid,
-            _: Uuid,
-            _: String,
-            _: String,
-            _: ViewFilters,
-        ) -> BoardFuture<SavedView> {
             unavailable()
         }
         fn read_label_draft(&self, _: String) -> BoardFuture<Option<String>> {

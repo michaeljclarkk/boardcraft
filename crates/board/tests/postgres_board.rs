@@ -1874,7 +1874,7 @@ fn files_assets_replay_revisions_owner_paging_lifecycle_and_rollback() {
     let page = store::read_files(&mut tx, board, column, item, 0).unwrap();
     assert_eq!(
         (page.total_count, page.item_revision, page.column_revision),
-        (1, 2, 1)
+        (1, 2, Some(1))
     );
     assert_eq!(
         store::current_cell(&mut tx, board, column, item)
@@ -11881,8 +11881,8 @@ fn duplicate_board_copies_structure_items_and_files() {
     .unwrap();
     let view = Uuid::new_v4();
     db.execute(
-        "INSERT INTO saved_views(id,board_id,name,filter,created_by,shared,group_ids)
-         VALUES($1,$2,'Review','', $3,true,ARRAY['main'])",
+        "INSERT INTO saved_views(id,board_id,name,filter,created_by,shared,group_ids,position)
+         VALUES($1,$2,'Review','', $3,true,ARRAY['main'],7)",
         &[&view, &source_id, &owner],
     )
     .unwrap();
@@ -11918,6 +11918,39 @@ fn duplicate_board_copies_structure_items_and_files() {
     ];
     let map_json = serde_json::to_string(&map_settings).unwrap();
     db.execute("INSERT INTO saved_views(id,board_id,name,filter,created_by,shared,kind,settings) VALUES($1,$2,'Map copy','',$3,true,'map',$4::text::jsonb)", &[&Uuid::new_v4(),&source_id,&owner,&map_json]).unwrap();
+    db.execute(
+        "UPDATE saved_views SET position=4 WHERE board_id=$1 AND name='Map copy'",
+        &[&source_id],
+    )
+    .unwrap();
+    let start = Uuid::new_v4();
+    let end = Uuid::new_v4();
+    for (id, title, position) in [(start, "Starts", 6_i64), (end, "Ends", 7)] {
+        db.execute(
+            "INSERT INTO board_columns(id,board_id,title,kind,position) VALUES($1,$2,$3,'date',$4)",
+            &[&id, &source_id, &title, &position],
+        )
+        .unwrap();
+    }
+    let mut canonical = map_settings.clone();
+    canonical.status_column_id = Some(status);
+    canonical.date_column_id = Some(start);
+    canonical.end_date_column_id = Some(end);
+    canonical.chart_widgets=serde_json::from_value(serde_json::json!([
+        {"id":"stack","name":"Date total","kind":"stacked_bar","date_column_id":start,"stack_column_id":status,"aggregation":"sum","value_column_id":number,"group_ids":["main"],"filters":[{"column_id":"$group","operator":"equals","values":["main"]}]},
+        {"id":"bar","name":"Status total","kind":"bar","breakdown_column_id":status,"aggregation":"sum","value_column_id":number}
+    ])).unwrap();
+    canonical.form=Some(serde_json::from_value(serde_json::json!({"title":"Intake","destination_group_id":"main","questions":[
+        {"column_id":"$name","title":"Name","required":true},
+        {"column_id":number,"title":"Score","show_when":{"column_id":status,"values":["done"]}},
+        {"column_id":"$files:standalone","title":"Attachment","kind":"files"},
+        {"column_id":"$signature:standalone","title":"Signature","kind":"signature"}
+    ]})).unwrap());
+    let canonical_json = serde_json::to_string(&canonical).unwrap();
+    let main_view = Uuid::new_v4();
+    db.execute("INSERT INTO saved_views(id,board_id,name,filter,created_by,shared,kind,settings,revision,position,is_main,is_preset) VALUES($1,$2,'Main table','',$3,true,'table',$4::text::jsonb,5,0,true,true)",&[&main_view,&source_id,&owner,&canonical_json]).unwrap();
+    db.execute("INSERT INTO saved_views(id,board_id,name,filter,created_by,shared,kind,settings,deleted) VALUES(gen_random_uuid(),$1,'Deleted view','',$2,true,'table',$3::text::jsonb,true)",&[&source_id,&owner,&canonical_json]).unwrap();
+    db.execute("INSERT INTO saved_views(id,board_id,name,filter,created_by,shared) VALUES(gen_random_uuid(),$1,'Another actor private','private query',$2,false)",&[&source_id,&Uuid::new_v4()]).unwrap();
     let baseline: i64 = db
         .query_one("SELECT revision FROM boards WHERE id=$1", &[&source_id])
         .unwrap()
@@ -12008,6 +12041,82 @@ fn duplicate_board_copies_structure_items_and_files() {
         .get(0);
     assert_ne!(copied_map.location_column_id, Some(location));
     assert!(copied_map.location_column_id.is_some());
+    let metadata=db.query("SELECT id,name,position,is_main,is_preset,created_by,revision FROM saved_views WHERE board_id=$1 ORDER BY position",&[&copy_id]).unwrap();
+    assert_eq!(
+        metadata
+            .iter()
+            .map(|row| (row.get::<_, String>(1), row.get::<_, i64>(2)))
+            .collect::<Vec<_>>(),
+        [
+            ("Main table".into(), 0),
+            ("Map copy".into(), 4),
+            ("Review".into(), 7)
+        ]
+    );
+    assert!(metadata[0].get::<_, bool>(3));
+    assert_ne!(metadata[0].get::<_, Uuid>(0), main_view);
+    assert!(metadata.iter().all(|row| !row.get::<_, bool>(4)
+        && row.get::<_, Uuid>(5) == owner
+        && row.get::<_, i64>(6) == 1));
+    let copied_main: boardcraft_board::views::ViewSettings = serde_json::from_str(
+        &db.query_one(
+            "SELECT settings::text FROM saved_views WHERE board_id=$1 AND is_main",
+            &[&copy_id],
+        )
+        .unwrap()
+        .get::<_, String>(0),
+    )
+    .unwrap();
+    let copied_start: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1 AND title='Starts'",
+            &[&copy_id],
+        )
+        .unwrap()
+        .get(0);
+    let copied_end: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1 AND title='Ends'",
+            &[&copy_id],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        (
+            copied_main.status_column_id,
+            copied_main.date_column_id,
+            copied_main.end_date_column_id
+        ),
+        (Some(copied_status), Some(copied_start), Some(copied_end))
+    );
+    let widget = &copied_main.chart_widgets[0];
+    assert_eq!(
+        widget.date_column_id.as_deref(),
+        Some(copied_start.to_string().as_str())
+    );
+    assert_eq!(
+        widget.stack_column_id.as_deref(),
+        Some(copied_status.to_string().as_str())
+    );
+    assert_eq!(
+        widget.value_column_id.as_deref(),
+        Some(copied_number.to_string().as_str())
+    );
+    assert_eq!(widget.group_ids, [copied_group.clone()]);
+    assert_eq!(widget.filters[0].values, [copied_group.clone()]);
+    assert_eq!(
+        copied_main.chart_widgets[1].breakdown_column_id.as_deref(),
+        Some(copied_status.to_string().as_str())
+    );
+    let form = copied_main.form.as_ref().unwrap();
+    assert_eq!(form.destination_group_id, copied_group);
+    assert_eq!(form.questions[1].column_id, copied_number.to_string());
+    assert_eq!(
+        form.questions[1].show_when.as_ref().unwrap().column_id,
+        copied_status.to_string()
+    );
+    assert_eq!(form.questions[2].column_id, "$files:standalone");
+    assert_eq!(form.questions[3].column_id, "$signature:standalone");
     assert_eq!(copied_map.group_by_column_id, Some(copied_status));
     assert_eq!(copied_map.group_ids, [copied_group.clone()]);
     assert_eq!(

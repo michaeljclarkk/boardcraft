@@ -2,6 +2,7 @@ use super::*;
 use postgres::types::ToSql;
 use std::collections::{BTreeMap, HashSet};
 mod charts;
+pub(super) mod table;
 pub(super) use charts::chart_report;
 
 #[derive(Clone)]
@@ -526,11 +527,11 @@ pub fn view_principals(
     Ok(result)
 }
 
-struct Query<'a> {
+pub(super) struct Query<'a> {
     schema: &'a Schema,
     actor: Uuid,
     parameters: Vec<Box<dyn ToSql + Sync>>,
-    issues: Vec<String>,
+    pub(super) issues: Vec<String>,
 }
 
 impl<'a> Query<'a> {
@@ -565,7 +566,7 @@ impl<'a> Query<'a> {
         )
     }
 
-    fn order(&mut self, settings: &ViewSettings) -> String {
+    pub(super) fn order(&mut self, settings: &ViewSettings) -> String {
         let mut parts = Vec::new();
         for sort in &settings.sorts {
             let (mut value, kind) = self.scalar(&sort.column_id);
@@ -643,7 +644,7 @@ impl<'a> Query<'a> {
         parts.join(",")
     }
 
-    fn new(schema: &'a Schema, actor: Uuid) -> Self {
+    pub(super) fn new(schema: &'a Schema, actor: Uuid) -> Self {
         Self {
             schema,
             actor,
@@ -663,7 +664,7 @@ impl<'a> Query<'a> {
             self.issues.push(message);
         }
     }
-    fn column(&mut self, id: &str) -> Option<Column> {
+    pub(super) fn column(&mut self, id: &str) -> Option<Column> {
         let column = self.schema.columns.get(id).cloned();
         if column.as_ref().is_none_or(|column| !column.active) {
             self.issue(format!(
@@ -924,7 +925,7 @@ impl<'a> Query<'a> {
             })
         )
     }
-    fn where_clause(&mut self, board: BoardId, settings: &ViewSettings) -> String {
+    pub(super) fn where_clause(&mut self, board: BoardId, settings: &ViewSettings) -> String {
         self.where_with_subitems(board, settings, false)
     }
     fn where_with_subitems(

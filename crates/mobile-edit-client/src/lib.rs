@@ -79,7 +79,7 @@ pub use item_import::{
 };
 pub use item_placement::ItemReorder;
 pub use main_table::{
-    GroupSelection, MainTableRead, RangeSelection, RangeSelectionGroup, TableWindow,
+    GroupSelection, MainTableRead, RangeSelection, RangeSelectionGroup, TableStructure, TableWindow,
 };
 pub use my_work::{
     CreateMyWorkItem, CreatedMyWorkItem, MY_WORK_WEB_PATH, MyWorkBoard, MyWorkBucket,
@@ -119,6 +119,8 @@ pub struct SavedItem {
     /// Set when this row is a subitem of a root row on the same board.
     #[serde(default)]
     pub parent_item_id: Option<Uuid>,
+    #[serde(default)]
+    pub group_id: Option<String>,
 }
 
 pub const BOARD_ACCESS_HEADER: &str = "boardcraft-board-access";
@@ -453,8 +455,10 @@ impl EditClient {
             "mapReport" | "visualReport" | "chartReport" => Some(256 * 1024 * 1024),
             // A valid Map's escaped filter values alone can exceed 18 MB.
             // The board catalog returns at most 200 complete definitions.
-            "saveMapView" | "saveVisualView" => Some(32 * 1024 * 1024),
-            "savedViews" => Some(200 * 32 * 1024 * 1024),
+            "saveMapView" | "saveVisualView" | "saveBoardView" | "duplicateBoardView" => {
+                Some(32 * 1024 * 1024)
+            }
+            "viewCatalog" | "selectBoardView" | "reorderBoardViews" => Some(200 * 32 * 1024 * 1024),
             _ => None,
         };
         let value: serde_json::Value = if let Some(limit) = response_limit {

@@ -29,6 +29,9 @@ use boardcraft_mobile_edit_client::{
     SavedGlobalSearch, SearchHome, SearchScopeChoicePage, TimeSessionOutcome, TrackedHistory,
 };
 use boardcraft_mobile_edit_client::{
+    DeleteView, DuplicateView, ReorderViews, SaveBoardView, TableViewQuery, ViewCatalog,
+};
+use boardcraft_mobile_edit_client::{
     ExtractionAvailability, ExtractionRequest, ExtractionResult, SaveExtractedValue,
 };
 use boardcraft_mobile_edit_client::{ItemImportConfig, ItemImportRecord, SelectionExportError};
@@ -200,6 +203,7 @@ impl NativeSessionTransport {
             .or_else(|| key.strip_prefix("gantt-view:"))
             .or_else(|| key.strip_prefix("charts-view:"))
             .or_else(|| key.strip_prefix("chart-widgets:"))
+            .or_else(|| key.strip_prefix("table-view:"))
             .or_else(|| key.strip_prefix("form-draft:"))
             .or_else(|| key.strip_prefix("form-response:"))
         {
@@ -704,8 +708,69 @@ impl BoardTransport for NativeSessionTransport {
     fn save_status_defaults(&self, input: SaveStatusDefaults) -> BoardFuture<StatusDefaults> {
         self.request(move |client| client.save_status_defaults(input))
     }
-    fn list_views(&self, board: Uuid) -> BoardFuture<Vec<SavedView>> {
-        self.request(move |client| client.list_views(board))
+    fn read_view_catalog(&self, board: Uuid) -> BoardFuture<ViewCatalog> {
+        self.request(move |client| client.read_view_catalog(board))
+    }
+    fn save_board_view(&self, board: Uuid, input: SaveBoardView) -> BoardFuture<SavedView> {
+        self.request(move |client| client.save_board_view(board, &input))
+    }
+    fn duplicate_board_view(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        input: DuplicateView,
+    ) -> BoardFuture<SavedView> {
+        self.request(move |client| client.duplicate_board_view(board, view, &input))
+    }
+    fn delete_board_view(&self, board: Uuid, view: Uuid, input: DeleteView) -> BoardFuture<bool> {
+        self.request(move |client| client.delete_board_view(board, view, &input))
+    }
+    fn select_board_view(&self, board: Uuid, view: Uuid) -> BoardFuture<ViewCatalog> {
+        self.request(move |client| client.select_board_view(board, view))
+    }
+    fn reorder_board_views(&self, board: Uuid, input: ReorderViews) -> BoardFuture<ViewCatalog> {
+        self.request(move |client| client.reorder_board_views(board, &input))
+    }
+    fn read_table_structure(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+    ) -> BoardFuture<MainTableRead> {
+        self.request(move |client| client.read_table_structure(board, &query))
+    }
+    fn read_table_window(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+        offset: usize,
+        limit: usize,
+    ) -> BoardFuture<TableWindow> {
+        self.request(move |client| client.read_table_window(board, &query, offset, limit))
+    }
+    fn read_projected_table_item(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+        item: Uuid,
+    ) -> BoardFuture<TableWindow> {
+        self.request(move |client| client.read_projected_table_view_item(board, &query, item))
+    }
+    fn read_table_group_selection(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+        group: String,
+    ) -> BoardFuture<GroupSelection> {
+        self.request(move |client| client.read_table_group_selection(board, &query, &group))
+    }
+    fn read_table_range_selection(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+        anchor: Uuid,
+        target: Uuid,
+    ) -> BoardFuture<RangeSelection> {
+        self.request(move |client| client.read_table_range_selection(board, &query, anchor, target))
     }
     fn read_view_facets(&self, board: Uuid, query: ViewFacetsQuery) -> BoardFuture<ViewFacets> {
         self.request(move |client| client.read_view_facets(board, &query))
@@ -770,18 +835,6 @@ impl BoardTransport for NativeSessionTransport {
         input: CreateKanbanItem,
     ) -> BoardFuture<SavedItem> {
         self.request(move |client| client.create_kanban_item(board, view, &input))
-    }
-    fn save_view(
-        &self,
-        board: Uuid,
-        id: Uuid,
-        name: String,
-        filter: String,
-        filters: ViewFilters,
-    ) -> BoardFuture<SavedView> {
-        self.request(move |client| {
-            client.create_view_with_filters(board, id, &name, &filter, &filters)
-        })
     }
     fn read_label_draft(&self, key: String) -> BoardFuture<Option<String>> {
         let file = self.draft_file(&key);
@@ -1404,6 +1457,13 @@ mod tests {
         }
 
         let form_draft_key = format!("form-draft:{actor}:{board}:{view}");
+        let table_key = format!("table-view:{actor}:{board}:{view}");
+        let table_file = transport.draft_file(&table_key).unwrap();
+        let table_draft = serde_json::json!({"settings":{"search":"Retained table","group_by_column_id":column,"hidden_column_ids":[column.to_string()]},"revision":7}).to_string();
+        assert!(update_draft(&table_file, None, Some(table_draft.clone())).unwrap());
+        assert_eq!(read_draft(&table_file).unwrap(), Some(table_draft.clone()));
+        assert!(!update_draft(&table_file, Some("stale".into()), None).unwrap());
+        assert!(update_draft(&table_file, Some(table_draft), None).unwrap());
         let form_response_key = format!("form-response:{actor}:{board}:{view}");
         let form_draft_file = transport.draft_file(&form_draft_key).unwrap();
         let form_response_file = transport.draft_file(&form_response_key).unwrap();
@@ -1417,7 +1477,7 @@ mod tests {
             Some(response.clone())
         );
         assert!(!update_draft(&form_response_file, Some("stale".into()), None).unwrap());
-        for prefix in ["form-draft", "form-response"] {
+        for prefix in ["form-draft", "form-response", "table-view"] {
             for other in [
                 format!("{prefix}:{}:{board}:{view}", Uuid::new_v4()),
                 format!("{prefix}:{actor}:{}:{view}", Uuid::new_v4()),

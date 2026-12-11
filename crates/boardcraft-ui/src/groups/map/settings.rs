@@ -156,7 +156,7 @@ fn kind(column: ColumnKind) -> ColumnKind {
         other => other,
     }
 }
-fn sortable(column: ColumnKind) -> bool {
+pub(super) fn sortable(column: ColumnKind) -> bool {
     !matches!(
         column,
         ColumnKind::Formula
@@ -1779,8 +1779,10 @@ impl MapSettings {
                 Section::ALL
                     .into_iter()
                     .filter(|section| {
-                        self.accepted.kind != ViewKind::Charts
-                            || matches!(section, Section::Person | Section::Filters)
+                        (self.accepted.kind != ViewKind::Charts
+                            || matches!(section, Section::Person | Section::Filters))
+                            && (self.accepted.kind != ViewKind::Table
+                                || *section != Section::Layout)
                     })
                     .map(|section| {
                         self.button(format!("map-section-{}", section.key()), cx)

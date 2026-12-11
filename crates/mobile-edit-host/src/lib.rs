@@ -464,6 +464,7 @@ impl Drop for Host {
 
 fn wire(row: StoredItem) -> SavedItem {
     SavedItem {
+        group_id: None,
         id: row.id.as_uuid(),
         title: row.title,
         revision: row.revision,
@@ -911,12 +912,6 @@ fn handle(
         {
             (board, SelectedWrite, None)
         }
-        (Method::Get, ["", "navigation", "boards", board, "views"]) if mode != Mode::Scoped => {
-            (board, SelectedRead, None)
-        }
-        (Method::Post, ["", "navigation", "boards", board, "views"]) if mode != Mode::Scoped => {
-            (board, SelectedWrite, None)
-        }
         (Method::Post, ["", "navigation", "boards", board, "main-table", "items"])
             if mode != Mode::Scoped =>
         {
@@ -1028,8 +1023,6 @@ fn handle(
     enum Action {
         Read,
         ReadName(ItemId),
-        Views,
-        CreateView(Result<ViewDraft, u16>),
         CreateGroup(Result<CreateGroupDraft, u16>),
         GroupOrder(Result<GroupOrderDraft, u16>),
         Fold(Result<FoldDraft, u16>),
@@ -1072,8 +1065,6 @@ fn handle(
         Some(item) if path.last() == Some(&"restore-deleted") => {
             Action::Lifecycle(item, store::Lifecycle::RestoreDeleted, read_json(req))
         }
-        None if path.get(4) == Some(&"views") && req.method() == &Method::Get => Action::Views,
-        None if path.get(4) == Some(&"views") => Action::CreateView(read_json(req)),
         None if path.get(4) == Some(&"groups") && path.len() == 5 => {
             Action::CreateGroup(read_json(req))
         }
@@ -1163,35 +1154,12 @@ fn handle(
         action,
         Action::Read
             | Action::ReadName(_)
-            | Action::Views
             | Action::ArchivePage(..)
             | Action::TrashPage(..)
             | Action::Rename(..)
     );
     let changed_item = target.map(ItemId::as_uuid);
     let body = match action {
-        Action::Views => {
-            let rows = views::list(&mut tx, board, account.id).map_err(view_error)?;
-            serde_json::to_vec(&rows).expect("serializable views")
-        }
-        Action::CreateView(draft) => {
-            let d = draft?;
-            let saved = views::create_with_filters(
-                &mut tx,
-                board,
-                d.id,
-                &d.name,
-                &d.filter,
-                account.id,
-                views::ViewFilters {
-                    status_values: d.filters.status_values,
-                    include_empty_status: d.filters.include_empty_status,
-                    group_ids: d.filters.group_ids,
-                },
-            )
-            .map_err(view_error)?;
-            serde_json::to_vec(&saved).expect("serializable view")
-        }
         Action::Fold(draft) => {
             let d = draft?;
             let saved = store::set_main_table_fold(
@@ -1619,6 +1587,27 @@ fn is_view_settings_route(method: &Method, path: &str) -> bool {
             )
             | (Method::Put, ["navigation", "boards", _, "map-views"])
             | (Method::Put, ["navigation", "boards", _, "visual-views"])
+            | (
+                Method::Get,
+                ["navigation", "boards", _, "views", "catalogue"]
+            )
+            | (Method::Put, ["navigation", "boards", _, "views"])
+            | (
+                Method::Post,
+                ["navigation", "boards", _, "views", "reorder"]
+            )
+            | (
+                Method::Post,
+                [
+                    "navigation",
+                    "boards",
+                    _,
+                    "views",
+                    _,
+                    "duplicate" | "select"
+                ]
+            )
+            | (Method::Delete, ["navigation", "boards", _, "views", _])
     )
 }
 
@@ -1629,7 +1618,31 @@ fn view_settings_route(
     actor: access::Actor,
     events: &realtime::Hub,
 ) -> ApiResult<ApiError> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Duplicate {
+        expected_revision: i64,
+        new_id: Uuid,
+        name: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Delete {
+        expected_revision: i64,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Order {
+        expected_board_revision: i64,
+        expected_selection_revision: Option<i64>,
+        ids: Vec<Uuid>,
+    }
     enum Request {
+        Catalog,
+        Duplicate(Uuid, Duplicate),
+        Delete(Uuid, Delete),
+        Select(Uuid),
+        Order(Order),
         Report(Uuid, views::MapQuery),
         Save(views::MapViewDraft),
         Visual(Uuid, views::VisualQuery),
@@ -1654,6 +1667,22 @@ fn view_settings_route(
         .ok_or(404u16)?;
     // Buffer a bounded draft before taking the board's database locks.
     let request = match (req.method(), parts.as_slice()) {
+        (Method::Get, ["navigation", "boards", _, "views", "catalogue"]) => Request::Catalog,
+        (Method::Put, ["navigation", "boards", _, "views"]) => {
+            Request::SaveVisual(read_json_limit(req, MAP_SETTINGS_REQUEST_LIMIT)?)
+        }
+        (Method::Post, ["navigation", "boards", _, "views", "reorder"]) => {
+            Request::Order(read_json_limit(req, 1024 * 1024)?)
+        }
+        (Method::Post, ["navigation", "boards", _, "views", id, "duplicate"]) => {
+            Request::Duplicate(Uuid::parse_str(id).map_err(|_| 404u16)?, read_json(req)?)
+        }
+        (Method::Post, ["navigation", "boards", _, "views", id, "select"]) => {
+            Request::Select(Uuid::parse_str(id).map_err(|_| 404u16)?)
+        }
+        (Method::Delete, ["navigation", "boards", _, "views", id]) => {
+            Request::Delete(Uuid::parse_str(id).map_err(|_| 404u16)?, read_json(req)?)
+        }
         (Method::Post, ["navigation", "boards", _, "views", view, "form-submissions"]) => {
             let (input, uploads) = read_form_submission(req)?;
             Request::SubmitForm(Uuid::parse_str(view).map_err(|_| 404u16)?, input, uploads)
@@ -1693,18 +1722,27 @@ fn view_settings_route(
     };
     let write = matches!(
         &request,
-        Request::Save(_)
+        Request::Duplicate(..)
+            | Request::Delete(..)
+            | Request::Save(_)
             | Request::SaveVisual(_)
             | Request::CreateKanban(_, _)
             | Request::SubmitForm(..)
     );
     let mut tx = db
         .build_transaction()
-        .isolation_level(if write {
-            postgres::IsolationLevel::ReadCommitted
-        } else {
-            postgres::IsolationLevel::RepeatableRead
-        })
+        .isolation_level(
+            if write
+                || matches!(
+                    &request,
+                    Request::Select(..) | Request::Order(..) | Request::Catalog
+                )
+            {
+                postgres::IsolationLevel::ReadCommitted
+            } else {
+                postgres::IsolationLevel::RepeatableRead
+            },
+        )
         .start()
         .map_err(|_| ApiError::Status(503))?;
     let account = actor.resolve(&mut tx)?;
@@ -1737,6 +1775,11 @@ fn view_settings_route(
         error => ApiError::Status(view_error(error)),
     };
     let body = match request {
+        Request::Catalog=>serde_json::to_vec(&views::read_catalog(&mut tx,board,account.id).map_err(map_error)?).expect("catalogue JSON"),
+        Request::Duplicate(id,input)=>serde_json::to_vec(&views::duplicate_view(&mut tx,board,account.id,id,input.expected_revision,input.new_id,&input.name).map_err(map_error)?).expect("saved view JSON"),
+        Request::Delete(id,input)=>serde_json::to_vec(&views::delete_view(&mut tx,board,account.id,account.role==boardcraft_account::Role::Owner,id,input.expected_revision).map_err(map_error)?).expect("delete JSON"),
+        Request::Select(id)=>serde_json::to_vec(&views::select_view(&mut tx,board,account.id,id).map_err(map_error)?).expect("catalogue JSON"),
+        Request::Order(input)=>serde_json::to_vec(&views::reorder_views(&mut tx,board,account.id,input.expected_board_revision,input.expected_selection_revision,&input.ids).map_err(map_error)?).expect("catalogue JSON"),
         Request::SubmitForm(view,input,uploads)=>serde_json::to_vec(
             &views::submit_board_form(&mut tx,board,view,account.id,&input,&uploads).map_err(|error|match error {
                 views::FormError::Rejected{code,message}=>ApiError::FormRejected(match code {"CONFLICT"=>409,"ACCESS"=>403,"NOT_FOUND"=>404,_=>422},code,message),
@@ -2000,16 +2043,6 @@ fn view_error(error: views::ViewError) -> u16 {
             500
         }
     }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ViewDraft {
-    id: Uuid,
-    name: String,
-    filter: String,
-    #[serde(default)]
-    filters: boardcraft_mobile_edit_client::ViewFilters,
 }
 
 fn history_actor_name(tx: &mut postgres::Transaction<'_>, actor: Uuid) -> Result<String, u16> {

@@ -15,6 +15,10 @@ use boardcraft_mobile_edit_client::{
     TimeSessionOutcome, TrackedHistory, checked_mirror_choices,
 };
 use boardcraft_mobile_edit_client::{
+    DeleteView, DuplicateView, ReorderViews, SaveBoardView, TableStructure, TableViewQuery,
+    ViewCatalog,
+};
+use boardcraft_mobile_edit_client::{
     ExtractionAvailability, ExtractionError, ExtractionRequest, ExtractionResult,
     SaveExtractedValue,
 };
@@ -1321,45 +1325,230 @@ pub(super) async fn save_status_defaults(
     input.clone().checked(&defaults)
 }
 
-pub(super) async fn list_views(
+pub(super) async fn read_view_catalog(
     binding: &str,
     board: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
-) -> Result<Vec<SavedView>, EditError> {
-    request(
+) -> Result<ViewCatalog, EditError> {
+    let (catalog, _): (ViewCatalog, _) = request(
         binding,
         "GET",
-        &format!("/navigation/boards/{board}/views"),
+        &format!("/navigation/boards/{board}/views/catalogue"),
         None,
         executor,
     )
-    .await
-    .map(|(views, _)| views)
+    .await?;
+    catalog.checked(board)
 }
-
-pub(super) async fn save_view(
+pub(super) async fn save_board_view(
     binding: &str,
     board: Uuid,
-    id: Uuid,
-    name: &str,
-    filter: &str,
-    filters: &ViewFilters,
+    input: &SaveBoardView,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<SavedView, EditError> {
-    let (saved, _) = request::<SavedView>(
+    let (saved, _): (SavedView, _) = request(
         binding,
-        "POST",
+        "PUT",
         &format!("/navigation/boards/{board}/views"),
-        body(&serde_json::json!({"id":id,"name":name,"filter":filter,"filters":filters}))?,
+        body(input)?,
         executor,
     )
     .await?;
-    if saved.id != id || saved.shared {
+    if saved.board_id != board
+        || saved.id != input.id
+        || (input.expected_revision != 0 && saved.kind != input.kind)
+        || saved.revision < 1
+    {
         return Err(EditError::Transport);
     }
     Ok(saved)
 }
-
+pub(super) async fn duplicate_board_view(
+    binding: &str,
+    board: Uuid,
+    view: Uuid,
+    input: &DuplicateView,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<SavedView, EditError> {
+    let (saved, _): (SavedView, _) = request(
+        binding,
+        "POST",
+        &format!("/navigation/boards/{board}/views/{view}/duplicate"),
+        body(input)?,
+        executor,
+    )
+    .await?;
+    if saved.board_id != board || saved.id != input.new_id || saved.id == view || saved.revision < 1
+    {
+        return Err(EditError::Transport);
+    }
+    Ok(saved)
+}
+pub(super) async fn delete_board_view(
+    binding: &str,
+    board: Uuid,
+    view: Uuid,
+    input: &DeleteView,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<bool, EditError> {
+    let (removed, _): (bool, _) = request(
+        binding,
+        "DELETE",
+        &format!("/navigation/boards/{board}/views/{view}"),
+        body(input)?,
+        executor,
+    )
+    .await?;
+    Ok(removed)
+}
+pub(super) async fn select_board_view(
+    binding: &str,
+    board: Uuid,
+    view: Uuid,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ViewCatalog, EditError> {
+    let (catalog, _): (ViewCatalog, _) = request(
+        binding,
+        "POST",
+        &format!("/navigation/boards/{board}/views/{view}/select"),
+        None,
+        executor,
+    )
+    .await?;
+    let catalog = catalog.checked(board)?;
+    if catalog.selected_view_id != view {
+        return Err(EditError::Transport);
+    }
+    Ok(catalog)
+}
+pub(super) async fn reorder_board_views(
+    binding: &str,
+    board: Uuid,
+    input: &ReorderViews,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ViewCatalog, EditError> {
+    let (catalog, _): (ViewCatalog, _) = request(
+        binding,
+        "POST",
+        &format!("/navigation/boards/{board}/views/reorder"),
+        body(input)?,
+        executor,
+    )
+    .await?;
+    let catalog = catalog.checked(board)?;
+    if catalog
+        .views
+        .iter()
+        .map(|view| view.id)
+        .ne(input.ids.iter().copied())
+    {
+        return Err(EditError::Transport);
+    }
+    Ok(catalog)
+}
+pub(super) async fn read_table_structure(
+    binding: &str,
+    board: Uuid,
+    query: &TableViewQuery,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<MainTableRead, EditError> {
+    let (structure, meta): (TableStructure, _) = request(
+        binding,
+        "POST",
+        &format!("/navigation/boards/{board}/main-table/structure"),
+        body(query)?,
+        executor,
+    )
+    .await?;
+    structure.checked(
+        board,
+        query,
+        boardcraft_mobile_edit_client::gql::Meta {
+            editable: meta.editable,
+            manageable: meta.manageable,
+            board_revision: meta.revision,
+            view_revision: meta.view_revision,
+            search_revision: meta.search_revision,
+        },
+    )
+}
+pub(super) async fn read_table_window(
+    binding: &str,
+    board: Uuid,
+    query: &TableViewQuery,
+    offset: usize,
+    limit: usize,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<TableWindow, EditError> {
+    let (window, _): (TableWindow, _) = request(
+        binding,
+        "POST",
+        &format!("/navigation/boards/{board}/main-table/window/{offset}/{limit}"),
+        body(query)?,
+        executor,
+    )
+    .await?;
+    window.checked_view(offset, limit)
+}
+pub(super) async fn read_projected_table_view_item(
+    binding: &str,
+    board: Uuid,
+    query: &TableViewQuery,
+    item: Uuid,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<TableWindow, EditError> {
+    let (window, _): (TableWindow, _) = request(
+        binding,
+        "POST",
+        &format!("/navigation/boards/{board}/main-table/window/0/1?item={item}"),
+        body(query)?,
+        executor,
+    )
+    .await?;
+    let window = window.checked_projected_item(item)?;
+    let offset = window.offset;
+    window.checked_view(offset, 1)
+}
+pub(super) async fn read_table_group_selection(
+    binding: &str,
+    board: Uuid,
+    query: &TableViewQuery,
+    group: &str,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<GroupSelection, EditError> {
+    let (selection, _): (GroupSelection, _) = request(
+        binding,
+        "POST",
+        &format!(
+            "/navigation/boards/{board}/main-table/group-selection?group={}",
+            boardcraft_mobile_edit_client::encode_query(group)
+        ),
+        body(query)?,
+        executor,
+    )
+    .await?;
+    selection.checked_view(group)
+}
+pub(super) async fn read_table_range_selection(
+    binding: &str,
+    board: Uuid,
+    query: &TableViewQuery,
+    anchor: Uuid,
+    target: Uuid,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<RangeSelection, EditError> {
+    let (selection, _): (RangeSelection, _) = request(
+        binding,
+        "POST",
+        &format!(
+            "/navigation/boards/{board}/main-table/range-selection?anchor={anchor}&target={target}"
+        ),
+        body(query)?,
+        executor,
+    )
+    .await?;
+    selection.checked_view(anchor, target)
+}
 pub(super) async fn map_report(
     binding: &str,
     board: Uuid,

@@ -23,6 +23,7 @@ mod forms;
 mod kanban;
 mod offline;
 mod settings;
+mod table;
 pub(super) use settings::Section;
 
 fn saved_map_setup_issues(settings: Option<&ViewSettings>) -> Vec<String> {
@@ -282,6 +283,10 @@ pub(super) struct ViewScreen {
     calendar: calendar::CalendarState,
     charts: charts::ChartsState,
     forms: forms::FormsState,
+    table_search: Option<String>,
+    table_save: Option<Task<()>>,
+    table_header_sort: bool,
+    table_matched_items: usize,
     embedded_map: bool,
     chart_map_fullscreen: bool,
     chart_input_blocked: bool,
@@ -382,7 +387,7 @@ impl ViewScreen {
         let previous = self.settings_snapshot();
         self.view = saved.clone();
         let current = self.settings_snapshot();
-        if self.draft.is_none() && previous.search != current.search {
+        if !self.is_table() && self.draft.is_none() && previous.search != current.search {
             self.publish_query(w, cx);
         }
         if matched_items > 50_000 && previous != current {
@@ -476,6 +481,9 @@ impl ViewScreen {
     pub(super) fn is_form(&self) -> bool {
         self.view.kind == ViewKind::Form
     }
+    pub(super) fn is_table(&self) -> bool {
+        self.view.kind == ViewKind::Table
+    }
     fn is_date_view(&self) -> bool {
         matches!(
             self.view.kind,
@@ -513,6 +521,11 @@ impl ViewScreen {
         self.effective_settings().clone()
     }
     pub(super) fn current_search(&self) -> &str {
+        if self.is_table() {
+            if let Some(search) = &self.table_search {
+                return search;
+            }
+        }
         if self.is_charts() {
             if let Some(search) = &self.charts.query_search {
                 return search;
@@ -575,10 +588,21 @@ impl ViewScreen {
 
     fn publish_query(&self, w: &mut Window, cx: &mut Context<Self>) {
         let query = self.current_search().to_owned();
+        if self.is_table() {
+            let owner = self.owner.clone();
+            w.defer(cx, move |w, cx| {
+                let _ = owner.update(cx, |table, cx| {
+                    table
+                        .search
+                        .update(cx, |input, cx| input.set_value(query, w, cx));
+                    cx.notify();
+                });
+            });
+            return;
+        }
         let _ = self.owner.update(cx, |table, cx| {
             table.result_search = query.clone();
             table.view_filters = ViewFilters::default();
-            table.requested_filters = None;
             table
                 .search
                 .update(cx, |input, cx| input.set_value(query, w, cx));
@@ -623,6 +647,9 @@ impl ViewScreen {
     }
 
     fn persist_draft(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_table() && self.table_header_sort {
+            return;
+        }
         if self.draft_loading || self.draft_writing {
             return;
         }
@@ -657,6 +684,9 @@ impl ViewScreen {
     }
 
     fn preview_settings(&mut self, settings: ViewSettings, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_table() {
+            self.table_header_sort = false;
+        }
         if self.is_charts() {
             self.charts.preview_suspended = false;
         }
@@ -671,6 +701,7 @@ impl ViewScreen {
     }
 
     fn discard_draft(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.table_header_sort = false;
         if self.is_charts() {
             self.charts.preview_suspended = false;
         }
@@ -681,6 +712,7 @@ impl ViewScreen {
     }
 
     fn accept_saved(&mut self, saved: SavedView, w: &mut Window, cx: &mut Context<Self>) {
+        self.table_header_sort = false;
         if self.is_charts() {
             self.charts.preview_suspended = false;
         }
@@ -710,7 +742,9 @@ impl ViewScreen {
                 Err(error) => (None, Some(error)),
             }
         };
-        let kind = if view.kind == ViewKind::Charts {
+        let kind = if view.kind == ViewKind::Table {
+            "table"
+        } else if view.kind == ViewKind::Charts {
             "charts"
         } else if view.kind == ViewKind::Timeline {
             "timeline"
@@ -738,6 +772,10 @@ impl ViewScreen {
             calendar: calendar::CalendarState::default(),
             charts,
             forms,
+            table_search: None,
+            table_save: None,
+            table_header_sort: false,
+            table_matched_items: 0,
             embedded_map: false,
             chart_map_fullscreen: false,
             chart_input_blocked: false,
@@ -807,6 +845,11 @@ impl ViewScreen {
         if self.current_search() == query {
             return;
         }
+        if self.is_table() {
+            self.table_search = Some(query);
+            self.read(delay, w, cx);
+            return;
+        }
         if self.is_charts() {
             self.set_chart_query(query, delay, w, cx);
             return;
@@ -828,6 +871,10 @@ impl ViewScreen {
 
     fn read(&mut self, delay: Duration, w: &mut Window, cx: &mut Context<Self>) {
         if self.embedded_map {
+            return;
+        }
+        if self.is_table() {
+            self.read_table(delay, w, cx);
             return;
         }
         if self.is_form() {
@@ -2169,6 +2216,10 @@ impl ViewScreen {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_table() && self.table_header_sort {
+            self.table_header_sort = false;
+            self.persist_draft(w, cx);
+        }
         if self.is_charts() && self.charts.preview_suspended && self.draft.is_some() {
             self.charts.preview_suspended = false;
             self.read(Duration::from_millis(200), w, cx);
@@ -2381,6 +2432,9 @@ impl ViewScreen {
     }
 
     fn settings_trigger(&self, cx: &mut Context<Self>) -> AnyElement {
+        self.settings_trigger_blocked(false, cx)
+    }
+    fn settings_trigger_blocked(&self, blocked: bool, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
             .items_center()
@@ -2393,6 +2447,9 @@ impl ViewScreen {
                         if self.is_charts() {
                             return matches!(section, Section::Person | Section::Filters);
                         }
+                        if self.is_table() {
+                            return *section != Section::Layout;
+                        }
                         self.presentation.is_touch()
                             || self.is_kanban()
                             || self.is_date_view()
@@ -2401,11 +2458,16 @@ impl ViewScreen {
                                 Section::Person | Section::Filters | Section::Layout
                             )
                     })
-                    .map(|section| self.section_trigger(section, cx)),
+                    .map(|section| self.section_trigger(section, blocked, cx)),
             )
             .into_any_element()
     }
-    fn section_trigger(&self, section: Section, cx: &mut Context<Self>) -> AnyElement {
+    fn section_trigger(
+        &self,
+        section: Section,
+        blocked: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         fn has_me(filters: &[ViewFilter], group: Option<&ViewFilterGroup>) -> bool {
             filters.iter().any(|f| f.current_user)
                 || group.is_some_and(|g| {
@@ -2422,7 +2484,7 @@ impl ViewScreen {
         let button = Button::new(format!("map-toolbar-{}", section.key()))
             .label(if section == Section::Filters && count > 0 {
                 format!("Filter / {count}")
-            } else if (self.is_kanban() || self.is_date_view())
+            } else if (self.is_kanban() || self.is_date_view() || self.is_table())
                 && !self.presentation.is_touch()
                 && section == Section::Columns
             {
@@ -2440,7 +2502,7 @@ impl ViewScreen {
                     _ => IconName::Settings2,
                 })
             })
-            .disabled(self.expanded || self.draft_loading);
+            .disabled(blocked || self.expanded || self.draft_loading || self.table_save.is_some());
         if self.presentation.is_touch() {
             return button
                 .on_click(cx.listener(move |map, _, w, cx| map.open_section(section, w, cx)))
@@ -3486,10 +3548,11 @@ impl MapSettings {
         self.saving = true;
         let _ = self.owner.update(cx, |_, cx| cx.notify());
         self.request = Some(cx.spawn_in(w, async move |settings, cx| {
-            let latest = session::list_views(&binding, board, cx.background_executor())
+            let latest = session::read_view_catalog(&binding, board, cx.background_executor())
                 .await
-                .and_then(|views| {
-                    views
+                .and_then(|catalog| {
+                    catalog
+                        .views
                         .into_iter()
                         .find(|view| view.id == id)
                         .ok_or(EditError::Missing)
@@ -3737,7 +3800,9 @@ impl Render for MapSettings {
                 .map_or((0, false, None, None), |owner| {
                     let map = owner.read(cx);
                     (
-                        if map.is_charts() {
+                        if map.is_table() {
+                            map.table_matched_items
+                        } else if map.is_charts() {
                             self.facet_match_count().unwrap_or(0)
                         } else if map.is_date_view() {
                             map.calendar
@@ -3911,6 +3976,7 @@ impl Render for MapSettings {
             );
         }
         let saved_issues = if kanban
+            || self.accepted.kind == ViewKind::Table
             || self.accepted.kind == ViewKind::Charts
             || matches!(
                 self.accepted.kind,
@@ -4139,14 +4205,13 @@ impl Table {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (left, right) = crate::board_chrome::board_content_insets(self.presentation);
-        let native_foreground =
-            self.presentation.is_touch() && (w.has_active_sheet(cx) || w.has_active_dialog(cx));
+        let native_foreground = self.presentation.is_touch()
+            && (self.views_open || w.has_active_sheet(cx) || w.has_active_dialog(cx));
         let dock = self.dock_visible
             && !map.read(cx).is_form()
             && !native_foreground
             && !(self.presentation.is_touch() && map.read(cx).chart_title_focused(w, cx))
             && !self.views_open
-            && self.filter_dialog.is_none()
             && self.editor.is_none()
             && self.automation_panel.is_none()
             && map.read(cx).settings.is_none();
@@ -4281,6 +4346,15 @@ impl Table {
                 if touch {
                     let height = (bounds.size.height - safe_bottom).max(px(0.));
                     let _ = measured_map.update(cx, |map, cx| {
+                        if map.chart_input_blocked != native_foreground {
+                            map.chart_input_blocked = native_foreground;
+                            if native_foreground {
+                                map.stop_inertia();
+                                map.dragging = None;
+                                map.pinch = None;
+                            }
+                            cx.notify();
+                        }
                         let available =
                             Bounds::new(bounds.origin, gpui_kit::size(bounds.size.width, height));
                         if map.available_height != Some(height)

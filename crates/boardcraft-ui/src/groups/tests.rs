@@ -246,6 +246,7 @@ fn a_window_fills_item_slots_and_a_click_tracks_the_reordered_row(cx: &mut TestA
         w.render_frame(cx);
         let reserved = w.find("loading-row-window-0").bounds();
         let items = [first, second].map(|id| boardcraft_mobile_edit_client::SavedItem {
+            group_id: None,
             parent_item_id: None,
             id,
             revision: 1,
@@ -437,6 +438,7 @@ fn restoring_on_a_large_board_reloads_the_ordered_windows(cx: &mut TestAppContex
         search_revision: None,
         items: (100..148)
             .map(|id| SavedItem {
+                group_id: None,
                 parent_item_id: None,
                 id: Uuid::from_u128(id),
                 revision: 1,
@@ -453,6 +455,7 @@ fn restoring_on_a_large_board_reloads_the_ordered_windows(cx: &mut TestAppContex
     refreshed.items.insert(
         1,
         SavedItem {
+            group_id: None,
             parent_item_id: None,
             id: restored,
             revision: 3,
@@ -543,6 +546,7 @@ fn group_archive_and_undo_keep_a_large_board_windowed(cx: &mut TestAppContext) {
         MainTableRead::from_structure_response(groups, revision, 1, true, true).unwrap()
     };
     let item = |id| SavedItem {
+        group_id: None,
         parent_item_id: None,
         id: Uuid::from_u128(id),
         revision: 1,
@@ -664,6 +668,7 @@ fn folding_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
             search_revision: None,
             items: (59..107)
                 .map(|item| SavedItem {
+                    group_id: None,
                     parent_item_id: None,
                     id: Uuid::from_u128(item),
                     revision: 1,
@@ -794,6 +799,7 @@ fn reordering_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
             items: ids
                 .into_iter()
                 .map(|id| SavedItem {
+                    group_id: None,
                     parent_item_id: None,
                     id: Uuid::from_u128(id),
                     revision: 1,
@@ -889,6 +895,7 @@ fn reordering_an_item_updates_only_its_accepted_window(cx: &mut TestAppContext) 
             items: range
                 .iter()
                 .map(|&id| SavedItem {
+                    group_id: None,
                     parent_item_id: None,
                     id,
                     revision: if id == first && revision == 8 { 2 } else { 1 },
@@ -998,6 +1005,7 @@ fn a_reorder_acknowledgement_preserves_an_already_refreshed_live_projection(
             items: ids
                 .into_iter()
                 .map(|id| SavedItem {
+                    group_id: None,
                     id,
                     parent_item_id: None,
                     revision: if id == first { revision - 6 } else { 1 },
@@ -1079,6 +1087,7 @@ fn moving_one_item_to_another_group_keeps_the_large_board_windowed(cx: &mut Test
             search_revision: None,
             items: (59..107)
                 .map(|id| SavedItem {
+                    group_id: None,
                     id: Uuid::from_u128(id),
                     parent_item_id: None,
                     revision: if id == 59 { revision - 6 } else { 1 },
@@ -1166,6 +1175,7 @@ fn adding_an_item_inline_keeps_the_accepted_board_windowed(cx: &mut TestAppConte
                 view_revision: 1,
                 search_revision: None,
                 items: vec![SavedItem {
+                    group_id: None,
                     parent_item_id: None,
                     id,
                     revision: 1,
@@ -1195,6 +1205,7 @@ fn adding_an_item_inline_keeps_the_accepted_board_windowed(cx: &mut TestAppConte
                 search_revision: None,
                 items: (59..107)
                     .map(|item| SavedItem {
+                        group_id: None,
                         parent_item_id: None,
                         id: Uuid::from_u128(item),
                         revision: 1,
@@ -1315,6 +1326,7 @@ fn editing_a_group_on_a_large_board_keeps_the_draft_after_review(cx: &mut TestAp
             search_revision: None,
             items: (59..107)
                 .map(|item| SavedItem {
+                    group_id: None,
                     parent_item_id: None,
                     id: Uuid::from_u128(item),
                     revision: 1,
@@ -1463,6 +1475,7 @@ fn moving_selected_rows_on_a_large_board_keeps_the_destination_after_review(
             search_revision: None,
             items: (start..start + 48)
                 .map(|item| SavedItem {
+                    group_id: None,
                     parent_item_id: None,
                     id: Uuid::from_u128(item),
                     revision: 1,
@@ -1494,12 +1507,14 @@ fn moving_selected_rows_on_a_large_board_keeps_the_destination_after_review(
                 window(8, 61),
                 vec![
                     SavedItem {
+                        group_id: None,
                         parent_item_id: None,
                         id: first,
                         revision: 2,
                         title: "Edited first item".into(),
                     },
                     SavedItem {
+                        group_id: None,
                         parent_item_id: None,
                         id: second,
                         revision: 3,
@@ -1945,6 +1960,7 @@ fn a_peer_cell_edit_updates_only_that_item(cx: &mut TestAppContext) {
             table.finish_external_cell(
                 ink,
                 boardcraft_mobile_edit_client::SavedItem {
+                    group_id: None,
                     parent_item_id: None,
                     id: ink,
                     revision: 2,
@@ -2328,6 +2344,7 @@ fn cross_board_selection_rejection_retains_destination_and_column_choices(cx: &m
         view_revision: 1,
         search_revision: None,
         items: vec![SavedItem {
+            group_id: None,
             id: item,
             parent_item_id: None,
             revision: 1,
@@ -2464,6 +2481,7 @@ fn windowed_search_keeps_the_previous_projection_until_the_requested_page_is_rea
     };
     let items = (59..107)
         .map(|item| SavedItem {
+            group_id: None,
             parent_item_id: None,
             id: Uuid::from_u128(item),
             revision: 1,
@@ -2473,6 +2491,7 @@ fn windowed_search_keeps_the_previous_projection_until_the_requested_page_is_rea
     let selected = items[0].id;
     let matched = Uuid::from_u128(909);
     let tag_result = SavedItem {
+        group_id: None,
         parent_item_id: None,
         id: matched,
         revision: 3,
@@ -2683,6 +2702,7 @@ fn group_checkbox_selects_unloaded_roots_and_keeps_other_selections(cx: &mut Tes
     use boardcraft_mobile_edit_client::{GroupSelection, SavedItem, TableWindow};
 
     let item = |id: u128| SavedItem {
+        group_id: None,
         parent_item_id: None,
         id: Uuid::from_u128(id),
         revision: 1,
@@ -2797,6 +2817,7 @@ fn shift_selects_unloaded_rows_in_display_order_and_can_clear_the_range(cx: &mut
     use gpui_kit::{App, Modifiers, ScrollDelta, Window, point};
 
     let item = |id: u128| SavedItem {
+        group_id: None,
         parent_item_id: None,
         id: Uuid::from_u128(id),
         revision: 1,
@@ -3215,12 +3236,12 @@ fn active_name_drafts_guard_views_and_reload_without_blocking_live_reads(cx: &mu
         window.input("Draft", cx);
         assert!(table.read(cx).is_busy(cx));
         assert_eq!(window.find("board-filter").disabled(), Some(true));
-        assert_eq!(window.find("board-views").disabled(), Some(true));
+        assert!(window.try_find("board-views").is_none());
         table.update(cx, |table, cx| {
             table.open_views(window, cx);
             table.open_filters(window, cx);
         });
-        assert!(table.read(cx).filter_dialog.is_none());
+        assert!(!table.read(cx).table_settings_open(cx));
         assert!(!table.read(cx).views_open);
         assert!(
             window
@@ -3281,6 +3302,9 @@ fn accepted_saved_view_names_the_mobile_view_row(cx: &mut TestAppContext) {
         table.update(cx, |table, cx| {
             table.mount_saved_view(
                 &SavedView {
+                    board_id: Uuid::nil(),
+                    position: 0,
+                    is_main: false,
                     issues: Vec::new(),
                     id: Uuid::from_u128(700),
                     name: "Blank sketches".into(),
@@ -3457,6 +3481,7 @@ fn bulk_archive_shows_an_undo_notice_and_dismisses(cx: &mut TestAppContext) {
         view_revision: 1,
         search_revision: None,
         items: vec![SavedItem {
+            group_id: None,
             parent_item_id: None,
             id: second,
             revision: 1,
@@ -3707,12 +3732,14 @@ fn visit_group_delete_with_expected(
         search_revision: None,
         items: vec![
             SavedItem {
+                group_id: None,
                 parent_item_id: None,
                 id: Uuid::from_u128(59),
                 revision: 1,
                 title: "Ink".into(),
             },
             SavedItem {
+                group_id: None,
                 parent_item_id: None,
                 id: Uuid::from_u128(61),
                 revision: 1,

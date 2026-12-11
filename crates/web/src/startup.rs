@@ -30,6 +30,8 @@ gpui_kit::assets::icon_assets!(
         ChevronLeft,
         ChevronRight,
         ChevronsUpDown,
+        ArrowUp,
+        ArrowDown,
         Pipette,
         SquarePen,
         Ellipsis,

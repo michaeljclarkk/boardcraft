@@ -18,6 +18,9 @@ use boardcraft_mobile_edit_client::{
     SaveBoardConnections,
 };
 use boardcraft_mobile_edit_client::{
+    DeleteView, DuplicateView, ReorderViews, SaveBoardView, TableViewQuery, ViewCatalog,
+};
+use boardcraft_mobile_edit_client::{
     ExtractionAvailability, ExtractionRequest, ExtractionResult, SaveExtractedValue,
 };
 use boardcraft_mobile_edit_client::{ItemImportConfig, ItemImportRecord, MAXIMUM_FILE_BYTES};
@@ -456,7 +459,61 @@ pub trait BoardTransport: AutomationTransport {
     fn save_status_defaults(&self, _: SaveStatusDefaults) -> BoardFuture<StatusDefaults> {
         Box::pin(async { Err(EditError::Transport) })
     }
-    fn list_views(&self, board: Uuid) -> BoardFuture<Vec<SavedView>>;
+    fn read_view_catalog(&self, _: Uuid) -> BoardFuture<ViewCatalog> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn save_board_view(&self, _: Uuid, _: SaveBoardView) -> BoardFuture<SavedView> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn duplicate_board_view(&self, _: Uuid, _: Uuid, _: DuplicateView) -> BoardFuture<SavedView> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn delete_board_view(&self, _: Uuid, _: Uuid, _: DeleteView) -> BoardFuture<bool> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn select_board_view(&self, _: Uuid, _: Uuid) -> BoardFuture<ViewCatalog> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn reorder_board_views(&self, _: Uuid, _: ReorderViews) -> BoardFuture<ViewCatalog> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn read_table_structure(&self, _: Uuid, _: TableViewQuery) -> BoardFuture<MainTableRead> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn read_table_window(
+        &self,
+        _: Uuid,
+        _: TableViewQuery,
+        _: usize,
+        _: usize,
+    ) -> BoardFuture<TableWindow> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn read_projected_table_item(
+        &self,
+        _: Uuid,
+        _: TableViewQuery,
+        _: Uuid,
+    ) -> BoardFuture<TableWindow> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn read_table_group_selection(
+        &self,
+        _: Uuid,
+        _: TableViewQuery,
+        _: String,
+    ) -> BoardFuture<GroupSelection> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn read_table_range_selection(
+        &self,
+        _: Uuid,
+        _: TableViewQuery,
+        _: Uuid,
+        _: Uuid,
+    ) -> BoardFuture<RangeSelection> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn read_view_facets(&self, _: Uuid, _: ViewFacetsQuery) -> BoardFuture<ViewFacets> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -481,14 +538,6 @@ pub trait BoardTransport: AutomationTransport {
     fn create_kanban_item(&self, _: Uuid, _: Uuid, _: CreateKanbanItem) -> BoardFuture<SavedItem> {
         Box::pin(async { Err(EditError::Transport) })
     }
-    fn save_view(
-        &self,
-        board: Uuid,
-        id: Uuid,
-        name: String,
-        filter: String,
-        filters: ViewFilters,
-    ) -> BoardFuture<SavedView>;
     fn read_label_draft(&self, key: String) -> BoardFuture<Option<String>>;
     fn update_label_draft(
         &self,
@@ -1251,6 +1300,135 @@ impl AutomationTransport for Session {
     }
 }
 
+pub(crate) async fn read_view_catalog(
+    binding: &Session,
+    board: Uuid,
+    _: &BackgroundExecutor,
+) -> Result<ViewCatalog, EditError> {
+    binding.transport.read_view_catalog(board).await
+}
+pub(crate) async fn save_board_view(
+    binding: &Session,
+    board: Uuid,
+    input: &SaveBoardView,
+    _: &BackgroundExecutor,
+) -> Result<SavedView, EditError> {
+    binding
+        .transport
+        .save_board_view(board, input.clone())
+        .await
+}
+pub(crate) async fn duplicate_board_view(
+    binding: &Session,
+    board: Uuid,
+    view: Uuid,
+    input: &DuplicateView,
+    _: &BackgroundExecutor,
+) -> Result<SavedView, EditError> {
+    binding
+        .transport
+        .duplicate_board_view(board, view, input.clone())
+        .await
+}
+pub(crate) async fn delete_board_view(
+    binding: &Session,
+    board: Uuid,
+    view: Uuid,
+    input: &DeleteView,
+    _: &BackgroundExecutor,
+) -> Result<bool, EditError> {
+    binding
+        .transport
+        .delete_board_view(board, view, input.clone())
+        .await
+}
+pub(crate) async fn select_board_view(
+    binding: &Session,
+    board: Uuid,
+    view: Uuid,
+    _: &BackgroundExecutor,
+) -> Result<ViewCatalog, EditError> {
+    binding.transport.select_board_view(board, view).await
+}
+pub(crate) async fn reorder_board_views(
+    binding: &Session,
+    board: Uuid,
+    input: &ReorderViews,
+    _: &BackgroundExecutor,
+) -> Result<ViewCatalog, EditError> {
+    binding
+        .transport
+        .reorder_board_views(board, input.clone())
+        .await
+}
+pub(crate) async fn read_table_structure(
+    binding: &Session,
+    board: Uuid,
+    query: &TableViewQuery,
+) -> Result<(MainTableRead, Option<ColumnTable>), EditError> {
+    let (read, columns) = futures::join!(
+        binding.transport.read_table_structure(board, query.clone()),
+        binding.transport.column_structure(board)
+    );
+    let read = read?;
+    let columns = columns?;
+    if columns
+        .as_ref()
+        .is_some_and(|columns| columns.board_revision != read.revision())
+    {
+        return Err(EditError::Conflict);
+    }
+    if read.is_structure() && columns.is_none() {
+        return Err(EditError::PermissionDenied);
+    }
+    Ok((read, columns))
+}
+pub(crate) async fn read_table_window(
+    binding: &Session,
+    board: Uuid,
+    query: &TableViewQuery,
+    offset: usize,
+    limit: usize,
+) -> Result<TableWindow, EditError> {
+    binding
+        .transport
+        .read_table_window(board, query.clone(), offset, limit)
+        .await
+}
+pub(crate) async fn read_projected_table_item(
+    binding: &Session,
+    board: Uuid,
+    query: &TableViewQuery,
+    item: Uuid,
+) -> Result<TableWindow, EditError> {
+    binding
+        .transport
+        .read_projected_table_item(board, query.clone(), item)
+        .await
+}
+pub(crate) async fn read_table_group_selection(
+    binding: &Session,
+    board: Uuid,
+    query: &TableViewQuery,
+    group: &str,
+) -> Result<GroupSelection, EditError> {
+    binding
+        .transport
+        .read_table_group_selection(board, query.clone(), group.into())
+        .await
+}
+pub(crate) async fn read_table_range_selection(
+    binding: &Session,
+    board: Uuid,
+    query: &TableViewQuery,
+    anchor: Uuid,
+    target: Uuid,
+) -> Result<RangeSelection, EditError> {
+    binding
+        .transport
+        .read_table_range_selection(board, query.clone(), anchor, target)
+        .await
+}
 pub(crate) async fn table(
     binding: &Session,
     board: Uuid,
@@ -1639,13 +1817,6 @@ pub(crate) async fn read_status_defaults(
 ) -> Result<StatusDefaults, EditError> {
     binding.transport.read_status_defaults().await
 }
-pub(crate) async fn list_views(
-    binding: &Session,
-    board: Uuid,
-    _: &BackgroundExecutor,
-) -> Result<Vec<SavedView>, EditError> {
-    binding.transport.list_views(board).await
-}
 pub(crate) async fn map_report(
     binding: &Session,
     board: Uuid,
@@ -1720,21 +1891,6 @@ pub(crate) async fn create_kanban_item(
 ) -> Result<SavedItem, EditError> {
     binding.create_kanban_item(board, view, input.clone()).await
 }
-pub(crate) async fn save_view(
-    binding: &Session,
-    board: Uuid,
-    id: Uuid,
-    name: &str,
-    filter: &str,
-    filters: &ViewFilters,
-    _: &BackgroundExecutor,
-) -> Result<SavedView, EditError> {
-    binding
-        .transport
-        .save_view(board, id, name.into(), filter.into(), filters.clone())
-        .await
-}
-
 #[cfg(test)]
 mod synthetic;
 #[cfg(test)]
@@ -1884,8 +2040,71 @@ impl BoardTransport for FileFixtureTransport {
     fn save_status_defaults(&self, input: SaveStatusDefaults) -> BoardFuture<StatusDefaults> {
         self.fallback.save_status_defaults(input)
     }
-    fn list_views(&self, b: Uuid) -> BoardFuture<Vec<SavedView>> {
-        self.fallback.list_views(b)
+    fn read_view_catalog(&self, board: Uuid) -> BoardFuture<ViewCatalog> {
+        self.fallback.read_view_catalog(board)
+    }
+    fn save_board_view(&self, board: Uuid, input: SaveBoardView) -> BoardFuture<SavedView> {
+        self.fallback.save_board_view(board, input)
+    }
+    fn duplicate_board_view(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        input: DuplicateView,
+    ) -> BoardFuture<SavedView> {
+        self.fallback.duplicate_board_view(board, view, input)
+    }
+    fn delete_board_view(&self, board: Uuid, view: Uuid, input: DeleteView) -> BoardFuture<bool> {
+        self.fallback.delete_board_view(board, view, input)
+    }
+    fn select_board_view(&self, board: Uuid, view: Uuid) -> BoardFuture<ViewCatalog> {
+        self.fallback.select_board_view(board, view)
+    }
+    fn reorder_board_views(&self, board: Uuid, input: ReorderViews) -> BoardFuture<ViewCatalog> {
+        self.fallback.reorder_board_views(board, input)
+    }
+    fn read_table_structure(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+    ) -> BoardFuture<MainTableRead> {
+        self.fallback.read_table_structure(board, query)
+    }
+    fn read_table_window(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+        offset: usize,
+        limit: usize,
+    ) -> BoardFuture<TableWindow> {
+        self.fallback.read_table_window(board, query, offset, limit)
+    }
+    fn read_projected_table_item(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+        item: Uuid,
+    ) -> BoardFuture<TableWindow> {
+        self.fallback.read_projected_table_item(board, query, item)
+    }
+    fn read_table_group_selection(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+        group: String,
+    ) -> BoardFuture<GroupSelection> {
+        self.fallback
+            .read_table_group_selection(board, query, group)
+    }
+    fn read_table_range_selection(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+        anchor: Uuid,
+        target: Uuid,
+    ) -> BoardFuture<RangeSelection> {
+        self.fallback
+            .read_table_range_selection(board, query, anchor, target)
     }
     fn read_view_facets(&self, b: Uuid, query: ViewFacetsQuery) -> BoardFuture<ViewFacets> {
         self.fallback.read_view_facets(b, query)
@@ -1924,16 +2143,6 @@ impl BoardTransport for FileFixtureTransport {
         input: CreateKanbanItem,
     ) -> BoardFuture<SavedItem> {
         self.fallback.create_kanban_item(b, v, input)
-    }
-    fn save_view(
-        &self,
-        b: Uuid,
-        i: Uuid,
-        n: String,
-        f: String,
-        v: ViewFilters,
-    ) -> BoardFuture<SavedView> {
-        self.fallback.save_view(b, i, n, f, v)
     }
     fn read_label_draft(&self, k: String) -> BoardFuture<Option<String>> {
         self.fallback.read_label_draft(k)

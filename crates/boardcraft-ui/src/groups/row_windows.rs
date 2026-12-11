@@ -10,6 +10,43 @@ use std::ops::Range;
 const WINDOW_ROWS: usize = 48;
 const PREFETCH_ROWS: usize = 24;
 
+pub(super) async fn table_view_snapshot(
+    binding: &session::Session,
+    board: Uuid,
+    query: &boardcraft_mobile_edit_client::TableViewQuery,
+) -> Result<(MainTableRead, ColumnTable, Option<TableWindow>), EditError> {
+    let (read, columns) = session::read_table_structure(binding, board, query).await?;
+    let columns = columns.ok_or(EditError::PermissionDenied)?;
+    let first = first_table_view_window(binding, board, query, &read, &columns).await?;
+    Ok((read, columns, first))
+}
+
+pub(super) async fn first_table_view_window(
+    binding: &session::Session,
+    board: Uuid,
+    query: &boardcraft_mobile_edit_client::TableViewQuery,
+    read: &MainTableRead,
+    columns: &ColumnTable,
+) -> Result<Option<TableWindow>, EditError> {
+    let count = read
+        .view_groups()
+        .iter()
+        .map(|group| group.total_count + group.subitem_count)
+        .sum::<usize>();
+    let limit = WINDOW_ROWS.min(count);
+    let first = if limit == 0 {
+        None
+    } else {
+        let first = session::read_table_window(binding, board, query, 0, limit).await?;
+        if first.offset != 0 || first.items.len() != limit || !same_snapshot(read, columns, &first)
+        {
+            return Err(EditError::Conflict);
+        }
+        Some(first)
+    };
+    Ok(first)
+}
+
 pub(crate) type InitialRows = Task<Result<TableWindow, EditError>>;
 
 pub(super) struct ReorderedRows {
@@ -20,6 +57,7 @@ pub(super) struct ReorderedRows {
 }
 
 pub(super) struct BulkStatusProjectionQuery {
+    query: Option<boardcraft_mobile_edit_client::TableViewQuery>,
     board_revision: i64,
     view_revision: i64,
     search: String,
@@ -30,6 +68,7 @@ pub(super) struct BulkStatusProjectionQuery {
 }
 
 pub(super) struct BulkStatusProjection {
+    query: Option<boardcraft_mobile_edit_client::TableViewQuery>,
     layout: MainTableRead,
     columns: ColumnTable,
     windows: Vec<TableWindow>,
@@ -46,8 +85,11 @@ impl BulkStatusProjectionQuery {
         board: Uuid,
         saved: &[StatusCell],
     ) -> Result<BulkStatusProjection, EditError> {
-        let (layout, columns) =
-            refresh_filtered_structure(binding, board, &self.search, &self.filters).await?;
+        let (layout, columns) = if let Some(query) = &self.query {
+            session::read_table_structure(binding, board, query).await?
+        } else {
+            refresh_filtered_structure(binding, board, &self.search, &self.filters).await?
+        };
         let columns = columns.ok_or(EditError::PermissionDenied)?;
         if !layout.is_structure()
             || layout.revision() != self.board_revision
@@ -55,22 +97,34 @@ impl BulkStatusProjectionQuery {
         {
             return Err(EditError::Conflict);
         }
-        let count = layout.groups().iter().map(|group| group.item_count()).sum();
+        let count = if self.query.is_some() {
+            layout
+                .view_groups()
+                .iter()
+                .map(|group| group.total_count + group.subitem_count)
+                .sum()
+        } else {
+            layout.groups().iter().map(|group| group.item_count()).sum()
+        };
         let layout_ref = &layout;
         let columns_ref = &columns;
         let windows =
             futures::stream::iter(self.pages.iter().copied().filter(|&page| page < count))
                 .map(|page| async move {
                     let len = WINDOW_ROWS.min(count - page);
-                    let window = session::table_window_with_filters(
-                        binding,
-                        board,
-                        page,
-                        len,
-                        &self.search,
-                        &self.filters,
-                    )
-                    .await?;
+                    let window = if let Some(query) = &self.query {
+                        session::read_table_window(binding, board, query, page, len).await?
+                    } else {
+                        session::table_window_with_filters(
+                            binding,
+                            board,
+                            page,
+                            len,
+                            &self.search,
+                            &self.filters,
+                        )
+                        .await?
+                    };
                     if window.offset != page
                         || window.items.len() != len
                         || !same_snapshot(layout_ref, columns_ref, &window)
@@ -81,20 +135,51 @@ impl BulkStatusProjectionQuery {
                 })
                 .buffered(4)
                 .try_collect();
-        let can_read_membership = self.filters == ViewFilters::default();
-        let groups = layout.groups().iter().filter(|group| {
-            let count = group.item_count();
+        let can_read_membership = self.query.is_some() || self.filters == ViewFilters::default();
+        let group_counts = if self.query.is_some() {
+            self.groups
+                .keys()
+                .map(|id| {
+                    (
+                        id.clone(),
+                        layout
+                            .view_groups()
+                            .iter()
+                            .find(|group| &group.id == id)
+                            .map_or_else(
+                                || {
+                                    layout
+                                        .view_groups()
+                                        .iter()
+                                        .map(|group| group.total_count + group.subitem_count)
+                                        .sum()
+                                },
+                                |group| group.total_count + group.subitem_count,
+                            ),
+                    )
+                })
+                .collect::<Vec<_>>()
+        } else {
+            layout
+                .groups()
+                .iter()
+                .map(|group| (group.id().to_owned(), group.item_count()))
+                .collect()
+        };
+        let groups = group_counts.iter().filter(|(id, count)| {
             can_read_membership
-                && self
-                    .groups
-                    .get(group.id())
-                    .is_some_and(|&(previous, tracked)| {
-                        tracked || (previous < count && count <= self.selected_count)
-                    })
+                && self.groups.get(id).is_some_and(|&(previous, tracked)| {
+                    tracked || (previous < *count && *count <= self.selected_count)
+                })
         });
         let groups = futures::stream::iter(groups)
-            .map(|group| async move {
-                match session::group_selection(binding, board, group.id(), &self.search).await {
+            .map(|(group, _)| async move {
+                let result = if let Some(query) = &self.query {
+                    session::read_table_group_selection(binding, board, query, group).await
+                } else {
+                    session::group_selection(binding, board, group, &self.search).await
+                };
+                match result {
                     Ok(read)
                         if read.board_revision == layout_ref.revision()
                             && read.view_revision == layout_ref.view_revision()
@@ -142,6 +227,7 @@ impl BulkStatusProjectionQuery {
         .try_collect()
         .await?;
         Ok(BulkStatusProjection {
+            query: self.query.clone(),
             layout,
             columns,
             windows,
@@ -285,9 +371,10 @@ pub(super) async fn read_changed_row(
     ordinal: usize,
     search: &str,
     filters: &ViewFilters,
+    query: Option<&boardcraft_mobile_edit_client::TableViewQuery>,
 ) -> Result<(MainTableRead, TableWindow), EditError> {
     let (layout, _, window) =
-        read_changed_row_window(binding, board, ordinal, search, filters).await?;
+        read_changed_row_window(binding, board, ordinal, search, filters, query).await?;
     if window.items.is_empty() {
         return Err(EditError::Conflict);
     }
@@ -300,11 +387,19 @@ async fn read_changed_row_window(
     ordinal: usize,
     search: &str,
     filters: &ViewFilters,
+    query: Option<&boardcraft_mobile_edit_client::TableViewQuery>,
 ) -> Result<(MainTableRead, ColumnTable, TableWindow), EditError> {
-    let ((read, columns), row) = futures::try_join!(
-        refresh_filtered_structure(binding, board, search, filters),
-        session::table_window_with_filters(binding, board, ordinal, 1, search, filters),
-    )?;
+    let ((read, columns), row) = if let Some(query) = query {
+        futures::try_join!(
+            session::read_table_structure(binding, board, query),
+            session::read_table_window(binding, board, query, ordinal, 1)
+        )?
+    } else {
+        futures::try_join!(
+            refresh_filtered_structure(binding, board, search, filters),
+            session::table_window_with_filters(binding, board, ordinal, 1, search, filters)
+        )?
+    };
     let columns = columns.ok_or(EditError::Transport)?;
     if row.offset != ordinal || row.items.len() > 1 || !same_snapshot(&read, &columns, &row) {
         return Err(EditError::Conflict);
@@ -327,9 +422,29 @@ pub(super) async fn read_projected_saved_row(
     ordinal: usize,
     search: &str,
     filters: &ViewFilters,
+    query: Option<&boardcraft_mobile_edit_client::TableViewQuery>,
 ) -> Result<StatusRowRead, EditError> {
+    if let Some(query) = query {
+        let ((layout, columns), exact) = futures::try_join!(
+            session::read_table_structure(binding, board, query),
+            session::read_projected_table_item(binding, board, query, item)
+        )?;
+        let columns = columns.ok_or(EditError::PermissionDenied)?;
+        if !same_snapshot(&layout, &columns, &exact) {
+            return Err(EditError::Conflict);
+        }
+        return match exact.items.as_slice() {
+            [saved] if saved.id == item => Ok(StatusRowRead::Present(layout, Box::new(exact))),
+            [] if exact.offset == 0 => Ok(StatusRowRead::Removed(
+                layout,
+                columns,
+                session::table_item(binding, board, item).await?,
+            )),
+            _ => Err(EditError::Transport),
+        };
+    }
     let (layout, columns, window) =
-        read_changed_row_window(binding, board, ordinal, search, filters).await?;
+        read_changed_row_window(binding, board, ordinal, search, filters, None).await?;
     if matches!(window.items.as_slice(), [saved] if saved.id == item) {
         return Ok(StatusRowRead::Present(layout, Box::new(window)));
     }
@@ -502,6 +617,10 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.accepted_table_query.is_some() {
+            self.project_table_view(w, cx);
+            return;
+        }
         if !self.read.is_structure() {
             self.reload(w, cx);
             return;
@@ -522,7 +641,8 @@ impl Table {
         self.saves.retain(|task| !task.is_ready());
         self.saves.push(cx.spawn_in(w, async move |table, cx| {
             let result =
-                read_projected_saved_row(&binding, board, item, ordinal, &search, &filters).await;
+                read_projected_saved_row(&binding, board, item, ordinal, &search, &filters, None)
+                    .await;
             let _ = table.update_in(cx, |table, w, cx| {
                 if table.board != board
                     || table.window_search() != search
@@ -547,6 +667,7 @@ impl Table {
                                     layout,
                                     columns,
                                     saved,
+                                    w,
                                     cx,
                                 ),
                         }
@@ -591,14 +712,14 @@ impl Table {
         pages.sort_unstable();
         pages.dedup();
         Some(BulkStatusProjectionQuery {
+            query: self.accepted_table_query.clone(),
             board_revision: self.read.revision(),
             view_revision: self.read.view_revision(),
             search: self.window_search().to_owned(),
             filters: self.view_filters.clone(),
             pages,
             groups: self
-                .read
-                .groups()
+                .presented_groups()
                 .iter()
                 .map(|group| {
                     (
@@ -622,6 +743,7 @@ impl Table {
         cx: &mut Context<Self>,
     ) -> bool {
         let BulkStatusProjection {
+            query,
             mut layout,
             mut columns,
             windows,
@@ -630,17 +752,47 @@ impl Table {
             search,
             filters,
         } = projection;
+        if let Some(query) = &query {
+            if self.accepted_table_query.as_ref() != Some(query)
+                || !self.accept_table_view(layout, columns, None, query, w, cx)
+            {
+                return false;
+            }
+            for window in windows {
+                self.accept_row_window(window, w, cx);
+            }
+            self.selection_groups = groups
+                .iter()
+                .map(|group| {
+                    (
+                        group.group_id.clone(),
+                        group.items.iter().map(|item| item.id).collect(),
+                    )
+                })
+                .collect();
+            for item in groups
+                .into_iter()
+                .flat_map(|group| group.items)
+                .chain(selected_rows)
+                .chain(checked_rows)
+            {
+                if self.selection.contains(&item.id) {
+                    self.selection_records.insert(item.id, item);
+                }
+            }
+            return true;
+        }
         if search != self.window_search()
             || filters != self.view_filters
             || layout.revision() != self.read.revision()
             || layout.view_revision() != self.read.view_revision()
             || layout.is_editable() != self.read.is_editable()
             || layout.is_manageable() != self.read.is_manageable()
-            || layout.groups().len() != self.read.groups().len()
+            || layout.groups().len() != self.presented_groups().len()
             || layout
                 .groups()
                 .iter()
-                .zip(self.read.groups())
+                .zip(self.presented_groups())
                 .any(|(new, old)| {
                     new.id() != old.id()
                         || new.revision() != old.revision()
@@ -661,8 +813,7 @@ impl Table {
         let mut accepted = HashMap::new();
         let mut status: Option<StatusTable> = None;
         let revisions: HashMap<_, _> = self
-            .read
-            .groups()
+            .presented_groups()
             .iter()
             .flat_map(|group| group.items())
             .map(|item| (item.id, item.revision))
@@ -761,7 +912,7 @@ impl Table {
                 self.retain_name_row(&item, w, cx);
             }
         }
-        for group in self.read.groups() {
+        for group in self.presented_groups() {
             if let Some(drag) = self.row_drags.get(group.id()) {
                 let mut drag = drag.borrow_mut();
                 drag.cancel();
@@ -784,9 +935,24 @@ impl Table {
         let [saved] = window.items.as_slice() else {
             return false;
         };
+        if self.accepted_table_query.is_some() {
+            if saved.id != item
+                || saved.revision < minimum_revision
+                || !same_snapshot(&layout, &window.columns, &window)
+            {
+                return false;
+            }
+            self.retain_name_row(saved, w, cx);
+            if let Some(record) = self.selection_records.get_mut(&item) {
+                *record = saved.clone();
+            }
+            self.accept_page_cells(window.columns, window.status, w, cx);
+            self.row_windows.invalidate();
+            self.project_table_view(w, cx);
+            return true;
+        }
         let current = self
-            .read
-            .groups()
+            .presented_groups()
             .iter()
             .flat_map(|group| group.items())
             .find(|row| row.id == item);
@@ -833,8 +999,7 @@ impl Table {
             return false;
         };
         let Some(source) = self
-            .read
-            .groups()
+            .presented_groups()
             .iter()
             .find(|group| group.items().iter().any(|row| row.id == saved.id))
             .map(|group| group.id().to_owned())
@@ -865,8 +1030,7 @@ impl Table {
         self.row_windows.slots.insert(offset, Some(saved.id));
         self.row_windows.invalidate();
         let mut destination_rows: HashMap<_, _> = self
-            .read
-            .groups()
+            .presented_groups()
             .iter()
             .filter(|group| group.id() == destination)
             .flat_map(|group| group.items())
@@ -891,8 +1055,7 @@ impl Table {
             members.insert(saved.id);
         }
         for group in self
-            .read
-            .groups()
+            .presented_groups()
             .iter()
             .filter(|group| [source.as_str(), destination].contains(&group.id()))
         {
@@ -912,12 +1075,28 @@ impl Table {
         layout: MainTableRead,
         columns: ColumnTable,
         saved: SavedItem,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.accepted_table_query.is_some() {
+            if saved.id != item
+                || saved.revision < minimum_revision
+                || layout.saved_view().map(|view| view.id)
+                    != self.read.saved_view().map(|view| view.id)
+            {
+                return false;
+            }
+            if let Some(record) = self.selection_records.get_mut(&item) {
+                *record = saved;
+            }
+            self.row_windows.invalidate();
+            self.project_table_view(w, cx);
+            return true;
+        }
         let Some(ordinal) = self.row_windows.item_ordinal(item) else {
             return false;
         };
-        let Some((group, cached_revision)) = self.read.groups().iter().find_map(|group| {
+        let Some((group, cached_revision)) = self.presented_groups().iter().find_map(|group| {
             group
                 .items()
                 .iter()
@@ -971,7 +1150,7 @@ impl Table {
             return None;
         }
         let mut offset = 0;
-        let group = self.read.groups().iter().find(|entry| {
+        let group = self.presented_groups().iter().find(|entry| {
             if entry.id() == group {
                 return true;
             }
@@ -1019,8 +1198,7 @@ impl Table {
             return false;
         };
         let Some(group) = self
-            .read
-            .groups()
+            .presented_groups()
             .iter()
             .find(|group| group.id() == order.group)
         else {
@@ -1082,14 +1260,6 @@ impl Table {
         true
     }
 
-    pub(crate) fn initial_row_window(
-        binding: session::Session,
-        board: Uuid,
-        cx: &mut App,
-    ) -> InitialRows {
-        cx.spawn(async move |_| session::table_window(&binding, board, 0, WINDOW_ROWS, "").await)
-    }
-
     pub(super) fn loaded_item(&self, ordinal: usize) -> Option<Uuid> {
         self.row_windows.slots.get(ordinal).copied().flatten()
     }
@@ -1117,8 +1287,7 @@ impl Table {
         // here so each arriving page merges instead of rebuilding the index.
         self.prepare_column_pages(w, cx);
         let count = self
-            .read
-            .groups()
+            .presented_groups()
             .iter()
             .map(|group| group.item_count())
             .sum();
@@ -1130,7 +1299,7 @@ impl Table {
             self.accept_row_window(first, w, cx);
         }
         let mut offset = 0;
-        for group in self.read.groups() {
+        for group in self.presented_groups() {
             if group.item_count() > 0 && !self.folded(group.id(), group.is_collapsed()) {
                 let page = offset / WINDOW_ROWS * WINDOW_ROWS;
                 self.request_row_window(page, if page == 0 { initial.take() } else { None }, w, cx);
@@ -1231,6 +1400,7 @@ impl Table {
             self.window_search().to_owned(),
         );
         let filters = self.view_filters.clone();
+        let query = self.accepted_table_query.clone();
         let projected = self.read.search_revision().is_some();
         let page = &self.row_windows.slots
             [offset..(offset + WINDOW_ROWS).min(self.row_windows.slots.len())];
@@ -1247,10 +1417,14 @@ impl Table {
             let result = match initial {
                 Some(initial) => initial.await,
                 None => {
-                    session::table_window_with_filters(
-                        &binding, board, start, limit, &search, &filters,
-                    )
-                    .await
+                    if let Some(query) = &query {
+                        session::read_table_window(&binding, board, query, start, limit).await
+                    } else {
+                        session::table_window_with_filters(
+                            &binding, board, start, limit, &search, &filters,
+                        )
+                        .await
+                    }
                 }
             };
             let _ = table.update_in(cx, |table, w, cx| {
@@ -1319,7 +1493,10 @@ impl Table {
         } else {
             self.retain_name_row(item, w, cx);
             if let Some(drag) = self.row_drags.get(&group) {
-                let rows = self.read.groups().iter().find(|rows| rows.id() == group);
+                let rows = self
+                    .presented_groups()
+                    .iter()
+                    .find(|rows| rows.id() == group);
                 drag.borrow_mut().set_order(
                     rows.into_iter()
                         .flat_map(|group| group.items())
@@ -1363,7 +1540,7 @@ impl Table {
         let end = window.offset + window.items.len();
         let mut start = 0;
         let mut accepted = HashMap::new();
-        for group in self.read.groups() {
+        for group in self.presented_groups() {
             let stop = start + group.item_count();
             if start < end && stop > window.offset {
                 accepted.extend(group.items().iter().map(|item| (item.id, item.clone())));
@@ -1377,7 +1554,7 @@ impl Table {
         }
         let mut start = 0;
         let mut updated = Vec::new();
-        for group in self.read.groups() {
+        for group in self.presented_groups() {
             let stop = start + group.item_count();
             if start < end && stop > window.offset {
                 updated.push((
@@ -1396,7 +1573,13 @@ impl Table {
                 drag.borrow_mut()
                     .set_order(rows.iter().map(|item| item.id.to_string().into()));
             }
-            self.read.replace_loaded_items(&group, rows);
+            if let Some(groups) = &mut self.presented_groups {
+                if let Some(group) = groups.iter_mut().find(|entry| entry.id() == group) {
+                    group.replace_loaded_items(rows);
+                }
+            } else {
+                self.read.replace_loaded_items(&group, rows);
+            }
         }
         self.accept_page_cells(window.columns, window.status, w, cx);
     }
@@ -1496,6 +1679,7 @@ mod tests {
             search_revision: None,
             items: (912..960)
                 .map(|id| SavedItem {
+                    group_id: None,
                     id: Uuid::from_u128(id),
                     title: format!("Item {id}"),
                     revision: 1,
@@ -1685,6 +1869,7 @@ mod tests {
             view_revision: 1,
             search_revision: None,
             items: vec![SavedItem {
+                group_id: None,
                 id,
                 title: title.into(),
                 revision: 1,
@@ -1712,6 +1897,7 @@ mod tests {
             search_revision: None,
             items: (1152..1175)
                 .map(|id| SavedItem {
+                    group_id: None,
                     id: Uuid::from_u128(id),
                     title: format!("Item {id}"),
                     revision: 1,
@@ -1802,6 +1988,7 @@ mod tests {
                 view_revision: 1,
                 search_revision: None,
                 items: vec![SavedItem {
+                    group_id: None,
                     id,
                     title: title.into(),
                     revision: 1,
@@ -1870,6 +2057,7 @@ mod tests {
             (last, "Clay"),
         ]
         .map(|(id, title)| SavedItem {
+            group_id: None,
             parent_item_id: None,
             id,
             title: title.into(),
@@ -1888,6 +2076,7 @@ mod tests {
         let moved_window = |offset, revision| TableWindow {
             offset,
             items: vec![SavedItem {
+                group_id: None,
                 parent_item_id: None,
                 revision,
                 ..rows[1].clone()
@@ -1925,7 +2114,7 @@ mod tests {
                     table.row_windows.slots,
                     [sibling, moved, middle, last].map(Some)
                 );
-                assert_eq!(table.read.groups()[1].items()[0].id, moved);
+                assert_eq!(table.presented_groups()[1].items()[0].id, moved);
                 assert_eq!(table.selection_groups["g-a"], HashSet::from([sibling]));
                 assert_eq!(
                     table.selection_groups["g-b"],
@@ -1952,8 +2141,8 @@ mod tests {
                     table.row_windows.slots,
                     [moved, sibling, middle, last].map(Some)
                 );
-                assert_eq!(table.read.groups()[0].items()[0].id, moved);
-                assert_eq!(table.read.groups()[0].items()[0].revision, 3);
+                assert_eq!(table.presented_groups()[0].items()[0].id, moved);
+                assert_eq!(table.presented_groups()[0].items()[0].revision, 3);
                 assert_eq!(table.row_windows.generation, generation + 2);
                 assert_eq!(table.selection, [sibling]);
                 assert_eq!(
@@ -1979,6 +2168,7 @@ mod tests {
         let layout = MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
         let columns = super::super::columns::tests::snapshot(160);
         let rows = [(sibling, "Ink"), (item, "Sketch")].map(|(id, title)| SavedItem {
+            group_id: None,
             parent_item_id: None,
             id,
             title: title.into(),
@@ -2002,6 +2192,7 @@ mod tests {
         let update = TableWindow {
             offset: 1,
             items: vec![SavedItem {
+                group_id: None,
                 parent_item_id: None,
                 revision: 2,
                 ..rows[1].clone()

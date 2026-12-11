@@ -28,9 +28,7 @@ mod tab_bar;
 mod theme;
 pub mod workspace;
 pub use activity::ActivityContent;
-pub use board_chrome::{
-    BoardFindDock, BoardHeader, BoardRow, BoardSelectionBar, BoardTabs, BoardToolbar,
-};
+pub use board_chrome::{BoardFindDock, BoardHeader, BoardRow, BoardSelectionBar, BoardToolbar};
 pub use developer_board::{DeveloperBoard, NameFailureNotice};
 pub use heading_drag::{HeadingDrag, SectionBounds};
 pub use inbox::{InboxContent, InboxEvent, InboxSwipe, NotificationAction, NotificationFilter};

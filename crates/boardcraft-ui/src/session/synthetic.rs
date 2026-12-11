@@ -10,6 +10,8 @@ struct Unavailable {
     table: Option<MainTableRead>,
     columns: Option<ColumnTable>,
     views: Option<Vec<SavedView>>,
+    #[cfg(test)]
+    view_selection: Cell<(Option<Uuid>, i64)>,
     map_report: Option<MapReport>,
     writes: Option<Rc<std::cell::Cell<usize>>>,
     buttons: Option<Rc<ButtonTestState>>,
@@ -173,6 +175,140 @@ fn unavailable<T: 'static>() -> BoardFuture<T> {
 }
 #[cfg(test)]
 impl Unavailable {
+    #[cfg(test)]
+    fn fixture_catalog(&self, board: Uuid) -> Result<ViewCatalog, EditError> {
+        let table = self.table.as_ref().ok_or(EditError::Transport)?;
+        let mut views = self.views.clone().unwrap_or_default();
+        if let Some(saved) = table.saved_view()
+            && !views.iter().any(|view| view.id == saved.id)
+        {
+            views.push(saved.clone());
+        }
+        for view in &mut views {
+            if view.board_id.is_nil() {
+                view.board_id = board;
+            }
+        }
+        if !views.iter().any(|view| view.is_main) {
+            let mut main = Uuid::from_u128(board.as_u128().wrapping_add(1).max(1));
+            while views.iter().any(|view| view.id == main) {
+                main = Uuid::from_u128(main.as_u128().wrapping_add(1).max(1));
+            }
+            views.insert(0,serde_json::from_value(serde_json::json!({"id":main,"board_id":board,"name":"Main table","filter":"","shared":true,"owner":Uuid::nil(),"kind":"table","settings":{},"revision":1,"position":0,"is_main":true})).map_err(|_|EditError::Transport)?);
+        }
+        let selected = self
+            .view_selection
+            .get()
+            .0
+            .or_else(|| table.saved_view().map(|view| view.id))
+            .filter(|id| views.iter().any(|view| view.id == *id))
+            .unwrap_or_else(|| views.iter().find(|view| view.is_main).unwrap().id);
+        serde_json::from_value::<ViewCatalog>(serde_json::json!({"views":views,"selected_view_id":selected,"board_revision":table.revision(),"selection_revision":self.view_selection.get().1})).map_err(|_|EditError::Transport)?.checked(board)
+    }
+    #[cfg(test)]
+    fn fixture_view(&self, board: Uuid, query: &TableViewQuery) -> Result<SavedView, EditError> {
+        let catalog = self.fixture_catalog(board)?;
+        let id = query.view_id.unwrap_or(catalog.selected_view_id);
+        catalog
+            .views
+            .into_iter()
+            .find(|view| view.id == id)
+            .ok_or(EditError::Missing)
+    }
+    #[cfg(test)]
+    fn fixture_structure(
+        mut read: MainTableRead,
+        saved: SavedView,
+        query: &TableViewQuery,
+    ) -> MainTableRead {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (
+            saved.id,
+            saved.revision,
+            read.revision(),
+            serde_json::to_string(query).unwrap(),
+        )
+            .hash(&mut hash);
+        let mut groups = Vec::new();
+        let mut summaries = Vec::new();
+        let mut rows = Vec::new();
+        for group in read.groups() {
+            (group.id(), group.item_count()).hash(&mut hash);
+            for item in group.items() {
+                (item.id, item.revision).hash(&mut hash);
+            }
+            groups.push(serde_json::from_value::<boardcraft_mobile_edit_client::TableViewGroup>(serde_json::json!({"id":group.id(),"name":group.name(),"color":group.colour(),"total_count":group.root_count(),"subitem_count":group.subitem_count(),"source_group_id":group.id(),"status_column_id":null,"status_label_id":null})).unwrap());
+            for summary in group.summaries().unwrap_or_default() {
+                let mut summary = summary.clone();
+                summary.group_id = Some(group.id().into());
+                summaries.push(summary);
+            }
+            rows.push((
+                group.id().to_owned(),
+                group
+                    .items()
+                    .iter()
+                    .cloned()
+                    .map(|mut item| {
+                        item.group_id = Some(group.id().into());
+                        item
+                    })
+                    .collect(),
+            ));
+        }
+        if !read.is_structure() && !read.is_name_only() {
+            let descriptors = read.groups().iter().map(|group| {
+                let summaries = group.summaries().map(|summaries| summaries.iter().map(|summary| {
+                    serde_json::json!({"group_id":summary.group_id,"column_id":summary.column_id,
+                        "label_id":summary.label_id,"count":summary.count,"start":summary.start,
+                        "end":summary.end,"value":summary.value})
+                }).collect::<Vec<_>>());
+                serde_json::from_value(serde_json::json!({"id":group.id(),"name":group.name(),
+                    "colour":group.colour(),"revision":group.revision(),"collapsed":group.is_collapsed(),
+                    "item_count":group.item_count(),"subitem_count":group.subitem_count(),
+                    "subitem_counts":group.items().iter().filter(|item| item.parent_item_id.is_none())
+                        .filter_map(|item| { let count=group.subitem_count_for(item.id);
+                            (count>0).then(||serde_json::json!({"item_id":item.id,"count":count})) })
+                        .collect::<Vec<_>>(),"items":[],"summaries":summaries})).unwrap()
+            }).collect();
+            read = MainTableRead::from_structure_response(
+                descriptors,
+                read.revision(),
+                read.view_revision(),
+                read.is_editable(),
+                read.is_manageable(),
+            )
+            .unwrap();
+        } else {
+            for (group, items) in rows {
+                read.replace_loaded_items(&group, items);
+            }
+        }
+        let fingerprint = Uuid::from_u128(u128::from(hash.finish()) + 1);
+        let issues = saved.issues.clone();
+        read.with_view_definition(saved, groups, issues, summaries, fingerprint)
+    }
+    #[cfg(test)]
+    fn fixture_window(read: &MainTableRead, mut window: TableWindow) -> TableWindow {
+        window.view_revision = read.view_revision();
+        window.search_revision = read.search_revision();
+        for (index, item) in window.items.iter_mut().enumerate() {
+            if item.group_id.is_none() {
+                let ordinal = window.offset + index;
+                let mut start = 0;
+                for group in read.groups() {
+                    let end = start + group.item_count();
+                    if (start..end).contains(&ordinal) {
+                        item.group_id = Some(group.id().into());
+                        break;
+                    }
+                    start = end;
+                }
+            }
+        }
+        window
+    }
     fn matches_saved_view(&self, search: &str, filters: &ViewFilters) -> bool {
         self.views
             .iter()
@@ -596,11 +732,31 @@ impl BoardTransport for Unavailable {
     }
     #[cfg(test)]
     fn column_structure(&self, _: Uuid) -> BoardFuture<Option<ColumnTable>> {
-        let columns = self
-            .table
-            .as_ref()
-            .filter(|table| table.is_structure())
-            .and(self.columns.clone());
+        let columns = self.columns.clone().or_else(|| {
+            let table = self.table.as_ref().filter(|table| {
+                !table.is_structure()
+                    && !table.is_name_only()
+                    && table
+                        .groups()
+                        .iter()
+                        .all(|group| group.items().len() == group.item_count())
+            })?;
+            Some(ColumnTable {
+                actor_id: self
+                    .views
+                    .iter()
+                    .flatten()
+                    .map(|view| view.owner)
+                    .find(|actor| !actor.is_nil())
+                    .unwrap_or_else(|| Uuid::from_u128(1)),
+                user_presentation: Default::default(),
+                board_revision: table.revision(),
+                can_manage: table.is_manageable(),
+                columns: Vec::new(),
+                hidden_columns: Vec::new(),
+                cells: Vec::new(),
+            })
+        });
         Box::pin(async move { Ok(columns) })
     }
     #[cfg(test)]
@@ -973,9 +1129,183 @@ impl BoardTransport for Unavailable {
         }
         unavailable()
     }
-    fn list_views(&self, _: Uuid) -> BoardFuture<Vec<SavedView>> {
-        let views = self.views.clone();
-        Box::pin(async move { views.ok_or(EditError::Transport) })
+    #[cfg(test)]
+    fn read_view_catalog(&self, board: Uuid) -> BoardFuture<ViewCatalog> {
+        let result = self.fixture_catalog(board);
+        Box::pin(async move { result })
+    }
+    #[cfg(test)]
+    fn select_board_view(&self, board: Uuid, view: Uuid) -> BoardFuture<ViewCatalog> {
+        let result = self.fixture_catalog(board).and_then(|catalog| {
+            if !catalog.views.iter().any(|entry| entry.id == view) {
+                return Err(EditError::Missing);
+            }
+            let revision = if self.view_selection.get().1 == 0 {
+                2
+            } else {
+                self.view_selection.get().1 + 1
+            };
+            self.view_selection.set((Some(view), revision));
+            self.fixture_catalog(board)
+        });
+        Box::pin(async move { result })
+    }
+    #[cfg(test)]
+    fn read_table_structure(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+    ) -> BoardFuture<MainTableRead> {
+        let saved = match self.fixture_view(board, &query) {
+            Ok(saved) => saved,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
+        let search = query
+            .settings
+            .as_ref()
+            .or(saved.settings.as_ref())
+            .map_or(saved.filter.trim(), |settings| settings.search.trim())
+            .to_owned();
+        let read = self.table_structure_with_filters(board, &search, &saved.filters);
+        Box::pin(async move { Ok(Self::fixture_structure(read.await?, saved, &query)) })
+    }
+    #[cfg(test)]
+    fn read_table_window(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+        offset: usize,
+        limit: usize,
+    ) -> BoardFuture<TableWindow> {
+        let saved = match self.fixture_view(board, &query) {
+            Ok(saved) => saved,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
+        let search = query
+            .settings
+            .as_ref()
+            .or(saved.settings.as_ref())
+            .map_or(saved.filter.trim(), |settings| settings.search.trim())
+            .to_owned();
+        let read = self.read_table_structure(board, query.clone());
+        if self.item_window.is_none()
+            && self.saved_view_projection.is_none()
+            && self.windowed_status.is_none()
+            && self.table.as_ref().is_some_and(|table| {
+                !table.is_structure()
+                    && !table.is_name_only()
+                    && table
+                        .groups()
+                        .iter()
+                        .all(|group| group.items().len() == group.item_count())
+            })
+        {
+            let columns = self.column_structure(board);
+            let items = self
+                .table
+                .as_ref()
+                .unwrap()
+                .groups()
+                .iter()
+                .flat_map(|group| {
+                    group.items().iter().cloned().map(move |mut item| {
+                        item.group_id = Some(group.id().to_owned());
+                        item
+                    })
+                })
+                .skip(offset)
+                .take(limit)
+                .collect::<Vec<_>>();
+            return Box::pin(async move {
+                let read = read.await?;
+                let mut columns = columns.await?.ok_or(EditError::Transport)?;
+                columns
+                    .cells
+                    .retain(|cell| items.iter().any(|item| item.id == cell.item_id));
+                TableWindow {
+                    offset,
+                    board_revision: read.revision(),
+                    view_revision: read.view_revision(),
+                    search_revision: read.search_revision(),
+                    items,
+                    columns,
+                    status: None,
+                }
+                .checked_view(offset, limit)
+            });
+        }
+        let window = self.table_window_with_filters(board, offset, limit, &search, &saved.filters);
+        Box::pin(async move { Ok(Self::fixture_window(&read.await?, window.await?)) })
+    }
+    #[cfg(test)]
+    fn read_projected_table_item(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+        item: Uuid,
+    ) -> BoardFuture<TableWindow> {
+        let saved = match self.fixture_view(board, &query) {
+            Ok(saved) => saved,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
+        let search = query
+            .settings
+            .as_ref()
+            .or(saved.settings.as_ref())
+            .map_or(saved.filter.trim(), |settings| settings.search.trim())
+            .to_owned();
+        let read = self.read_table_structure(board, query);
+        let window = self.projected_table_item(board, item, &search, &saved.filters);
+        Box::pin(async move { Ok(Self::fixture_window(&read.await?, window.await?)) })
+    }
+    #[cfg(test)]
+    fn read_table_group_selection(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+        group: String,
+    ) -> BoardFuture<GroupSelection> {
+        let read = self.read_table_structure(board, query);
+        let selection = self.group_selection(board, &group, "");
+        Box::pin(async move {
+            let read = read.await?;
+            let mut selected = selection.await?;
+            selected.view_revision = read.view_revision();
+            selected.search_revision = read.search_revision();
+            for item in &mut selected.items {
+                if item.group_id.is_none() {
+                    item.group_id = Some(group.clone());
+                }
+            }
+            Ok(selected)
+        })
+    }
+    #[cfg(test)]
+    fn read_table_range_selection(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+        anchor: Uuid,
+        target: Uuid,
+    ) -> BoardFuture<RangeSelection> {
+        let read = self.read_table_structure(board, query);
+        let selection = self.range_selection(board, anchor, target, "");
+        Box::pin(async move {
+            let read = read.await?;
+            let mut selected = selection.await?;
+            selected.view_revision = read.view_revision();
+            selected.search_revision = read.search_revision();
+            for item in &mut selected.items {
+                if item.group_id.is_none() {
+                    item.group_id = selected
+                        .groups
+                        .iter()
+                        .find(|group| group.item_ids.contains(&item.id))
+                        .map(|group| group.group_id.clone());
+                }
+            }
+            Ok(selected)
+        })
     }
     fn map_report(&self, board: Uuid, view: Uuid, _: MapQuery) -> BoardFuture<MapReport> {
         let report = self
@@ -983,16 +1313,6 @@ impl BoardTransport for Unavailable {
             .clone()
             .filter(|report| report.board_id == board && report.view_id == view);
         Box::pin(async move { report.ok_or(EditError::Transport) })
-    }
-    fn save_view(
-        &self,
-        _: Uuid,
-        _: Uuid,
-        _: String,
-        _: String,
-        _: ViewFilters,
-    ) -> BoardFuture<SavedView> {
-        unavailable()
     }
     fn read_label_draft(&self, _key: String) -> BoardFuture<Option<String>> {
         #[cfg(test)]
@@ -1013,6 +1333,7 @@ impl BoardTransport for Unavailable {
             || _key.starts_with("gantt-view:")
             || _key.starts_with("charts-view:")
             || _key.starts_with("chart-widgets:")
+            || _key.starts_with("table-view:")
             || _key.starts_with("form-draft:")
             || _key.starts_with("form-response:")
             || _key.starts_with("item-entry:")
@@ -1054,6 +1375,7 @@ impl BoardTransport for Unavailable {
             || _key.starts_with("gantt-view:")
             || _key.starts_with("charts-view:")
             || _key.starts_with("chart-widgets:")
+            || _key.starts_with("table-view:")
             || _key.starts_with("form-draft:")
             || _key.starts_with("form-response:")
             || _key.starts_with("item-entry:")

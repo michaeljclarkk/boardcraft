@@ -233,15 +233,14 @@ pub struct Table {
     automation_events: Vec<Subscription>,
     automation_focus: FocusHandle,
     read: MainTableRead,
+    presented_groups: Option<Vec<boardcraft_mobile_edit_client::MainTableGroup>>,
+    accepted_table_query: Option<boardcraft_mobile_edit_client::TableViewQuery>,
     row_windows: row_windows::RowWindows,
     status: StatusColumn,
     columns: columns::Columns,
     view_filters: ViewFilters,
-    filter_dialog: Option<Entity<views::FilterDialog>>,
-    requested_filters: Option<ViewFilters>,
     saved_views: Option<Entity<views::ViewsDialog>>,
     views_open: bool,
-    filter_focus: FocusHandle,
     views_focus: FocusHandle,
     rows: HashMap<Uuid, Entity<NameRow>>,
     entries: HashMap<String, Entry>,
@@ -331,15 +330,14 @@ impl Table {
             automation_events: Vec::new(),
             automation_focus: cx.focus_handle().tab_stop(true),
             read,
+            presented_groups: None,
+            accepted_table_query: None,
             row_windows: row_windows::RowWindows::default(),
             status: StatusColumn::new(cx),
             columns,
             view_filters: ViewFilters::default(),
-            filter_dialog: None,
-            requested_filters: None,
             saved_views: None,
             views_open: false,
-            filter_focus: cx.focus_handle().tab_stop(true),
             views_focus: cx.focus_handle().tab_stop(true),
             rows: HashMap::new(),
             entries: HashMap::new(),
@@ -470,12 +468,12 @@ impl Table {
     }
 
     fn has_unloaded_rows(&self) -> bool {
-        self.read
-            .groups()
+        self.presented_groups()
             .iter()
             .any(|group| group.items().len() < group.item_count())
     }
 
+    #[cfg(test)]
     pub(crate) fn set_column_structure(
         &mut self,
         columns: boardcraft_mobile_edit_client::ColumnTable,
@@ -502,21 +500,12 @@ impl Table {
         ),
         EditError,
     > {
-        let search = view.filter.trim();
-        let (read, columns) =
-            row_windows::refresh_filtered_structure(binding, board, search, &view.filters).await?;
+        let query = boardcraft_mobile_edit_client::TableViewQuery::saved(Some(view.id));
+        let (read, columns) = session::read_table_structure(binding, board, &query).await?;
         let first = if let Some(columns) = columns.as_ref().filter(|_| {
             read.is_structure() && view.kind == boardcraft_mobile_edit_client::ViewKind::Table
         }) {
-            row_windows::first_projection_window(
-                binding,
-                board,
-                search,
-                &view.filters,
-                &read,
-                columns,
-            )
-            .await?
+            row_windows::first_table_view_window(binding, board, &query, &read, columns).await?
         } else {
             None
         };
@@ -581,8 +570,7 @@ impl Table {
             self.apply_view_filters(ViewFilters::default(), w, cx);
         }
         if let Some(group) = self
-            .read
-            .groups()
+            .presented_groups()
             .iter()
             .find(|group| group.items().iter().any(|row| row.id == item))
         {
@@ -605,8 +593,8 @@ impl Table {
         if event.board_id != self.board {
             return;
         }
-        if let Some(map) = &self.map_view {
-            map.update(cx, |map, cx| map.reload(w, cx));
+        if self.map_view.is_some() {
+            self.reload(w, cx);
             return;
         }
         match event.kind {
@@ -734,6 +722,10 @@ impl Table {
     /// is the same authorized snapshot the board opened with, so filtered and
     /// windowed visits keep their shape. Only the newest request applies.
     fn external_board_change(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.accepted_table_query.is_some() {
+            self.project_table_view(w, cx);
+            return;
+        }
         self.external_generation = self.external_generation.wrapping_add(1);
         if self.external_in_flight {
             // The running read will notice the newer generation and repeat.
@@ -820,7 +812,11 @@ impl Table {
     ) {
         // A local row may already carry a newer accepted title than this
         // snapshot; keep it. Drafts stay in their own editors.
-        for accepted in self.read.groups().iter().flat_map(|group| group.items()) {
+        for accepted in self
+            .presented_groups()
+            .iter()
+            .flat_map(|group| group.items())
+        {
             read.accept_item_name(accepted);
         }
         self.read = read;
@@ -916,7 +912,7 @@ impl Table {
         if self.dismiss_files(w, cx) {
             return true;
         }
-        if self.dismiss_map_overlay(w, cx) {
+        if self.dismiss_views(w, cx) || self.dismiss_map_overlay(w, cx) {
             return true;
         }
         if self.host_busy
@@ -951,10 +947,6 @@ impl Table {
         if self.columns.editor.is_some() {
             return self.close_column_form(w, cx);
         }
-        if self.filter_dialog.is_some() || self.views_open {
-            w.close_dialog(cx);
-            return true;
-        }
         if self.editor.is_some() {
             if !self.pending {
                 self.close_editor(w, cx);
@@ -984,7 +976,13 @@ impl Table {
         BoardFindDock::new(&self.search)
             .track_focus(&self.dock_focus)
             .busy(self.search_task.is_some())
-            .disabled(self.busy())
+            .disabled(
+                self.busy()
+                    || self.read.saved_view().is_some_and(|view| {
+                        view.kind == boardcraft_mobile_edit_client::ViewKind::Table
+                            && view.settings.is_none()
+                    }),
+            )
             .focused(focused)
             .clear(
                 Button::new("mobile-find-clear").on_click(cx.listener(|t, _, w, cx| {
@@ -1014,11 +1012,12 @@ impl Table {
             })
     }
     fn search_changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let filters = self
-            .requested_filters
-            .as_ref()
-            .unwrap_or(&self.view_filters)
-            .clone();
+        if self.read.saved_view().is_some_and(|view| {
+            view.kind == boardcraft_mobile_edit_client::ViewKind::Table && view.settings.is_none()
+        }) {
+            return;
+        }
+        let filters = self.view_filters.clone();
         self.project_view(filters, Duration::from_millis(250), w, cx);
     }
 
@@ -1041,7 +1040,6 @@ impl Table {
             if !invalid {
                 self.result_search = query.trim().to_owned();
                 self.view_filters = filters.clone();
-                self.requested_filters = None;
                 map.update(cx, |map, cx| {
                     map.set_query(query.trim().to_owned(), filters, delay, w, cx)
                 });
@@ -1057,8 +1055,6 @@ impl Table {
         };
         let project =
             !invalid && windowed && (query != self.window_search() || filters != self.view_filters);
-        self.requested_filters =
-            (windowed && filters != self.view_filters).then(|| filters.clone());
         self.search_task = None;
         self.search_failed = false;
         if delay.is_zero() && !project {
@@ -1101,7 +1097,6 @@ impl Table {
                         let search_changed = table.result_search != query;
                         table.result_search = query;
                         table.view_filters = filters;
-                        table.requested_filters = None;
                         table.read = read;
                         table.mount_snapshot(Some((columns, None)), first, w, cx);
                         table.selection = selection;
@@ -1159,8 +1154,7 @@ impl Table {
             && first.is_none_or(|first| {
                 first.items.iter().all(|result| {
                     !self
-                        .read
-                        .groups()
+                        .presented_groups()
                         .iter()
                         .flat_map(|g| g.items())
                         .any(|old| old.id == result.id && old.revision > result.revision)
@@ -1195,8 +1189,7 @@ impl Table {
 
     fn match_count(&self, cx: &App) -> usize {
         if self.read.is_structure() {
-            self.read
-                .groups()
+            self.presented_groups()
                 .iter()
                 .map(|group| group.item_count())
                 .sum()
@@ -1210,7 +1203,7 @@ impl Table {
             && self.read.is_editable()
             && ((self.result_search.is_empty() && self.view_filters == ViewFilters::default())
                 || self.match_count(cx) > 0)
-            && self.read.groups().iter().any(|group| {
+            && self.presented_groups().iter().any(|group| {
                 !self.folded(group.id(), group.is_collapsed())
                     && (self.view_filters.group_ids.is_empty()
                         || self
@@ -1218,7 +1211,9 @@ impl Table {
                             .group_ids
                             .iter()
                             .any(|id| id == group.id()))
-                    && self.entries.contains_key(group.id())
+                    && self
+                        .table_entry_group(group.id())
+                        .is_some_and(|id| self.entries.contains_key(&id))
             })
     }
 
@@ -1226,7 +1221,7 @@ impl Table {
         if !self.new_item_available(cx) {
             return;
         }
-        if let Some(group) = self.read.groups().iter().find(|group| {
+        if let Some(group) = self.presented_groups().iter().find(|group| {
             !self.folded(group.id(), group.is_collapsed())
                 && (self.view_filters.group_ids.is_empty()
                     || self
@@ -1234,7 +1229,9 @@ impl Table {
                         .group_ids
                         .iter()
                         .any(|id| id == group.id()))
-        }) && let Some(entry) = self.entries.get(group.id())
+        }) && let Some(entry) = self
+            .table_entry_group(group.id())
+            .and_then(|id| self.entries.get(&id))
         {
             entry.input.update(cx, |input, cx| input.focus(w, cx));
         }
@@ -1246,6 +1243,9 @@ impl Table {
         let manageable = self.read.is_manageable();
         let can_import = self.item_import_source().is_some();
         let busy = self.busy();
+        let search_readonly = self.read.saved_view().is_some_and(|view| {
+            view.kind == boardcraft_mobile_edit_client::ViewKind::Table && view.settings.is_none()
+        });
         let view_blocked = self.view_actions_blocked(cx);
         let reload_blocked =
             self.pending || self.rows.values().any(|row| row.read(cx).has_request());
@@ -1259,7 +1259,7 @@ impl Table {
         }
         BoardToolbar::new()
             .presentation(self.presentation)
-            .search_disabled(busy)
+            .search_disabled(busy || search_readonly)
             .new_item(
                 Button::new("new-item")
                     .disabled(busy || !self.read.is_editable())
@@ -1291,13 +1291,6 @@ impl Table {
                 toolbar.search(&self.search, "board-search-input")
             })
             .filters(self.filter_trigger(view_blocked, cx))
-            .action(
-                Button::new("board-views")
-                    .label("Views")
-                    .track_focus(&self.views_focus)
-                    .disabled(view_blocked)
-                    .on_click(cx.listener(|table, _, w, cx| table.open_views(w, cx))),
-            )
             .action(
                 Button::new("board-automate")
                     .label("Automate")
@@ -1469,8 +1462,7 @@ impl Table {
     }
 
     fn order(&self) -> Vec<Uuid> {
-        self.read
-            .groups()
+        self.presented_groups()
             .iter()
             .flat_map(|g| g.items().iter().map(|r| r.id))
             .collect()
@@ -1486,7 +1478,7 @@ impl Table {
     fn mount_rows(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.selection_resolved = false;
         self.selection_groups.clear();
-        if self.read.is_editable() {
+        if self.read.is_editable() && !self.table_is_derived(cx) {
             self.folds.clear();
         }
         let available = self.order();
@@ -1500,25 +1492,35 @@ impl Table {
             let row = row.read(cx);
             available.contains(id) || row.has_request() || (windowed && row.is_editing())
         });
-        self.entries
-            .retain(|id, _| self.read.groups().iter().any(|g| g.id() == id));
+        let physical_groups = self
+            .read
+            .groups()
+            .iter()
+            .map(|group| group.id().to_owned())
+            .collect::<Vec<_>>();
+        self.entries.retain(|id, _| physical_groups.contains(id));
         self.subscriptions.clear();
         self.row_drags.clear();
         self.drag = Rc::new(RefCell::new(HeadingDrag::new(
-            self.read.groups().iter().map(|g| g.id().to_owned().into()),
+            self.presented_groups()
+                .iter()
+                .map(|g| g.id().to_owned().into()),
         )));
-        for group in self.read.groups().to_vec() {
+        for group in self.presented_groups().to_vec() {
             self.row_drags.insert(
                 group.id().into(),
                 Rc::new(RefCell::new(HeadingDrag::new(
                     group.items().iter().map(|r| r.id.to_string().into()),
                 ))),
             );
-            if !self.read.is_name_only() && !self.entries.contains_key(group.id()) {
+            let entry_group = self.table_entry_group(group.id());
+            if let Some(entry_group) =
+                entry_group.filter(|id| !self.entries.contains_key(id) && !self.read.is_name_only())
+            {
                 let draft = self
                     .entry_drafts
                     .as_ref()
-                    .and_then(|drafts| drafts.stored.get(group.id()));
+                    .and_then(|drafts| drafts.stored.get(&entry_group));
                 let input = cx.new(|cx| {
                     let input = InputState::new(w, cx).placeholder("+ Add item");
                     match draft {
@@ -1527,7 +1529,7 @@ impl Table {
                     }
                 });
                 let proposed = draft.map_or_else(Uuid::new_v4, |draft| draft.id);
-                let id = group.id().to_owned();
+                let id = entry_group.clone();
                 let events = cx.subscribe_in(&input, w, move |t, _, event, w, cx| {
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         t.create(&id, w, cx);
@@ -1543,7 +1545,7 @@ impl Table {
                     }
                 });
                 self.entries.insert(
-                    group.id().into(),
+                    entry_group,
                     Entry {
                         input,
                         proposed,
@@ -1781,7 +1783,7 @@ impl Table {
             .push(cx.observe(&row, |_, _, cx| cx.notify()));
     }
     fn busy(&self) -> bool {
-        self.filter_dialog.is_some() || self.busy_except_filter()
+        self.busy_except_filter()
     }
 
     fn busy_except_filter(&self) -> bool {
@@ -2026,6 +2028,7 @@ impl Table {
                 card.id,
                 SavedItem {
                     id: card.id,
+                    group_id: Some(card.group_id.clone()),
                     title: card.name.clone(),
                     revision: card.revision,
                     parent_item_id: None,
@@ -2048,6 +2051,7 @@ impl Table {
             card.id,
             SavedItem {
                 id: card.id,
+                group_id: Some(card.group_id.clone()),
                 title: card.name.clone(),
                 revision: card.revision,
                 parent_item_id: None,
@@ -2114,6 +2118,16 @@ impl Table {
     }
 
     pub(crate) fn reload(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.load_saved_views(w, cx);
+        if self.table_view_query(cx).is_some()
+            && self
+                .map_view
+                .as_ref()
+                .is_none_or(|screen| screen.read(cx).is_table())
+        {
+            self.project_table_view(w, cx);
+            return;
+        }
         if let Some(map) = &self.map_view {
             map.update(cx, |map, cx| map.reload(w, cx));
             return;
@@ -2164,7 +2178,7 @@ impl Table {
                         t.report(&EditError::Conflict, cx);
                     }
                     Ok((mut read, staged_values, first)) => {
-                        for accepted in t.read.groups().iter().flat_map(|group| group.items()) {
+                        for accepted in t.presented_groups().iter().flat_map(|group| group.items()) {
                             read.accept_item_name(accepted);
                         }
                         t.undo_group = None;
@@ -2321,12 +2335,28 @@ impl Table {
             return;
         }
         let Some(group) = self
-            .read
-            .groups()
+            .presented_groups()
             .iter()
-            .find(|group| group.items().iter().any(|item| item.id == parent))
-            .map(|group| group.id().to_owned())
+            .find_map(|group| {
+                group
+                    .items()
+                    .iter()
+                    .find(|item| item.id == parent)
+                    .map(|item| {
+                        item.group_id
+                            .clone()
+                            .unwrap_or_else(|| group.id().to_owned())
+                    })
+            })
             .or_else(|| {
+                self.selection_records
+                    .get(&parent)
+                    .and_then(|item| item.group_id.clone())
+            })
+            .or_else(|| {
+                if self.accepted_table_query.is_some() {
+                    return None;
+                }
                 self.selection_groups
                     .iter()
                     .find(|(_, items)| items.contains(&parent))
@@ -2414,15 +2444,15 @@ impl Table {
         );
         let search = self.window_search().to_owned();
         let filters = self.view_filters.clone();
+        let query = self.accepted_table_query.clone();
         let counts: HashMap<_, _> = self
-            .read
-            .groups()
+            .presented_groups()
             .iter()
             .map(|group| (group.id().to_owned(), group.item_count()))
             .collect();
         self.request = Some(cx.spawn_in(w, async move |table, cx| {
             let saved = session::command(&binding, board, &command, &executor).await;
-            let append = if saved.is_ok() {
+            let append = if saved.is_ok() && query.is_none() {
                 Some(
                     row_windows::read_item_append(&binding, board, id, &search, &filters, &counts)
                         .await,
@@ -2440,6 +2470,11 @@ impl Table {
                             entry.uncertain = false;
                         }
                         table.discard_create(&group, w, cx);
+                        if query.is_some() {
+                            table.project_table_view(w, cx);
+                            cx.notify();
+                            return;
+                        }
                         match append {
                             Some(Ok((next, row)))
                                 if table.window_search() == search
@@ -2499,10 +2534,11 @@ impl Table {
         if self.pending || self.reconcile || self.text_pending(cx) {
             return;
         }
-        if let TableCommand::Reorder {
-            id,
-            command: placement,
-        } = &command
+        if self.accepted_table_query.is_none()
+            && let TableCommand::Reorder {
+                id,
+                command: placement,
+            } = &command
         {
             let (group, anchor, after) = placement.placement();
             if let Some(order) = self.reordered_rows(group, *id, anchor, after) {
@@ -2529,6 +2565,7 @@ impl Table {
         let search = self.window_search().to_owned();
         let filters = self.view_filters.clone();
         // A batch archive/delete moves each selected root one revision forward
+        let query = self.accepted_table_query.clone();
         // and the board one revision, so the reverse command is known exactly.
         let selection_undo = if let TableCommand::Selection {
             action,
@@ -2557,7 +2594,11 @@ impl Table {
         self.request = Some(cx.spawn_in(w, async move |t, cx| {
             let saved = session::command(&binding, board, &command, &executor).await;
             let read = if saved.is_ok() || saved == Err(EditError::PermissionDenied) {
-                Some(if windowed {
+                Some(if let Some(query) = &query {
+                    session::read_table_structure(&binding, board, query)
+                        .await
+                        .map(|(read, columns)| (read, columns.map(|columns| (columns, None))))
+                } else if windowed {
                     row_windows::refresh_filtered_structure(&binding, board, &search, &filters)
                         .await
                         .map(|(read, columns)| (read, columns.map(|columns| (columns, None))))
@@ -2578,6 +2619,22 @@ impl Table {
                         if matches!(command, TableCommand::Selection { .. }) {
                             t.clear_selection();
                         }
+                        if let Some(query) = &query {
+                            let accepted = if let Some(Ok((read, Some((columns, _))))) = read {
+                                t.accept_table_view(read, columns, None, query, w, cx)
+                            } else {
+                                false
+                            };
+                            if !accepted {
+                                t.reconcile = true;
+                                t.message = "Saved, but the view could not be read. Reload board.";
+                            }
+                            if editor.is_some() {
+                                t.close_editor(w, cx);
+                            }
+                            cx.notify();
+                            return;
+                        }
                         if let Some(Ok((read, staged_values))) = read {
                             if let TableCommand::Group {
                                 id,
@@ -2587,7 +2644,8 @@ impl Table {
                                 ..
                             } = &command
                                 && board_revision.checked_add(1) == Some(read.revision())
-                                && let Some(group) = t.read.groups().iter().find(|g| g.id() == id)
+                                && let Some(group) =
+                                    t.presented_groups().iter().find(|g| g.id() == id)
                             {
                                 t.undo_group =
                                     Some((id.clone(), group.name().to_owned(), read.revision()));
@@ -2640,6 +2698,18 @@ impl Table {
                     }
                     Err(error) => {
                         if error == EditError::PermissionDenied {
+                            if let Some(query) = &query {
+                                if let Some(Ok((read, Some((columns, _))))) = read {
+                                    t.accept_table_view(read, columns, None, query, w, cx);
+                                } else {
+                                    cx.emit(AccessLost(error));
+                                }
+                                if editor.is_some() {
+                                    t.close_editor(w, cx);
+                                }
+                                cx.notify();
+                                return;
+                            }
                             if editor.is_some() {
                                 t.close_editor(w, cx);
                             }
@@ -2769,6 +2839,19 @@ impl Table {
         if self.busy() {
             return;
         }
+        if let Some(mut settings) = self.table_settings(cx) {
+            if self.table_is_derived(cx) || !self.read.is_editable() {
+                self.local_folds(&ids, collapsed);
+                cx.notify();
+            } else {
+                settings.collapsed_group_ids.retain(|id| !ids.contains(id));
+                if collapsed {
+                    settings.collapsed_group_ids.extend(ids);
+                }
+                self.change_table_settings(settings, map::Section::Groups, true, w, cx);
+            }
+            return;
+        }
         if !self.read.is_editable() {
             // Viewer overrides are visit-local; they never masquerade as saved presentation.
             self.local_folds(&ids, collapsed);
@@ -2796,11 +2879,10 @@ impl Table {
         cx: &mut Context<Self>,
     ) {
         if self.read.is_structure() {
-            if self.view_filters == ViewFilters::default() {
+            if self.accepted_table_query.is_some() || self.view_filters == ViewFilters::default() {
                 self.select_windowed_group(group, checked, w, cx);
             } else if self
-                .read
-                .groups()
+                .presented_groups()
                 .iter()
                 .any(|read| read.id() == group && read.item_count() == ids.len())
             {
@@ -2841,14 +2923,15 @@ impl Table {
         let (binding, board) = (self.binding.clone(), self.board);
         let group = group.to_owned();
         let search = self.window_search().to_owned();
+        let query = self.accepted_table_query.clone();
         self.request = Some(cx.spawn_in(w, async move |table, cx| {
-            let result = session::group_selection(&binding, board, &group, &search).await;
+            let result = if let Some(query) = &query { session::read_table_group_selection(&binding, board, query, &group).await } else { session::group_selection(&binding, board, &group, &search).await };
             let _ = table.update_in(cx, |table, _, cx| {
                 table.pending = false;
                 match result {
                     Ok(result)
                         if table.read.is_structure()
-                            && table.view_filters == ViewFilters::default()
+                            && ((query.is_some() && table.accepted_table_query == query) || (query.is_none() && table.view_filters == ViewFilters::default()))
                             && table.window_search() == search
                             && result.board_revision == table.read.revision()
                             && result.view_revision == table.read.view_revision()
@@ -2890,14 +2973,15 @@ impl Table {
         self.message = "";
         let (binding, board) = (self.binding.clone(), self.board);
         let search = self.window_search().to_owned();
+        let query = self.accepted_table_query.clone();
         self.request = Some(cx.spawn_in(w, async move |table, cx| {
-            let result = session::range_selection(&binding, board, anchor, target, &search).await;
+            let result = if let Some(query) = &query { session::read_table_range_selection(&binding, board, query, anchor, target).await } else { session::range_selection(&binding, board, anchor, target, &search).await };
             let _ = table.update_in(cx, |table, _, cx| {
                 table.pending = false;
                 match result {
                     Ok(result)
                         if table.read.is_structure()
-                            && table.view_filters == ViewFilters::default()
+                            && ((query.is_some() && table.accepted_table_query == query) || (query.is_none() && table.view_filters == ViewFilters::default()))
                             && table.anchor == Some(anchor)
                             && table.window_search() == search
                             && result.board_revision == table.read.revision()
@@ -3015,14 +3099,18 @@ impl Table {
                 t.pending = false;
                 match result {
                     Ok(read) => {
-                        let same = read.groups().len() == t.read.groups().len()
-                            && read.groups().iter().zip(t.read.groups()).all(|(a, b)| {
-                                a.id() == b.id()
-                                    && a.items()
-                                        .iter()
-                                        .map(|i| i.id)
-                                        .eq(b.items().iter().map(|i| i.id))
-                            });
+                        let same = read.groups().len() == t.presented_groups().len()
+                            && read
+                                .groups()
+                                .iter()
+                                .zip(t.presented_groups())
+                                .all(|(a, b)| {
+                                    a.id() == b.id()
+                                        && a.items()
+                                            .iter()
+                                            .map(|i| i.id)
+                                            .eq(b.items().iter().map(|i| i.id))
+                                });
                         t.read = read;
                         t.mount(w, cx);
                         if !same {
@@ -3068,6 +3156,7 @@ impl Table {
         let windowed = self.read.is_structure();
         let search = self.window_search().to_owned();
         let filters = self.view_filters.clone();
+        let query = self.accepted_table_query.clone();
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
@@ -3083,6 +3172,8 @@ impl Table {
             }
             let read = if failure == Some(EditError::SessionRejected) {
                 None
+            } else if let Some(query) = &query {
+                Some(session::read_table_structure(&binding, board, query).await.map(|(read,columns)|(read,columns.map(|columns|(columns,None)))))
             } else if windowed {
                 Some(
                     row_windows::refresh_filtered_structure(&binding, board, &search, &filters)
@@ -3110,6 +3201,12 @@ impl Table {
                         t.message =
                             "Some items could not be restored. Use Archived & deleted content for the rest.";
                     }
+                }
+                if let Some(query) = &query {
+                    if let Some(Ok((read, Some((columns, _))))) = read { t.accept_table_view(read, columns, None, query, w, cx); }
+                    else { t.reload(w, cx); }
+                    cx.notify();
+                    return;
                 }
                 if let Some(Ok((read, staged_values))) = read {
                     t.read = read;
@@ -3221,7 +3318,11 @@ impl Table {
         }
     }
     fn group_order(&mut self, id: &str, delta: isize, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy() || !self.read.is_manageable() {
+        if self.busy()
+            || !self.read.is_manageable()
+            || self.table_is_derived(cx)
+            || self.table_is_flat(cx)
+        {
             return;
         }
         let mut ids: Vec<_> = self
@@ -3366,14 +3467,14 @@ impl Table {
 
 impl Render for Table {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(map) = self.map_view.clone() {
+        if let Some(map) = self.map_view.clone().filter(|map| !map.read(cx).is_table()) {
             return self.render_map(map, w, cx).into_any_element();
         }
         let (left_inset, right_inset) =
             crate::board_chrome::board_content_insets(self.presentation);
         let show_dock = self.dock_visible
+            && !self.table_settings_open(cx)
             && self.editor.is_none()
-            && self.filter_dialog.is_none()
             && !self.views_open
             && !self.status.labels_active()
             && self.columns.editor.is_none()
@@ -3416,6 +3517,18 @@ impl Render for Table {
         if !self.presentation.is_touch() {
             body = body.child(self.toolbar(cx));
         }
+        body = body.children(self.table_draft_notice(cx));
+        for (index, issue) in self.read.issues().iter().enumerate() {
+            body = body.child(
+                div()
+                    .id(format!("table-view-issue-{index}"))
+                    .role(Role::Status)
+                    .test_support()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(issue.clone()),
+            );
+        }
         if self.search_invalid {
             body = body.child(
                 div()
@@ -3438,7 +3551,13 @@ impl Render for Table {
                         Button::new("retry-board-search")
                             .label("Retry")
                             .small()
-                            .on_click(cx.listener(|t, _, w, cx| t.search_changed(w, cx))),
+                            .on_click(cx.listener(|t, _, w, cx| {
+                                if t.table_view_query(cx).is_some() {
+                                    t.project_table_view(w, cx);
+                                } else {
+                                    t.search_changed(w, cx);
+                                }
+                            })),
                     ),
             );
         }
@@ -3587,6 +3706,16 @@ impl Render for Table {
         body = body.child(status(self.message));
         div()
             .id("main-table-viewport")
+            .on_prepaint({
+                let screen = self.map_view.clone();
+                move |bounds, _, cx| {
+                    if let Some(screen) = &screen {
+                        screen.update(cx, |screen, cx| {
+                            screen.set_table_bounds(bounds, cx);
+                        });
+                    }
+                }
+            })
             .relative()
             .flex()
             .flex_col()
@@ -3611,6 +3740,10 @@ impl Render for Table {
                     .items_start()
                     .overflow_x_scroll()
                     .overflow_y_scroll()
+                    .when(
+                        self.presentation.is_touch() && self.table_settings_open(cx),
+                        |scroll| scroll.overflow_x_hidden().overflow_y_hidden(),
+                    )
                     .track_scroll(&self.scroll)
                     .on_prepaint({
                         let table = cx.weak_entity();
@@ -3715,6 +3848,7 @@ impl Render for Table {
                 }),
             )
             .children(show_dock.then(|| self.find_dock(w, cx)))
+            .children(self.table_settings_overlay(cx))
             .children(self.automation_panel.clone())
             .into_any_element()
     }
