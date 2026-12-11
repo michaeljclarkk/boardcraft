@@ -92,6 +92,7 @@ enum ApiError {
     ExtractionUnavailable(&'static str),
     ItemImportRejected(u16, String),
     SelectionRejected(&'static str),
+    ViewRejected(&'static str),
     ExportRejected(&'static str),
 }
 
@@ -140,6 +141,7 @@ impl ApiError {
             Self::ExtractionUnavailable(_) => (422, Some("extraction_not_configured")),
             Self::ItemImportRejected(status, _) => (*status, Some("item_import_rejected")),
             Self::SelectionRejected(code) => (422, Some(code)),
+            Self::ViewRejected(code) => (422, Some(code)),
             Self::ExportRejected(_) => (400, Some("VALIDATION")),
         }
     }
@@ -650,6 +652,9 @@ fn operation(
         "/navigation/boards" if navigation => navigation_boards(db, req, actor())
             .map(|body| (body, None))
             .map_err(ApiError::from),
+        _ if navigation && is_view_settings_route(req.method(), &path) => {
+            view_settings_route(db, req, &path, resolved_actor.clone(), hub)
+        }
         _ if navigation && board_organization::is_route(req.method(), &path) => {
             board_organization::route(db, req, &path, actor()).map_err(ApiError::from)
         }
@@ -1116,10 +1121,15 @@ fn handle(
         None if req.method() == &Method::Post => Action::Create(read_json(req)),
         None => Action::Read,
     };
-    let mut tx = db.transaction().map_err(|_| {
-        log::error!("begin board request failed board={requested}");
-        503u16
-    })?;
+    let isolation = postgres::IsolationLevel::ReadCommitted;
+    let mut tx = db
+        .build_transaction()
+        .isolation_level(isolation)
+        .start()
+        .map_err(|_| {
+            log::error!("begin board request failed board={requested}");
+            503u16
+        })?;
     let account = actor.resolve(&mut tx)?;
     if matches!(operation, ScopedRead | ScopedRename) && requested != scoped_board.as_uuid() {
         return Err(404);
@@ -1146,19 +1156,6 @@ fn handle(
     let body = match action {
         Action::Views => {
             let rows = views::list(&mut tx, board, account.id).map_err(view_error)?;
-            let rows: Vec<_> = rows
-                .into_iter()
-                .map(|view| {
-                    serde_json::json!({
-                        "id": view.id,
-                        "name": view.name,
-                        "filter": view.filter,
-                        "shared": view.shared,
-                        "owner": view.owner,
-                        "filters": {"status_values": view.filters.status_values, "include_empty_status": view.filters.include_empty_status, "group_ids": view.filters.group_ids},
-                    })
-                })
-                .collect();
             serde_json::to_vec(&rows).expect("serializable views")
         }
         Action::CreateView(draft) => {
@@ -1177,15 +1174,7 @@ fn handle(
                 },
             )
             .map_err(view_error)?;
-            serde_json::to_vec(&serde_json::json!({
-                "id": saved.id,
-                "name": saved.name,
-                "filter": saved.filter,
-                "shared": saved.shared,
-                "owner": saved.owner,
-                "filters": {"status_values": saved.filters.status_values, "include_empty_status": saved.filters.include_empty_status, "group_ids": saved.filters.group_ids},
-            }))
-            .expect("serializable view")
+            serde_json::to_vec(&saved).expect("serializable view")
         }
         Action::Fold(draft) => {
             let d = draft?;
@@ -1582,10 +1571,132 @@ fn name_status(error: SaveError) -> u16 {
     }
 }
 
+// Thirty filters may each contain one hundred 1,000-UTF-16-unit values.
+// JSON control-character escaping alone can require 18,000,000 bytes, or
+// 21,000,000 when the draft is carried in GraphQL's JSON-string `input`.
+// Leave room for the bounded settings metadata and the operation envelope.
+const MAP_SETTINGS_REQUEST_LIMIT: u64 = 32 * 1024 * 1024;
+
+fn is_view_settings_route(method: &Method, path: &str) -> bool {
+    let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
+    matches!(
+        (method, parts.as_slice()),
+        (Method::Post, ["navigation", "boards", _, "views", _, "map"])
+            | (
+                Method::Post,
+                ["navigation", "boards", _, "view-facets" | "view-principals"]
+            )
+            | (Method::Put, ["navigation", "boards", _, "map-views"])
+    )
+}
+
+fn view_settings_route(
+    db: &mut Client,
+    req: &mut dyn WireRequest,
+    path: &str,
+    actor: access::Actor,
+    events: &realtime::Hub,
+) -> ApiResult<ApiError> {
+    enum Request {
+        Report(Uuid, views::MapQuery),
+        Save(views::MapViewDraft),
+        Facets(views::ViewFacetsQuery),
+        Principals(Vec<String>),
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PrincipalQuery {
+        #[serde(default)]
+        retained_ids: Vec<String>,
+    }
+    let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
+    let board = parts
+        .get(2)
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .and_then(BoardId::new)
+        .ok_or(404u16)?;
+    // Buffer a bounded draft before taking the board's database locks.
+    let request = match (req.method(), parts.as_slice()) {
+        (Method::Post, ["navigation", "boards", _, "views", view, "map"]) => Request::Report(
+            Uuid::parse_str(view).map_err(|_| 404u16)?,
+            read_json_limit(req, MAP_SETTINGS_REQUEST_LIMIT)?,
+        ),
+        (Method::Put, ["navigation", "boards", _, "map-views"]) => {
+            Request::Save(read_json_limit(req, MAP_SETTINGS_REQUEST_LIMIT)?)
+        }
+        (Method::Post, ["navigation", "boards", _, "view-facets"]) => {
+            Request::Facets(read_json_limit(req, MAP_SETTINGS_REQUEST_LIMIT)?)
+        }
+        (Method::Post, ["navigation", "boards", _, "view-principals"]) => {
+            let query: PrincipalQuery = read_json_limit(req, 1024 * 1024)?;
+            Request::Principals(query.retained_ids)
+        }
+        _ => return Err(ApiError::Status(404)),
+    };
+    let write = matches!(&request, Request::Save(_));
+    let mut tx = db
+        .build_transaction()
+        .isolation_level(if write {
+            postgres::IsolationLevel::ReadCommitted
+        } else {
+            postgres::IsolationLevel::RepeatableRead
+        })
+        .start()
+        .map_err(|_| ApiError::Status(503))?;
+    let account = actor.resolve(&mut tx)?;
+    access::authorize(
+        &mut tx,
+        &account,
+        board,
+        if write {
+            access::Operation::SelectedWrite
+        } else {
+            access::Operation::SelectedRead
+        },
+    )?;
+    let map_error = |error| match error {
+        views::ViewError::Validation(code) => ApiError::ViewRejected(code),
+        error => ApiError::Status(view_error(error)),
+    };
+    let body = match request {
+        Request::Report(view, query) => serde_json::to_vec(
+            &views::map_report(&mut tx, board, account.id, view, query).map_err(map_error)?,
+        )
+        .expect("serializable map report"),
+        Request::Save(draft) => serde_json::to_vec(
+            &views::save_map(
+                &mut tx,
+                board,
+                account.id,
+                account.role == boardcraft_account::Role::Owner,
+                draft,
+            )
+            .map_err(map_error)?,
+        )
+        .expect("serializable map view"),
+        Request::Facets(query) => serde_json::to_vec(
+            &views::view_facets(&mut tx, board, account.id, query).map_err(map_error)?,
+        )
+        .expect("serializable view facets"),
+        Request::Principals(retained) => serde_json::to_vec(
+            &views::view_principals(&mut tx, board, account.id, &retained).map_err(map_error)?,
+        )
+        .expect("serializable view principals"),
+    };
+    tx.commit().map_err(|_| ApiError::Status(503))?;
+    if write {
+        events.publish_board(db, ChangeKind::BoardChanged, board.as_uuid(), Uuid::nil());
+    }
+    Ok((body, None))
+}
+
 fn view_error(error: views::ViewError) -> u16 {
     match error {
         views::ViewError::Invalid => 422,
+        views::ViewError::Validation(_) => 422,
         views::ViewError::Conflict => 409,
+        views::ViewError::Missing => 404,
+        views::ViewError::Permission => 403,
         views::ViewError::Database(error) => {
             log::error!("saved view sqlstate={:?}", error.code());
             500

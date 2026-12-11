@@ -4,6 +4,8 @@ use postgres::{Client, Error};
 use crate::{Board, BoardId, Item, ItemId, RenameError, interactive_title};
 
 mod columns;
+pub(crate) use columns::valid_location_coordinate;
+pub(crate) use columns::{PROGRESS_VALUE, exact_number, valid_date};
 mod connections;
 pub use connections::{
     ConnectionCell, ConnectionConfig, ConnectionError, ConnectionLink, SaveBoardConnections,
@@ -740,6 +742,29 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         tx.batch_execute(include_str!("../migrations/0070_board_integrations.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (70)", &[])?;
     }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=71", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0071_map_views.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (71)", &[])?;
+    }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=72", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!(
+            "../migrations/0072_map_configuration_note.sql"
+        ))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (72)", &[])?;
+    }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=73", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0073_map_settings.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (73)", &[])?;
+    }
     tx.commit()
 }
 
@@ -1148,7 +1173,7 @@ pub fn load_main_table(
 // subitem follows its parent through search and filters regardless of its own
 // values. Resolving the row's root here keeps every read (structure, page,
 // summaries, revision and range selection) on that one rule.
-const MAIN_TABLE_SEARCH_MATCH: &str = "($2::text = '' OR EXISTS (
+pub(crate) const MAIN_TABLE_SEARCH_MATCH: &str = "($2::text = '' OR EXISTS (
     SELECT 1 FROM board_items r
     WHERE r.board_id=$1 AND r.id=coalesce(i.parent_item_id,i.id) AND r.parent_item_id IS NULL
       AND (strpos(lower(r.title), lower($2)) > 0 OR EXISTS (
@@ -1160,12 +1185,12 @@ const MAIN_TABLE_SEARCH_MATCH: &str = "($2::text = '' OR EXISTS (
           AND strpos(lower('#' || tag.value), lower($2)) > 0
     ))))";
 
-const PRIMARY_MAIN_TABLE_STATUS: &str = "WITH primary_status AS (
+pub(crate) const PRIMARY_MAIN_TABLE_STATUS: &str = "WITH primary_status AS (
     SELECT id FROM board_columns
     WHERE board_id=$1 AND kind='status' AND state=0 ORDER BY position,id LIMIT 1
 )";
 
-const MAIN_TABLE_FILTER_MATCH: &str = "(cardinality($5::text[]) = 0 OR EXISTS (
+pub(crate) const MAIN_TABLE_FILTER_MATCH: &str = "(cardinality($5::text[]) = 0 OR EXISTS (
         SELECT 1 FROM board_items r WHERE r.board_id=$1
            AND r.id=coalesce(i.parent_item_id,i.id) AND r.group_id = ANY($5)))
     AND (NOT ($4::boolean OR cardinality($3::text[]) > 0) OR EXISTS (

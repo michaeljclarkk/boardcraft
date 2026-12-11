@@ -48,6 +48,7 @@ gpui_kit::assets::icon_assets!(
         ChevronLeft,
         ChevronRight,
         ChevronDown,
+        Ellipsis,
         SquarePen,
         Asterisk,
         User,
@@ -101,6 +102,7 @@ struct BoardView {
     login: Option<Login>,
     workspace: Option<Entity<Workspace>>,
     workspace_events: Option<Subscription>,
+    _window_bounds: Subscription,
     changes: Option<realtime::Changes>,
     development_reconnect_available: bool,
     logging_out: bool,
@@ -121,6 +123,9 @@ impl BoardView {
             login: None,
             workspace: None,
             workspace_events: None,
+            _window_bounds: cx.observe_window_bounds(window, |view, _, cx| {
+                view.refresh_safe_area(cx);
+            }),
             changes: None,
             development_reconnect_available: true,
             logging_out: false,
@@ -201,10 +206,8 @@ impl BoardView {
             },
         );
         self.client = Some(client);
-        let top = system_bar_inset("status_bar_height").unwrap_or_default();
-        let bottom = system_bar_inset("navigation_bar_height").unwrap_or_default();
-        workspace.update(cx, |workspace, cx| workspace.set_safe_area(top, bottom, cx));
         self.workspace = Some(workspace);
+        self.refresh_safe_area(cx);
         self.workspace_events = Some(events);
         self.login = None;
         self.message = "";
@@ -212,6 +215,14 @@ impl BoardView {
             self.start_changes(window, cx);
         }
         cx.notify();
+    }
+
+    fn refresh_safe_area(&self, cx: &mut Context<Self>) {
+        if let Some(workspace) = &self.workspace
+            && let Some((top, bottom)) = system_bar_insets()
+        {
+            workspace.update(cx, |workspace, cx| workspace.set_safe_area(top, bottom, cx));
+        }
     }
 
     fn clear_workspace(&mut self) {
@@ -363,14 +374,13 @@ fn try_open_external_url(url: &str) -> Result<bool, ()> {
     .map_err(|_| ())
 }
 
-/// Status bar / cutout height in logical pixels. Android 15 draws the native
-/// activity edge-to-edge, so the system's content rect covers the bars and the
-/// shell must hand the shared UI the top safe area.
-fn system_bar_inset(dimension: &str) -> Option<f32> {
-    use ::jni::{JValue, jni_sig, jni_str};
+/// Actual system-bar and cutout insets, excluding the keyboard. Framework
+/// dimension resources can describe a cutout that this window does not have.
+fn system_bar_insets() -> Option<(f32, f32)> {
+    use ::jni::{jni_sig, jni_str};
     jni::with_env(|env| {
         let activity = jni::activity(env)?;
-        let result: ::jni::errors::Result<f32> = env.with_local_frame(24, |env| {
+        let result: ::jni::errors::Result<Option<(f32, f32)>> = env.with_local_frame(32, |env| {
             let resources = env
                 .call_method(
                     &activity,
@@ -390,36 +400,76 @@ fn system_bar_inset(dimension: &str) -> Option<f32> {
             let density: f32 = env
                 .get_field(&metrics, jni_str!("density"), jni_sig!("F"))?
                 .f()?;
-            if density <= 0.0 {
-                return Ok(0.0);
+            if !density.is_finite() || density <= 0.0 {
+                return Ok(None);
             }
-            let name = env.new_string(dimension)?;
-            let kind = env.new_string("dimen")?;
-            let package = env.new_string("android")?;
-            let id = env
+            let window = env
                 .call_method(
-                    &resources,
-                    jni_str!("getIdentifier"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I"),
-                    &[
-                        JValue::Object(&name),
-                        JValue::Object(&kind),
-                        JValue::Object(&package),
-                    ],
+                    &activity,
+                    jni_str!("getWindow"),
+                    jni_sig!("()Landroid/view/Window;"),
+                    &[],
+                )?
+                .l()?;
+            let decor = env
+                .call_method(
+                    &window,
+                    jni_str!("getDecorView"),
+                    jni_sig!("()Landroid/view/View;"),
+                    &[],
+                )?
+                .l()?;
+            let insets = env
+                .call_method(
+                    &decor,
+                    jni_str!("getRootWindowInsets"),
+                    jni_sig!("()Landroid/view/WindowInsets;"),
+                    &[],
+                )?
+                .l()?;
+            if insets.is_null() {
+                return Ok(None);
+            }
+            // These stable-inset APIs are available at the Android 29 minimum
+            // and exclude the IME from the board's system-bar clearance.
+            let mut top = env
+                .call_method(&insets, jni_str!("getStableInsetTop"), jni_sig!("()I"), &[])?
+                .i()?;
+            let mut bottom = env
+                .call_method(
+                    &insets,
+                    jni_str!("getStableInsetBottom"),
+                    jni_sig!("()I"),
+                    &[],
                 )?
                 .i()?;
-            let px = if id > 0 {
-                env.call_method(
-                    &resources,
-                    jni_str!("getDimensionPixelSize"),
-                    jni_sig!("(I)I"),
-                    &[JValue::Int(id)],
+            let cutout = env
+                .call_method(
+                    &insets,
+                    jni_str!("getDisplayCutout"),
+                    jni_sig!("()Landroid/view/DisplayCutout;"),
+                    &[],
                 )?
-                .i()?
-            } else {
-                0
-            };
-            Ok((px as f32).max(0.0) / density)
+                .l()?;
+            if !cutout.is_null() {
+                top = top.max(
+                    env.call_method(&cutout, jni_str!("getSafeInsetTop"), jni_sig!("()I"), &[])?
+                        .i()?,
+                );
+                bottom = bottom.max(
+                    env.call_method(
+                        &cutout,
+                        jni_str!("getSafeInsetBottom"),
+                        jni_sig!("()I"),
+                        &[],
+                    )?
+                    .i()?,
+                );
+            }
+            Ok(Some((
+                top.max(0) as f32 / density,
+                bottom.max(0) as f32 / density,
+            )))
         });
         if result.is_err() {
             env.exception_clear();
@@ -427,6 +477,7 @@ fn system_bar_inset(dimension: &str) -> Option<f32> {
         result.map_err(|error| error.to_string())
     })
     .ok()
+    .flatten()
 }
 
 fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {

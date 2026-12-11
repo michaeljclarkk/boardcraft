@@ -1,5 +1,6 @@
 use super::{BoardId, ReorderError, reorder::lock_board};
 use postgres::Transaction;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -79,16 +80,18 @@ pub fn duplicate_board_structure(
 
     tx.execute(
         "INSERT INTO saved_views(id,board_id,name,filter,created_by,shared,created_at,
-             status_values,include_empty_status,group_ids)
+             status_values,include_empty_status,group_ids,kind,location_column_id,revision,configuration_note)
          SELECT gen_random_uuid(),$2::uuid,v.name,v.filter,$3::uuid,v.shared,v.created_at,
              v.status_values,v.include_empty_status,
              array(SELECT coalesce(m.new_id,g.id)
                    FROM unnest(v.group_ids) AS g(id)
-                   LEFT JOIN duplicate_groups m ON m.old_id=g.id)
-         FROM saved_views v WHERE v.board_id=$1
+                   LEFT JOIN duplicate_groups m ON m.old_id=g.id),v.kind,
+             (SELECT m.new_id FROM duplicate_columns m WHERE m.old_id=v.location_column_id),1,v.configuration_note
+         FROM saved_views v WHERE v.board_id=$1 AND v.kind<>'map'
          ON CONFLICT DO NOTHING",
         &[&source.0, &copy.0, &created_by],
     )?;
+    duplicate_map_settings(tx, source, copy, created_by)?;
     tx.execute(
         "INSERT INTO main_tables(board_id,revision)
          SELECT $2::uuid,1 FROM main_tables WHERE board_id=$1
@@ -209,6 +212,93 @@ pub fn duplicate_board_structure(
     }
 
     tx.batch_execute("DROP TABLE IF EXISTS duplicate_groups, duplicate_columns, duplicate_items")?;
+    Ok(())
+}
+
+fn duplicate_map_settings(
+    tx: &mut Transaction<'_>,
+    source: BoardId,
+    copy: BoardId,
+    created_by: Uuid,
+) -> Result<(), ReorderError> {
+    use crate::views::{ViewFilter, ViewFilterGroup, ViewSettings};
+    let columns: HashMap<String, String> = tx
+        .query(
+            "SELECT old_id::text,new_id::text FROM duplicate_columns",
+            &[],
+        )?
+        .into_iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    let groups: HashMap<String, String> = tx
+        .query("SELECT old_id,new_id FROM duplicate_groups", &[])?
+        .into_iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    fn remap(value: &mut String, mapping: &HashMap<String, String>) {
+        if let Some(mapped) = mapping.get(value) {
+            *value = mapped.clone();
+        }
+    }
+    fn filter(
+        filter: &mut ViewFilter,
+        columns: &HashMap<String, String>,
+        groups: &HashMap<String, String>,
+    ) {
+        if filter.column_id == "$group" {
+            for value in &mut filter.values {
+                remap(value, groups);
+            }
+        }
+        remap(&mut filter.column_id, columns);
+    }
+    fn tree(
+        group: &mut ViewFilterGroup,
+        columns: &HashMap<String, String>,
+        groups: &HashMap<String, String>,
+    ) {
+        for value in &mut group.filters {
+            filter(value, columns, groups);
+        }
+        for child in &mut group.groups {
+            tree(child, columns, groups);
+        }
+    }
+    for row in tx.query(
+        "SELECT name,shared,created_at,settings::text FROM saved_views WHERE board_id=$1 AND kind='map'",
+        &[&source.0],
+    )? {
+        let mut settings: ViewSettings = serde_json::from_str(&row.get::<_,String>(3)).map_err(|_| ReorderError::Invalid)?;
+        // Derived Status group identities include their column identity. Preserve
+        // collapsed buckets by hashing the copied column and the same label key.
+        if let Some(old) = settings.group_by_column_id {
+            if let Some(new) = columns.get(&old.to_string()) {
+                let mut keys: Vec<String> = tx.query("SELECT key FROM status_labels WHERE column_id=$1", &[&old])?.into_iter().map(|r| r.get(0)).collect();
+                keys.push(String::new());
+                for key in keys {
+                    let before = format!("$status:{:x}",Sha256::digest(format!("{old}\n{key}")));
+                    let after = format!("$status:{:x}",Sha256::digest(format!("{new}\n{key}")));
+                    for collapsed in &mut settings.collapsed_group_ids { if *collapsed==before { *collapsed=after.clone(); } }
+                }
+            }
+        }
+        for value in &mut settings.filters { filter(value, &columns, &groups); }
+        if let Some(group) = &mut settings.filter_group { tree(group, &columns, &groups); }
+        for sort in &mut settings.sorts { remap(&mut sort.column_id, &columns); }
+        for values in [&mut settings.hidden_column_ids, &mut settings.column_order] {
+            for value in values { remap(value, &columns); }
+        }
+        for width in &mut settings.column_widths { remap(&mut width.column_id, &columns); }
+        for values in [&mut settings.group_ids, &mut settings.collapsed_group_ids] {
+            for value in values { remap(value, &groups); }
+        }
+        for id in [&mut settings.location_column_id, &mut settings.group_by_column_id] {
+            if let Some(old) = id { *id = columns.get(&old.to_string()).and_then(|new| Uuid::parse_str(new).ok()); }
+        }
+        let json = serde_json::to_string(&settings).map_err(|_| ReorderError::Invalid)?;
+        tx.execute("INSERT INTO saved_views(id,board_id,name,filter,created_by,shared,created_at,kind,revision,settings) VALUES(gen_random_uuid(),$1,$2,'',$3,$4,$5,'map',1,$6::text::jsonb)",
+            &[&copy.0,&row.get::<_,String>(0),&created_by,&row.get::<_,bool>(1),&row.get::<_,std::time::SystemTime>(2),&json])?;
+    }
     Ok(())
 }
 

@@ -1,46 +1,69 @@
 diff --git a/Cargo.toml b/Cargo.toml
+index 29d68a2..cfa3ed9 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -71 +71 @@
+@@ -71 +71 @@ image        = { version = "0.25", default-features = false, optional = true }
 -gpui = { package = "gpui-pre", version = "=0.3.10", default-features = false }
 +gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
-@@ -94 +94 @@
+@@ -94 +94 @@ libc = "=0.2.189"
 -gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.10", features = ["font-kit"] }
 +gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14", features = ["font-kit"] }
-@@ -125 +125 @@
+@@ -125 +125 @@ android_logger = "0.15"
 -gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.10" }
 +gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14" }
-@@ -137 +137 @@
+@@ -137 +137 @@ uuid       = { version = "1", features = ["v5"] }
 -gpui = { package = "gpui-pre", version = "=0.3.10", default-features = false, features = ["test-support"] }
 +gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
-diff --git a/src/android/window.rs b/src/android/window.rs
---- a/src/android/window.rs
-+++ b/src/android/window.rs
-@@ -1337,7 +1337,7 @@ impl AndroidWindow {
-         config: WgpuSurfaceConfig,
-         backends: wgpu::Backends,
-     ) -> std::result::Result<WgpuRenderer, FreshRendererError> {
--        let context = Self::create_context(raw, backends).map_err(|error| FreshRendererError {
-+        let context = Self::create_context(raw, &config, backends).map_err(|error| FreshRendererError {
-             backend: wgpu::Backend::Noop,
-             error,
-         })?;
-@@ -1382,6 +1382,7 @@ impl AndroidWindow {
-     /// A `WgpuContext` restricted to `backends`, probed against `raw`.
-     fn create_context(
-         raw: &RawAndroidWindow,
-+        config: &WgpuSurfaceConfig,
-         backends: wgpu::Backends,
-     ) -> Result<gpui_wgpu::WgpuContext> {
-         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-@@ -1402,6 +1403,6 @@ impl AndroidWindow {
-         // releases the window before the renderer creates its own surface.
-         let surface = unsafe { instance.create_surface_unsafe(target) }
-             .context("failed to create a probe surface")?;
--        gpui_wgpu::WgpuContext::new(instance, &surface, None)
-+        gpui_wgpu::WgpuContext::new(instance, &surface, config, None)
-     }
- }
+diff --git a/src/android/host.rs b/src/android/host.rs
+index 27e7c39..1dca7dc 100644
+--- a/src/android/host.rs
++++ b/src/android/host.rs
+@@ -729,0 +730 @@ pub fn motion_event(action: u32, action_index: usize, pointers: &[Pointer]) -> b
++            timestamp: None,
+diff --git a/src/android/jni.rs b/src/android/jni.rs
+index c72bf2f..77e3e2d 100644
+--- a/src/android/jni.rs
++++ b/src/android/jni.rs
+@@ -786,0 +787,3 @@ fn process_input_events(app: &AndroidApp) {
++                                    timestamp: u64::try_from(motion_event.event_time())
++                                        .ok()
++                                        .map(std::time::Duration::from_nanos),
+diff --git a/src/android/keyboard.rs b/src/android/keyboard.rs
+index 0f17a72..c44901c 100644
+--- a/src/android/keyboard.rs
++++ b/src/android/keyboard.rs
+@@ -235 +235 @@ pub fn android_keycode_to_key(key_code: i32) -> Option<String> {
+-        AKEYCODE_SPACE => " ",
++        AKEYCODE_SPACE => "space",
+@@ -332,0 +333,2 @@ pub fn android_key_to_keystroke(
++    } else if key_code == AKEYCODE_SPACE {
++        Some(" ".to_string())
+@@ -476 +478 @@ mod tests {
+-            Some(" ".to_string())
++            Some("space".to_string())
+@@ -554,0 +557,15 @@ mod tests {
++    #[test]
++    fn keystroke_space_preserves_its_character_and_shift() {
++        for (meta_state, unicode_char) in [
++            (AMETA_NONE, 0),
++            (AMETA_NONE, ' ' as u32),
++            (AMETA_SHIFT_ON, 0),
++            (AMETA_SHIFT_ON, ' ' as u32),
++        ] {
++            let ks = android_key_to_keystroke(AKEYCODE_SPACE, meta_state, unicode_char).unwrap();
++            assert_eq!(ks.key, "space");
++            assert_eq!(ks.key_char.as_deref(), Some(" "));
++            assert_eq!(ks.modifiers.shift, meta_state == AMETA_SHIFT_ON);
++        }
++    }
++
+diff --git a/src/android/mod.rs b/src/android/mod.rs
+index ccf4258..1480eeb 100644
+--- a/src/android/mod.rs
++++ b/src/android/mod.rs
+@@ -238,0 +239,2 @@ pub struct TouchPoint {
++    /// Monotonic input time when supplied by the native event source.
++    pub timestamp: Option<std::time::Duration>,
 diff --git a/src/android/text_input.rs b/src/android/text_input.rs
 index 9fb7639..39d6930 100644
 --- a/src/android/text_input.rs
@@ -108,32 +131,488 @@ index 9fb7639..39d6930 100644
 +        assert_eq!(*committed.borrow(), ["ink", "first\nsecond"]);
 +    }
 +
-diff --git a/src/android/keyboard.rs b/src/android/keyboard.rs
-index 0f17a72..c44901c 100644
---- a/src/android/keyboard.rs
-+++ b/src/android/keyboard.rs
-@@ -235 +235 @@ pub fn android_keycode_to_key(key_code: i32) -> Option<String> {
--        AKEYCODE_SPACE => " ",
-+        AKEYCODE_SPACE => "space",
-@@ -332,0 +333,2 @@ pub fn android_key_to_keystroke(
-+    } else if key_code == AKEYCODE_SPACE {
-+        Some(" ".to_string())
-@@ -476 +478 @@ mod tests {
--            Some(" ".to_string())
-+            Some("space".to_string())
-@@ -554,0 +557,15 @@ mod tests {
+diff --git a/src/android/window.rs b/src/android/window.rs
+index b602f37..0765853 100644
+--- a/src/android/window.rs
++++ b/src/android/window.rs
+@@ -1340 +1340 @@ impl AndroidWindow {
+-        let context = Self::create_context(raw, backends).map_err(|error| FreshRendererError {
++        let context = Self::create_context(raw, &config, backends).map_err(|error| FreshRendererError {
+@@ -1384,0 +1385 @@ impl AndroidWindow {
++        config: &WgpuSurfaceConfig,
+@@ -1405 +1406 @@ impl AndroidWindow {
+-        gpui_wgpu::WgpuContext::new(instance, &surface, None)
++        gpui_wgpu::WgpuContext::new(instance, &surface, config, None)
+@@ -1750 +1751 @@ impl PlatformWindow for AndroidPlatformWindow {
+-            let mut active_touches = HashMap::new();
++            let mut active_touches: HashMap<i32, gpui::TouchEvent> = HashMap::new();
+@@ -1751,0 +1753,11 @@ impl PlatformWindow for AndroidPlatformWindow {
++            let mut pinch: Option<(i32, i32, f32)> = None;
++            let mut suppress_touches = false;
++            let geometry = |a: &gpui::TouchEvent, b: &gpui::TouchEvent| {
++                let center = gpui::point(
++                    (a.position.x + b.position.x) / 2.,
++                    (a.position.y + b.position.y) / 2.,
++                );
++                let distance = f32::from(a.position.x - b.position.x)
++                    .hypot(f32::from(a.position.y - b.position.y));
++                (center, distance)
++            };
+@@ -1762,3 +1774 @@ impl PlatformWindow for AndroidPlatformWindow {
+-                    let id = next_touch_id();
+-                    active_touches.insert(touch.id, id);
+-                    id
++                    next_touch_id()
+@@ -1766 +1776 @@ impl PlatformWindow for AndroidPlatformWindow {
+-                    let Some(id) = active_touches.get(&touch.id).copied() else {
++                    let Some(event) = active_touches.get(&touch.id) else {
+@@ -1769 +1779 @@ impl PlatformWindow for AndroidPlatformWindow {
+-                    id
++                    event.id
+@@ -1780,0 +1791 @@ impl PlatformWindow for AndroidPlatformWindow {
++                    timestamp: touch.timestamp,
+@@ -1781,0 +1793 @@ impl PlatformWindow for AndroidPlatformWindow {
++                active_touches.insert(touch.id, event.clone());
+@@ -1783,3 +1795,68 @@ impl PlatformWindow for AndroidPlatformWindow {
+-                fling_guard.relay(event, &mut next_touch_id, |event| {
+-                    cb(gpui::PlatformInput::Touch(event));
+-                });
++                if !suppress_touches
++                    && phase == gpui::TouchPhase::Started
++                    && active_touches.len() == 2
++                {
++                    let (&first_id, first) = active_touches
++                        .iter()
++                        .find(|(id, _)| **id != touch.id)
++                        .expect("the other contact");
++                    let (position, distance) = geometry(first, &event);
++                    let result = cb(gpui::PlatformInput::Pinch(gpui::PinchEvent {
++                        position,
++                        delta: 0.,
++                        modifiers: Modifiers::default(),
++                        phase: gpui::TouchPhase::Started,
++                    }));
++                    if result.default_prevented {
++                        // End the existing drag without a tap or fling. Keep its
++                        // remaining contacts suppressed until every finger lifts.
++                        fling_guard.relay(
++                            gpui::TouchEvent {
++                                phase: gpui::TouchPhase::Cancelled,
++                                timestamp: event.timestamp,
++                                ..first.clone()
++                            },
++                            &mut next_touch_id,
++                            |event| {
++                                cb(gpui::PlatformInput::Touch(event));
++                            },
++                        );
++                        pinch = Some((first_id, touch.id, distance));
++                        suppress_touches = true;
++                    }
++                }
++                if suppress_touches {
++                    if let Some((first, second, previous_distance)) = pinch.as_mut() {
++                        let (position, distance) =
++                            geometry(&active_touches[&*first], &active_touches[&*second]);
++                        let pair_contact = touch.id == *first || touch.id == *second;
++                        if phase == gpui::TouchPhase::Cancelled
++                            || (pair_contact && phase == gpui::TouchPhase::Ended)
++                        {
++                            cb(gpui::PlatformInput::Pinch(gpui::PinchEvent {
++                                position,
++                                delta: 0.,
++                                modifiers: Modifiers::default(),
++                                phase,
++                            }));
++                            pinch = None;
++                        } else if pair_contact && phase == gpui::TouchPhase::Moved {
++                            let delta = if *previous_distance > 0. {
++                                distance / *previous_distance - 1.
++                            } else {
++                                0.
++                            };
++                            *previous_distance = distance;
++                            cb(gpui::PlatformInput::Pinch(gpui::PinchEvent {
++                                position,
++                                delta,
++                                modifiers: Modifiers::default(),
++                                phase,
++                            }));
++                        }
++                    }
++                } else {
++                    fling_guard.relay(event, &mut next_touch_id, |event| {
++                        cb(gpui::PlatformInput::Touch(event));
++                    });
++                }
+@@ -1788,0 +1866,3 @@ impl PlatformWindow for AndroidPlatformWindow {
++                if active_touches.is_empty() {
++                    suppress_touches = false;
++                }
+@@ -1794,0 +1875,2 @@ impl PlatformWindow for AndroidPlatformWindow {
++            // Keep repeats and release on the route chosen by this press.
++            let mut back_claimed: Option<bool> = None;
+@@ -1797 +1879,2 @@ impl PlatformWindow for AndroidPlatformWindow {
+-                    android_key_to_keystroke, AKEY_EVENT_ACTION_DOWN, AKEY_EVENT_ACTION_UP,
++                    android_key_to_keystroke, AKEYCODE_BACK, AKEY_EVENT_ACTION_DOWN,
++                    AKEY_EVENT_ACTION_UP,
+@@ -1829,0 +1913,34 @@ impl PlatformWindow for AndroidPlatformWindow {
++                let mut guard = cb.lock();
++                if key_event.key_code == AKEYCODE_BACK {
++                    if key_event.action == AKEY_EVENT_ACTION_DOWN {
++                        if back_claimed == Some(true) {
++                            return;
++                        }
++                        if back_claimed.is_none() {
++                            let mut back = keystroke.clone();
++                            back.key = "browserback".into();
++                            back.key_char = None;
++                            let result = guard(gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
++                                keystroke: back,
++                                is_held: false,
++                                prefer_character_input: false,
++                            }));
++                            let claimed = !result.propagate || result.default_prevented;
++                            back_claimed = Some(claimed);
++                            if claimed {
++                                return;
++                            }
++                        }
++                    } else if key_event.action == AKEY_EVENT_ACTION_UP
++                        && back_claimed.take() == Some(true)
++                    {
++                        let mut back = keystroke.clone();
++                        back.key = "browserback".into();
++                        back.key_char = None;
++                        let _ = guard(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent {
++                            keystroke: back,
++                        }));
++                        return;
++                    }
++                }
++
+@@ -1842 +1958,0 @@ impl PlatformWindow for AndroidPlatformWindow {
+-                let mut guard = cb.lock();
+@@ -2313,0 +2430 @@ mod tests {
++            timestamp: None,
+@@ -2400 +2517,3 @@ mod tests {
+-    fn touch_input_harness() -> (
++    fn touch_input_harness(
++        claim_pinch: bool,
++    ) -> (
+@@ -2410,0 +2530,3 @@ mod tests {
++                let default_prevented = claim_pinch
++                    && matches!(&event, gpui::PlatformInput::Pinch(pinch)
++                        if pinch.phase == gpui::TouchPhase::Started);
+@@ -2412 +2534,4 @@ mod tests {
+-                DispatchEventResult::default()
++                DispatchEventResult {
++                    default_prevented,
++                    ..DispatchEventResult::default()
++                }
+@@ -2424,0 +2550 @@ mod tests {
++            timestamp: None,
+@@ -2430 +2556 @@ mod tests {
+-        let (window, _platform, events) = touch_input_harness();
++        let (window, _platform, events) = touch_input_harness(false);
+@@ -2456,0 +2583,73 @@ mod tests {
 +    #[test]
-+    fn keystroke_space_preserves_its_character_and_shift() {
-+        for (meta_state, unicode_char) in [
-+            (AMETA_NONE, 0),
-+            (AMETA_NONE, ' ' as u32),
-+            (AMETA_SHIFT_ON, 0),
-+            (AMETA_SHIFT_ON, ' ' as u32),
-+        ] {
-+            let ks = android_key_to_keystroke(AKEYCODE_SPACE, meta_state, unicode_char).unwrap();
-+            assert_eq!(ks.key, "space");
-+            assert_eq!(ks.key_char.as_deref(), Some(" "));
-+            assert_eq!(ks.modifiers.shift, meta_state == AMETA_SHIFT_ON);
++    fn native_back_probe_pairs_release_and_preserves_unclaimed_escape() {
++        use crate::android::keyboard::{AKEYCODE_BACK, AKEYCODE_ESCAPE};
++
++        // Both stop_propagation and prevent_default can claim the Back probe.
++        for claim in [0, 1, 2] {
++            let window = AndroidWindow::headless(400, 800, 2.0);
++            let platform = AndroidPlatformWindow::new(window.clone(), None);
++            let events = Arc::new(Mutex::new(Vec::new()));
++            platform.on_input(Box::new({
++                let events = events.clone();
++                move |event| {
++                    let (down, key) = match event {
++                        gpui::PlatformInput::KeyDown(event) => {
++                            if event.keystroke.key == "browserback" {
++                                assert!(event.keystroke.key_char.is_none());
++                                assert!(!event.prefer_character_input);
++                            }
++                            (true, event.keystroke.key)
++                        }
++                        gpui::PlatformInput::KeyUp(event) => (false, event.keystroke.key),
++                        _ => panic!("expected a key event"),
++                    };
++                    let probe = key == "browserback";
++                    events.lock().push((down, key));
++                    DispatchEventResult {
++                        propagate: !(probe && claim == 1),
++                        default_prevented: probe && claim == 2,
++                    }
++                }
++            }));
++            for (key_code, action) in [
++                (AKEYCODE_BACK, 0),
++                (AKEYCODE_BACK, 0),
++                (AKEYCODE_BACK, 1),
++                (AKEYCODE_ESCAPE, 0),
++                (AKEYCODE_ESCAPE, 1),
++            ] {
++                window.handle_key_event(AndroidKeyEvent {
++                    key_code,
++                    action,
++                    meta_state: 0,
++                    unicode_char: 0,
++                });
++            }
++            let events = events.lock();
++            let expected = if claim == 0 {
++                vec![
++                    (true, "browserback"),
++                    (true, "escape"),
++                    (true, "escape"),
++                    (false, "escape"),
++                    (true, "escape"),
++                    (false, "escape"),
++                ]
++            } else {
++                vec![
++                    (true, "browserback"),
++                    (false, "browserback"),
++                    (true, "escape"),
++                    (false, "escape"),
++                ]
++            };
++            assert_eq!(
++                *events,
++                expected
++                    .into_iter()
++                    .map(|(down, key)| (down, key.to_owned()))
++                    .collect::<Vec<_>>()
++            );
 +        }
 +    }
 +
+@@ -2459 +2658 @@ mod tests {
+-        let (window, _platform, events) = touch_input_harness();
++        let (window, _platform, events) = touch_input_harness(false);
+@@ -2471,0 +2671,28 @@ mod tests {
++    #[test]
++    fn native_touch_timestamps_survive_batched_delivery_and_release() {
++        for last_action in [1, 3] {
++            let (window, _platform, events) = touch_input_harness(false);
++            for (action, milliseconds) in [(0, 1000), (2, 1020), (last_action, 1200)] {
++                window.handle_touch(TouchPoint {
++                    id: 1,
++                    action,
++                    x: 100.,
++                    y: 200.,
++                    timestamp: Some(std::time::Duration::from_millis(milliseconds)),
++                });
++            }
++            let events = events.lock();
++            let timestamps = events
++                .iter()
++                .map(|event| match event {
++                    gpui::PlatformInput::Touch(touch) => touch.timestamp,
++                    _ => panic!("expected raw touch"),
++                })
++                .collect::<Vec<_>>();
++            assert_eq!(
++                timestamps,
++                [1000, 1020, 1200].map(|ms| Some(std::time::Duration::from_millis(ms)))
++            );
++        }
++    }
++
+@@ -2474 +2701 @@ mod tests {
+-        let (window, _platform, events) = touch_input_harness();
++        let (window, _platform, events) = touch_input_harness(false);
+@@ -2480,0 +2708 @@ mod tests {
++            timestamp: None,
+@@ -2487,5 +2715,3 @@ mod tests {
+-            .map(|event| {
+-                let gpui::PlatformInput::Touch(event) = event else {
+-                    panic!("expected touch")
+-                };
+-                event.id
++            .filter_map(|event| match event {
++                gpui::PlatformInput::Touch(event) => Some(event.id),
++                _ => None,
+@@ -2498,0 +2725,166 @@ mod tests {
++
++    #[test]
++    fn claimed_pinch_uses_two_stable_logical_contacts_and_cancels_the_drag() {
++        let (window, _platform, events) = touch_input_harness(true);
++        for (id, action, x, y) in [
++            (1, 0, 100., 200.),
++            (1, 2, 120., 220.),
++            (2, 0, 320., 220.),
++            (2, 2, 420., 220.),
++            (3, 0, 600., 400.),
++            (3, 2, 650., 450.),
++            (1, 2, 100., 220.),
++            (2, 1, 420., 220.),
++            (1, 2, 80., 220.),
++            (1, 1, 80., 220.),
++            (3, 1, 650., 450.),
++            (1, 0, 100., 200.),
++            (1, 1, 100., 200.),
++        ] {
++            window.handle_touch(TouchPoint {
++                id,
++                action,
++                x,
++                y,
++                timestamp: None,
++            });
++        }
++        let events = events.lock();
++        let touches = events
++            .iter()
++            .filter_map(|event| match event {
++                gpui::PlatformInput::Touch(touch) => Some(touch),
++                _ => None,
++            })
++            .collect::<Vec<_>>();
++        assert_eq!(
++            touches.iter().map(|touch| touch.phase).collect::<Vec<_>>(),
++            [
++                gpui::TouchPhase::Started,
++                gpui::TouchPhase::Moved,
++                gpui::TouchPhase::Cancelled,
++                gpui::TouchPhase::Started,
++                gpui::TouchPhase::Ended,
++            ]
++        );
++        assert_eq!(touches[0].id, touches[2].id);
++        assert_ne!(touches[0].id, touches[3].id);
++        let pinches = events
++            .iter()
++            .filter_map(|event| match event {
++                gpui::PlatformInput::Pinch(pinch) => Some(pinch),
++                _ => None,
++            })
++            .collect::<Vec<_>>();
++        assert_eq!(
++            pinches.iter().map(|pinch| pinch.phase).collect::<Vec<_>>(),
++            [
++                gpui::TouchPhase::Started,
++                gpui::TouchPhase::Moved,
++                gpui::TouchPhase::Moved,
++                gpui::TouchPhase::Ended,
++            ]
++        );
++        assert_eq!(
++            pinches[0].position,
++            gpui::point(gpui::px(110.), gpui::px(110.))
++        );
++        assert_eq!(pinches[0].delta, 0.);
++        assert_eq!(
++            pinches[1].position,
++            gpui::point(gpui::px(135.), gpui::px(110.))
++        );
++        assert!((pinches[1].delta - 0.5).abs() < 0.00001);
++        assert_eq!(
++            pinches[2].position,
++            gpui::point(gpui::px(130.), gpui::px(110.))
++        );
++        assert!((pinches[2].delta - (160. / 150. - 1.)).abs() < 0.00001);
++        assert_eq!(pinches[3].delta, 0.);
++    }
++
++    #[test]
++    fn cancelled_pinch_does_not_restart_a_pan_from_the_remaining_contact() {
++        let (window, _platform, events) = touch_input_harness(true);
++        for (id, action, x, y) in [
++            (1, 0, 100., 200.),
++            (2, 0, 300., 200.),
++            (1, 3, 100., 200.),
++            (2, 2, 350., 200.),
++            (2, 1, 350., 200.),
++        ] {
++            window.handle_touch(TouchPoint {
++                id,
++                action,
++                x,
++                y,
++                timestamp: None,
++            });
++        }
++        let events = events.lock();
++        let phases = events
++            .iter()
++            .filter_map(|event| match event {
++                gpui::PlatformInput::Pinch(pinch) => Some(pinch.phase),
++                _ => None,
++            })
++            .collect::<Vec<_>>();
++        assert_eq!(
++            phases,
++            [gpui::TouchPhase::Started, gpui::TouchPhase::Cancelled]
++        );
++        assert_eq!(
++            events
++                .iter()
++                .filter(|event| matches!(event, gpui::PlatformInput::Touch(_)))
++                .count(),
++            2
++        );
++    }
++
++    #[test]
++    fn unclaimed_pinch_preserves_the_existing_raw_touch_flow() {
++        let (window, _platform, events) = touch_input_harness(false);
++        for (id, action, x, y) in [
++            (1, 0, 100., 200.),
++            (2, 0, 300., 200.),
++            (1, 2, 90., 200.),
++            (2, 2, 310., 200.),
++            (1, 1, 90., 200.),
++            (2, 1, 310., 200.),
++        ] {
++            window.handle_touch(TouchPoint {
++                id,
++                action,
++                x,
++                y,
++                timestamp: None,
++            });
++        }
++        let events = events.lock();
++        let phases = events
++            .iter()
++            .filter_map(|event| match event {
++                gpui::PlatformInput::Touch(touch) => Some(touch.phase),
++                _ => None,
++            })
++            .collect::<Vec<_>>();
++        assert_eq!(
++            phases,
++            [
++                gpui::TouchPhase::Started,
++                gpui::TouchPhase::Started,
++                gpui::TouchPhase::Moved,
++                gpui::TouchPhase::Moved,
++                gpui::TouchPhase::Ended,
++                gpui::TouchPhase::Ended,
++            ]
++        );
++        assert_eq!(
++            events
++                .iter()
++                .filter(|event| matches!(event, gpui::PlatformInput::Pinch(_)))
++                .count(),
++            1
++        );
++    }
+diff --git a/src/fling_guard.rs b/src/fling_guard.rs
+index c0ee4e6..80f13da 100644
+--- a/src/fling_guard.rs
++++ b/src/fling_guard.rs
+@@ -102,0 +103 @@ impl FlingGuard {
++                            timestamp: event.timestamp,
+@@ -151,0 +153 @@ mod tests {
++            timestamp: None,
+diff --git a/src/ios/window.rs b/src/ios/window.rs
+index 9070e1c..a05af99 100644
+--- a/src/ios/window.rs
++++ b/src/ios/window.rs
+@@ -945,0 +946 @@ impl IosWindow {
++                timestamp: None,

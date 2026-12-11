@@ -577,6 +577,34 @@ impl BoardTransport for BrowserSessionTransport {
         let s = self.clone();
         Box::pin(async move { session::list_views(&s.binding, board, &s.executor).await })
     }
+    fn map_report(&self, board: Uuid, view: Uuid, query: MapQuery) -> BoardFuture<MapReport> {
+        let s = self.clone();
+        Box::pin(
+            async move { session::map_report(&s.binding, board, view, &query, &s.executor).await },
+        )
+    }
+    fn read_view_facets(&self, board: Uuid, query: ViewFacetsQuery) -> BoardFuture<ViewFacets> {
+        let s = self.clone();
+        Box::pin(
+            async move { session::read_view_facets(&s.binding, board, &query, &s.executor).await },
+        )
+    }
+    fn read_view_principals(
+        &self,
+        board: Uuid,
+        retained: Vec<String>,
+    ) -> BoardFuture<Vec<ViewPrincipal>> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::read_view_principals(&s.binding, board, &retained, &s.executor).await
+        })
+    }
+    fn save_map_view(&self, board: Uuid, input: SaveMapView) -> BoardFuture<SavedView> {
+        let s = self.clone();
+        Box::pin(
+            async move { session::save_map_view(&s.binding, board, &input, &s.executor).await },
+        )
+    }
     fn save_view(
         &self,
         board: Uuid,

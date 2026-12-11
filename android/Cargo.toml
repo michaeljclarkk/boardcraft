@@ -31,6 +31,7 @@ gpui-pre-mobile = { path = ".deps/gpui-mobile" }
 
 # Shared pure-Rust PDF reader/rasterizer. Keep this revision in step with the root workspace.
 [patch.crates-io]
+gpui-pre = { path = "../crates/web/.deps/gpui-pre-0.3.14" }
 hayro = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
 hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
 hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }

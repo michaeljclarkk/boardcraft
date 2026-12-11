@@ -137,7 +137,10 @@ pub(super) async fn read() -> Result<Option<String>, ()> {
 }
 
 fn draft_key(key: &str) -> Result<(), ()> {
-    let (suffix, count) = if let Some(suffix) = key.strip_prefix("status-labels:") {
+    let (suffix, count) = if let Some(suffix) = key
+        .strip_prefix("status-labels:")
+        .or_else(|| key.strip_prefix("map-view:"))
+    {
         (suffix, 3)
     } else if let Some(suffix) = key
         .strip_prefix("cell:")

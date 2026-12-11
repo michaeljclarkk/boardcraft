@@ -15,6 +15,75 @@ pub(crate) const CHOICES: [(&str, &str); 4] = [
     ("night", "Dusk"),
 ];
 
+#[non_exhaustive]
+pub(crate) struct MapPalette {
+    pub land: gpui_kit::Hsla,
+    pub water: gpui_kit::Hsla,
+    pub vegetation: gpui_kit::Hsla,
+    pub boundary: gpui_kit::Hsla,
+    pub road: gpui_kit::Hsla,
+    pub major_road: gpui_kit::Hsla,
+    pub road_outline: gpui_kit::Hsla,
+    pub text: gpui_kit::Hsla,
+    pub pin: gpui_kit::Hsla,
+    pub cluster: gpui_kit::Hsla,
+    pub pin_foreground: gpui_kit::Hsla,
+    pub pin_border: gpui_kit::Hsla,
+    pub box_border: gpui_kit::Hsla,
+    pub box_fill: gpui_kit::Hsla,
+    pub settings_action: gpui_kit::Hsla,
+    pub settings_action_foreground: gpui_kit::Hsla,
+    pub notice_background: gpui_kit::Hsla,
+    pub notice_border: gpui_kit::Hsla,
+}
+
+pub(crate) fn map_palette(cx: &App) -> MapPalette {
+    let colors = if cx.theme().mode.is_dark() {
+        [
+            0x242b33, 0x152330, 0x2c3b33, 0x696171, 0x667580, 0xb39c71, 0x192129, 0xd2d8de,
+        ]
+    } else {
+        [
+            0xf2efe9, 0xaad3df, 0xcde3c1, 0xa9a0b0, 0xffffff, 0xf6d290, 0xc8bdae, 0x4d5559,
+        ]
+    };
+    let [
+        land,
+        water,
+        vegetation,
+        boundary,
+        road,
+        major_road,
+        road_outline,
+        text,
+    ] = colors.map(|color| rgb(color).into());
+    MapPalette {
+        land,
+        water,
+        vegetation,
+        boundary,
+        road,
+        major_road,
+        road_outline,
+        text,
+        pin: rgb(0x0073ea).into(),
+        cluster: rgb(0x005aba).into(),
+        pin_foreground: rgb(0xffffff).into(),
+        pin_border: rgb(0xffffff).into(),
+        box_border: rgb(0x3388ff).into(),
+        box_fill: gpui_kit::hsla(0., 0., 1., 0.5),
+        settings_action: rgb(0x1565c0).into(),
+        settings_action_foreground: rgb(0xffffff).into(),
+        notice_background: rgb(if cx.theme().mode.is_dark() {
+            0x503e02
+        } else {
+            0xfceba1
+        })
+        .into(),
+        notice_border: rgb(0xf59e0b).into(),
+    }
+}
+
 pub(crate) fn choice_label(preference: &str) -> &'static str {
     CHOICES
         .iter()

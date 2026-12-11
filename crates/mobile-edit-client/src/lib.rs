@@ -104,7 +104,7 @@ pub use table_command::{
     SelectionAction, SelectionExportError, TableCommand,
 };
 pub use table_contract::{GroupColumnSummary, MainTableGroup};
-pub use views::{SavedView, ViewFilters};
+pub use views::*;
 pub use workspace::{
     BoardCatalog, BoardRecord, ChangeBoardState, CopyBoardStructure, CreateBoard, MoveBoard,
     RenameBoard, SetBoardAccess, SetBoardFolder, SetBoardTemplate, WorkspaceAsset,
@@ -160,6 +160,7 @@ pub enum EditError {
     PermissionDenied,
     AccessUnavailable,
     InvalidDraft,
+    ViewValidation(ViewValidation),
     NumberFormat,
     NumberInexact,
     DateClock,
@@ -206,6 +207,9 @@ impl EditError {
     /// Decode one typed validation code, shared by HTTP bodies and GraphQL
     /// error extensions.
     pub fn from_code(code: &str) -> Self {
+        if let Some(reason) = ViewValidation::from_code(code) {
+            return Self::ViewValidation(reason);
+        }
         match code {
             "number_format" => Self::NumberFormat,
             "number_inexact" => Self::NumberInexact,
@@ -444,7 +448,26 @@ impl EditClient {
                 "query": call.document,
                 "variables": call.variables,
             }));
-        let value: serde_json::Value = decode(response)?;
+        let response_limit = match call.field {
+            // Complete reports retain up to 10,000 exact Location addresses.
+            "mapReport" => Some(256 * 1024 * 1024),
+            // A valid Map's escaped filter values alone can exceed 18 MB.
+            // The board catalog returns at most 200 complete definitions.
+            "saveMapView" => Some(32 * 1024 * 1024),
+            "savedViews" => Some(200 * 32 * 1024 * 1024),
+            _ => None,
+        };
+        let value: serde_json::Value = if let Some(limit) = response_limit {
+            response
+                .map_err(request_error)?
+                .body_mut()
+                .with_config()
+                .limit(limit)
+                .read_json()
+                .map_err(|_| EditError::Transport)?
+        } else {
+            decode(response)?
+        };
         decode_result(&call, &value)
     }
 

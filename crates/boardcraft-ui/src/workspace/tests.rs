@@ -2465,6 +2465,303 @@ fn mirror_link_opens_and_closes_the_same_board_item_panel_on_desktop_and_mobile(
 }
 
 #[gpui_kit::test]
+fn map_item_details_return_to_the_retained_saved_view_on_desktop_and_mobile(
+    cx: &mut TestAppContext,
+) {
+    let board = Uuid::from_u128(201);
+    let view = Uuid::from_u128(305);
+    let item = Uuid::from_u128(61);
+    let destination = BoardDestination::view(board, Some(view));
+    for presentation in [UiPresentation::Desktop, UiPresentation::Mobile] {
+        let mut settings = boardcraft_mobile_edit_client::ViewSettings::default();
+        settings.location_column_id = Some(Uuid::from_u128(306));
+        let saved = SavedView {
+            id: view,
+            name: "CRM Map".into(),
+            filter: String::new(),
+            shared: true,
+            owner: Uuid::from_u128(1),
+            filters: ViewFilters::default(),
+            kind: boardcraft_mobile_edit_client::ViewKind::Map,
+            settings: Some(settings),
+            revision: 1,
+        };
+        let report = serde_json::from_value(serde_json::json!({
+            "board_id": board,
+            "view_id": view,
+            "view_revision": 1,
+            "matched_items": 1,
+            "points": [{
+                "id": item,
+                "name": "Mapped review",
+                "address": "Demo Brisbane, Queensland",
+                "latitude": "-27.470500",
+                "longitude": "153.026000"
+            }],
+            "issues": []
+        }))
+        .unwrap();
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let captured = opened.clone();
+        let (window, visit) = visit_with_presentation(
+            cx,
+            Session::with_map_snapshot_for_tests(read(), saved, report).with_external_url_opener(
+                move |url, target| {
+                    captured.borrow_mut().push((url.to_owned(), target));
+                },
+            ),
+            Some(destination),
+            Rc::new(Services),
+            presentation,
+        );
+        let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+        if presentation.is_touch() {
+            cx.update(|cx| cx.set_reduce_motion(true));
+            cx.simulate_window_resize(window, size(px(390.), px(844.)));
+            cx.update_window(window, |_, _, cx| {
+                workspace.update(cx, |view, cx| view.set_safe_area(24., 24., cx));
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        let original_table = cx.read(|cx| workspace.read(cx).table.clone().unwrap());
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("board-map-view").is_some());
+            if presentation.is_touch() {
+                let header = w.find("mobile-board-top-bar").bounds();
+                let back = w.find("mobile-board-back").bounds();
+                let more = w.find("mobile-board-more").bounds();
+                let row = w.find("mobile-view-row").bounds();
+                assert_eq!(header.size.height, px(24. + 64.));
+                assert_eq!(back.size, size(px(44.), px(44.)));
+                assert_eq!(more.size, back.size);
+                assert_eq!(back.center().y, header.top() + px(24. + 32.));
+                assert_eq!(more.center().y, back.center().y);
+                assert_eq!(row.top(), header.bottom());
+            }
+            w.scroll(
+                "content-scroll",
+                ScrollDelta::Pixels(point(px(0.), px(-1_000_000.))),
+                cx,
+            );
+            w.render_frame(cx);
+            w.click("map-location-details", cx);
+            w.render_frame(cx);
+            assert_eq!(w.find("map-location-details").expanded(), Some(true));
+            if !presentation.is_touch() {
+                for modifiers in [
+                    gpui_kit::Modifiers {
+                        control: true,
+                        ..Default::default()
+                    },
+                    gpui_kit::Modifiers {
+                        platform: true,
+                        ..Default::default()
+                    },
+                    gpui_kit::Modifiers {
+                        shift: true,
+                        ..Default::default()
+                    },
+                ] {
+                    w.click_with_modifiers(format!("map-item-{item}"), modifiers, cx);
+                }
+                w.click_with_options(
+                    format!("map-item-{item}"),
+                    gpui_kit::test::ClickOptions::new().with_button(MouseButton::Middle),
+                    cx,
+                );
+                assert_eq!(workspace.read(cx).destination, Some(destination));
+                assert_eq!(workspace.read(cx).table.as_ref(), Some(&original_table));
+            }
+            w.click(format!("map-item-{item}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(workspace.read(cx).destination, Some(destination));
+            assert_eq!(workspace.read(cx).table.as_ref(), Some(&original_table));
+            assert_eq!(
+                opened.borrow().as_slice(),
+                if presentation.is_touch() {
+                    vec![]
+                } else {
+                    vec![
+                        (
+                            format!("http://127.0.0.1:4321/web/boards/{board}/pulses/{item}"),
+                            session::ExternalUrlTarget::NewWindow
+                        );
+                        4
+                    ]
+                }
+                .as_slice(),
+                "modified links open the board item route without a saved-view segment"
+            );
+            if presentation.is_touch() {
+                w.click("mobile-item-back", cx);
+            } else {
+                w.click("desktop-my-work-item-close", cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let workspace = workspace.read(cx);
+            assert_eq!(workspace.destination, Some(destination));
+            assert_eq!(workspace.table.as_ref(), Some(&original_table));
+            assert!(presentation.is_touch() || workspace.item_screen.is_none());
+            assert!(w.try_find("mobile-item-back").is_none());
+            assert!(matches!(workspace.page, Page::Board));
+            assert!(w.try_find("board-map-view").is_some());
+            assert_eq!(w.find("map-location-details").expanded(), Some(true));
+        })
+        .unwrap();
+        if presentation.is_touch() {
+            cx.update_window(window, |_, w, cx| {
+                w.scroll(
+                    "content-scroll",
+                    ScrollDelta::Pixels(point(px(0.), px(1_000_000.))),
+                    cx,
+                );
+                w.render_frame(cx);
+                w.click("map-settings", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                assert!(w.try_find("map-native-settings-sheet").is_some());
+                w.click("mobile-views-open", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                assert!(w.has_active_sheet(cx));
+                assert!(w.try_find("saved-main-table").is_some());
+                assert!(w.try_find("map-native-settings-sheet").is_none());
+                w.click("close-views", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                assert!(!w.has_active_sheet(cx));
+                assert!(w.try_find("map-native-settings-sheet").is_some());
+                workspace.update(cx, |view, cx| {
+                    // A board opened from Everything still owns its return route.
+                    // Outside modal focus must dismiss this overlay before that route.
+                    view.global_search_return = true;
+                    view.focus.focus(w, cx);
+                });
+                w.press("escape", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                let view = workspace.read(cx);
+                assert!(matches!(view.page, Page::Board));
+                assert!(view.global_search_return);
+                assert_eq!(view.destination, Some(destination));
+                assert_eq!(view.table.as_ref(), Some(&original_table));
+                assert!(w.try_find("map-native-settings-sheet").is_none());
+            })
+            .unwrap();
+            cx.update_window(window, |_, w, cx| {
+                w.click("map-settings", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                assert!(w.try_find("map-native-settings-sheet").is_some());
+                w.click("mobile-board-back", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                let view = workspace.read(cx);
+                assert!(matches!(view.page, Page::Board));
+                assert!(view.global_search_return);
+                assert_eq!(view.destination, Some(destination));
+                assert_eq!(view.table.as_ref(), Some(&original_table));
+                assert!(w.try_find("map-native-settings-sheet").is_none());
+            })
+            .unwrap();
+
+            // Physical Escape is local to the fullscreen dialog, even when
+            // this board still has a search return route.
+            cx.update_window(window, |_, w, cx| {
+                w.click("map-widget-menu", cx);
+                w.press("down", cx);
+                w.press("enter", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                assert!(w.try_find("map-native-fullscreen-sheet").is_some());
+                w.press("escape", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                assert!(w.try_find("map-native-fullscreen-sheet").is_none());
+                assert!(matches!(workspace.read(cx).page, Page::Board));
+                assert!(workspace.read(cx).global_search_return);
+                assert!(!workspace.read(cx).global_search_open);
+            })
+            .unwrap();
+
+            for header_back in [false, true] {
+                cx.update_window(window, |_, w, cx| {
+                    workspace.update(cx, |view, _| view.global_search_return = true);
+                    w.click("map-widget-menu", cx);
+                    w.press("down", cx);
+                    w.press("enter", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    w.render_frame(cx);
+                    assert!(w.try_find("map-native-fullscreen-sheet").is_some());
+                    if header_back {
+                        w.click("mobile-board-back", cx);
+                    } else {
+                        // The dock is outside modal focus; system Back must
+                        // still take the board's existing return route.
+                        w.click("mobile-quick-find", cx);
+                        w.press("browserback", cx);
+                    }
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    w.render_frame(cx);
+                    let view = workspace.read(cx);
+                    assert!(view.global_search_open);
+                    assert!(!view.global_search_return);
+                    assert!(matches!(view.page, Page::QuickSearch));
+                    assert_eq!(view.destination, None);
+                    assert!(w.try_find("map-native-fullscreen-sheet").is_none());
+                    workspace.update(cx, |view, cx| {
+                        view.close_global_search(w, cx);
+                        view.navigate(Some(destination), w, cx);
+                    });
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn mirror_cross_board_link_emits_one_item_destination_and_back_returns_to_the_source(
     cx: &mut TestAppContext,
 ) {
@@ -2522,6 +2819,9 @@ fn picking_a_saved_view_raises_it_through_the_shared_destination(cx: &mut TestAp
                 shared: false,
                 owner: Uuid::from_u128(1),
                 filters: ViewFilters::default(),
+                kind: boardcraft_mobile_edit_client::ViewKind::Table,
+                settings: None,
+                revision: 1,
             }],
         ),
         None,
@@ -2569,6 +2869,9 @@ fn deep_linked_view_applies_its_saved_filters(cx: &mut TestAppContext) {
                     include_empty_status: true,
                     ..Default::default()
                 },
+                kind: boardcraft_mobile_edit_client::ViewKind::Table,
+                settings: None,
+                revision: 1,
             }],
         ),
         Some(BoardDestination::view(Uuid::from_u128(201), Some(view))),
@@ -2632,6 +2935,9 @@ fn large_saved_view_pages_its_combined_filters_and_returns_to_main_table(cx: &mu
         shared: false,
         owner: Uuid::from_u128(1),
         filters: filters.clone(),
+        kind: boardcraft_mobile_edit_client::ViewKind::Table,
+        settings: None,
+        revision: 1,
     };
     let layout = |count, stamp| {
         let groups = serde_json::from_value(serde_json::json!([{
@@ -2912,6 +3218,7 @@ fn touch(phase: TouchPhase, position: gpui_kit::Point<gpui_kit::Pixels>) -> Touc
         phase,
         position,
         predicted_position: None,
+        timestamp: None,
         force: None,
     }
 }

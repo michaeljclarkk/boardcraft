@@ -4,11 +4,12 @@ pub use boardcraft_mobile_edit_client::ItemImportError;
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
     CellValue, ChangeTimeSession, ColumnTable, CreateColumn, DirectoryUser, EditError, FileEntry,
-    FilePage, GroupSelection, MainTableRead, NameEdit, RangeSelection, RecoveryRequest,
-    RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SaveStatusDefaults,
-    SavedItem, SavedStatusLabel, SavedView, SetColumnState, StatusCell, StatusDefaults, StatusEdit,
-    StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TableWindow, TimeSessionOutcome,
-    TrackedHistory, TypedCell, UploadColumnFile, UserPresentation, UserTimeFormat, ViewFilters,
+    FilePage, GroupSelection, MainTableRead, MapQuery, MapReport, NameEdit, RangeSelection,
+    RecoveryRequest, RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions,
+    SaveMapView, SaveStatusDefaults, SavedItem, SavedStatusLabel, SavedView, SetColumnState,
+    StatusCell, StatusDefaults, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable,
+    TableCommand, TableWindow, TimeSessionOutcome, TrackedHistory, TypedCell, UploadColumnFile,
+    UserPresentation, UserTimeFormat, ViewFacets, ViewFacetsQuery, ViewFilters, ViewPrincipal,
 };
 pub use boardcraft_mobile_edit_client::{ColumnSaveError, ExtractionError};
 use boardcraft_mobile_edit_client::{
@@ -415,6 +416,18 @@ pub trait BoardTransport: AutomationTransport {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn list_views(&self, board: Uuid) -> BoardFuture<Vec<SavedView>>;
+    fn read_view_facets(&self, _: Uuid, _: ViewFacetsQuery) -> BoardFuture<ViewFacets> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn read_view_principals(&self, _: Uuid, _: Vec<String>) -> BoardFuture<Vec<ViewPrincipal>> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn map_report(&self, _: Uuid, _: Uuid, _: MapQuery) -> BoardFuture<MapReport> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn save_map_view(&self, _: Uuid, _: SaveMapView) -> BoardFuture<SavedView> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn save_view(
         &self,
         board: Uuid,
@@ -549,6 +562,12 @@ async fn admit_item_write(state: EditState, board: Uuid) -> Result<ItemWritePerm
 }
 
 impl Session {
+    pub fn map_report(&self, board: Uuid, view: Uuid, query: MapQuery) -> BoardFuture<MapReport> {
+        self.transport.map_report(board, view, query)
+    }
+    pub fn save_map_view(&self, board: Uuid, input: SaveMapView) -> BoardFuture<SavedView> {
+        self.transport.save_map_view(board, input)
+    }
     pub fn status_defaults(&self) -> BoardFuture<StatusDefaults> {
         self.transport.read_status_defaults()
     }
@@ -1451,6 +1470,45 @@ pub(crate) async fn list_views(
 ) -> Result<Vec<SavedView>, EditError> {
     binding.transport.list_views(board).await
 }
+pub(crate) async fn map_report(
+    binding: &Session,
+    board: Uuid,
+    view: Uuid,
+    query: &MapQuery,
+    _: &BackgroundExecutor,
+) -> Result<MapReport, EditError> {
+    binding.map_report(board, view, query.clone()).await
+}
+pub(crate) async fn read_view_facets(
+    binding: &Session,
+    board: Uuid,
+    query: &ViewFacetsQuery,
+    _: &BackgroundExecutor,
+) -> Result<ViewFacets, EditError> {
+    binding
+        .transport
+        .read_view_facets(board, query.clone())
+        .await
+}
+pub(crate) async fn read_view_principals(
+    binding: &Session,
+    board: Uuid,
+    retained: &[String],
+    _: &BackgroundExecutor,
+) -> Result<Vec<ViewPrincipal>, EditError> {
+    binding
+        .transport
+        .read_view_principals(board, retained.to_vec())
+        .await
+}
+pub(crate) async fn save_map_view(
+    binding: &Session,
+    board: Uuid,
+    input: &SaveMapView,
+    _: &BackgroundExecutor,
+) -> Result<SavedView, EditError> {
+    binding.save_map_view(board, input.clone()).await
+}
 pub(crate) async fn save_view(
     binding: &Session,
     board: Uuid,
@@ -1593,6 +1651,22 @@ impl BoardTransport for FileFixtureTransport {
     }
     fn list_views(&self, b: Uuid) -> BoardFuture<Vec<SavedView>> {
         self.fallback.list_views(b)
+    }
+    fn read_view_facets(&self, b: Uuid, query: ViewFacetsQuery) -> BoardFuture<ViewFacets> {
+        self.fallback.read_view_facets(b, query)
+    }
+    fn read_view_principals(
+        &self,
+        b: Uuid,
+        retained: Vec<String>,
+    ) -> BoardFuture<Vec<ViewPrincipal>> {
+        self.fallback.read_view_principals(b, retained)
+    }
+    fn map_report(&self, b: Uuid, v: Uuid, query: MapQuery) -> BoardFuture<MapReport> {
+        self.fallback.map_report(b, v, query)
+    }
+    fn save_map_view(&self, b: Uuid, input: SaveMapView) -> BoardFuture<SavedView> {
+        self.fallback.save_map_view(b, input)
     }
     fn save_view(
         &self,

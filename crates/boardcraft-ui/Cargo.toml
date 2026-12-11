@@ -23,6 +23,11 @@ hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "9888a5855
 kurbo = "0.13"
 # Raw RGBA/BGRA frames for GPUI's RenderImage (the same crate GPUI decodes with).
 image = { version = "0.25", default-features = false }
+# Embedded offline basemap archive and its vector tiles, without HTTP or JS adapters.
+pmtiles = { version = "=0.28.1", default-features = false }
+mvt-reader = "=2.5.0"
+bytes = "1"
+geo-types = "0.7"
 # Pure-Rust audio decoding for the Files preview (WAV and friends, no C codecs).
 craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e", features = ["decode-native"] }
 # MP4/MOV demuxing and the pure-Rust H.264 decoder for the Files video preview.

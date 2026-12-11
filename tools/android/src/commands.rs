@@ -38,7 +38,15 @@ pub fn run() -> Result<()> {
     let cli = Cli::parse();
     let root = dunce::canonicalize(cli.root)?;
     match cli.command {
-        Command::PrepareMobile => prepare::prepare(&root.join("android")),
+        Command::PrepareMobile => {
+            crate::web_platform::prepare_core(
+                &root,
+                std::env::var_os("CARGO_HOME")
+                    .as_deref()
+                    .map(std::path::Path::new),
+            )?;
+            prepare::prepare(&root.join("android"))
+        }
         Command::TestPrepareMobile => prepare::verify_preparation(&root.join("android")),
         Command::BuildDebug { output_apk, abi } => package::build(&root, &output_apk, &abi),
         Command::CheckDevice => device::Device::from_env()?.validate(),

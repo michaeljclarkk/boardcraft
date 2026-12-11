@@ -1,0 +1,207 @@
+diff --git a/src/interactive.rs b/src/interactive.rs
+index cfb1410..a992907 100644
+--- a/src/interactive.rs
++++ b/src/interactive.rs
+@@ -134,6 +134,9 @@ pub struct TouchEvent {
+     pub predicted_position: Option<Point<Pixels>>,
+     /// Normalized touch force in `0.0..=1.0`, if the hardware reports it.
+     pub force: Option<f32>,
++    /// Monotonic input time in the event source's clock, when available.
++    /// Compare only within one gesture; this is not the dispatch or animation clock.
++    pub timestamp: Option<std::time::Duration>,
+ }
+
+ impl Sealed for TouchEvent {}
+diff --git a/src/gestures.rs b/src/gestures.rs
+index 665da3d..1e61909 100644
+--- a/src/gestures.rs
++++ b/src/gestures.rs
+@@ -386,6 +386,9 @@ pub struct TouchDragEvent {
+     pub start_position: Point<Pixels>,
+     /// The touch's current position.
+     pub position: Point<Pixels>,
++    /// Monotonic input time, preserved from the raw touch event when available.
++    /// Compare only within one gesture; this is not the dispatch or animation clock.
++    pub timestamp: Option<Duration>,
+ }
+
+ impl Sealed for TouchDragEvent {}
+@@ -782,6 +785,7 @@ impl TouchGestureRecognizer {
+                         phase: TouchPhase::Moved,
+                         start_position: touch.start_position,
+                         position: event.position,
++                        timestamp: event.timestamp,
+                     }));
+                     self.state = TouchGestureState::TouchDragging(touch);
+                 }
+@@ -905,6 +909,7 @@ impl TouchGestureRecognizer {
+                         phase: TouchPhase::Ended,
+                         start_position: touch.start_position,
+                         position: event.position,
++                        timestamp: event.timestamp,
+                     }));
+                 }
+                 other => self.state = other,
+@@ -932,6 +937,7 @@ impl TouchGestureRecognizer {
+                         phase: TouchPhase::Cancelled,
+                         start_position: touch.start_position,
+                         position: event.position,
++                        timestamp: event.timestamp,
+                     }));
+                 }
+                 other => self.state = other,
+@@ -988,7 +994,11 @@ impl TouchGestureRecognizer {
+         };
+     }
+
+-    pub(crate) fn offer_touch_drag(&mut self, id: TouchId) -> Option<RecognizedTouchGesture> {
++    pub(crate) fn offer_touch_drag(
++        &mut self,
++        id: TouchId,
++        timestamp: Option<Duration>,
++    ) -> Option<RecognizedTouchGesture> {
+         let TouchGestureState::Pending {
+             touch,
+             touch_drag_offered,
+@@ -1005,6 +1015,7 @@ impl TouchGestureRecognizer {
+             phase: TouchPhase::Started,
+             start_position: touch.start_position,
+             position: touch.last_position,
++            timestamp,
+         }))
+     }
+
+@@ -2111,7 +2122,8 @@ mod tests {
+         let touch = TouchId(1);
+         let now = Instant::now();
+         recognizer.handle_event_at(&touch_event(touch, TouchPhase::Started, 10., 20.), now);
+-        let Some(RecognizedTouchGesture::TouchDrag(started)) = recognizer.offer_touch_drag(touch)
++        let Some(RecognizedTouchGesture::TouchDrag(started)) =
++            recognizer.offer_touch_drag(touch, None)
+         else {
+             panic!("expected touch drag");
+         };
+@@ -2146,7 +2158,7 @@ mod tests {
+         let touch = TouchId(1);
+         let now = Instant::now();
+         recognizer.handle_event_at(&touch_event(touch, TouchPhase::Started, 0., 0.), now);
+-        assert!(recognizer.offer_touch_drag(touch).is_some());
++        assert!(recognizer.offer_touch_drag(touch, None).is_some());
+         recognizer.resolve_touch_drag(false);
+
+         let moved = recognizer.handle_event_at(
+@@ -2162,6 +2174,39 @@ mod tests {
+         ));
+     }
+
++    #[test]
++    fn claimed_touch_drag_keeps_input_timestamps_when_delivery_is_batched() {
++        for last_phase in [TouchPhase::Ended, TouchPhase::Cancelled] {
++            let mut recognizer = TouchGestureRecognizer::new(GestureTuning::default());
++            let touch = TouchId(1);
++            let dispatched_at = Instant::now();
++            let started = TouchEvent {
++                timestamp: Some(Duration::from_millis(1000)),
++                ..touch_event(touch, TouchPhase::Started, 10., 20.)
++            };
++            recognizer.handle_event_at(&started, dispatched_at);
++            let Some(RecognizedTouchGesture::TouchDrag(drag)) =
++                recognizer.offer_touch_drag(touch, started.timestamp)
++            else {
++                panic!("expected claimed drag");
++            };
++            assert_eq!(drag.timestamp, started.timestamp);
++            recognizer.resolve_touch_drag(true);
++            for (phase, milliseconds) in [(TouchPhase::Moved, 1020), (last_phase, 1200)] {
++                let event = TouchEvent {
++                    timestamp: Some(Duration::from_millis(milliseconds)),
++                    ..touch_event(touch, phase, 40., 50.)
++                };
++                let recognized = recognizer.handle_event_at(&event, dispatched_at);
++                let [RecognizedTouchGesture::TouchDrag(drag)] = recognized.as_slice() else {
++                    panic!("expected timestamped drag, got {recognized:?}");
++                };
++                assert_eq!(drag.phase, phase);
++                assert_eq!(drag.timestamp, event.timestamp);
++            }
++        }
++    }
++
+     #[test]
+     fn claimed_long_press_emits_phased_stream_without_tap() {
+         let mut recognizer = TouchGestureRecognizer::new(GestureTuning::default());
+@@ -2326,6 +2371,7 @@ mod tests {
+             position: point(px(x), px(y)),
+             predicted_position: None,
+             force: None,
++            timestamp: None,
+         }
+     }
+ }
+diff --git a/src/window.rs b/src/window.rs
+index 775021f..4189274 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -6335,7 +6335,9 @@ impl Window {
+         }
+         let recognized_gestures = self.touch_gestures.handle_event(&event);
+         if event.phase == crate::TouchPhase::Started
+-            && let Some(touch_drag) = self.touch_gestures.offer_touch_drag(event.id)
++            && let Some(touch_drag) = self
++                .touch_gestures
++                .offer_touch_drag(event.id, event.timestamp)
+         {
+             self.dispatch_recognized_touch_gesture(touch_drag, cx);
+         }
+@@ -10811,6 +10813,7 @@ mod tests {
+                         position: point(px(x), px(0.)),
+                         predicted_position: None,
+                         force: None,
++                        timestamp: None,
+                     }
+                     .to_platform_input(),
+                     cx,
+diff --git a/src/elements/div.rs b/src/elements/div.rs
+index 754a975..98977ad 100644
+--- a/src/elements/div.rs
++++ b/src/elements/div.rs
+@@ -5030,6 +5030,7 @@ mod tests {
+                         position: touch_position,
+                         predicted_position: None,
+                         force: None,
++                        timestamp: None,
+                     }
+                     .to_platform_input(),
+                     cx,
+@@ -5056,6 +5057,7 @@ mod tests {
+                         position: moved_position,
+                         predicted_position: None,
+                         force: None,
++                        timestamp: None,
+                     }
+                     .to_platform_input(),
+                     cx,
+@@ -5077,6 +5079,7 @@ mod tests {
+                         position: moved_position,
+                         predicted_position: None,
+                         force: None,
++                        timestamp: None,
+                     }
+                     .to_platform_input(),
+                     cx,
+@@ -5361,6 +5364,7 @@ mod tests {
+                     phase: TouchPhase::Started,
+                     position: point(px(75.), px(75.)),
+                     force: None,
++                    timestamp: None,
+                     predicted_position: None,
+                 };
+                 window.dispatch_event(started.clone().to_platform_input(), cx);
+@@ -5420,6 +5424,7 @@ mod tests {
+                             position: point(px(75.), px(vertical_position)),
+                             predicted_position: None,
+                             force: None,
++                            timestamp: None,
+                         }
+                         .to_platform_input(),
+                         cx,

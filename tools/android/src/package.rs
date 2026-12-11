@@ -30,6 +30,10 @@ pub(crate) fn build(root: &Path, output: &Path, abi: &str) -> Result<()> {
     let parent = output.parent().context("APK parent directory")?;
     ensure!(parent.is_dir(), "APK output parent must already exist");
     let _lease = process::build_lock(root)?;
+    crate::web_platform::prepare_core(
+        root,
+        std::env::var_os("CARGO_HOME").as_deref().map(Path::new),
+    )?;
     prepare::prepare(&root.join("android"))?;
     let configured_key = std::env::var_os(SIGNING_KEY_ENV).map(PathBuf::from);
     let key = signing_key(root, configured_key.as_deref())?;

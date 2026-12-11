@@ -2,6 +2,484 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewKind {
+    #[default]
+    Table,
+    Map,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewFilterMode {
+    #[default]
+    All,
+    Any,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewFilterOperator {
+    #[default]
+    Equals,
+    NotEquals,
+    Contains,
+    NotContains,
+    ContainsAll,
+    IsEmpty,
+    IsNotEmpty,
+    LessThan,
+    LessOrEqual,
+    GreaterThan,
+    GreaterOrEqual,
+    Before,
+    After,
+    OnOrBefore,
+    OnOrAfter,
+    InLastDays,
+    InNextDays,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewRelativeDate {
+    Today,
+    Yesterday,
+    Tomorrow,
+    ThisWeek,
+    LastWeek,
+    NextWeek,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewSortDirection {
+    #[default]
+    Asc,
+    Desc,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewStatusSort {
+    #[default]
+    LabelOrder,
+    Alphabetical,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewPresentation {
+    #[default]
+    Grouped,
+    Flat,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ViewFilter {
+    pub column_id: String,
+    pub operator: ViewFilterOperator,
+    pub values: Vec<String>,
+    pub current_user: bool,
+    pub relative_date: Option<ViewRelativeDate>,
+}
+
+impl ViewFilter {
+    pub fn new(column: impl Into<String>, operator: ViewFilterOperator) -> Self {
+        Self {
+            column_id: column.into(),
+            operator,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ViewFilterGroup {
+    pub mode: ViewFilterMode,
+    pub filters: Vec<ViewFilter>,
+    pub groups: Vec<ViewFilterGroup>,
+}
+
+impl ViewFilterGroup {
+    pub fn new(mode: ViewFilterMode) -> Self {
+        Self {
+            mode,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ViewSort {
+    pub column_id: String,
+    pub direction: ViewSortDirection,
+    pub status_sort: ViewStatusSort,
+}
+
+impl ViewSort {
+    pub fn new(column: impl Into<String>) -> Self {
+        Self {
+            column_id: column.into(),
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ViewColumnWidth {
+    pub column_id: String,
+    pub width: i32,
+}
+
+impl ViewColumnWidth {
+    pub fn new(column: impl Into<String>, width: i32) -> Self {
+        Self {
+            column_id: column.into(),
+            width,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ViewSettings {
+    pub search: String,
+    pub location_column_id: Option<Uuid>,
+    pub configuration_note: Option<String>,
+    pub filters: Vec<ViewFilter>,
+    pub filter_mode: ViewFilterMode,
+    pub filter_group: Option<ViewFilterGroup>,
+    pub sorts: Vec<ViewSort>,
+    pub group_ids: Vec<String>,
+    pub hidden_column_ids: Vec<String>,
+    pub column_order: Vec<String>,
+    pub column_widths: Vec<ViewColumnWidth>,
+    pub collapsed_group_ids: Vec<String>,
+    pub presentation: ViewPresentation,
+    pub group_by_column_id: Option<Uuid>,
+    pub show_empty_groups: bool,
+    pub group_by_status_sort: ViewStatusSort,
+    pub group_by_direction: ViewSortDirection,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ViewFacetsQuery {
+    pub settings: ViewSettings,
+    pub column_ids: Vec<String>,
+}
+
+impl ViewFacetsQuery {
+    pub fn new(settings: ViewSettings, column_ids: Vec<String>) -> Self {
+        Self {
+            settings,
+            column_ids,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ViewFacets {
+    pub matched_items: usize,
+    pub columns: Vec<ViewFacetColumn>,
+    pub issues: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ViewFacetColumn {
+    pub column_id: String,
+    pub values: Vec<ViewFacetValue>,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ViewFacetValue {
+    pub value: String,
+    pub label: String,
+    pub count: i64,
+    pub color: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ViewPrincipal {
+    pub id: String,
+    pub name: String,
+    pub label: String,
+    pub kind: String,
+    pub eligible: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewValidation {
+    SettingsRequired,
+    Limits,
+    TreeLimits,
+    FilterTotal,
+    TreeGroup,
+    FilterValues,
+    Column,
+    Resources,
+    Resource,
+    FilterMirror,
+    FilterButton,
+    FilterFormula,
+    FilterFiles,
+    GroupFilter,
+    CurrentUser,
+    RelativeDate,
+    EmptyComparison,
+    FilterValue,
+    FilterNonempty,
+    Operator,
+    SingleValue,
+    TextContains,
+    Number,
+    Checkbox,
+    WeekPreset,
+    DateWindow,
+    Date,
+    Label,
+    People,
+    GroupBy,
+    Location,
+    CollapsedGroups,
+    CollapsedUnique,
+    Widths,
+    Width,
+    SortMirror,
+    SortButton,
+    SortFormula,
+    SortFiles,
+    SortDirection,
+    Facets,
+    Principals,
+}
+
+impl ViewValidation {
+    pub fn from_code(code: &str) -> Option<Self> {
+        Some(match code {
+            "view_settings_required" => Self::SettingsRequired,
+            "view_limits" => Self::Limits,
+            "view_tree_limits" => Self::TreeLimits,
+            "view_filter_total" => Self::FilterTotal,
+            "view_tree_group" => Self::TreeGroup,
+            "view_filter_values" => Self::FilterValues,
+            "view_column" => Self::Column,
+            "view_resources" => Self::Resources,
+            "view_resource" => Self::Resource,
+            "view_filter_mirror" => Self::FilterMirror,
+            "view_filter_button" => Self::FilterButton,
+            "view_filter_formula" => Self::FilterFormula,
+            "view_filter_files" => Self::FilterFiles,
+            "view_group_filter" => Self::GroupFilter,
+            "view_current_user" => Self::CurrentUser,
+            "view_relative_date" => Self::RelativeDate,
+            "view_empty_comparison" => Self::EmptyComparison,
+            "view_filter_value" => Self::FilterValue,
+            "view_filter_nonempty" => Self::FilterNonempty,
+            "view_operator" => Self::Operator,
+            "view_single_value" => Self::SingleValue,
+            "view_text_contains" => Self::TextContains,
+            "view_number" => Self::Number,
+            "view_checkbox" => Self::Checkbox,
+            "view_week_preset" => Self::WeekPreset,
+            "view_date_window" => Self::DateWindow,
+            "view_date" => Self::Date,
+            "view_label" => Self::Label,
+            "view_people" => Self::People,
+            "view_group_by" => Self::GroupBy,
+            "view_location" => Self::Location,
+            "view_collapsed_groups" => Self::CollapsedGroups,
+            "view_collapsed_unique" => Self::CollapsedUnique,
+            "view_widths" => Self::Widths,
+            "view_width" => Self::Width,
+            "view_sort_mirror" => Self::SortMirror,
+            "view_sort_button" => Self::SortButton,
+            "view_sort_formula" => Self::SortFormula,
+            "view_sort_files" => Self::SortFiles,
+            "view_sort_direction" => Self::SortDirection,
+            "view_facets" => Self::Facets,
+            "view_principals" => Self::Principals,
+            _ => return None,
+        })
+    }
+
+    fn description(self) -> (&'static str, &'static str) {
+        match self {
+            Self::SettingsRequired => (
+                "view_settings_required",
+                "View settings and collections are required.",
+            ),
+            Self::Limits => (
+                "view_limits",
+                "Use at most 30 filters, 10 sorts, 30 widgets and 240 search characters.",
+            ),
+            Self::TreeLimits => (
+                "view_tree_limits",
+                "Use up to four filter-group levels and 30 distinct filter groups.",
+            ),
+            Self::FilterTotal => ("view_filter_total", "Use up to 30 total filter conditions."),
+            Self::TreeGroup => (
+                "view_tree_group",
+                "Each filter group needs a valid All/Any mode and at least one condition or group.",
+            ),
+            Self::FilterValues => ("view_filter_values", "Invalid filter values."),
+            Self::Column => (
+                "view_column",
+                "A referenced column does not belong to this board.",
+            ),
+            Self::Resources => (
+                "view_resources",
+                "View resource lists must contain unique identities.",
+            ),
+            Self::Resource => (
+                "view_resource",
+                "A referenced resource does not belong to this board.",
+            ),
+            Self::FilterMirror => (
+                "view_filter_mirror",
+                "Mirror filters are unavailable for connected-board values.",
+            ),
+            Self::FilterButton => (
+                "view_filter_button",
+                "Choose a column with item values to filter.",
+            ),
+            Self::FilterFormula => (
+                "view_filter_formula",
+                "Formula filters are unavailable in the supported numeric subset. Choose a stored numeric column.",
+            ),
+            Self::FilterFiles => (
+                "view_filter_files",
+                "Files and document filters are unavailable. Choose a stored text or numeric column.",
+            ),
+            Self::GroupFilter => (
+                "view_group_filter",
+                "Group filters use this board's group identities with is or is not.",
+            ),
+            Self::CurrentUser => (
+                "view_current_user",
+                "Current user applies only to People columns.",
+            ),
+            Self::RelativeDate => (
+                "view_relative_date",
+                "Relative dates apply only to Date columns.",
+            ),
+            Self::EmptyComparison => (
+                "view_empty_comparison",
+                "Empty comparisons do not take values, current user or a date preset.",
+            ),
+            Self::FilterValue => ("view_filter_value", "Choose a filter value."),
+            Self::FilterNonempty => (
+                "view_filter_nonempty",
+                "Choose a non-empty filter value, or use is empty.",
+            ),
+            Self::Operator => (
+                "view_operator",
+                "This operator does not apply to the chosen column.",
+            ),
+            Self::SingleValue => (
+                "view_single_value",
+                "Choose exactly one value for this comparison.",
+            ),
+            Self::TextContains => (
+                "view_text_contains",
+                "Text contains comparisons use one value.",
+            ),
+            Self::Number => (
+                "view_number",
+                "Use a plain decimal number with a dot separator, or preserve the value in a Text column.",
+            ),
+            Self::Checkbox => ("view_checkbox", "Checkbox filters use true or false."),
+            Self::WeekPreset => (
+                "view_week_preset",
+                "Week presets support is or is not. Choose a calendar date for before or after comparisons.",
+            ),
+            Self::DateWindow => (
+                "view_date_window",
+                "Relative windows use one value of 0–36500 days, without another date preset.",
+            ),
+            Self::Date => (
+                "view_date",
+                "Date comparisons use one date in YYYY-MM-DD format.",
+            ),
+            Self::Label => (
+                "view_label",
+                "A filter label does not belong to this column.",
+            ),
+            Self::People => (
+                "view_people",
+                "Choose known people on this board, or use the current-user option.",
+            ),
+            Self::GroupBy => ("view_group_by", "Group by requires a Status column."),
+            Self::Location => (
+                "view_location",
+                "Maps require a Location column with stored coordinates.",
+            ),
+            Self::CollapsedGroups => ("view_collapsed_groups", "Choose this view's status groups."),
+            Self::CollapsedUnique => ("view_collapsed_unique", "Use distinct collapsed groups."),
+            Self::Widths => ("view_widths", "Use one width per column."),
+            Self::Width => ("view_width", "Column widths are 60–1200 pixels."),
+            Self::SortMirror => (
+                "view_sort_mirror",
+                "Mirror sorting is unavailable for connected-board values.",
+            ),
+            Self::SortButton => (
+                "view_sort_button",
+                "Choose a column with item values to sort.",
+            ),
+            Self::SortFormula => (
+                "view_sort_formula",
+                "Formula sorting is unavailable in the supported numeric subset. Choose a stored numeric column.",
+            ),
+            Self::SortFiles => (
+                "view_sort_files",
+                "Files and document sorting is unavailable. Choose a stored text or numeric column.",
+            ),
+            Self::SortDirection => ("view_sort_direction", "Choose a supported sort direction."),
+            Self::Facets => (
+                "view_facets",
+                "Request up to 12 distinct facet columns at once.",
+            ),
+            Self::Principals => (
+                "view_principals",
+                "Resolve at most 10,000 explicit principals at once.",
+            ),
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        self.description().0
+    }
+    pub fn message(self) -> &'static str {
+        self.description().1
+    }
+}
+
+fn initial_revision() -> i64 {
+    1
+}
+
 /// The quick-filter choices shared by native and browser saved views.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -59,6 +537,78 @@ pub struct SavedView {
     pub owner: Uuid,
     #[serde(default)]
     pub filters: ViewFilters,
+    #[serde(default)]
+    pub kind: ViewKind,
+    #[serde(default)]
+    pub settings: Option<ViewSettings>,
+    #[serde(default = "initial_revision")]
+    pub revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct SaveMapView {
+    pub id: Uuid,
+    pub name: String,
+    pub expected_revision: i64,
+    pub settings: ViewSettings,
+}
+
+impl SaveMapView {
+    pub fn new(id: Uuid, name: String, expected_revision: i64, settings: ViewSettings) -> Self {
+        Self {
+            id,
+            name,
+            expected_revision,
+            settings,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct MapQuery {
+    pub settings: Option<ViewSettings>,
+}
+
+impl MapQuery {
+    pub fn saved() -> Self {
+        Self { settings: None }
+    }
+    pub fn preview(settings: ViewSettings) -> Self {
+        Self {
+            settings: Some(settings),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct MapPoint {
+    pub id: Uuid,
+    pub name: String,
+    pub address: String,
+    pub latitude: String,
+    pub longitude: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct MapReport {
+    pub board_id: Uuid,
+    pub view_id: Uuid,
+    pub view_revision: i64,
+    pub matched_items: usize,
+    pub points: Vec<MapPoint>,
+    pub issues: Vec<String>,
+    #[serde(default)]
+    pub evaluated_at: String,
+    #[serde(default)]
+    pub time_zone: String,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -73,6 +623,69 @@ struct NewView<'a> {
 
 #[cfg(not(target_family = "wasm"))]
 impl super::EditClient {
+    pub fn read_view_facets(
+        &self,
+        board: Uuid,
+        query: &ViewFacetsQuery,
+    ) -> Result<ViewFacets, super::EditError> {
+        let (facets, _): (ViewFacets, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/boards/{board}/view-facets"),
+            Some(serde_json::to_value(query).map_err(|_| super::EditError::InvalidDraft)?),
+        )?;
+        Ok(facets)
+    }
+
+    pub fn read_view_principals(
+        &self,
+        board: Uuid,
+        retained: &[String],
+    ) -> Result<Vec<ViewPrincipal>, super::EditError> {
+        let (principals, _): (Vec<ViewPrincipal>, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/boards/{board}/view-principals"),
+            Some(serde_json::json!({"retained_ids": retained})),
+        )?;
+        Ok(principals)
+    }
+
+    pub fn read_map_report(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        query: &MapQuery,
+    ) -> Result<MapReport, super::EditError> {
+        let (report, _): (MapReport, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/boards/{board}/views/{view}/map"),
+            Some(serde_json::to_value(query).map_err(|_| super::EditError::InvalidDraft)?),
+        )?;
+        if report.board_id != board || report.view_id != view || report.view_revision < 1 {
+            return Err(super::EditError::Transport);
+        }
+        Ok(report)
+    }
+
+    pub fn save_map_view(
+        &self,
+        board: Uuid,
+        input: &SaveMapView,
+    ) -> Result<SavedView, super::EditError> {
+        let (saved, _): (SavedView, _) = self.gql_as(
+            "PUT",
+            &format!("/navigation/boards/{board}/map-views"),
+            Some(serde_json::to_value(input).map_err(|_| super::EditError::InvalidDraft)?),
+        )?;
+        if saved.id != input.id
+            || saved.kind != ViewKind::Map
+            || !saved.shared
+            || saved.revision < 1
+        {
+            return Err(super::EditError::Transport);
+        }
+        Ok(saved)
+    }
+
     pub fn list_views(&self, board: Uuid) -> Result<Vec<SavedView>, super::EditError> {
         let (views, _): (Vec<SavedView>, _) =
             self.gql_as("GET", &format!("/navigation/boards/{board}/views"), None)?;
